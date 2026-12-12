@@ -410,6 +410,31 @@ public final class OverlayRoundContinuityTest {
         BattleCaptureState.BondStatus arcaneOne = new BattleCaptureState.BondStatus("arcaneShip", "奥术", 1, 1, 0, 0, 0, 2, false);
         check(OverlayService.resolveIntentBondCount(arcaneOne) == 1, "arcane 1/2 intent kept");
 
+        BattleCaptureState.resetMatch();
+        StrongholdWireDecoder.Event lineup = new StrongholdWireDecoder.Event("preparation");
+        lineup.seat = 1;
+        lineup.round = 2;
+        lineup.wireBondsBySeat.put(1, Arrays.asList(
+            new StrongholdWireDecoder.WireBond("siracusaShip", 30, 3, true),
+            new StrongholdWireDecoder.WireBond("siracusaShip", 4, 2, 6, 1, false),
+            new StrongholdWireDecoder.WireBond("investShip", 4, 1, false),
+            new StrongholdWireDecoder.WireBond("sargonShip", 7, 0, false),
+            new StrongholdWireDecoder.WireBond("yanShip", 7, 3, false)));
+        BattleCaptureState.accept(lineup);
+        List<BattleCaptureState.BondStatus> intents = OverlayService.companionIntents(BattleCaptureState.getSeatBonds(1));
+        check(intents.size() == 2 && "叙拉1/3".equals(OverlayService.companionBondLabel(intents.get(0)))
+            && "投资1/3".equals(OverlayService.companionBondLabel(intents.get(1))), "never turn stacks into 2/3");
+        check("炎3".equals(OverlayService.companionBondLabel(activeYan)), "active head count is not a stack counter");
+        check(OverlayService.companionIntents(Arrays.asList(activeYan, arcaneOne)).isEmpty(), "hide intentions with an active core");
+        lineup.round = 1;
+        lineup.wireBondsBySeat.put(1, Collections.emptyList());
+        BattleCaptureState.accept(lineup);
+        check(!BattleCaptureState.getSeatBonds(1).isEmpty(), "late preparation cannot overwrite newer seat data");
+        lineup.round = 2;
+        BattleCaptureState.accept(lineup);
+        check(BattleCaptureState.getSeatBonds(1).isEmpty(), "explicit empty snapshot clears the seat");
+        BattleCaptureState.resetMatch();
+
         // ===== 策略家短名与 SeatLeakRow 扩展字段对齐 PC =====
         check("鸭爵".equals(BattleCaptureState.shortStrategistName("鸭爵·“神秘顾客”")), "short strategist duck");
         check("大嘴莫布".equals(BattleCaptureState.shortStrategistName("大嘴莫布·全场聚焦")), "short strategist mob");
@@ -731,6 +756,26 @@ public final class OverlayRoundContinuityTest {
         for (int yy = y; yy < y+h; yy++) for (int xx = x; xx < x+w; xx++) buf.putInt(yy*stride + xx*4, color);
     }
 
+    private static void testAmbiguousShop(int pct) {
+        int w = 2000, h = 1125, stride = w*4 + 64;
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(stride*h);
+        float base = h/1080f, k = base*pct/90f;
+        int x = Math.round(w - 459*k - 72*(k-base)), y = Math.round(h - 272*k - 36*(k-base));
+        // Adjacent grids share the dark headers, card interiors and controls,
+        // but only one lines up with the three unobstructed price tags.
+        paint(buf, stride, x - Math.round(790*k), y + Math.round(72*k), Math.round(1000*k), Math.round(140*k), 0x737373ff);
+        for (int i = 1; i <= 3; i++) {
+            paint(buf, stride, x + Math.round((102 - i*220)*k), y + Math.round(10*k), Math.round(7*k), Math.round(18*k), 0xeeb020ff);
+        }
+        int control = x + Math.round(228*k);
+        paint(buf, stride, control + Math.round(20*k), h - Math.round(70*k), Math.round(85*k), Math.round(18*k), 0xeeeeeeff);
+        check(AndroidOverlayGeometry.detectShopAnchor(buf, w, h, stride, 4, null, 0) == null, "Prices cannot replace wallet");
+        paint(buf, stride, control + Math.round(30*k), y - Math.round(10*k), Math.round(30*k), Math.round(30*k), 0xeeb020ff);
+        AndroidOverlayGeometry.HorizontalInsets shop = AndroidOverlayGeometry.detectShopAnchor(buf, w, h, stride, 4, null, 0);
+        check(shop != null && shop.uiScale == pct && shop.rightInset == 0,
+                "Price grid " + pct + " got " + (shop == null ? "none" : shop.uiScale));
+    }
+
     private static void testVisualAnchors() {
         int w = 1920, h = 1080, stride = w*4 + 32;
         java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(stride*h);
@@ -765,6 +810,7 @@ public final class OverlayRoundContinuityTest {
             paint(buf, stride, control + 20, h - Math.round(70*k), 80, 17, 0xeeeeeeff);
             AndroidOverlayGeometry.HorizontalInsets shop = AndroidOverlayGeometry.detectShopAnchor(buf, w, h, stride, 4, null, 0);
             check(shop != null && shop.uiScale == pct && shop.rightInset == 0, "Independent shop fit " + pct);
+            testAmbiguousShop(pct);
         }
     }
 

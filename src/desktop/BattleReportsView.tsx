@@ -361,10 +361,10 @@ function BattleReportsViewInner({
         <ReportStorageButton storage={storage} history={records.history} onSelect={k => openRecord(k)} />
         <span className="d-export-trigger" title={canExport ? undefined : exportReason} tabIndex={canExport ? undefined : 0}
           aria-label={canExport ? undefined : exportReason}>
-          <button type="button" className="d-button d-export-button" data-history={replay} disabled={!canExport}
+          <button type="button" className="d-button d-export-button" aria-label="导出战报文档" data-history={replay} disabled={!canExport}
             title={canExport ? '导出战报文档' : exportReason} onClick={() => {
               if (entry && report && canExport) setExported(summarizeBattleReport(entry, report, liveView, new Date()));
-            }}><FileDown size={15} />导出战报文档</button>
+            }}><FileDown size={15} />导出<span className="d-report-wide-label">战报文档</span></button>
         </span>
         {isFullMode && (
           <span className="d-export-trigger" title={canClone ? undefined : cloneReason} tabIndex={canClone ? undefined : 0}
@@ -372,11 +372,12 @@ function BattleReportsViewInner({
             <button
               type="button"
               className="d-button d-clone-workshop-btn"
+              aria-label="复刻至阵容工坊"
               disabled={!canClone}
               title={canClone ? '从本局战报一键提取 15 回合带证攻略至阵容工坊' : cloneReason}
               onClick={() => { if (report && canClone) setCloneOpen(true); }}
             >
-              <Sparkles size={14} />复刻至阵容工坊
+              <Sparkles size={14} />复刻<span className="d-report-wide-label">至阵容工坊</span>
             </button>
           </span>
         )}

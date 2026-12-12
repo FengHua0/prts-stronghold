@@ -452,7 +452,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: #94a3b8;
+  color: var(--text-secondary);
   font-weight: 600;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -688,6 +688,26 @@
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
 }
 
+.mlite-matrix-scroll { overflow-x: auto; }
+.mlite-matrix-table .mlite-matrix-round {
+  text-align: left;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+.mlite-matrix-table .is-zero,
+.mlite-matrix-values > span { color: var(--text-primary); }
+.mlite-matrix-table .is-unknown,
+.mlite-matrix-table .is-elim-cell { color: var(--text-secondary); }
+.mlite-matrix-values {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 4px;
+  overflow-wrap: anywhere;
+}
+.mlite-matrix-values .is-assist { color: var(--accent-prts); }
+.mlite-matrix-values .is-leak { color: var(--accent-endfield); }
+.mlite-matrix-table .is-escape { color: var(--accent-crisis); }
 .mlite-matrix-table {
   width: 100%;
   table-layout: fixed;
@@ -706,6 +726,7 @@
 .mlite-matrix-table th:first-child,
 .mlite-matrix-table td:first-child {
   width: 40px;
+  text-align: left;
 }
 .mlite-matrix-table th {
   background: #111926;

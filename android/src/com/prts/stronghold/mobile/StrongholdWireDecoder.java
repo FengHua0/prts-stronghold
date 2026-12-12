@@ -1043,7 +1043,11 @@ final class StrongholdWireDecoder {
         }
         // 7-byte server bond records: b0=active, b1..b2(>H)=baseStacks, b3..b4(>H)=tempStacks, b5=identifier(1..26), b6=opCount
         List<String> rawShopBonds = new ArrayList<>();
-        storeBonds(ev, seat, round, readWireBonds(r, rawShopBonds));
+        List<WireBond> shopBonds = readWireBonds(r, rawShopBonds);
+        storeBonds(ev, seat, round, shopBonds);
+        if (seat >= 1 && seat <= 4 && !rawShopBonds.isEmpty() && shopBonds.isEmpty()) {
+            ev.wireBondsBySeat.put(seat, shopBonds); // 有记录且全为零，不用库存回填。
+        }
         ev.rawShopBondsBySeat.put(seat, rawShopBonds);
         // _PREPARATION_BEFORE_ENEMIES[-2:] = (('list', (('list', _SP_PREPARE_SLOT), 'str')), 1)
         int outer = r.count();
@@ -1109,8 +1113,14 @@ final class StrongholdWireDecoder {
                 // 保留前导零，固定输出 7 字节原始记录。
                 raw.add(Long.toHexString((1L << 56) | bits).substring(1));
             }
-            if (id >= 1 && id < BOND_IDENT_TO_ID.length && (active || stacks > 0 || ops > 0))
-                bonds.add(new WireBond(BOND_IDENT_TO_ID[id], base, temp, Math.min(999, stacks), ops, active));
+            if (id >= 1 && id < BOND_IDENT_TO_ID.length) {
+                String bondId = BOND_IDENT_TO_ID[id];
+                for (int j = bonds.size() - 1; j >= 0; j--) {
+                    if (bondId.equals(bonds.get(j).bondId)) { bonds.remove(j); break; }
+                }
+                if (active || stacks > 0 || ops > 0)
+                    bonds.add(new WireBond(bondId, base, temp, Math.min(999, stacks), ops, active));
+            }
         }
         return bonds;
     }

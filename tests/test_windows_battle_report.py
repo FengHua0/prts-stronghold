@@ -244,6 +244,19 @@ class PreparationTelemetryTests(unittest.TestCase):
 
 
 class MatchStatsTests(unittest.TestCase):
+    def test_current_bond_people_and_stacks_are_separate_snapshots(self):
+        model = MatchStats()
+        model.set_shops([dict(seat=1, round=2, raw_bonds=[
+            '01001e00000603', '00000400020601', '00000400001201', '00000800000100'])])
+        rows = model.snapshot()['lineups'][1]['active_bonds']
+        self.assertEqual([(b['bond_id'], b['count'], b['stacks'], b['active']) for b in rows],
+                         [('siracusaShip', 1, 6, False), ('investShip', 1, 4, False), ('yanShip', 0, 8, False)])
+        model.update_board_status(2, 1, {}, {}, [])
+        model.set_scene_bonds(1, {1: ['01001e00000603']})
+        self.assertEqual(model.snapshot()['lineups'][1]['active_bonds'], [])
+        model.update_board_status(2, 1, {}, {}, ['00000400001201', '00000000001200'])
+        self.assertEqual(model.snapshot()['lineups'][1]['active_bonds'], [])
+
     def test_prep_trace_normalization_dedup_and_relative_time(self):
         model = MatchStats()
         shop = dict(seat=2, round=5, shop_level=4, coin=12, free_refresh_cnt=1, refresh_seq=3,

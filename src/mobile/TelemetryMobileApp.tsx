@@ -56,9 +56,9 @@ import {
   resolveMobileLeakEnemies,
   resolveMobileNextTwoWaves,
   useMobileCaptureSync,
-  type MobileCaptureSeat,
   type MobileCaptureWave,
 } from './MobileCapturePanel';
+import { buildMobileReportMetrics, MobileLeakPills, MobileReportMatrix } from './MobileReportMatrix';
 import './telemetryMobile.css';
 import './mobileClosureTheme.css';
 import './mobileTerminalThemes.css';
@@ -514,49 +514,14 @@ export default function TelemetryMobileApp() {
 
   const effectiveRound = cumulative ? 0 : Math.max(1, Math.min(curRound, selectedRound));
 
-  // Build active 4-player display rows (cumulative OR selected single round)
-  const displaySeats: MobileCaptureSeat[] = useMemo(() => {
-    const baseSeats = Array.isArray(capture?.seats) ? capture.seats : [];
-    if (cumulative || baseSeats.length === 0) return baseSeats;
-    const roundRec = rounds.find(r => r.round === effectiveRound);
-    const roundSeats = Array.isArray(roundRec?.seats) ? roundRec.seats : [];
-    return baseSeats.map(s => {
-      const cell = roundSeats.find(c => c.seat === s.seat);
-      return {
-        ...s,
-        leaked: cell?.leaked ?? 0,
-        assisted: cell?.assisted ?? 0,
-        covered: cell?.covered ?? 0,
-        escaped: cell?.escaped ?? 0,
-      };
-    });
-  }, [capture?.seats, cumulative, effectiveRound, rounds]);
-
-  const maxMetric = useMemo(
-    () => Math.max(1, ...displaySeats.map(s => Math.max(s.leaked, s.assisted))),
-    [displaySeats],
+  const { displaySeats, maxMetric, totals } = useMemo(
+    () => buildMobileReportMetrics(capture, effectiveRound), [capture, effectiveRound],
   );
 
   const leakEnemies = useMemo(
     () => resolveMobileLeakEnemies(capture, cumulative, effectiveRound, curRound),
     [capture, cumulative, effectiveRound, curRound],
   );
-
-  const summaryTotals = useMemo(() => {
-    if (cumulative) {
-      return {
-        leaks: capture?.leak?.cumLeaks ?? capture?.leak?.totalLeaks ?? 0,
-        assisted: capture?.leak?.cumAssisted ?? capture?.leak?.assistKills ?? 0,
-        escaped: capture?.leak?.cumEscaped ?? capture?.leak?.uncoveredLeaks ?? 0,
-      };
-    }
-    const r = rounds.find(item => item.round === effectiveRound);
-    return {
-      leaks: r?.totalLeaks ?? 0,
-      assisted: r?.totalAssisted ?? 0,
-      escaped: r?.totalEscaped ?? 0,
-    };
-  }, [capture?.leak, cumulative, effectiveRound, rounds]);
 
   const boss = capture?.boss;
 
@@ -788,13 +753,7 @@ export default function TelemetryMobileApp() {
                 </div>
               </div>
 
-              <div className="mlite-top-pills">
-                <span className={`mlite-pill${summaryTotals.leaks > 0 ? ' is-leak' : ''}`}>漏 {summaryTotals.leaks}</span>
-                <span className={`mlite-pill${summaryTotals.assisted > 0 ? ' is-assist' : ''}`}>兜 {summaryTotals.assisted}</span>
-                <span className={`mlite-pill${summaryTotals.escaped > 0 ? ' is-escape' : ''}`}>
-                  {summaryTotals.escaped > 0 ? `逃 ${summaryTotals.escaped}` : '零逃'}
-                </span>
-              </div>
+              <MobileLeakPills totals={totals} />
             </div>
 
             {/* 2. 2x2 Four-Player Dual-Track Cards (+ HP + Shop Tier + Active Covenants) */}
@@ -946,66 +905,7 @@ export default function TelemetryMobileApp() {
             )}
             <div hidden={reportSubTab !== 'match'} style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
             {rounds.length > 0 ? (
-              <section className="mlite-panel" aria-label="本局回合漏兜矩阵">
-                <div className="mlite-panel-head">
-                  <span>// 本局 R01–R{String(curRound).padStart(2, '0')} 回合汇总</span>
-                  <span style={{ color: '#94a3b8', fontWeight: 600 }}>
-                    漏{capture?.leak?.cumLeaks ?? 0} · 兜{capture?.leak?.cumAssisted ?? 0} · 逃{capture?.leak?.cumEscaped ?? 0}
-                  </span>
-                </div>
-                <div style={{ overflowX: 'auto' }}>
-                  <table className="mlite-matrix-table">
-                    <thead>
-                      <tr>
-                        <th style={{ textAlign: 'left' }}>回合</th>
-                        {(Array.isArray(capture?.seats) ? capture.seats : []).map(s => (
-                          <th key={s.seat} className={s.isSelf ? 'is-self-col' : undefined} title={s.name}>
-                            <span className="mlite-matrix-seat-head">
-                              {s.isSelf && <em className="mlite-matrix-me">我·</em>}
-                              <span className="mlite-matrix-seat-name">{s.name}</span>
-                            </span>
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {[...rounds].reverse().map(r => (
-                        <tr key={r.round}>
-                          <td style={{ textAlign: 'left', fontWeight: 800, color: r.totalEscaped > 0 ? '#ff8080' : '#cbd5e1' }}>
-                            R{String(r.round).padStart(2, '0')}
-                          </td>
-                          {(Array.isArray(capture?.seats) ? capture.seats : []).map(s => {
-                            const cell = (Array.isArray(r?.seats) ? r.seats : []).find(x => x.seat === s.seat);
-                            if (!cell) {
-                              return (
-                                <td key={s.seat} className="is-elim-cell" title="该回合已淘汰或缺席">
-                                  <span style={{ color: '#64748b' }}>—</span>
-                                </td>
-                              );
-                            }
-                            return (
-                              <td key={s.seat}>
-                                {cell.assisted === 0 && cell.leaked === 0 ? (
-                                  <span style={{ color: '#475569' }}>0</span>
-                                ) : (
-                                  <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '2px 4px', justifyContent: 'center' }}>
-                                    {cell.assisted > 0 && <b style={{ color: '#67e8f9' }}>兜+{cell.assisted}</b>}
-                                    {cell.leaked > 0 && (
-                                      <b style={{ color: cell.escaped > 0 ? '#ff8080' : '#fbbf24' }}>
-                                        漏{cell.leaked}{cell.escaped > 0 ? `(逃${cell.escaped})` : ''}
-                                      </b>
-                                    )}
-                                  </span>
-                                )}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
+              <MobileReportMatrix capture={capture} lite />
             ) : (
               <section className="mlite-panel">
                 <div className="mlite-empty">

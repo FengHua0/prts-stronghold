@@ -17,9 +17,11 @@ import {
   hasBossDamage,
   reportBossRounds,
   roundMetrics,
+  roundUncoveredTotal,
   type BattleReport,
   type BattleRound,
 } from './battleReportData';
+import { laneLeaks, metricText, roundOutcome, type LaneMetric } from './battleRoundOutcome';
 import { computeBossAttribution, computeFlooredBossHpPct } from './bossAttribution';
 import {
   buildDeckMatchKey,
@@ -66,18 +68,18 @@ function fmtPct(prob: number): string {
   return `${pctFmt.format(prob * 100)}%`;
 }
 
-function summarizeRoundTone(row: BattleRound, seat: number | null): { label: string; tone: string } {
-  const selfLeaks = seat !== null ? (row.leaks[seat] ?? row.selfLeaks) : row.selfLeaks;
-  const totalUncovered = Object.values(row.uncoveredLeaks).reduce((a, b) => a + b, 0);
-  const totalLeaks = Object.values(row.leaks).reduce((a, b) => a + b, 0);
+function summarizeRoundTone(row: BattleRound, report: BattleReport, leaks: LaneMetric): { label: string; tone: string } {
+  const totalUncovered = roundUncoveredTotal(row, report.self);
   if (row.allPlayersLeaked) return { label: '全员漏怪', tone: 'breached' };
   if (totalUncovered > 0) return { label: `净漏 ${totalUncovered}`, tone: 'breached' };
-  if (totalLeaks === 0 && ['reported', 'observed'].includes(row.leaksStatus)) return { label: '全队零漏', tone: 'clean' };
-  if (selfLeaks === 0 && Object.values(row.assists).some(v => v > 0)) return { label: '零漏协防', tone: 'assisting' };
-  if (selfLeaks !== null && selfLeaks > 0 && row.assistsStatus === 'reported' && totalUncovered === 0) {
+  if (!leaks?.value && row.leaksStatus === 'reported' && roundOutcome(row, report, null, false).tone === 'clean') {
+    return { label: '全队零漏', tone: 'clean' };
+  }
+  if (leaks?.value === 0 && Object.values(row.assists).some(v => v > 0)) return { label: '零漏协防', tone: 'assisting' };
+  if (leaks?.value && !leaks.quality && row.assistsStatus === 'reported' && row.uncoveredStatus === 'reported') {
     return { label: '本路兜住', tone: 'covered' };
   }
-  if (selfLeaks !== null && selfLeaks > 0) return { label: `漏 ${selfLeaks}`, tone: 'partial' };
+  if (leaks?.value) return { label: `漏 ${metricText(leaks)}`, tone: 'partial' };
   return { label: reportPhase(row), tone: 'unknown' };
 }
 
@@ -518,8 +520,8 @@ export function LiteCockpitView({
             {recentRounds.length > 0 ? (
               <div className="lite-rounds-mini">
                 {recentRounds.map(row => {
-                  const summary = summarizeRoundTone(row, focusSeat);
-                  const [lk, as] = focusSeat !== null ? roundMetrics(row, focusSeat, report.self) : [null, null];
+                  const [lk, as] = focusSeat !== null ? roundMetrics(row, focusSeat, selfSeat) : [laneLeaks(row, report, null), undefined];
+                  const summary = summarizeRoundTone(row, report, lk);
                   const pairText = row.assistPairs
                     .slice(0, 2)
                     .map(p => `${p.killer}→${p.owner}×${p.count}`)
@@ -535,7 +537,7 @@ export function LiteCockpitView({
                       <b className="lite-rn">R{row.number}</b>
                       <span className="lite-outcome" data-tone={summary.tone}>{summary.label}</span>
                       <span className="lite-rstat">
-                        漏 <b>{lk?.value ?? '—'}</b> · 协 <b>{as?.value ?? 0}</b>
+                        漏 <b>{metricText(lk)}</b> · 协 <b>{metricText(as)}</b>
                       </span>
                       <span className="lite-rpair" title={pairText || undefined}>{pairText || '—'}</span>
                     </button>

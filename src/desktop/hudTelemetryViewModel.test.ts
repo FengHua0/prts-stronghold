@@ -2064,6 +2064,12 @@ test('HUD 2.0: HudStripApp renders draggable ribbon, ON/OFF [左标], and stream
   }));
   assert.match(combatSteadyHtml, /data-testid="hud-v2-combat-ticker"[^>]*>我兜\+12 稳守</);
   assert.doesNotMatch(combatSteadyHtml, /d-hud-v2-combat-chip is-alert/);
+  const nextRound = { ...combatSelfSteadyState, report: {
+    capture: { self: 4, round: 6 }, live_phase: 'combat', players: { 4: 'P4' },
+    rounds: { 5: { leaks: { 4: 2 }, assists_others: { 4: 12 } }, 6: { phase: 'combat' } },
+  } } as unknown as Parameters<typeof HudStripApp>[0]['previewState'];
+  const pending = renderToStaticMarkup(createElement(HudStripApp, { previewState: nextRound, ribbonV2: true, initialExpanded: false }));
+  assert.match(pending, /data-testid="hud-v2-combat-ticker"[^>]*>交战同步中</);
 });
 
 test('Phase 1 Boss % fix: Screenshot 1 exact repro (330.7万 / 2496.2万 -> 13%, 1355.9万 -> 54%, NEVER fake 20%/80%) across HUD, companion overlay, and GameOverlayApp', async () => {
@@ -3555,4 +3561,68 @@ test('computeCompanionSlotGeometry centers 16:10 vertically, insets 21:9 ultrawi
     initialViewport: { width: 1920, height: 1080 },
   }));
   assert.doesNotMatch(lockEndHtml, /data-testid="overlay-left-companions"/, 'lockVisible=true still hides cleanly at match end');
+});
+
+test('左栏只用当席有效人数：层数、库存、同名更正、清空与切席不能拼成 2/3', async () => {
+  const { default: GameOverlayApp } = await import('./GameOverlayApp');
+  const { computeSeatCovenantIntentions } = await import('./covenantBonds');
+  const lineup = {
+    round: 2, shop_level: 2,
+    squad: [1, 2].map(n => ({ char_id: 'char_' + n, bonds: ['siracusaShip', 'investShip'] })),
+    deployed: [{ char_id: 'char_1', equip_ids: [] }],
+    bench: [{ char_id: 'char_2' }, { char_id: 'char_1' }],
+    equips: [{ inst_id: 88, give_bond_id: 'investShip', name: '转职' }],
+  };
+  const parsed = readBattleReport({
+    capture: { round: 2, self: 2, phase: 'prep' }, live_phase: 'prep', battle_config: { mode_id: 'mode_multi_hard' },
+    players: { 1: 'P1', 2: 'P2' }, rounds: { 2: { phase: 'prep' } }, hp: { 1: 27, 2: 20 },
+    lineups: {
+      1: { ...lineup, active_bonds: [
+        { bond_id: 'siracusaShip', count: 3, active: true, stacks: 99 },
+        { bond_id: 'siracusaShip', count: 1, base_stacks: 4, temp_stacks: 2, active: false },
+        { bond_id: 'investShip', op_count: 1, count: 4, stacks: 4, active: false },
+        { bond_id: 'yanShip', count: 0, stacks: 99 },
+        { bond_id: 'egirShip', count: 3, active: false },
+        { bond_id: 'preciShip', stacks: 8, active: false },
+      ] },
+      2: { ...lineup, activeBonds: [{ bondId: 'investShip', opCount: 2, active: false }] },
+    },
+  });
+  const hud = buildHudCompanionOverlayData({ parsed, mode: 'auto', sortMode: 'hp_ko_sink' });
+  assert.equal(hud.visible, true);
+  assert.deepEqual(hud.rows[0].bonds, []);
+  assert.deepEqual(hud.rows[0].intentBonds?.map(b => [b.name, b.count, b.threshold, b.stacks]), [
+    ['叙拉古', 1, 3, 6], ['投资人', 1, 3, 4],
+  ]);
+  assert.equal(hud.rows[1].intentBonds?.[0].count, 2);
+  const html = renderToStaticMarkup(createElement(GameOverlayApp, { initialCompanions: hud, initialShopUiVisible: false }));
+  assert.match(html, /叙拉1\/3/);
+  assert.match(html, /投资1\/3/);
+  assert.doesNotMatch(html, /叙拉2\/3/);
+  const preview = renderToStaticMarkup(createElement(GameOverlayApp, {
+    initialCompanions: hud, initialCalibrationPreview: true,
+    initialPayload: { matchKey: 'preview', active: false, totalSlots: 4, shopMarkers: [], uiScale: 100, upgradeTargetLevel: null },
+  }));
+  assert.equal((preview.match(/data-testid="overlay-cal-comp-/g) ?? []).length, 2);
+  assert.equal((preview.match(/卡槽 [1-6]/g) ?? []).length, 4);
+  assert.match(preview, /--go-comp-accent:var\(--go-track-accent\)/);
+  assert.match(preview, /--go-cal-accent:var\(--go-key-accent\)/);
+  const pending = buildHudCompanionOverlayData({ parsed, mode: 'leak' });
+  const pendingHtml = renderToStaticMarkup(createElement(GameOverlayApp, { initialCompanions: pending }));
+  assert.match(pendingHtml, /待结算/);
+  assert.doesNotMatch(pendingHtml, /零漏稳守/);
+  parsed.rounds[0].selfLeaks = 0;
+  const settled = buildHudCompanionOverlayData({ parsed, mode: 'leak' });
+  const settledHtml = renderToStaticMarkup(createElement(GameOverlayApp, { initialCompanions: settled }));
+  assert.equal((settledHtml.match(/零漏稳守/g) ?? []).length, 1);
+  assert.equal((settledHtml.match(/待结算/g) ?? []).length, 1);
+  parsed.lineups[1].activeBonds = [];
+  assert.deepEqual(computeSeatCovenantIntentions(parsed.lineups[1]), []);
+  delete parsed.lineups[1].activeBonds;
+  const fallback = computeSeatCovenantIntentions(parsed.lineups[1]);
+  assert.equal(fallback.find(b => b.name === '投资人')?.count, 2, '整备区仅允许可生效的盟约，且同名干员去重');
+  assert.equal(fallback.find(b => b.name === '叙拉古')?.count, 1, '整备区与未穿戴转职不额外加人');
+  parsed.hp[1] = 0;
+  const switched = buildHudCompanionOverlayData({ parsed, mode: 'auto', sortMode: 'hp_ko_sink' });
+  assert.deepEqual(switched.rows.map(r => [r.seat, r.intentBonds?.length]), [[2, 1], [1, 0]]);
 });

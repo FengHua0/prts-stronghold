@@ -1,5 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import assert from 'node:assert/strict';
+import { register } from 'node:module';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -195,6 +196,61 @@ test('direct local leak counts take precedence over cooperative counts for the o
 test('observed zero, missing settlement, and a legacy unassigned local settlement stay distinct', () => {
   const capture = report(1, 0, { 1: { self_leaks: 0 }, 2: {}, 3: { unassigned_self_leaks: 5 } }, null);
   assert.deepEqual(capture.rounds.map(row => ownRoundLeaks(row, capture)), [0, undefined, 5]);
+});
+
+test('Lite uses the selected lane metric without borrowing a local settlement for a teammate', async () => {
+  const cssStub = `export async function load(url, context, nextLoad) {
+    if (url.split('?')[0].endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
+    return nextLoad(url, context);
+  }`;
+  register(`data:text/javascript;base64,${Buffer.from(cssStub).toString('base64')}`, import.meta.url);
+  const { LiteCockpitView } = await import('./LiteCockpitView');
+  const mini = (data: BattleReport, seat = data.self) => renderToStaticMarkup(createElement(LiteCockpitView, {
+    report: data, seat, live: true, status: 'listening', history: [],
+    onSelectRecord: () => {}, onSelectSeat: () => {}, onJumpTab: () => {},
+  })).split('lite-rounds-mini')[1].split('</button>')[0];
+  const held = report(1, 3, { 3: { self_leaks: 0, leaks: { 1: 3, 2: 2 }, leaks_status: 'reported',
+    skipped_hp_costs: { 1: 7 }, all_players_leaked: true, assists_others: { 1: 2 } } });
+  assert.equal(held.rounds[0].leaks[1], 3, 'keep the cooperative observation separate');
+  assert.equal(held.rounds[0].allPlayersLeaked, false);
+  assert.match(mini(held), /零漏协防.*漏 <b>0<\/b>/);
+  assert.match(mini(held, 2), /漏 2.*漏 <b>2<\/b>/);
+  const local = report(1, 3, { 3: { self_leaks: 3, leaks: { 1: 0, 2: 0, 3: 0, 4: 0 }, leaks_status: 'reported' } });
+  assert.match(mini(local), /漏 3.*漏 <b>3<\/b>/);
+  const partial = report(1, 3, { 3: { self_leaks: 3, leaks_status: 'observed', leak_minimums: { 2: 2 }, skipped_hp_costs: { 3: 5 } } });
+  assert.match(mini(partial, 2), /漏 ≥2.*漏 <b>≥2<\/b>/);
+  assert.match(mini(partial, 3), /漏 ≈5.*漏 <b>≈5<\/b>/);
+  assert.match(mini(partial, 4), /漏 <b>—<\/b>/);
+  assert.doesNotMatch(mini(partial, 4), /全队零漏|漏 3/);
+  assert.match(mini(report(1, 3, { 3: { unassigned_self_leaks: 4 } }, null)), /漏 4.*漏 <b>4<\/b>/);
+});
+
+test('更正后本路为零时，详情和归档不能把旧协防当未兜住，盟约人数为零不能回填层数', () => {
+  const game = readBattleReport({ capture: { self: 1 }, players: {},
+    rounds: { 2: { self_leaks: 0, leaks: { 1: 3 }, uncovered_leaks: { 1: 1 }, uncovered_status: 'reported',
+      assist_pairs: [{ killer: 2, owner: 1, count: 2 }] } },
+    round_lineups: { 2: { 1: { active_bonds: [
+      { bond_id: 'investShip', count: 2, active: true }, { bond_id: 'investShip', op_count: 0, count: 7, stacks: 7 },
+      { bondId: 'siracusaShip', opCount: 1, count: 4, baseStacks: 3, tempStacks: 1 },
+    ] } } },
+  });
+  assert.equal(roundOutcome(game.rounds[0], game, 1, false).tone, 'unknown');
+  assert.deepEqual(game.roundLineups?.[2][1].activeBonds.map(b => [b.count, b.stacks, b.active]), [[0, 7, false], [1, 4, false]]);
+});
+
+test('deadline, planned survivors and HP costs alone do not confirm leaks; missing counts keep explicit lower bounds', () => {
+  const data = readBattleReport({ capture: { self: 1 }, players: {}, prep_force_end_ts: 100, rounds: {
+    3: { phase: 'settle', hp_costs: { 1: 6 }, wave_power: { rows: [{ player: 1, planned: 6 }] } },
+    4: { phase: 'settle', self_leaks: 1, leak_minimums: { 1: 7, 2: 3, 3: 2 }, skipped_hp_costs: { 1: 9, 3: 1, 4: 6 } },
+  } });
+  const [unknown, skipped] = data.rounds;
+  assert.equal(laneLeaks(unknown, data, 1), undefined);
+  assert.equal(roundMetrics(unknown, 1, 1)[2]?.value, 6);
+  assert.equal(laneLeaks(skipped, data, 1)?.value, 1);
+  assert.equal(laneLeaks(skipped, data, 1)?.quality, undefined);
+  assert.deepEqual(laneLeaks(skipped, data, 2), { value: 3, quality: 'minimum' });
+  assert.deepEqual(laneLeaks(skipped, data, 3), { value: 2, quality: 'minimum' });
+  assert.deepEqual(laneLeaks(skipped, data, 4), { value: 6, quality: 'estimated' });
 });
 
 test('fractional and negative local leak counts do not become observed settlements', () => {

@@ -671,6 +671,10 @@ function mergeSameMatch(previous: BattleReport, incoming: BattleReport): BattleR
         row = { ...row, selfLeaks: old.selfLeaks, selfLeakEnemies: oldKinds,
           unassignedSelfLeaks: self === null ? old.selfLeaks : null };
       }
+      if (row.allPlayersLeaked && row.selfLeaks === 0 && self !== null
+        && (incoming.eliminated[self] ?? previous.eliminated[self] ?? Infinity) >= row.number) {
+        row = { ...row, allPlayersLeaked: false };
+      }
       if (missingAssist && hasAssistResult(old)) {
         row = { ...row, assists: old.assists, assistsStatus: old.assistsStatus,
           assistsPartial: old.assistsPartial, assistPairs: old.assistPairs, assistEnemies: old.assistEnemies,

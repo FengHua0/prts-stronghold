@@ -80,6 +80,7 @@ import {
   resolveMobileNextTwoWaves,
   useMobileCaptureSync,
 } from './MobileCapturePanel';
+import { buildMobileReportMetrics, MobileLeakPills, MobileReportMatrix } from './MobileReportMatrix';
 import { isOverlayRuntime, parseOverlayExpandEvent, readBestNativeLiveRound, useRoundScannerSync, type RoundSyncProgress } from './RoundSync';
 import { StrategyBadge } from '../components/StrategyBadge';
 import { OperatorAvatar } from '../components/OperatorAvatar';
@@ -1426,27 +1427,8 @@ export default function MobileApp(props: MobileAppProps) {
   const renderOverlayTelemBody = () => {
     const cap = captureSync.capture;
     const capRound = Math.max(1, Math.min(15, cap?.round || round || 1));
-    const capRounds = Array.isArray(cap?.rounds) ? cap.rounds : [];
     const effRound = reportCum ? 0 : Math.max(1, Math.min(capRound, reportRound));
-    const baseSeats = Array.isArray(cap?.seats) ? cap.seats : [];
-    const dispSeats = reportCum || baseSeats.length === 0
-      ? baseSeats
-      : baseSeats.map(s => {
-          const roundRec = capRounds.find(r => r.round === effRound);
-          const cell = (Array.isArray(roundRec?.seats) ? roundRec.seats : []).find(c => c.seat === s.seat);
-          return {
-            ...s,
-            leaked: cell?.leaked ?? 0,
-            assisted: cell?.assisted ?? 0,
-            covered: cell?.covered ?? 0,
-            escaped: cell?.escaped ?? 0,
-          };
-        });
-    const maxM = Math.max(1, ...dispSeats.map(s => Math.max(s.leaked, s.assisted)));
-    const curRec = capRounds.find(r => r.round === effRound);
-    const totLeak = reportCum ? (cap?.leak?.cumLeaks ?? cap?.leak?.totalLeaks ?? 0) : (curRec?.totalLeaks ?? 0);
-    const totAssist = reportCum ? (cap?.leak?.cumAssisted ?? cap?.leak?.assistKills ?? 0) : (curRec?.totalAssisted ?? 0);
-    const totEsc = reportCum ? (cap?.leak?.cumEscaped ?? cap?.leak?.uncoveredLeaks ?? 0) : (curRec?.totalEscaped ?? 0);
+    const { displaySeats: dispSeats, maxMetric: maxM, totals } = buildMobileReportMetrics(cap, effRound);
     const leakEnemies = resolveMobileLeakEnemies(cap, reportCum, effRound, capRound);
     const nextTwoWaves = resolveMobileNextTwoWaves(cap, capRound);
     const boss = cap?.boss;
@@ -1607,11 +1589,7 @@ export default function MobileApp(props: MobileAppProps) {
                   <button type="button" aria-label="下一回合" onClick={() => { if (reportCum) { setReportCum(false); setReportRound(capRound); } else setReportRound(p => Math.min(capRound, p + 1)); }}><ChevronRight size={12} /></button>
                 </div>
               </div>
-              <div className="mlite-top-pills">
-                <span className={`mlite-pill${totLeak > 0 ? ' is-leak' : ''}`}>漏 {totLeak}</span>
-                <span className={`mlite-pill${totAssist > 0 ? ' is-assist' : ''}`}>兜 {totAssist}</span>
-                <span className={`mlite-pill${totEsc > 0 ? ' is-escape' : ''}`}>{totEsc > 0 ? `逃 ${totEsc}` : '零逃'}</span>
-              </div>
+              <MobileLeakPills totals={totals} />
             </div>
             <MobileSeatCards seats={dispSeats} maxMetric={maxM} prepReady={computeMobilePrepReadyState(cap)} />
             <MobileLeakEnemiesPanel
@@ -2431,25 +2409,7 @@ export default function MobileApp(props: MobileAppProps) {
         const capRound = Math.max(1, Math.min(15, cap?.round || round || 1));
         const capRounds = Array.isArray(cap?.rounds) ? cap.rounds : [];
         const effRound = reportCum ? 0 : Math.max(1, Math.min(capRound, reportRound));
-        const baseSeats = Array.isArray(cap?.seats) ? cap.seats : [];
-        const dispSeats = reportCum || baseSeats.length === 0
-          ? baseSeats
-          : baseSeats.map(s => {
-              const roundRec = capRounds.find(r => r.round === effRound);
-              const cell = (Array.isArray(roundRec?.seats) ? roundRec.seats : []).find(c => c.seat === s.seat);
-              return {
-                ...s,
-                leaked: cell?.leaked ?? 0,
-                assisted: cell?.assisted ?? 0,
-                covered: cell?.covered ?? 0,
-                escaped: cell?.escaped ?? 0,
-              };
-            });
-        const maxM = Math.max(1, ...dispSeats.map(s => Math.max(s.leaked, s.assisted)));
-        const curRec = capRounds.find(r => r.round === effRound);
-        const totLeak = reportCum ? (cap?.leak?.cumLeaks ?? cap?.leak?.totalLeaks ?? 0) : (curRec?.totalLeaks ?? 0);
-        const totAssist = reportCum ? (cap?.leak?.cumAssisted ?? cap?.leak?.assistKills ?? 0) : (curRec?.totalAssisted ?? 0);
-        const totEsc = reportCum ? (cap?.leak?.cumEscaped ?? cap?.leak?.uncoveredLeaks ?? 0) : (curRec?.totalEscaped ?? 0);
+        const { displaySeats: dispSeats, maxMetric: maxM, totals } = buildMobileReportMetrics(cap, effRound);
         const leakEnemies = resolveMobileLeakEnemies(cap, reportCum, effRound, capRound);
         const nextTwoWaves = resolveMobileNextTwoWaves(cap, capRound);
         const boss = cap?.boss;
@@ -2485,11 +2445,7 @@ export default function MobileApp(props: MobileAppProps) {
                       <button type="button" aria-label="下一回合" onClick={() => { if (reportCum) { setReportCum(false); setReportRound(capRound); } else setReportRound(p => Math.min(capRound, p + 1)); }}><ChevronRight size={12} /></button>
                     </div>
                   </div>
-                  <div className="mlite-top-pills">
-                    <span className={`mlite-pill${totLeak > 0 ? ' is-leak' : ''}`}>漏 {totLeak}</span>
-                    <span className={`mlite-pill${totAssist > 0 ? ' is-assist' : ''}`}>兜 {totAssist}</span>
-                    <span className={`mlite-pill${totEsc > 0 ? ' is-escape' : ''}`}>{totEsc > 0 ? `逃 ${totEsc}` : '零逃'}</span>
-                  </div>
+                  <MobileLeakPills totals={totals} />
                 </div>
                 <MobileSeatCards seats={dispSeats} maxMetric={maxM} prepReady={computeMobilePrepReadyState(cap)} />
               </>
@@ -2511,64 +2467,7 @@ export default function MobileApp(props: MobileAppProps) {
             )}
             <MobileBossRankCard boss={boss} brand="full" iconClassName="m-enemy-icon" />
             {dispSeats.length > 0 && capRounds.length > 0 && (
-              <section className="mlite-panel mlite-matrix-panel" aria-label="本局回合漏兜矩阵">
-                <div className="mlite-panel-head mlite-matrix-head">
-                  <span className="mlite-matrix-title">// R01–R{String(capRound).padStart(2, '0')} 回合漏兜矩阵</span>
-                  <span className="mlite-matrix-summary">
-                    <span className="mlite-matrix-stat">漏{cap?.leak?.cumLeaks ?? 0}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="mlite-matrix-stat">兜{cap?.leak?.cumAssisted ?? 0}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="mlite-matrix-stat">逃{cap?.leak?.cumEscaped ?? 0}</span>
-                  </span>
-                </div>
-                <div style={{ overflowX: 'auto' }}>
-                  <table className="mlite-matrix-table">
-                    <thead>
-                      <tr>
-                        <th style={{ textAlign: 'left' }}>回合</th>
-                        {baseSeats.map(s => (
-                          <th key={s.seat} className={s.isSelf ? 'is-self-col' : undefined} title={s.name}>
-                            <span className="mlite-matrix-seat-head">
-                              {s.isSelf && <em className="mlite-matrix-me">我·</em>}
-                              <span className="mlite-matrix-seat-name">{s.name}</span>
-                            </span>
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {[...capRounds].reverse().map(r => (
-                        <tr key={r.round}>
-                          <td style={{ textAlign: 'left', fontWeight: 800, color: r.totalEscaped > 0 ? '#ff8080' : '#cbd5e1' }}>R{String(r.round).padStart(2, '0')}</td>
-                          {baseSeats.map(s => {
-                            const cell = (Array.isArray(r?.seats) ? r.seats : []).find(x => x.seat === s.seat);
-                            if (!cell) {
-                              return (
-                                <td key={s.seat} className="is-elim-cell" title="该回合已淘汰或缺席">
-                                  <span style={{ color: '#64748b' }}>—</span>
-                                </td>
-                              );
-                            }
-                            return (
-                              <td key={s.seat}>
-                                {cell.assisted === 0 && cell.leaked === 0 ? (
-                                  <span style={{ color: '#475569' }}>0</span>
-                                ) : (
-                                  <span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: '2px 4px', justifyContent: 'center' }}>
-                                    {cell.assisted > 0 && <b style={{ color: '#67e8f9' }}>兜+{cell.assisted}</b>}
-                                    {cell.leaked > 0 && <b style={{ color: cell.escaped > 0 ? '#ff8080' : '#fbbf24' }}>漏{cell.leaked}{cell.escaped > 0 ? `(逃${cell.escaped})` : ''}</b>}
-                                  </span>
-                                )}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
+              <MobileReportMatrix capture={cap} />
             )}
             <details className="m-legacy-manual-report">
               <summary>手动记牌战报（旧版备用）</summary>

@@ -1,9 +1,9 @@
 // 青逝痕 Tenkinoko 制作
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, CheckCheck, ChevronDown, ChevronRight, CircleHelp, Clock3, Info, Repeat, ShieldAlert, ShieldCheck, ShieldOff, Skull } from 'lucide-react';
-import { REPORT_SEATS, confirmedCurrent, groupEnemyOutcomes, roundMetrics, visibleSpawnRows, waveOwner, type BattlePrepPace, type BattleReport,
+import { REPORT_SEATS, confirmedCurrent, groupEnemyOutcomes, roundMetrics, seatOutcomeCounts, visibleSpawnRows, waveOwner, type BattlePrepPace, type BattleReport,
   type BattleRound, type EnemyOutcome, type PrepPaceSeatStat, type ReportRoundFilter, type ReportSeat } from './battleReportData';
-import { isSeatEliminatedInRound, laneKinds, laneLeaks, metricText, roundDisplayEnemies, roundOutcome, roundTeamKinds, sumMetrics, type LaneMetric } from './battleRoundOutcome';
+import { isSeatEliminatedInRound, laneKinds, laneLeaks, metricText, roundDisplayEnemies, roundOutcome, roundTeamKinds, recordedTotal, type LaneMetric } from './battleRoundOutcome';
 import { seatDisplayText, seatName } from './BattleReportPanels';
 import { batchName, EnemyLabel, SpawnRounds } from './BattleReportSpawns';
 import { CompactOperatorBadge } from './BattleReportTelemetry';
@@ -53,17 +53,13 @@ export function observeDocumentTheme(
 }
 
 function RoundTrendBarChart({
-  rows,
-  report,
-  seat,
+  points,
   solo,
   selected,
   onSelect,
   theme,
 }: {
-  rows: BattleRound[];
-  report: BattleReport;
-  seat: number | null;
+  points: { round: number; leak: LaneMetric; help: LaneMetric; elim: boolean }[];
   solo: boolean;
   selected: ReportRoundFilter | null | undefined;
   onSelect(round: number): void;
@@ -87,19 +83,10 @@ function RoundTrendBarChart({
   }, [desktopThemeId]);
   useEffect(() => observeDocumentTheme(() => desktopThemeRef.current, setDomThemeId), []);
   const chart = getThemeChartPalette(theme ?? domThemeId);
-  if (rows.length < 2) return null;
   const plotHostRef = useRef<HTMLDivElement>(null);
   const { factor: fontFactor } = useChartFontScale();
   const measuredW = useChartHostWidth(plotHostRef, 640, { min: 280, max: 1600 });
-  const points = rows.map(row => {
-    const leak = laneLeaks(row, report, seat)?.value ?? 0;
-    const help = !solo && seat !== null ? (roundMetrics(row, seat, report.self)[1]?.value ?? 0) : 0;
-    const elim = seat !== null && isSeatEliminatedInRound(report, seat, row.number);
-    return { round: row.number, leak, help, elim };
-  });
-  const maxVal = Math.max(1, ...points.flatMap(p => [p.leak, p.help]));
-  const hasAny = points.some(p => p.leak > 0 || p.help > 0);
-  if (!hasAny) return null;
+  const maxVal = Math.max(1, ...points.flatMap(p => [p.leak?.value ?? 0, p.help?.value ?? 0]));
 
   const { top: yTop, ticks } = niceTicks(maxVal, 2);
   const axisFont = Math.max(10, Math.round(10 * fontFactor * 10) / 10);
@@ -167,8 +154,10 @@ function RoundTrendBarChart({
             const x0 = padL + idx * slotW;
             const cx = x0 + slotW / 2;
             const active = selected === pt.round;
-            const leakH = pt.leak > 0 ? Math.max(3, (pt.leak / yTop) * innerH) : 0;
-            const helpH = pt.help > 0 ? Math.max(3, (pt.help / yTop) * innerH) : 0;
+            const leakH = pt.leak?.value ? Math.max(3, (pt.leak.value / yTop) * innerH) : 0;
+            const helpH = pt.help?.value ? Math.max(3, (pt.help.value / yTop) * innerH) : 0;
+            const leakText = metricText(pt.leak);
+            const helpText = metricText(pt.help);
             const leakX = solo ? cx - barW / 2 : cx - barW - barGap / 2;
             const helpX = cx + barGap / 2;
             return (
@@ -177,11 +166,11 @@ function RoundTrendBarChart({
                 className="d-trend-svg-col"
                 role="button"
                 tabIndex={0}
-                aria-label={`选择 R${pt.round}${pt.elim ? '（已淘汰）' : `，漏怪 ${pt.leak}${!solo ? `，兜底 ${pt.help}` : ''}`}`}
+                aria-label={`选择 R${pt.round}${pt.elim ? '（已淘汰）' : `，漏怪 ${pt.leak ? leakText : '未知'}${!solo ? `，兜底 ${pt.help ? helpText : '未知'}` : ''}`}`}
                 onClick={() => onSelect(pt.round)}
                 onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(pt.round); } }}
               >
-                <title>{`R${pt.round}${pt.elim ? '（已淘汰）' : ` · 漏 ${pt.leak}${!solo ? ` / 兜 +${pt.help}` : ''}`}`}</title>
+                <title>{`R${pt.round}${pt.elim ? '（已淘汰）' : ` · 漏 ${leakText}${!solo ? ` / 兜 ${pt.help ? '+' : ''}${helpText}` : ''}`}`}</title>
                 <rect
                   x={cx - bandW / 2}
                   y={padT}
@@ -199,7 +188,7 @@ function RoundTrendBarChart({
                       <>
                         <rect x={leakX} y={baseY - leakH} width={barW} height={leakH} fill={chart.crimson} rx="1" />
                         <text x={leakX + barW / 2} y={baseY - leakH - 2.5} textAnchor="middle" fill={chart.crimsonBright} fontSize={valFont} fontWeight="700" fontFamily={PRTS_FONT_NUM}>
-                          {pt.leak}
+                          {leakText}
                         </text>
                       </>
                     )}
@@ -207,7 +196,7 @@ function RoundTrendBarChart({
                       <>
                         <rect x={helpX} y={baseY - helpH} width={barW} height={helpH} fill={chart.blue} rx="1" />
                         <text x={helpX + barW / 2} y={baseY - helpH - 2.5} textAnchor="middle" fill={chart.blue} fontSize={valFont} fontWeight="700" fontFamily={PRTS_FONT_NUM}>
-                          +{pt.help}
+                          +{helpText}
                         </text>
                       </>
                     )}
@@ -378,12 +367,15 @@ export function WaveDetails({ report, round, seat = report.self, live = false }:
   const solo = isSoloMode(report.mode);
   const seats = solo ? ([1] as const) : REPORT_SEATS;
   const effectiveSeat = solo ? 1 : seat;
-  const total = (values: LaneMetric[]) => active ? values[0] : sumMetrics(values);
-  const leaks = total(rows.map(row => laneLeaks(row, report, effectiveSeat)));
+  const last = Math.max(report.current ?? 0, rows.at(-1)?.number ?? 0);
+  const total = (values: LaneMetric[], end = last) => active ? values[0] : recordedTotal(values, Math.min(last, end));
+  const elim = effectiveSeat === null ? undefined : report.eliminated[effectiveSeat];
+  const ownRows = elim === undefined ? rows : rows.filter(row => row.number <= elim);
+  const leaks = total(ownRows.map(row => laneLeaks(row, report, effectiveSeat)), elim);
   const outcome = active && roundOutcome(active, report, effectiveSeat, live);
-  const covered = solo ? 0 : rows.flatMap(row => row.assistPairs.filter(pair => pair.owner === effectiveSeat && pair.killer !== effectiveSeat)).reduce((n, pair) => n + pair.count, 0);
+  const covered = solo || effectiveSeat === null ? 0 : ownRows.reduce((n, row) => n + seatOutcomeCounts(row, effectiveSeat, report.self).covered, 0);
   const hpCost = effectiveSeat === null ? undefined : active?.hpCosts[effectiveSeat];
-  const uncoveredOwn = effectiveSeat === null ? 0 : rows.reduce((n, row) => n + (row.uncoveredLeaks[effectiveSeat] ?? 0), 0);
+  const uncoveredOwn = effectiveSeat === null ? 0 : ownRows.reduce((n, row) => n + seatOutcomeCounts(row, effectiveSeat, report.self).escaped, 0);
   const uncoveredOwnKinds = effectiveSeat === null ? [] : groupEnemyOutcomes(rows.flatMap(row => row.uncoveredEnemies.filter(e => e.owner === effectiveSeat)));
   const teammateKinds = solo ? [] : groupEnemyOutcomes(rows.flatMap(row => roundTeamKinds(row, report, effectiveSeat)));
   const roundTelemetry = active ? report.telemetry?.rounds[active.number] ?? null : null;
@@ -403,8 +395,8 @@ export function WaveDetails({ report, round, seat = report.self, live = false }:
     const eliminatedInActive = active ? isSeatEliminatedInRound(report, id, active.number) : false;
     const survivedRows = elimRound !== undefined ? rows.filter(r => r.number <= elimRound) : rows;
     const lane = (active ? rows : survivedRows).map(row => roundMetrics(row, id, report.self));
-    const seatLeak = eliminatedInActive ? undefined : total(lane.map(metrics => metrics[0]));
-    const help = eliminatedInActive ? undefined : total(lane.map(metrics => metrics[1]));
+    const seatLeak = eliminatedInActive ? undefined : total(lane.map(metrics => metrics[0]), elimRound);
+    const help = eliminatedInActive ? undefined : total(lane.map(metrics => metrics[1]), elimRound);
     return { id, seatLeak, help, elimRound, eliminatedInActive };
   });
   const seatBarMax = Math.max(
@@ -725,12 +717,20 @@ export function RoundMatrix({ report, seat = report?.self ?? null, live = false,
     const effectiveSeat = solo ? 1 : seat;
     const effectiveElimRound = effectiveSeat !== null ? report.eliminated[effectiveSeat] : undefined;
     const selfElimRound = report.self !== null ? report.eliminated[report.self] : undefined;
-    const survivedRows = effectiveElimRound !== undefined ? rows.filter(r => r.number <= effectiveElimRound) : rows;
     const detail = selection != null && <div id={detailId} className={compact ? 'd-detail-inline' : 'd-detail-side'}>
       <WaveDetails key={selection} report={report} round={selection} seat={effectiveSeat} live={live} /></div>;
-    const laneAllLeaks = survivedRows.map(row => laneLeaks(row, report, effectiveSeat));
-    const totalLeaks = sumMetrics(laneAllLeaks);
-    const totalHelps = !solo && effectiveSeat !== null ? sumMetrics(survivedRows.map(row => roundMetrics(row, effectiveSeat, report.self)[1])) : undefined;
+    const points = rows.map(row => {
+      const elim = effectiveSeat !== null && isSeatEliminatedInRound(report, effectiveSeat, row.number);
+      const [leak, help] = elim ? [] : effectiveSeat === null
+        ? [laneLeaks(row, report, null)] : roundMetrics(row, effectiveSeat, report.self);
+      return { round: row.number, leak, help: solo ? undefined : help, elim };
+    });
+    const survived = points.filter(point => !point.elim);
+    const laneAllLeaks = survived.map(point => point.leak);
+    const expected = Math.min(effectiveElimRound ?? Infinity, Math.max(report.current ?? 0, rows.at(-1)?.number ?? 0));
+    const totalLeaks = recordedTotal(laneAllLeaks, expected);
+    const totalHelps = recordedTotal(survived.map(point => point.help), expected);
+    const showTrend = points.length >= 2 && points.some(point => point.leak?.value || point.help?.value);
     const confirmedLane = laneAllLeaks.filter(m => m && !m.quality);
     const cleanLane = confirmedLane.filter(m => m!.value === 0).length;
     const reversed = [...rows].reverse();
@@ -765,20 +765,18 @@ export function RoundMatrix({ report, seat = report?.self ?? null, live = false,
               {effectiveElimRound !== undefined ? ` · R${effectiveElimRound}阵亡` : ''}
             </strong>
           )}
-          <div><span>漏怪</span><b data-tone={totalLeaks?.value ? 'breached' : 'clean'}>{totalLeaks ? `${totalLeaks.value}` : '—'}</b></div>
-          {!solo && <div><span>兜底</span><b data-tone={totalHelps?.value ? 'covered' : 'unknown'}>{totalHelps ? `+${totalHelps.value}` : '—'}</b></div>}
+          <div><span>漏怪</span><b data-tone={totalLeaks?.value ? 'breached' : totalLeaks ? 'clean' : 'unknown'}>{metricText(totalLeaks)}</b></div>
+          {!solo && <div><span>兜底</span><b data-tone={totalHelps?.value ? 'covered' : 'unknown'}>{totalHelps ? '+' : ''}{metricText(totalHelps)}</b></div>}
           <div><span>零漏</span><b data-tone={cleanLane ? 'clean' : 'unknown'}>{confirmedLane.length ? `${cleanLane}/${confirmedLane.length}` : '—'}</b></div>
           {missingRounds.length > 0 && <div><span>未记录</span><b data-tone="unknown">{missingRounds.map(n => `R${n}`).join(' ')}</b></div>}
         </div>
-        <RoundTrendBarChart
-          rows={rows}
-          report={report}
-          seat={effectiveSeat}
+        {showTrend && <RoundTrendBarChart
+          points={points}
           solo={solo}
           selected={selection}
           onSelect={r => choose(r)}
           theme={theme}
-        />
+        />}
         {compact && selection === 'all' && detail}
         <div className="d-round-grid d-round-cols" aria-hidden="true"><span>回合</span><span>本路漏怪</span><span>{solo ? '单兵态势' : '协防结果'}</span><span>{solo ? '怪种 / 主力输出' : '怪种'}</span><span /></div>
         {reversed.map((row, idx) => {

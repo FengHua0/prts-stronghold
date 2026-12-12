@@ -73,6 +73,7 @@ import {
   type ShopTargetTier,
   type ShopTargetUserState,
 } from './shopTargetStore';
+import { CalibrationGuide, hasDesktopAdjustment } from '../shared/CalibrationGuide';
 import './shopOverlay.css';
 
 // ---------- Precomputed Lightweight Catalog Lists (no operatorReference.json) ----------
@@ -849,9 +850,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   }, [onUpdatePrefs]);
 
   const handleTriggerCalibration = useCallback(async () => {
-    if (!effectivePrefs.enabled) {
-      applyPrefPatch({ enabled: true });
-    }
+    // 试框是临时图层，不更改玩家是否启用描框的选择。
     let state: GameOverlayBridgeState | null = null;
     try {
       const raw = onTriggerCalibration
@@ -896,7 +895,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
       calTimerRef.current = null;
       setCalFeedback(null);
     }, 8000);
-  }, [effectivePrefs.enabled, applyPrefPatch, onTriggerCalibration]);
+  }, [onTriggerCalibration]);
 
   const handleToggleOperator = useCallback((item: CatalogOperatorItem) => {
     const normItemName = normalizeOperatorName(item.name);
@@ -1111,6 +1110,15 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
           </div>
         )}
 
+        {!safeGpu && (onTriggerCalibration || getGameOverlayBridge()?.triggerCalibration) && (
+          <CalibrationGuide
+            product={effectiveMode}
+            surface="desktop"
+            adjusted={hasDesktopAdjustment(effectivePrefs)}
+            canPreview
+            onInspect={() => { setView('calibrate'); return handleTriggerCalibration(); }}
+          />
+        )}
         {view === 'pick' ? (
           <div className="st-modal-body">
             {/* Row 1: Quick Actions */}

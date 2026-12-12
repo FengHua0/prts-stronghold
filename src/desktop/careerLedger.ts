@@ -319,7 +319,7 @@ export function extractActivatedBonds(report: BattleReport, selfSeat: ReportSeat
   if (selfSeat !== null && report.lineups?.[selfSeat]) {
     const visible = visibleSeatCovenants(report.lineups[selfSeat], report.deckPool, 26);
     for (const bond of visible.all) {
-      recordBond(bond.name, bond.stacks, bond.opCount || bond.count, bond.active);
+      recordBond(bond.name, bond.stacks, bond.opCount, bond.active);
     }
   }
 
@@ -836,7 +836,7 @@ export function extractCareerEntryFromMobileCapture(
     for (const r of rounds) {
       const rSeats = Array.isArray(r.seats) ? r.seats as Array<Record<string, unknown>> : [];
       const cell = rSeats.find(item => Number(item.seat) === selfSeat);
-      if (cell && typeof cell.leaked === 'number' && Number.isFinite(cell.leaked)) {
+      if (cell && cell.leakKnown !== false && typeof cell.leaked === 'number' && Number.isFinite(cell.leaked)) {
         hasObservedLeak = true;
         selfLeaks += Math.max(0, Math.trunc(cell.leaked));
       }
@@ -844,7 +844,7 @@ export function extractCareerEntryFromMobileCapture(
   }
   if (!hasObservedLeak) {
     const leakObj = c.leak && typeof c.leak === 'object' ? (c.leak as Record<string, unknown>) : null;
-    if (typeof selfSeatObj?.leaked === 'number') {
+    if (typeof selfSeatObj?.leaked === 'number' && (!rounds.length || selfSeatObj.leaked > 0)) {
       hasObservedLeak = true;
       selfLeaks = Math.max(0, Math.trunc(selfSeatObj.leaked));
     } else if (typeof leakObj?.selfLeaks === 'number') {
@@ -873,7 +873,7 @@ export function extractCareerEntryFromMobileCapture(
     const name = typeof b.name === 'string' ? b.name.trim() : '';
     if (!name) continue;
     const stacks = Number(b.stacks ?? 0) || 0;
-    const count = Number(b.opCount ?? b.count ?? 0) || 0;
+    const count = Number(b.opCount ?? b.op_count ?? b.count ?? 0) || 0;
     const prev = bondMap.get(name);
     bondMap.set(name, {
       peakStacks: Math.max(prev?.peakStacks ?? 0, Math.trunc(stacks)),

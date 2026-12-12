@@ -733,6 +733,8 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
   const rounds = object(root?.rounds);
   if (!root || !players || !rounds) throw new Error('战报快照缺少玩家或回合数据。');
   const capture = object(root.capture);
+  const self = seat(capture?.self);
+  const eliminated = numberTable(root.eliminated);
   const config = object(root.battle_config);
   const mode = text(config?.mode_id);
   const preview: Spawn[] = array(root.spawn_plan).flatMap(value => {
@@ -886,14 +888,17 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
       if (others || killTotals?.[killer] === known.reduce((n, pair) => n + pair.count, 0)) assists[killer] = others;
     }
     const uncovered = object(row.uncovered_leaks);
+    const unassignedSelfLeaks = leakCount(row.unassigned_self_leaks);
+    const selfLeaks = leakCount(row.self_leaks) ?? unassignedSelfLeaks;
+    // 不改写协防原表；仍在场的本机明确零漏时，全员失守推断不成立。
+    const selfHeld = self !== null && selfLeaks === 0 && (eliminated[self] === undefined || index <= eliminated[self]);
     const inferred = row.boss_round_basis === 'inferred';
     const confirmed = row.boss_round_basis === 'confirmed' || (!inferred && (row.phase === 'boss' || row.boss_ended === true));
     result.push({
       number: index, phase: text(row.phase), leaks: numberTable(row.leaks), leaksStatus: text(row.leaks_status),
       leakMinimums: numberTable(row.leak_minimums), uncoveredLeaks: numberTable(uncovered),
       uncoveredStatus: uncovered ? text(row.uncovered_status) : '', skippedCosts,
-      unassignedSelfLeaks: leakCount(row.unassigned_self_leaks),
-      selfLeaks: leakCount(row.self_leaks) ?? leakCount(row.unassigned_self_leaks),
+      unassignedSelfLeaks, selfLeaks,
       selfLeakEnemies: Array.isArray(row.self_leak_enemies) ? row.self_leak_enemies.flatMap(value => readEnemyOutcome(value) ?? []) : null,
       assists, assistsStatus: text(row.assists_status),
       assistsPartial: (assistsStatus !== 'reported' && assistsStatus !== 'skipped') || (!object(row.assists_others) && unmatched > 0),
@@ -911,7 +916,7 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
         return [{ ...enemy, owner }];
       }),
       unattributedAssists: unmatched,
-      hpCosts: Object.keys(hpCosts).length ? hpCosts : skippedCosts, allPlayersLeaked: row.all_players_leaked === true,
+      hpCosts: Object.keys(hpCosts).length ? hpCosts : skippedCosts, allPlayersLeaked: row.all_players_leaked === true && !selfHeld,
       bossDamage: numberTable(row.boss_damage), bossPercent: numberTable(row.boss_percent), bossUplink: numberTable(row.boss_uplink),
       bossUplinkRows: bossHits(row.boss_uplink_rows, false), bossOfficial: bossHits(row.boss_official, true),
       bossStatus: text(row.boss_status), bossRoundInferred: inferred, ...(confirmed ? confirmedBossRound : {}),
@@ -929,7 +934,6 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
   }
   const bannedBonds = [...new Set(array(config?.banned_bonds).map(v => text(v).trim()).filter(Boolean))];
   const bannedCovenants = mapBannedBondsToCovenants(config?.banned_bonds);
-  const self = seat(capture?.self);
   const { bannedOperators, bannedCharIds } = extractRawBannedOperators(root, self);
   const defeatedBossRounds = [...new Set(array(root.defeated_boss_rounds)
     .flatMap(value => {
@@ -1025,17 +1029,22 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
             return rawBench ? (formatDiyPlaceholder(rawBench) || rawBench) : '';
           })
           .filter(Boolean);
-        const activeBonds: CompactRoundActiveBond[] = array(sObj.active_bonds ?? sObj.activeBonds).flatMap(item => {
+        const byBond = new Map<string, CompactRoundActiveBond>();
+        for (const item of array(sObj.active_bonds ?? sObj.activeBonds)) {
           const b = object(item);
-          if (!b) return [];
+          if (!b) continue;
           const bondId = text(b.bond_id ?? b.bondId);
           const name = text(b.name) || (bondId ? mapBondIdToCovenant(bondId) : '');
-          if (!bondId && !name) return [];
-          const count = Math.trunc(number(b.count) ?? 0);
-          const stacks = Math.trunc(number(b.stacks) ?? 0);
-          return [{ bondId, name: name || bondId, count, stacks, active: b.active === true }];
-        });
-        perSeat[sId] = { shopLevel, deployed, bench, activeBonds };
+          if (!bondId && !name) continue;
+          const count = Math.max(0, Math.trunc(number(b.opCount) ?? number(b.op_count) ?? number(b.count) ?? 0));
+          const base = number(b.base_stacks ?? b.baseStacks) ?? 0;
+          const temp = number(b.temp_stacks ?? b.tempStacks) ?? 0;
+          const stacks = Math.max(0, Math.trunc(number(b.stacks) ?? base + temp));
+          const key = bondId || name;
+          if (!count && !stacks && b.active !== true) byBond.delete(key);
+          else byBond.set(key, { bondId, name: name || bondId, count, stacks, active: b.active === true });
+        }
+        perSeat[sId] = { shopLevel, deployed, bench, activeBonds: [...byBond.values()] };
       }
       if (Object.keys(perSeat).length > 0) {
         roundLineups[rNo] = perSeat;
@@ -1098,7 +1107,7 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
     ...(bannedBonds.length ? { bannedBonds } : {}),
     bannedCovenants, bannedOperators, bannedCharIds, defeatedBossRounds,
     names: Object.fromEntries(REPORT_SEATS.map(id => [id, text(players[id]).trim()])),
-    hp: numberTable(root.hp), eliminated: numberTable(root.eliminated),
+    hp: numberTable(root.hp), eliminated,
     ...(streaks ? { streaks } : {}),
     ...(shopLevels ? { shopLevels } : {}),
     ...(playerGameStates ? { playerGameStates } : {}),
@@ -2358,10 +2367,30 @@ export function ownLeakPower(data: BattleRound, report: BattleReport) {
   return report.self === null ? directLeakPower(data) : roundMetrics(data, report.self, report.self)[3];
 }
 
+/** 不改写协防原表：只对同一席位、同一回合应用明确的本路结算上限。 */
+export function seatOutcomeCounts(data: BattleRound, id: number, self: number | null) {
+  const local = id === self ? data.selfLeaks : null;
+  const escaped = Math.min(data.uncoveredLeaks[id] ?? 0, local ?? Infinity);
+  const assisted = data.assistPairs.reduce((sum, pair) => sum + (pair.owner === id && pair.killer !== id ? pair.count : 0), 0);
+  return { escaped, covered: Math.min(assisted, (local ?? Infinity) - escaped) };
+}
+
+export function roundUncoveredTotal(data: BattleRound, self: number | null) {
+  return REPORT_SEATS.reduce((sum, id) => sum + seatOutcomeCounts(data, id, self).escaped, 0);
+}
+
+function fallbackLeakMetric(data: BattleRound, id: number): Metric | undefined {
+  // 普通扣血、预告或剩余敌人数均不是漏怪记录。只有跳过协防的扣血可用于旧口径估算。
+  const skipped = data.skippedCosts[id], minimum = data.leakMinimums[id];
+  if (minimum > 0 && (skipped === undefined || minimum >= Math.min(skipped, 10))) return { value: minimum, quality: 'minimum' };
+  if (skipped === undefined) return;
+  return skipped === 0 ? { value: 0 } : { value: Math.min(skipped, 10), quality: skipped >= 10 ? 'minimum' : 'estimated' };
+}
+
 export function roundMetrics(data: BattleRound | undefined, id: number, self?: number | null): (Metric | undefined)[] {
   if (!data) return [undefined, undefined, undefined, undefined];
   const own = self === id ? data.selfLeaks : null;
-  const leaks = own ?? data.leaks[id], skipped = data.skippedCosts[id], assists = data.assists[id], hp = data.hpCosts[id];
+  const leaks = own ?? data.leaks[id], assists = data.assists[id], hp = data.hpCosts[id];
   const conflicting = own !== null && data.leaks[id] !== undefined && own !== data.leaks[id];
   const rows = data.bossGroups ? [] : data.rows.filter(row => row.seat === id);
   const confirmed = data.waveConfirmed.includes(id);
@@ -2372,7 +2401,7 @@ export function roundMetrics(data: BattleRound | undefined, id: number, self?: n
   return [
     leaks !== undefined ? { value: leaks, quality: own !== null || data.leaksStatus === 'reported' ? undefined
       : data.leakMinimums[id] !== undefined ? 'minimum' : 'partial' }
-      : skipped !== undefined ? (skipped === 0 ? { value: 0 } : { value: Math.min(skipped, 10), quality: skipped >= 10 ? 'minimum' : 'estimated' }) : undefined,
+      : fallbackLeakMetric(data, id),
     assists === undefined ? undefined : { value: assists, quality: data.assistsPartial ? 'partial' : undefined },
     hp === undefined ? undefined : { value: hp },
     (own !== null ? directLeakPower(data) : undefined) ?? (data.bossGroups || conflicting || power === null || (power === 0 && unpriced) ? undefined

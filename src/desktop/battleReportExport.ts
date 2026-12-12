@@ -1,5 +1,5 @@
 // 青逝痕 Tenkinoko 制作
-import { groupEnemyOutcomes, hasBossDamage, REPORT_SEATS, reportLeader, roundMetrics,
+import { groupEnemyOutcomes, hasBossDamage, REPORT_SEATS, reportLeader, roundMetrics, roundUncoveredTotal,
   type BattleReport, type BattleRound, type EnemyOutcome } from './battleReportData';
 import { isSkippedAssistInferred, laneKinds, roundOutcome, sumMetrics, type LaneMetric } from './battleRoundOutcome';
 import { formatTelemetryRate, formatTelemetryTotal, isSoloMode, isSoloStageMode } from './combatTelemetry';
@@ -65,9 +65,11 @@ function describeRound(row: BattleRound, report: BattleReport, live: boolean) {
     const minimum = Math.max(wave.count, row.leakMinimums[seat] ?? 0);
     const observedLeaks: LaneMetric = confirmed && wave.count >= minimum ? exact(wave.count)
       : minimum > 0 ? { value: minimum, quality: 'minimum' } : undefined;
-    const metric = leaks ?? observedLeaks;
+    const local = seat === report.self ? row.selfLeaks : null;
+    const metric = local === null && row.leaks[seat] === undefined && observedLeaks &&
+      (!observedLeaks.quality || observedLeaks.value > (leaks?.value ?? 0)) ? observedLeaks : leaks ?? observedLeaks;
     const own = seat === report.self && row.selfLeakEnemies?.length ? groupEnemyOutcomes(row.selfLeakEnemies) : null;
-    const conflict = seat === report.self && row.selfLeaks !== null && row.leaks[seat] !== undefined && row.selfLeaks !== row.leaks[seat];
+    const conflict = local !== null && row.leaks[seat] !== undefined && local !== row.leaks[seat];
     // 两份明细可能指向同一批逃脱；只用同席、同总数且包含本路证据的完整波次替代，不相加。
     const completeWave = own && confirmed && !conflict && !metric?.quality && wave.count === metric?.value
       && sum(wave.kinds.map(e => e.count)) === wave.count
@@ -78,7 +80,9 @@ function describeRound(row: BattleRound, report: BattleReport, live: boolean) {
     const pairs = sum(row.assistPairs.filter(p => p.killer === seat && p.owner !== seat).map(p => p.count));
     const elimRound = report.eliminated[seat];
     const eliminatedBeforeRound = elimRound !== undefined && elimRound < row.number;
-    return { seat, leaks: metric, kinds: enemyList(kinds, metric?.quality === 'estimated' ? undefined : metric?.value), waveCount: wave.count,
+    // 未归属波次参与下限时，也不能把本路已排除的协防数再加回来。
+    const waveCount = local === null ? wave.count : Math.min(local, wave.count);
+    return { seat, leaks: metric, kinds: enemyList(kinds, metric?.quality === 'estimated' ? undefined : metric?.value), waveCount,
       helps: helps ?? (pairs ? { value: pairs, quality: 'minimum' as const }
         : !eliminatedBeforeRound && ((outcome.tone === 'clean' && !unassigned.count) || row.assistsStatus === 'skipped') ? exact(0) : undefined) };
   });
@@ -105,8 +109,9 @@ function describeRound(row: BattleRound, report: BattleReport, live: boolean) {
   if (report.self === null && row.selfLeaks !== null && (!gross || row.selfLeaks > gross.value))
     gross = { value: row.selfLeaks, quality: 'minimum' };
   const skippedInferred = isSkippedAssistInferred(row, report);
-  if (outcome.tone === 'breached' && !skippedInferred && (!gross || gross.quality)) {
+  if (!solo && outcome.tone === 'breached' && !skippedInferred && (!gross || gross.quality)) {
     const minimum = sum(activeLeakLanes.map(lane => {
+      if (lane.seat === report.self && row.selfLeaks !== null) return row.selfLeaks;
       const elimRound = report.eliminated[lane.seat];
       const aliveInRound = elimRound === undefined || elimRound >= row.number;
       const observed = Math.max(
@@ -119,7 +124,7 @@ function describeRound(row: BattleRound, report: BattleReport, live: boolean) {
   }
   const disputedClean = outcome.tone === 'clean' && (gross?.value ?? 0) > 0;
   const tone = disputedClean ? 'unknown' : outcome.tone;
-  const remaining = sum(Object.values(row.uncoveredLeaks));
+  const remaining = roundUncoveredTotal(row, report.self);
   const hasUncoveredBreakdown = Object.keys(row.uncoveredLeaks).length > 0;
   const skippedAllLeakedNoBreakdown = (row.allPlayersLeaked || (row.assistsStatus === 'skipped' && tone === 'breached'))
     && !hasUncoveredBreakdown;

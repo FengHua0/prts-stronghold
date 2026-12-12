@@ -2499,6 +2499,36 @@ public static class OverlayRegression {
     Array.Clear(b,0,b.Length);
     Require(!shelf.Observe(b,w,h-top,h,top,100,5,3,156,false),"empty shop");
   }
+  static void AmbiguousShop(int pct) {
+    int w=1600,h=900,top=594;
+    byte[] b = new byte[w*(h-top)*4];
+    double unit=h/1080.0, k=unit*pct/90.0;
+    int x=(int)Math.Round(w-459*k-72*(k-unit)), y=(int)Math.Round(h-272*k-36*(k-unit))-top;
+    // Dark headers and a broad interior support neighbouring grids too. Only
+    // three price tags are visible; the fourth is covered by a highlight.
+    Fill(b,w,x-(int)(790*k),y+(int)(72*k),(int)(1000*k),(int)(140*k),115,115,115);
+    for(int i=1;i<=3;i++) Fill(b,w,x+(int)((102-220*i)*k),y+(int)(10*k),(int)(7*k),(int)(18*k),238,176,32);
+    int control=x+(int)(228*k), bottom=h-top;
+    Fill(b,w,control+(int)(20*k),bottom-(int)(70*k),(int)(85*k),(int)(18*k),238,238,238);
+    Fill(b,w,control+(int)(144*k),bottom-(int)(77*k),(int)(33*k),(int)(46*k),0,210,210);
+    Require(!PrtsGameViewportWatcher.EvaluateShopUi(b,w,h-top,w,h,top,100,4),"prices alone cannot open shop");
+    Fill(b,w,control+(int)(30*k),y+(int)(12*k),(int)(30*k),(int)(16*k),238,176,32);
+    Require(!PrtsGameViewportWatcher.EvaluateShopUi(b,w,h-top,w,h,top,100,4,4),"strict mode still requires LEVEL");
+    Require(!PrtsGameViewportWatcher.EvaluateShopUi(b,w,h-top,w,h,top,100,4,3,0,0,true),"blocked corner requires LEVEL");
+    foreach(int cfg in new int[]{90,95,100}) foreach(int slots in new int[]{4,5,6}) {
+      var shelf=new PrtsGameViewportWatcher.ShopAnchor();
+      for(int i=0;i<2;i++) Require(shelf.Observe(b,w,h-top,h,top,cfg,slots,3,0,false,true),"frozen shelf stays visible");
+      Require(shelf.Ui==0 && shelf.Inset==-1,"frozen shelf must not lock");
+      for(int i=0;i<2;i++) shelf.Observe(b,w,h-top,h,top,cfg,slots,3,0,false);
+      Require(shelf.Ui==pct && shelf.Inset==0,"price grid "+pct+" got "+shelf.Ui+" cfg="+cfg+" slots="+slots);
+    }
+    // LEVEL and card interiors still work when the entire corner is covered.
+    int level=x-(int)((3*220+85)*k);
+    Fill(b,w,level-(int)(60*k),y+(int)(55*k),(int)(90*k),(int)(115*k),220,220,220);
+    Fill(b,w,level-(int)(60*k),y+(int)(180*k),(int)(120*k),(int)(70*k),70,70,70);
+    Fill(b,w,level+(int)(30*k),y+(int)(55*k),(int)(30*k),(int)(115*k),20,20,20);
+    Require(PrtsGameViewportWatcher.EvaluateShopUi(b,w,h-top,w,h,top,100,4,3,0,0,true),"blocked corner fallback");
+  }
   public static void Run() {
     foreach(int pct in new int[]{90,95,100}) {
       for(int n=2;n<=4;n++) {
@@ -2508,6 +2538,7 @@ public static class OverlayRegression {
         Portrait(1280,800,n,pct); Portrait(1024,700,n,pct); Portrait(1440,900,n,pct);
         Portrait(2560,1080,n,pct); Portrait(3840,1600,n,pct); Portrait(5120,1440,n,pct);
       }
+      AmbiguousShop(pct);
       Shop(pct);
     }
     var board=new PrtsGameViewportWatcher.BoardAnchor();

@@ -8,12 +8,14 @@ import {
   reportBossRounds,
   reportLeader,
   roundMetrics,
+  seatOutcomeCounts,
+  type ReportRoundFilter,
   type BattleReport,
   type BattleRound,
   type EnemyOutcome,
   type ReportSeat,
 } from './battleReportData';
-import type { LaneMetric } from './battleRoundOutcome';
+import { isSeatEliminatedInRound, recordedTotal, type LaneMetric } from './battleRoundOutcome';
 import { isArchivedBattleReport, type HudScale } from './battleReports';
 import { isNonOperatorEnvRow, isSoloMode, type CombatTelemetrySnapshot, type EnemyPoolTelemetry } from './combatTelemetry';
 import type { DeckPoolAlertItem } from './deckPoolAlerts';
@@ -28,7 +30,8 @@ import {
 } from '../data/uniequipModuleMap';
 import {
   BOND_ID_TO_COVENANT,
-  computeSeatCovenantIntentions,
+  computeSeatCovenants,
+  selectCovenantIntentions,
   formatCovenantChipLabel,
   mapBondIdToCovenant,
   normalizeOperatorName,
@@ -112,6 +115,9 @@ export interface SeatLeakCard {
   eliminated: boolean;
   leaked: number;
   leakQuality?: LaneQuality;
+  leakKnown?: boolean;
+  assistKnown?: boolean;
+  escapeKnown?: boolean;
   assisted: number;
   covered: number;
   escaped: number;
@@ -271,9 +277,47 @@ export function buildHudBossTeamData({
   };
 }
 
-/**
- * 与主站四席条严格同源：使用 roundMetrics 读取漏兜与 skippedCosts 估算，全员漏怪且未进协防时计为未兜住逃逸。
- */
+/** 主窗、悬浮条和左栏共用同一批分席数据。按回合结算，防止一回合的兜底抵消另一回合的漏怪。 */
+export function buildSeatTelemetryMetrics(report: BattleReport, round: ReportRoundFilter, solo = isSoloMode(report.mode)) {
+  const seats = solo ? ([1] as const) : REPORT_SEATS;
+  const populated = solo ? [] : resolvePopulatedMultiSeats(report);
+  const relevant = populated.length >= 2 ? populated : seats;
+  const byRound = new Map(report.rounds.map(row => [row.number, row]));
+  const last = Math.min(15, Math.max(report.current ?? 0, ...byRound.keys()));
+  const numbers = round === 'all' ? Array.from({ length: last }, (_, i) => i + 1) : [round];
+  const lanes = numbers.flatMap(n => {
+    const row = byRound.get(n);
+    return seats.filter(seat => !isSeatEliminatedInRound(report, seat, n)).map(seat => {
+      const [leaks, assists] = roundMetrics(row, seat, report.self);
+      const skipped = row?.assistsStatus === 'skipped' || row?.allPlayersLeaked;
+      const raw = row?.uncoveredLeaks[seat];
+      const settled = row?.uncoveredStatus === 'reported';
+      let escaped: LaneMetric;
+      if (skipped && raw === undefined) escaped = leaks;
+      else if (settled || raw !== undefined || leaks?.value === 0) {
+        const value = Math.min(leaks?.value ?? Infinity, raw ?? 0);
+        escaped = { value, quality: !settled && value > 0 ? 'minimum' : undefined };
+      }
+      const limit = Math.max(0, (leaks?.value ?? 0) - (escaped?.value ?? 0));
+      const covered = settled ? limit : row && limit ? Math.min(limit, seatOutcomeCounts(row, seat, report.self).covered) : 0;
+      return { seat, leaks, assists: assists ?? (skipped ? { value: 0 } : undefined), escaped, covered };
+    });
+  });
+  const totals = (entries: typeof lanes) => ({
+    leaks: recordedTotal(entries.map(lane => lane.leaks)),
+    assists: recordedTotal(entries.map(lane => lane.assists)),
+    escaped: recordedTotal(entries.map(lane => lane.escaped)),
+  });
+  const cards = seats.map(seat => {
+    const own = lanes.filter(lane => lane.seat === seat);
+    return { seat, ...totals(own), covered: own.reduce((sum, lane) => sum + lane.covered, 0) };
+  });
+  const maxMetric = Math.max(1, ...cards.flatMap(c => [c.leaks?.value ?? 0, c.assists?.value ?? 0, c.covered + (c.escaped?.value ?? 0)]));
+  // 空占位不能阻碍双人局确认零，缺少席位元数据的旧记录中已观测的数值仍需计入。
+  const team = totals(lanes.filter(l => relevant.some(id => id === l.seat) || l.leaks?.value || l.assists?.value || l.escaped?.value));
+  return { cards, maxMetric, team };
+}
+
 export function buildHudLeakData({
   parsed,
   leakCumulative,
@@ -290,93 +334,51 @@ export function buildHudLeakData({
   if (!parsed) {
     return { cards: [] as SeatLeakCard[], enemies: [] as EnemyOutcome[], totalLeaks: 0, totalAssisted: 0, totalEscaped: 0 };
   }
-  const populatedMulti = soloMode ? [] : resolvePopulatedMultiSeats(parsed);
-  const seats = soloMode ? ([1] as const) : REPORT_SEATS;
-  const activeLeakSeats = soloMode
-    ? ([1] as const)
-    : (populatedMulti.length >= 2 ? populatedMulti : REPORT_SEATS);
-  const targetRounds = leakCumulative
-    ? parsed.rounds
-    : parsed.rounds.filter(r => r.number === leakSelectedRound);
-
-  const leakedMap: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
-  const assistedMap: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
-  const coveredMap: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
-  const escapedMap: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
-  const qualitiesMap: Record<number, LaneQuality[]> = { 1: [], 2: [], 3: [], 4: [] };
+  const { cards: stats, team } = buildSeatTelemetryMetrics(parsed, leakCumulative ? 'all' : leakSelectedRound, soloMode);
   const rawEnemies: EnemyOutcome[] = [];
-
-  for (const r of targetRounds) {
-    const aliveSeats = activeLeakSeats.filter(id => {
-      const el = parsed.eliminated[id];
-      return el === undefined || r.number <= el;
-    });
-    const isAllLeakedSkipped = r.allPlayersLeaked || (
-      r.assistsStatus === 'skipped'
-      && aliveSeats.length > 0
-      && aliveSeats.every(id => (roundMetrics(r, id, parsed.self)[0]?.value ?? 0) > 0)
-    );
-    for (const s of seats) {
-      const elim = parsed.eliminated[s];
-      if (elim !== undefined && r.number > elim) continue;
-      const [lk, as] = roundMetrics(r, s, parsed.self);
-      const l = lk?.value ?? 0;
-      const a = as?.value ?? 0;
-      if (lk?.quality) qualitiesMap[s].push(lk.quality);
-      const pairCovered = r.assistPairs.reduce((sum, pair) => sum + (pair.owner === s ? pair.count : 0), 0);
-      const rawEsc = r.uncoveredLeaks[s];
-      // 与主站 SeatTelemetryStrip 及导出汇总严格同源：以 roundMetrics 本路真实漏怪数为准，
-      // 严禁用多路 assistPairs 配对和二次抬高单回合漏怪数。
-      const effLeak = l;
-      const esc = isAllLeakedSkipped && rawEsc === undefined
-        ? effLeak
-        : Math.min(effLeak, rawEsc ?? 0);
-      const maxCov = Math.max(0, effLeak - esc);
-      const cov = isAllLeakedSkipped && rawEsc === undefined
-        ? 0
-        : r.uncoveredStatus && r.uncoveredStatus !== 'unknown'
-          ? maxCov
-          : Math.min(maxCov, pairCovered);
-      leakedMap[s] += effLeak;
-      assistedMap[s] += a;
-      coveredMap[s] += cov;
-      escapedMap[s] += esc;
+  for (const r of parsed.rounds) {
+    if (!leakCumulative && r.number !== leakSelectedRound) continue;
+    const own = parsed.self;
+    if (own !== null && r.selfLeaks !== null && (r.selfLeaks === 0 || (r.leaks[own] !== undefined && r.leaks[own] !== r.selfLeaks))) {
+      // 本机结算与协防名单不一致时，怪种也按来源隔离；队友的兜底和净漏仍保留。
+      rawEnemies.push(...ownLeakKinds(r, parsed), ...collectRoundLeakedEnemies({
+        ...r, selfLeaks: null, selfLeakEnemies: null,
+        assistEnemies: r.assistEnemies.filter(e => e.owner !== own),
+        uncoveredEnemies: r.uncoveredEnemies.filter(e => e.owner !== own),
+        rows: r.rows.filter(w => w.seat !== own),
+      }, parsed));
+    } else {
+      rawEnemies.push(...collectRoundLeakedEnemies(r, parsed));
     }
-    rawEnemies.push(...collectRoundLeakedEnemies(r, parsed));
   }
 
-  const cards: SeatLeakCard[] = seats.map(seat => {
-    const qs = qualitiesMap[seat];
-    const leakQuality: LaneQuality = qs.includes('estimated')
-      ? 'estimated'
-      : qs.includes('minimum')
-        ? 'minimum'
-        : qs.includes('partial')
-          ? 'partial'
-          : undefined;
-    return {
-      seat,
-      label: seatLabel(seat, parsed),
-      isSelf: seat === selfSeat,
-      hp: parsed.hp[seat],
-      shopLevel: Math.max(parsed.lineups[seat]?.shopLevel ?? 0, parsed.shopLevels?.[seat] ?? 0) || null,
-      elimRound: parsed.eliminated[seat],
-      eliminated: parsed.eliminated[seat] !== undefined,
-      leaked: leakedMap[seat],
-      leakQuality,
-      assisted: assistedMap[seat],
-      covered: coveredMap[seat],
-      escaped: escapedMap[seat],
-      bonds: visibleSeatCovenants(parsed.lineups[seat], parsed.deckPool, 3),
-    };
-  });
-
+  const cards: SeatLeakCard[] = stats.map(({ seat, leaks, assists, covered, escaped }) => ({
+    seat,
+    label: seatLabel(seat, parsed),
+    isSelf: seat === selfSeat,
+    hp: parsed.hp[seat],
+    shopLevel: Math.max(parsed.lineups[seat]?.shopLevel ?? 0, parsed.shopLevels?.[seat] ?? 0) || null,
+    elimRound: parsed.eliminated[seat],
+    eliminated: parsed.eliminated[seat] !== undefined,
+    leaked: leaks?.value ?? 0,
+    leakKnown: leaks !== undefined,
+    assistKnown: assists !== undefined,
+    escapeKnown: escaped !== undefined,
+    leakQuality: leaks?.quality,
+    assisted: assists?.value ?? 0,
+    covered,
+    escaped: escaped?.value ?? 0,
+    bonds: visibleSeatCovenants(parsed.lineups[seat], parsed.deckPool, 3),
+  }));
   return {
     cards,
+    leaksKnown: team.leaks !== undefined,
+    assistsKnown: team.assists !== undefined,
+    escapesKnown: team.escaped !== undefined,
     enemies: groupEnemyOutcomes(rawEnemies).slice(0, 6),
-    totalLeaks: seats.reduce((sum, s) => sum + leakedMap[s], 0),
-    totalAssisted: seats.reduce((sum, s) => sum + assistedMap[s], 0),
-    totalEscaped: seats.reduce((sum, s) => sum + escapedMap[s], 0),
+    totalLeaks: team.leaks?.value ?? 0,
+    totalAssisted: team.assists?.value ?? 0,
+    totalEscaped: team.escaped?.value ?? 0,
   };
 }
 
@@ -434,7 +436,8 @@ export function buildHudMiniSummary({
   topOp?: { name: string; damage: number; share: number } | null;
   telemetry?: CombatTelemetrySnapshot | null;
   telemetryTeamTotal?: number | null;
-  leakData: ReturnType<typeof buildHudLeakData>;
+  leakData: Pick<ReturnType<typeof buildHudLeakData>, 'cards' | 'enemies' | 'totalLeaks' | 'totalAssisted' | 'totalEscaped'>
+    & { escapesKnown?: boolean; assistsKnown?: boolean };
   leakCumulative: boolean;
   leakSelectedRound: number;
   trackedOps?: HudMiniTrackedOp[];
@@ -601,8 +604,10 @@ export function buildHudMiniSummary({
       leakData.totalEscaped > 0
         ? { key: 'leak', prefix: '逃', value: `${leakData.totalEscaped}`, suffix: `漏${leakData.totalLeaks}`, tone: 'danger' }
         : leakData.totalLeaks > 0
-          ? { key: 'leak', prefix: '漏', value: `${leakData.totalLeaks}`, suffix: `兜${leakData.totalAssisted}`, tone: 'gold' }
-          : { key: 'leak', value: leakData.totalAssisted > 0 ? `零逃·兜${leakData.totalAssisted}` : '全员零逃', tone: 'green' },
+          ? { key: 'leak', prefix: '漏', value: `${leakData.totalLeaks}`, suffix: `兜${leakData.totalAssisted || (leakData.assistsKnown ? 0 : '—')}`, tone: 'gold' }
+          : !leakData.escapesKnown
+            ? { key: 'leak', value: leakData.totalAssisted > 0 ? `兜${leakData.totalAssisted}` : '待结算', tone: 'cyan' }
+            : { key: 'leak', value: leakData.totalAssisted > 0 ? `零逃·兜${leakData.totalAssisted}` : '全员零逃', tone: 'green' },
     ];
     if (selfCard) {
       const hpPart = selfCard.hp !== undefined ? `♥${selfCard.hp}` : '';
@@ -610,7 +615,7 @@ export function buildHudMiniSummary({
         ? `漏${selfCard.leaked}`
         : selfCard.assisted > 0
           ? `兜${selfCard.assisted}`
-          : '零漏';
+          : selfCard.leakKnown ? '零漏' : '待结算';
       segments.push({
         key: 'self',
         value: [hpPart, selfStatus].filter(Boolean).join(' '),
@@ -1009,6 +1014,8 @@ export interface HudCompanionSeatRow {
   assisted: number;
   roundLeaked?: number;
   roundAssisted?: number;
+  roundLeakKnown?: boolean;
+  roundAssistKnown?: boolean;
   covered: number;
   escaped: number;
   damage: number;
@@ -1362,7 +1369,7 @@ export function buildHudCompanionOverlayData({
   });
 
   // 统计未淘汰席位的核心阵营盟约撞车（>= 2 席同时激活同一核心阵营盟约）
-  const seatBondSnapshots = new Map<number, ReturnType<typeof visibleSeatCovenants>>();
+  const seatBondSnapshots = new Map<number, SeatCovenantStatus[]>();
   const seatKoMap = new Map<number, boolean>();
   const coreSeatCounts = new Map<string, number>();
 
@@ -1371,11 +1378,11 @@ export function buildHudCompanionOverlayData({
     const hpRaw = parsed.hp[seat];
     const ko = elimRound !== undefined || (hpRaw !== undefined && hpRaw <= 0);
     seatKoMap.set(seat, ko);
-    const bonds = visibleSeatCovenants(parsed.lineups[seat], parsed.deckPool, 3);
+    const bonds = computeSeatCovenants(parsed.lineups[seat], parsed.deckPool);
     seatBondSnapshots.set(seat, bonds);
     if (!ko) {
       const seenCoreOnSeat = new Set<string>();
-      for (const bond of bonds.all) {
+      for (const bond of bonds) {
         if (bond.active && CORE_COVENANT_SET.has(bond.name) && !seenCoreOnSeat.has(bond.name)) {
           seenCoreOnSeat.add(bond.name);
           coreSeatCounts.set(bond.name, (coreSeatCounts.get(bond.name) ?? 0) + 1);
@@ -1400,37 +1407,25 @@ export function buildHudCompanionOverlayData({
     const winStreak = ko ? 0 : computeSeatWinStreak(parsed, seat);
     const hpRaw = parsed.hp[seat];
     const hp = typeof hpRaw === 'number' && Number.isFinite(hpRaw) ? hpRaw : null;
-    const bondsSnap = seatBondSnapshots.get(seat) ?? { shown: [], hiddenCount: 0, all: [] };
-    const bonds: HudCompanionBondChip[] = bondsSnap.shown.map(b => ({
+    const snapshot = seatBondSnapshots.get(seat) ?? [];
+    const toChip = (b: SeatCovenantStatus): HudCompanionBondChip => ({
       name: b.name,
       shortName: b.shortName,
-      count: b.count,
+      count: b.opCount > 0 ? b.opCount : b.stacks,
       opCount: b.opCount,
       stacks: b.stacks,
       baseStacks: b.baseStacks,
       tempStacks: b.tempStacks,
       threshold: b.threshold,
       slug: resolveCovenantBondSlug(b.name),
-      clash: !ko && clashedCoreCovenants.has(b.name),
-    }));
-    const hasActiveCore = bondsSnap.all.some(b => b.active && CORE_COVENANT_SET.has(b.name));
-    const activeNameSet = new Set(bondsSnap.all.filter(b => b.active).map(b => b.name));
-    const intentBonds: HudCompanionBondChip[] = (!ko && !hasActiveCore)
-      ? computeSeatCovenantIntentions(
-          lineup,
-          parsed.deckPool,
-          activeNameSet,
-          bonds.length === 0 ? 2 : 1,
-        ).map(b => ({
-          name: b.name,
-          shortName: b.shortName,
-          count: b.count,
-          threshold: b.threshold,
-          slug: resolveCovenantBondSlug(b.name),
-          clash: false,
-          intent: true,
-        }))
-      : [];
+      clash: b.active && !ko && clashedCoreCovenants.has(b.name),
+      ...(!b.active ? { intent: true } : {}),
+    });
+    const active = snapshot.filter(b => b.active);
+    const bonds = active.slice(0, 3).map(toChip);
+    const intentBonds = ko || active.some(b => CORE_COVENANT_SET.has(b.name))
+      ? []
+      : selectCovenantIntentions(snapshot, Math.min(2, 3 - bonds.length)).map(toChip);
     const deployedList = lineup?.deployed ?? [];
     const benchList = lineup?.bench ?? [];
     const deployedCount = Math.max(lineup?.deployedCount ?? 0, deployedList.length);
@@ -1480,6 +1475,8 @@ export function buildHudCompanionOverlayData({
       assisted: card?.assisted ?? 0,
       roundLeaked: roundCard?.leaked ?? 0,
       roundAssisted: roundCard?.assisted ?? 0,
+      roundLeakKnown: roundCard?.leakKnown ?? false,
+      roundAssistKnown: roundCard?.assistKnown ?? false,
       covered: card?.covered ?? 0,
       escaped: card?.escaped ?? 0,
       damage,

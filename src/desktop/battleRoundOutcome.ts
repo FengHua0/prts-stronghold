@@ -1,5 +1,5 @@
 // 青逝痕 Tenkinoko 制作
-import { confirmedCurrent, groupEnemyOutcomes, hasBossDamage, ownLeakKinds, REPORT_SEATS, roundMetrics,
+import { confirmedCurrent, groupEnemyOutcomes, hasBossDamage, ownLeakKinds, REPORT_SEATS, roundMetrics, roundUncoveredTotal, seatOutcomeCounts,
   type BattleReport, type BattleRound, type EnemyOutcome } from './battleReportData';
 import { isSoloMode } from './combatTelemetry';
 
@@ -49,8 +49,8 @@ export function roundDisplayEnemies(row: BattleRound, report: BattleReport, seat
   const teamKinds = roundTeamKinds(row, report, null);
   const seatMetrics = REPORT_SEATS.map(id => roundMetrics(row, id, report.self)[0]);
   const teamLeaks = sumMetrics(seatMetrics);
-  const assistTotal = row.assistPairs.reduce((s, p) => s + p.count, row.unattributedAssists);
-  const uncoveredTotal = Object.values(row.uncoveredLeaks).reduce((a, b) => a + b, 0);
+  const assistTotal = REPORT_SEATS.reduce((s, id) => s + seatOutcomeCounts(row, id, report.self).covered, row.unattributedAssists);
+  const uncoveredTotal = roundUncoveredTotal(row, report.self);
   const knownCount = teamKinds.reduce((s, e) => s + e.count, 0);
   const fallbackCount = Math.max(teamLeaks?.value ?? 0, assistTotal + uncoveredTotal, knownCount);
   if (fallbackCount > 0) {
@@ -66,6 +66,12 @@ export function metricText(metric: LaneMetric) {
   if (!metric) return '—';
   return metric.quality === 'minimum' ? `≥${metric.value}` : metric.quality === 'estimated' ? `≈${metric.value}`
     : String(metric.value);
+}
+
+/** 部分席位或回合只报了 0，不能据此断言整个统计范围为 0；保留已经观测到的正数。 */
+export function recordedTotal(metrics: LaneMetric[], expected = metrics.length): LaneMetric {
+  const total = sumMetrics(metrics);
+  return total?.value === 0 && (metrics.length < expected || metrics.includes(undefined)) ? undefined : total;
 }
 
 export function sumMetrics(values: LaneMetric[]): LaneMetric {
@@ -117,14 +123,14 @@ export function roundOutcome(row: BattleRound, report: BattleReport, seat: numbe
   const complete = row.leaksStatus === 'reported' && checkSeats.every(id => row.leaks[id] !== undefined)
     && !(row.selfLeaks !== null && (report.self === null ? row.selfLeaks > Math.max(0, ...Object.values(row.leaks))
       : (!isSeatEliminatedInRound(report, report.self, row.number) && row.leaks[report.self] !== row.selfLeaks)));
-  const initial = Object.values(row.leaks).reduce((a, b) => a + b, 0);
-  const remaining = Object.values(row.uncoveredLeaks).reduce((a, b) => a + b, 0);
-  const covered = row.assistPairs.reduce((sum, pair) => sum + pair.count, row.unattributedAssists);
+  const initial = checkSeats.reduce((sum, id) => sum + (id === report.self ? row.selfLeaks ?? row.leaks[id] ?? 0 : row.leaks[id] ?? 0), 0);
+  const remaining = roundUncoveredTotal(row, report.self);
+  const covered = checkSeats.reduce((sum, id) => sum + seatOutcomeCounts(row, id, report.self).covered, row.unattributedAssists);
   const exactRemaining = row.uncoveredStatus === 'reported';
   const count = (n: number) => `${exactRemaining ? '' : '≥'}${n} 只`;
-  if (row.allPlayersLeaked || (row.assistsStatus === 'skipped' && complete && checkSeats.every(id => (row.leaks[id] ?? 0) > 0))) {
-    const minimum = checkSeats.reduce((sum, id) => sum + Math.max(1, row.leaks[id] ?? 0,
-      row.leakMinimums[id] ?? 0, id === report.self ? row.selfLeaks ?? 0 : 0), 0);
+  if ((row.allPlayersLeaked && !(report.self !== null && checkSeats.includes(report.self) && row.selfLeaks === 0)) || (row.assistsStatus === 'skipped' && complete && checkSeats.every(id => (row.leaks[id] ?? 0) > 0))) {
+    const minimum = checkSeats.reduce((sum, id) => sum + (id === report.self && row.selfLeaks !== null
+      ? row.selfLeaks : Math.max(1, row.leaks[id] ?? 0, row.leakMinimums[id] ?? 0)), 0);
     return { tone: 'breached', label: '全队均漏', note: `存活席位全员失守 · 共漏 ${complete ? initial : `≥${minimum}`} 只 · 无人可协防` };
   }
   if (complete && initial === 0 && !covered && !remaining && !Object.values(row.hpCosts).some(n => n > 0))
@@ -132,8 +138,9 @@ export function roundOutcome(row: BattleRound, report: BattleReport, seat: numbe
   const hasLeaks = initial > 0 || (row.selfLeaks ?? 0) > 0 || covered > 0 || remaining > 0;
   const own = laneLeaks(row, report, seat);
   const seatEliminated = seat !== null && isSeatEliminatedInRound(report, seat, row.number);
-  const saved = row.assistPairs.reduce((n, pair) => n + (pair.owner === seat ? pair.count : 0), 0);
-  const left = seat === null ? undefined : row.uncoveredLeaks[seat] ?? (exactRemaining ? 0 : undefined);
+  const counts = seat === null ? undefined : seatOutcomeCounts(row, seat, report.self);
+  const saved = counts?.covered ?? 0;
+  const left = counts?.escaped;
   if (!seatEliminated && left && (saved > 0 || (own && !own.quality && exactRemaining && left < own.value)))
     return { tone: 'partial', label: `本路未兜住 ${count(left)}`, note: '本路部分兜住' };
   if (!seatEliminated && left && own && !own.quality && exactRemaining && left === own.value && !saved)

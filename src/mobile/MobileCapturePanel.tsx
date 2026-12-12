@@ -92,6 +92,7 @@ export interface MobileCaptureLeak {
   assistKills: number;
   uncoveredLeaks: number;
   cumLeaks?: number;
+  cumEnemies?: MobileCaptureEnemy[];
   cumAssisted?: number;
   cumEscaped?: number;
   summary: string;
@@ -103,6 +104,7 @@ export interface MobileCaptureBond {
   name: string;
   count: number;
   opCount?: number;
+  op_count?: number;
   stacks?: number;
   baseStacks?: number;
   tempStacks?: number;
@@ -125,6 +127,9 @@ export interface MobileCaptureSeat {
   gameState?: number;
   connState?: number;
   eliminated?: boolean;
+  leakKnown?: boolean;
+  assistKnown?: boolean;
+  elimRound?: number;
   bonds?: MobileCaptureBond[];
 }
 
@@ -133,7 +138,18 @@ export interface MobileCaptureRoundSummary {
   totalLeaks: number;
   totalAssisted: number;
   totalEscaped: number;
-  seats: Array<{ seat: number; leaked: number; assisted: number; covered: number; escaped: number }>;
+  seats: Array<{
+    seat: number;
+    leaked: number;
+    assisted: number;
+    covered: number;
+    escaped: number;
+    // 原生逐项结算标记：false 表示缺数据，旧版桥不提供。
+    leakKnown?: boolean;
+    assistKnown?: boolean;
+    escapeKnown?: boolean;
+    elimRound?: number;
+  }>;
   enemies: MobileCaptureEnemy[];
 }
 
@@ -625,21 +641,21 @@ export interface VisibleMobileBondsResult {
   title: string;
 }
 
+function mobileBondPeople(b: MobileCaptureBond) {
+  return clampBondCount(b.opCount ?? b.op_count ?? b.count);
+}
+
 export function formatMobileBondLabel(b: MobileCaptureBond): string {
   const stacks = b.stacks !== undefined ? clampBondCount(b.stacks) : 0;
   if (stacks > 0) {
     return `${b.name} ${stacks}层`;
   }
-  return `${b.name}${clampBondCount(b.count)}`;
+  return `${b.name}${mobileBondPeople(b)}`;
 }
 
 export function formatMobileBondTitle(b: MobileCaptureBond): string {
   const stacks = b.stacks !== undefined ? clampBondCount(b.stacks) : 0;
-  const opCount = b.opCount !== undefined
-    ? clampBondCount(b.opCount)
-    : stacks > 0
-      ? clampBondCount(b.count)
-      : 0;
+  const opCount = mobileBondPeople(b);
   const rawBase = b.baseStacks ?? b.base_stacks;
   const rawTemp = b.tempStacks ?? b.temp_stacks;
   const baseStacks = rawBase !== undefined ? clampBondCount(rawBase) : 0;
@@ -650,21 +666,22 @@ export function formatMobileBondTitle(b: MobileCaptureBond): string {
     const opPart = opCount > 0 ? `${opCount}人 · ` : '';
     return `${b.name} ${opPart}共${stacks}层${breakdown}${inactiveSuffix}`;
   }
-  return `${b.name} ${clampBondCount(b.count)}${inactiveSuffix}`;
+  return `${b.name} ${opCount}${inactiveSuffix}`;
 }
 
 export function visibleMobileBonds(
   bonds: MobileCaptureBond[] | undefined,
   maxShown = 4,
 ): VisibleMobileBondsResult {
-  const all = (bonds ?? [])
+  const latest = new Map((bonds ?? []).map(b => [b.name, b]));
+  const all = [...latest.values()]
     .map(b => {
       const rawBase = b.baseStacks ?? b.base_stacks;
       const rawTemp = b.tempStacks ?? b.temp_stacks;
       return {
         ...b,
-        count: clampBondCount(b.count),
-        ...(b.opCount !== undefined ? { opCount: clampBondCount(b.opCount) } : {}),
+        count: mobileBondPeople(b),
+        opCount: mobileBondPeople(b),
         ...(b.stacks !== undefined ? { stacks: clampBondCount(b.stacks) } : {}),
         ...(rawBase !== undefined ? { baseStacks: clampBondCount(rawBase) } : {}),
         ...(rawTemp !== undefined ? { tempStacks: clampBondCount(rawTemp) } : {}),
@@ -691,7 +708,7 @@ export function resolveMobileLeakEnemies(
   curRound: number,
 ): MobileCaptureEnemy[] {
   if (cumulative) {
-    return capture?.leak?.enemies ?? [];
+    return capture?.leak?.cumEnemies ?? capture?.leak?.enemies ?? [];
   }
   const roundEnemies = capture?.rounds?.find(r => r.round === effectiveRound)?.enemies;
   if (roundEnemies && roundEnemies.length > 0) {
@@ -815,8 +832,8 @@ export function MobileSeatCards({
               <div className="mlite-track">
                 {aPct > 0 && <span style={{ width: `${aPct}%`, background: '#00e5ff' }} />}
               </div>
-              <span className="mlite-track-num" style={{ color: s.assisted > 0 ? '#67e8f9' : '#475569' }}>
-                {s.assisted > 0 ? `+${s.assisted}` : '0'}
+              <span className="mlite-track-num" style={{ color: s.assisted > 0 ? 'var(--accent-prts)' : 'var(--text-secondary)' }}>
+                {safeAssisted > 0 ? `+${safeAssisted}` : s.assistKnown === false ? '—' : '0'}
               </span>
             </div>
 
@@ -828,7 +845,7 @@ export function MobileSeatCards({
               </div>
               <span className="mlite-track-num">
                 {safeLeaked === 0 ? (
-                  <span style={{ color: '#475569' }}>0</span>
+                  <span style={{ color: 'var(--text-secondary)' }}>{s.leakKnown === false ? '—' : '0'}</span>
                 ) : clampedEscaped === 0 ? (
                   <span style={{ color: '#fbbf24' }}>{safeLeaked}</span>
                 ) : (

@@ -51,6 +51,7 @@ import {
   buildHudBossTeamData,
   buildHudCompanionOverlayData,
   buildHudLeakData,
+  buildSeatTelemetryMetrics,
   buildHudMiniSummary,
   buildHudWavePlan,
   computeHudV2BossStageKey,
@@ -124,6 +125,7 @@ import {
   type ShopTargetEntry,
   type ShopTargetTier,
 } from './shopTargetStore';
+import { CalibrationGuide, hasDesktopAdjustment } from '../shared/CalibrationGuide';
 import './desktop.css';
 import './battleReports.css';
 import './closureTheme.css';
@@ -699,6 +701,7 @@ export default function HudStripApp({
   const [paceTipExpanded, setPaceTipExpanded] = useState(false);
   const [expandedBondSeat, setExpandedBondSeat] = useState<number | null>(null);
   const [companionCalOpen, setCompanionCalOpen] = useState(false);
+  const [calNotice, setCalNotice] = useState('');
   const [calTarget, setCalTarget] = useState<'left' | 'shop'>('left');
   const [storageTick, setStorageTick] = useState(0);
   const [localCollapsed, setLocalCollapsed] = useState<boolean>(() =>
@@ -1485,10 +1488,10 @@ export default function HudStripApp({
     [leakCumulative, leakSelectedRound, parsed, selfSeat, soloMode],
   );
 
-  const currentRoundLeakCount = useMemo(() => {
-    if (!activeRound) return 0;
-    return REPORT_SEATS.reduce((sum, s) => sum + (activeRound.leaks[s] ?? 0), 0) || (activeRound.selfLeaks ?? 0);
-  }, [activeRound]);
+  // 快讯始终读当前回合，不受抽屉在看累计还是历史某回合的影响。
+  const currentStats = useMemo(() => parsed ? buildSeatTelemetryMetrics(parsed, roundNo, soloMode) : null,
+    [parsed, roundNo, soloMode]);
+  const currentRoundLeakCount = currentStats?.team.leaks?.value ?? 0;
 
   // Effective tab & DPS sub-mode
   const effectiveTab: HudTab = !parsed
@@ -2419,7 +2422,10 @@ export default function HudStripApp({
     const sig = JSON.stringify(companionPayload);
     if (sig === lastRibbonCompanionSigRef.current) return;
     lastRibbonCompanionSigRef.current = sig;
-    void gameOverlayApi.syncCompanions(companionPayload)?.catch(() => {});
+    void gameOverlayApi.syncCompanions(companionPayload)?.catch(() => {
+      // IPC 暂时失败时让下一份相同快照也能重发；不清掉已经更新的席位。
+      if (lastRibbonCompanionSigRef.current === sig) lastRibbonCompanionSigRef.current = '';
+    });
   }, [gameOverlayApi, isRibbonV2, leftMode, parsed, previewState, state.leftStyle, storageTick, themeId]);
 
   const liveCompanionOverlayPrefs = useMemo<ShopOverlayPrefs>(
@@ -2436,13 +2442,21 @@ export default function HudStripApp({
     }
     setStorageTick(t => t + 1);
   }, [gameOverlayApi]);
-  const hasCustomCompanionCal = liveCompanionOverlayPrefs.companionOffsetX !== 0
-    || liveCompanionOverlayPrefs.companionOffsetY !== 0
-    || liveCompanionOverlayPrefs.companionScale !== 100
-    || liveCompanionOverlayPrefs.companionLockVisible
-    || liveCompanionOverlayPrefs.shopOffsetX !== 0
-    || liveCompanionOverlayPrefs.shopOffsetY !== 0
-    || liveCompanionOverlayPrefs.shopScale !== 100;
+  const hasLeftAdjustment = liveCompanionOverlayPrefs.companionOffsetX !== 0
+    || liveCompanionOverlayPrefs.companionOffsetY !== 0 || liveCompanionOverlayPrefs.companionScale !== 100;
+  const hasShopAdjustment = liveCompanionOverlayPrefs.shopOffsetX !== 0
+    || liveCompanionOverlayPrefs.shopOffsetY !== 0 || liveCompanionOverlayPrefs.shopScale !== 100;
+  const hasCustomCompanionCal = hasDesktopAdjustment(liveCompanionOverlayPrefs);
+  const inspectPosition = async () => {
+    setCompanionCalOpen(true);
+    setCalNotice('');
+    try {
+      const next = await gameOverlayApi?.triggerCalibration(8000);
+      if (!next || next.clientSource === 'none') setCalNotice('请打开游戏后再试框');
+      else if (next.occluded) setCalNotice('切回游戏查看线框');
+      else if (next.safeGpu) setCalNotice('安全图形模式下无法试框');
+    } catch { setCalNotice('试框未启动，请重新打开悬浮窗'); }
+  };
 
   const handleSelectDock = (nextDock: HudDockPosition) => {
     setLocalDock(nextDock);
@@ -2470,7 +2484,12 @@ export default function HudStripApp({
       ? `R${String(effectiveRibbonRound).padStart(2, '0')}·BOSS`
       : `R${String(effectiveRibbonRound).padStart(2, '0')}·${ribbonLevelNum}本`;
     const effectiveTabV2: HudRibbonTab = resolveHudV2EffectiveTab(ribbonTab, isLiteBrand);
-    const selfLeakCard = leakData.cards.find(c => c.isSelf) ?? null;
+    const currentSelf = currentStats?.cards.find(c => c.seat === selfSeat);
+    const selfLeakCard = currentSelf && {
+      leaked: currentSelf.leaks?.value ?? 0,
+      assisted: currentSelf.assists?.value ?? 0,
+      leakKnown: currentSelf.leaks !== undefined,
+    };
 
     const renderEquipIconWithTier = (opts: {
       trapId?: string;
@@ -2954,7 +2973,7 @@ export default function HudStripApp({
                               <div className="d-hud-v2-fill" style={{ width: `${assistPct}%`, background: 'var(--hud2-ok)' }} />
                             </div>
                             <span className="d-hud-v2-bar-num" style={{ color: card.assisted > 0 ? 'var(--hud2-ok)' : 'var(--hud2-muted)' }}>
-                              {card.assisted > 0 ? `+${card.assisted}` : '0'}
+                              {card.assisted > 0 ? `+${card.assisted}` : card.assistKnown ? '0' : '—'}
                             </span>
                           </div>
                           <div className="d-hud-v2-bar-line">
@@ -2963,13 +2982,13 @@ export default function HudStripApp({
                               <div className="d-hud-v2-fill" style={{ width: `${leakPct}%`, background: card.escaped > 0 ? 'var(--hud2-danger)' : 'var(--hud2-warn)' }} />
                             </div>
                             <span className="d-hud-v2-bar-num" style={{ color: card.escaped > 0 ? '#fda4af' : card.leaked > 0 ? 'var(--hud2-warn)' : 'var(--hud2-muted)' }}>
-                              {card.leaked > 0 ? `-${card.leaked}${card.escaped > 0 ? ` (逃${card.escaped})` : ''}` : '0'}
+                              {card.leaked > 0 ? `-${card.leaked}${card.escaped > 0 ? ` (逃${card.escaped})` : ''}` : card.leakKnown ? '0' : '—'}
                             </span>
                           </div>
                         </div>
                       ) : (
                         <div className="d-hud-v2-seat-ko-foot">
-                          历史累计：{card.leaked > 0 ? `漏-${card.leaked}` : '0漏'} · {card.assisted > 0 ? `兜+${card.assisted}` : '0兜'}
+                          历史累计：{card.leaked > 0 ? `漏-${card.leaked}` : card.leakKnown ? '0漏' : '漏—'} · {card.assisted > 0 ? `兜+${card.assisted}` : card.assistKnown ? '0兜' : '兜—'}
                         </div>
                       )}
                     </div>
@@ -3723,8 +3742,8 @@ export default function HudStripApp({
                   : selfLeakCard.leaked > 0
                     ? `⚠ 我漏-${selfLeakCard.leaked}${selfLeakCard.assisted > 0 ? ` · 兜+${selfLeakCard.assisted}` : ''}`
                     : selfLeakCard.assisted > 0
-                      ? `我兜+${selfLeakCard.assisted} 稳守`
-                      : '我方稳守'}
+                      ? `我兜+${selfLeakCard.assisted}${selfLeakCard.leakKnown ? ' 稳守' : ''}`
+                      : selfLeakCard.leakKnown ? '我方稳守' : '交战同步中'}
               </button>
             )}
 
@@ -3972,7 +3991,7 @@ export default function HudStripApp({
                       data-testid="hud-v2-cal-btn"
                       aria-expanded={companionCalOpen}
                       title="局内实时微调左框位置/缩放与防切屏闪烁"
-                      onClick={() => setCompanionCalOpen(v => !v)}
+                      onClick={() => { setCalNotice(''); setCompanionCalOpen(v => !v); }}
                     >
                       校准
                     </button>
@@ -4003,6 +4022,15 @@ export default function HudStripApp({
                 </div>
               </div>
 
+              {!isOverlaySafeGpu && gameOverlayApi?.triggerCalibration && (
+                <CalibrationGuide
+                  product={PRODUCT_BRAND.mode}
+                  surface="hud"
+                  adjusted={hasCustomCompanionCal}
+                  canPreview
+                  onInspect={inspectPosition}
+                />
+              )}
               {companionCalOpen && !isOverlaySafeGpu && (
                 <div className="d-hud-v2-cal-bar" data-testid="hud-v2-companion-cal-bar" role="region" aria-label="局内覆层实时微调">
                   <div className="d-hud-v2-cal-row">
@@ -4065,7 +4093,7 @@ export default function HudStripApp({
                           className="d-hud-v2-cal-btn is-accent"
                           data-testid="hud-v2-cal-preview-btn"
                           title="在游戏画面亮出 8 秒左框与商店校准线框，便于边调边对齐"
-                          onClick={() => void gameOverlayApi.triggerCalibration(8000)?.catch(() => {})}
+                          onClick={() => void inspectPosition()}
                         >
                           校准框8s
                         </button>
@@ -4247,19 +4275,14 @@ export default function HudStripApp({
                     <button
                       type="button"
                       className="d-hud-v2-cal-btn"
-                      disabled={!hasCustomCompanionCal}
-                      onClick={() => patchHudCompanionPrefs({
-                        companionOffsetX: 0,
-                        companionOffsetY: 0,
-                        companionScale: 100,
-                        companionLockVisible: false,
-                        shopOffsetX: 0,
-                        shopOffsetY: 0,
-                        shopScale: 100,
-                      })}
+                      disabled={calTarget === 'left' ? !hasLeftAdjustment : !hasShopAdjustment}
+                      onClick={() => patchHudCompanionPrefs(calTarget === 'left'
+                        ? { companionOffsetX: 0, companionOffsetY: 0, companionScale: 100 }
+                        : { shopOffsetX: 0, shopOffsetY: 0, shopScale: 100 })}
                     >
-                      重置
+                      {calTarget === 'left' ? '重置左框' : '重置商店'}
                     </button>
+                    {calNotice && <span className="d-hud-v2-cal-tag" role="status">{calNotice}</span>}
                   </div>
                 </div>
               )}
@@ -5617,7 +5640,7 @@ export default function HudStripApp({
                       color: leakData.totalLeaks > 0 ? chart.ochreBright : hudTheme.textMuted,
                     }}
                   >
-                    漏 {leakData.totalLeaks}
+                    漏 {leakData.totalLeaks || (leakData.leaksKnown ? 0 : '—')}
                   </span>
                   <span
                     style={{
@@ -5628,7 +5651,7 @@ export default function HudStripApp({
                       color: leakData.totalAssisted > 0 ? chart.blue : hudTheme.textMuted,
                     }}
                   >
-                    兜 {leakData.totalAssisted}
+                    兜 {leakData.totalAssisted || (leakData.assistsKnown ? 0 : '—')}
                   </span>
                   <span
                     style={{
@@ -5639,7 +5662,7 @@ export default function HudStripApp({
                       color: leakData.totalEscaped > 0 ? chart.crimsonBright : hudTheme.textMuted,
                     }}
                   >
-                    {leakData.totalEscaped > 0 ? `逃 ${leakData.totalEscaped}` : '零逃'}
+                    {leakData.totalEscaped > 0 ? `逃 ${leakData.totalEscaped}` : leakData.escapesKnown ? '零逃' : '逃 —'}
                   </span>
                 </div>
               </div>
@@ -5655,7 +5678,7 @@ export default function HudStripApp({
                     const coveredPct = (card.covered / maxMetric) * 100;
                     const escapedPct = (card.escaped / maxMetric) * 100;
                     const leakDisplay = card.leaked === 0
-                      ? '0'
+                      ? card.leakKnown ? '0' : '—'
                       : metricText({ value: card.leaked, quality: card.leakQuality });
                     const allBondsTitle = formatCovenantsTooltip(card.bonds.all);
                     const bondsExpanded = !isUiLocked && expandedBondSeat === card.seat && card.bonds.all.length > 0;
@@ -5866,7 +5889,7 @@ export default function HudStripApp({
                                 {assistPct > 0 && <span style={{ width: `${assistPct}%`, background: chart.blue }} />}
                               </div>
                               <span style={{ fontFamily: 'var(--font-mono)', color: card.assisted > 0 ? chart.blue : hudTheme.textMuted, flexShrink: 0, minWidth: '22px', textAlign: 'right' }}>
-                                {card.assisted > 0 ? `+${card.assisted}` : '0'}
+                                {card.assisted > 0 ? `+${card.assisted}` : card.assistKnown ? '0' : '—'}
                               </span>
                             </div>
 
@@ -5878,7 +5901,7 @@ export default function HudStripApp({
                               </div>
                               <span style={{ fontFamily: 'var(--font-sans)', flexShrink: 0, minWidth: '22px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                                 {card.leaked === 0 ? (
-                                  <span style={{ color: hudTheme.textMuted }}>0</span>
+                                  <span style={{ color: hudTheme.textMuted }}>{leakDisplay}</span>
                                 ) : card.escaped === 0 ? (
                                   <span style={{ color: chart.ochreBright }}>{leakDisplay}</span>
                                 ) : (

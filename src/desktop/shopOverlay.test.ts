@@ -108,6 +108,7 @@ function withMockBrowser<T>(fn: (events: string[], store: Map<string, string>) =
   };
 
   const mockWindow = {
+    localStorage: mockStorage,
     innerWidth: 1920,
     innerHeight: 1080,
     location: { search: '' },
@@ -2883,4 +2884,30 @@ test('visual estimates do not override explicit calibration or reuse the board f
     assert.ok(Math.abs(1 + av.x - 35) <= 2 && Math.abs(45 + av.y - (253 + 126 * i)) < 3);
     assert.ok(Math.abs(av.width - 107) < 3);
   }
+});
+
+test('四端首次对齐只读旧校准，分产品记忆，安全模式和无桥不诱导试框', async () => {
+  const { MobileShopTargetSheet, DEFAULT_ANDROID_OVERLAY_CALIBRATION } = await import('../mobile/MobileShopTargetSheet');
+  for (const productMode of ['full', 'telemetry'] as const) withMockBrowser((_, store) => {
+    const open = { open: true, onClose: () => {}, productMode };
+    const desktop = { ...open, onTriggerCalibration: () => assert.fail('cold start must not preview') };
+    const mobile = { ...open, enabled: true, onToggleEnabled: () => {} };
+    const guide = /data-testid="calibration-guide"/;
+    assert.match(renderToStaticMarkup(createElement(ShopTargetModal, desktop)), guide);
+    assert.doesNotMatch(renderToStaticMarkup(createElement(ShopTargetModal, { ...desktop, safeGpu: true })), guide);
+    assert.doesNotMatch(renderToStaticMarkup(createElement(MobileShopTargetSheet, mobile)), guide);
+    const update = () => assert.fail('must not write calibration on mount');
+    const phone = renderToStaticMarkup(createElement(MobileShopTargetSheet, { ...mobile, onUpdateCalibration: update }));
+    assert.match(phone, guide);
+    assert.match(phone, /无需授权/);
+    const custom = renderToStaticMarkup(createElement(MobileShopTargetSheet, {
+      ...mobile, overlay: true, onUpdateCalibration: update, onTriggerCalibrationPreview: update,
+      calibration: { ...DEFAULT_ANDROID_OVERLAY_CALIBRATION, shopOffsetXRef: -12 },
+    }));
+    assert.match(custom, /沿用你的微调/);
+    assert.match(custom, /试框 8 秒/);
+    store.set('prts:alignment-guide:v1:' + productMode + ':pc', '1');
+    assert.doesNotMatch(renderToStaticMarkup(createElement(ShopTargetModal, desktop)), guide);
+    assert.match(renderToStaticMarkup(createElement(MobileShopTargetSheet, { ...mobile, onUpdateCalibration: update })), guide);
+  });
 });

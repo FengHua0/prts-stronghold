@@ -65,7 +65,7 @@
   },
   "android": {
     "package": "com.stronghold.telemetry",
-    "versionCode": 3,
+    "versionCode": 4,
     "versionName": "1.0.0",
     "icon": "@mipmap/ic_launcher",
     "roundIcon": "@mipmap/ic_launcher_round",

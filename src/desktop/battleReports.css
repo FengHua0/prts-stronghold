@@ -708,6 +708,12 @@ html[data-font-scale="xl"] .d-report-seat-cards > div { padding:7px 9px; }
   .d-seat-button[data-self="true"] { max-width:146px; }
   .d-report-seat-cards:not([data-solo="true"]) { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
+@container report (min-width:761px) and (max-width:1080px) {
+  .d-report-context .d-report-wide-label { display:none; }
+  .d-report-context .d-match-select { flex-basis:170px; }
+  .d-report-context .d-seat-button { padding-inline:4px; }
+  .d-report-context .d-roster-edit > span { display:none; }
+}
 @container report (max-width:960px) {
   .d-roster-edit > span { display:none; }
   .d-tele-kpi-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }

@@ -491,7 +491,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
     || shopCalibration.scale !== 100;
 
   const calRows = Math.min(4, companions?.rows?.length || 4);
-  const calTotalSlots = payload?.active ? totalSlots : 6;
+  const calTotalSlots = payload && Number.isInteger(totalSlots) && totalSlots >= 4 && totalSlots <= 6 ? totalSlots : 6;
   const calFirstSlot = Math.max(0, 6 - calTotalSlots);
   const calSlots = useMemo(
     () => Array.from({ length: 6 - calFirstSlot }, (_, i) => calFirstSlot + i),
@@ -537,7 +537,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                 ? 0
                 : (row.shopLevel && row.shopLevel > 0
                   ? Math.min(6, Math.max(1, Math.trunc(row.shopLevel)))
-                  : (companions.round >= 1 ? 1 : 0));
+                  : 0);
               const avatarBadgeText = row.ko
                 ? '淘汰'
                 : (shopTier > 0 ? `${shopTier}本` : '备战');
@@ -549,8 +549,13 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
               const intentBonds = Array.isArray(row.intentBonds) ? row.intentBonds : [];
               const safeBonds = Array.isArray(row.bonds) ? row.bonds : [];
               const leadBond = safeBonds[0] ?? intentBonds[0] ?? null;
+              const chipValue = (bond: typeof safeBonds[number]) => bond.intent
+                ? `${bond.count}/${bond.threshold ?? 3}`
+                : !bond.opCount && bond.stacks ? `${bond.stacks}层` : bond.count || '';
               const currentRoundLeaked = finiteNonNeg(row.roundLeaked ?? row.leaked);
               const currentRoundAssisted = finiteNonNeg(row.roundAssisted ?? row.assisted);
+              const leakKnown = row.roundLeakKnown ?? (row.roundLeaked !== undefined || currentRoundLeaked > 0);
+              const assistKnown = row.roundAssistKnown ?? (row.roundAssisted !== undefined || currentRoundAssisted > 0);
               const isLeakAlert = companions.view === 'leak' && currentRoundLeaked > 0 && currentRoundLeaked > currentRoundAssisted;
               const prepBadge = companions.view === 'bonds' && !row.ko ? (row.prepReady ?? null) : null;
               const isPrepSolo = Boolean(prepBadge?.isSoloBottleneck);
@@ -632,7 +637,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                             {!isTelemetryLite && bond.slug && (
                               <img src={`/assets/bonds/${bond.slug}.png`} alt="" />
                             )}
-                            <span>{bond.shortName}{bond.count}{bond.clash ? '撞' : ''}</span>
+                            <span>{bond.shortName}{chipValue(bond)}{bond.clash ? '撞' : ''}</span>
                           </span>
                         ))}
                         {intentBonds.map(ib => (
@@ -644,7 +649,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                             {!isTelemetryLite && ib.slug && (
                               <img src={`/assets/bonds/${ib.slug}.png`} alt="" />
                             )}
-                            <span>{ib.shortName}{ib.count}/{ib.threshold ?? 3}</span>
+                            <span>{ib.shortName}{chipValue(ib)}</span>
                           </span>
                         ))}
                       </div>
@@ -674,7 +679,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                             )}
                             <span>
                               {leadBond.shortName}
-                              {leadBond.intent ? `${leadBond.count}/${leadBond.threshold ?? 3}` : leadBond.count}
+                              {chipValue(leadBond)}
                             </span>
                           </span>
                         ) : (
@@ -688,15 +693,15 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                           {leaked > 0 && <span className="go-cbar-val is-leak">漏-{leaked}</span>}
                         </span>
                       ) : totalActivity === 0 ? (
-                        <span className="go-cbar-val is-steady">零漏稳守</span>
+                        <span className="go-cbar-val is-steady">{leakKnown ? '零漏稳守' : '待结算'}</span>
                       ) : (
                         <span className="go-cbar-vals">
                           <span className={`go-cbar-val is-assist${assisted === 0 ? ' is-zero' : ''}`}>
-                            {assisted > 0 ? `兜+${assisted}` : '兜0'}
+                            {assisted > 0 ? `兜+${assisted}` : assistKnown ? '兜0' : '兜—'}
                           </span>
                           <span className="go-cbar-val-sep" aria-hidden="true">·</span>
                           <span className={`go-cbar-val is-leak${leaked === 0 ? ' is-zero' : ''}`}>
-                            {leaked > 0 ? `漏-${leaked}` : '漏0'}
+                            {leaked > 0 ? `漏-${leaked}` : leakKnown ? '漏0' : '漏—'}
                           </span>
                         </span>
                       )}
@@ -719,7 +724,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                             />
                           )}
                         </>
-                      ) : !row.ko ? (
+                      ) : !row.ko && leakKnown ? (
                         <div
                           className="go-cbar-fill is-assist"
                           data-seg="steady"
@@ -782,7 +787,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                             )}
                             <span>
                               {leadBond.shortName}
-                              {leadBond.intent ? `${leadBond.count}/${leadBond.threshold ?? 3}` : leadBond.count}
+                              {chipValue(leadBond)}
                             </span>
                           </span>
                         ) : (
@@ -914,8 +919,15 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
 
         {/* Calibration wireframe preview (active shelf slots + left companion guides + top-right pill) */}
         {calibrationPreview && (
-          <div className="go-cal-layer" data-testid="overlay-calibration">
-            {!showCompanions && Array.from({ length: calRows }, (_, slotIdx) => {
+          <div
+            className="go-cal-layer"
+            data-testid="overlay-calibration"
+            style={{
+              '--go-cal-accent': 'var(--go-key-accent)', '--go-cal-ink': 'var(--go-key-text)',
+              '--go-comp-accent': 'var(--go-track-accent)', '--go-comp-text': 'var(--go-track-text)',
+            } as React.CSSProperties}
+          >
+            {Array.from({ length: calRows }, (_, slotIdx) => {
               const geom = computeCompanionSlotGeometry(
                 slotIdx,
                 viewport.width,

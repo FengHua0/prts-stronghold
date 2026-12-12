@@ -37,7 +37,7 @@ import {
   hypergeometricAtLeastOne,
 } from './deckPoolMath';
 import { computeSeatCovenants, shortCovenantName, visibleSeatCovenants } from './covenantBonds';
-import { HUD_SCALE_SPECS, buildHudBossTeamData, buildHudLeakData, mergeProtocolBossOperatorRows } from './hudTelemetryViewModel';
+import { HUD_SCALE_SPECS, buildSeatTelemetryMetrics, buildHudBossTeamData, buildHudLeakData, mergeProtocolBossOperatorRows } from './hudTelemetryViewModel';
 import { buildSmoothSplinePath, contrastInkForHex, formatAxisNumber, getThemeChartPalette, niceTicks } from './prtsChartKit';
 import { observeDocumentTheme, RoundMatrix } from './BattleReportRounds';
 import { resolveEquipIconIndex } from './EquipIcon';
@@ -399,6 +399,108 @@ test('computeSeatCovenants normalizes smart quotes and falls back to operatorRef
   assert.ok(ursus && ursus.count === 3 && ursus.active);
 });
 
+function roundScopeFixture() {
+  const zero = { 1: 0, 2: 0, 3: 0, 4: 0 };
+  const settled = { phase: 'settle', leaks_status: 'reported', leaks: zero, assists_status: 'reported', assists_others: zero };
+  return readBattleReport({
+    capture: { match: 910, round: 9, self: 1, phase: 'prep' }, players: {}, battle_config: { mode_id: 'mode_multi_hard' },
+    rounds: {
+      1: { ...settled, leaks: { ...zero, 1: 3 }, assists_others: { ...zero, 2: 2 }, uncovered_status: 'reported', uncovered_leaks: { 1: 1 } },
+      2: { ...settled, self_leaks: 0 },
+      5: { phase: 'assist', self_leaks: 2, leaks: { 1: 6 }, assists_status: 'unknown' },
+      9: { phase: 'prep' },
+    },
+  });
+}
+
+test('RoundMatrix trend keeps missing metrics distinct from zero in titles, labels and bar values', () => {
+  const report = roundScopeFixture();
+  const render = (data: typeof report, seat: number | null = 1) => renderToStaticMarkup(
+    createElement(RoundMatrix, { report: data, seat, live: true, onPreview: () => {} }));
+  const html = render(report);
+  assert.match(html, /aria-label="选择 R9，漏怪 未知，兜底 未知"><title>R9 · 漏 — \/ 兜 —<\/title>/);
+  assert.match(html, /aria-label="选择 R2，漏怪 0，兜底 0"><title>R2 · 漏 0 \/ 兜 \+0<\/title>/);
+  assert.match(html, /aria-label="选择 R5，漏怪 2，兜底 未知"><title>R5 · 漏 2 \/ 兜 —<\/title>/);
+  assert.match(render(report, null), /<title>R5 · 漏 2 \/ 兜 —<\/title>/);
+  assert.match(render({ ...report, mode: 'mode_single_4' }), /<title>R9 · 漏 —<\/title>/);
+
+  const lower = readBattleReport({ capture: { self: 1 }, players: {}, rounds: {
+    1: { leak_minimums: { 1: 2 } }, 2: { skipped_hp_costs: { 1: 5 } }, 3: { assists_others: { 1: 1 } },
+  } });
+  const partial = render(lower);
+  assert.match(partial, /选择 R1，漏怪 ≥2，兜底 未知.*<title>R1 · 漏 ≥2 \/ 兜 —<\/title>.*>≥2<\/text>/);
+  assert.match(partial, /<title>R2 · 漏 ≈5 \/ 兜 —<\/title>/);
+  assert.match(partial, /<title>R3 · 漏 — \/ 兜 \+1<\/title>/);
+  assert.doesNotMatch(render({ ...report, rounds: report.rounds.slice(0, 1) }), /d-round-trend/);
+  assert.doesNotMatch(render({ ...report, rounds: report.rounds.slice(1), eliminated: { 1: 2 } }), /d-round-trend/);
+  const eliminated = render({ ...report, eliminated: { 1: 2 } });
+  assert.match(eliminated, /<title>R2 · 漏 0 \/ 兜 \+0<\/title>/);
+  assert.match(eliminated, /选择 R5（已淘汰）"><title>R5（已淘汰）<\/title>/);
+});
+
+test('SeatTelemetryStrip: R9 prep, absent rounds, explicit zero and independent partial settlements', () => {
+  const report = roundScopeFixture();
+  const render = (data: typeof report) => renderToStaticMarkup(createElement(SeatTelemetryStrip, { report: data, focusSeat: 1, live: true }));
+  for (const round of [8, 9]) {
+    const { cards, team } = buildSeatTelemetryMetrics(report, round);
+    assert.deepEqual(team, { leaks: undefined, assists: undefined, escaped: undefined });
+    assert.ok(cards.every(c => !c.leaks && !c.assists && !c.escaped && !c.covered));
+    const html = render({ ...report, rounds: report.rounds.filter(r => r.number === round) });
+    assert.match(html, />漏 —<.*>兜 —<.*>逃 —</);
+    assert.equal(html.match(/class="d-unified-bar-val">—</g)?.length, 8);
+    assert.doesNotMatch(html, /零逃|NaN|class="is-(?:covered|escaped|assist)"/);
+  }
+  const zero = render({ ...report, current: 1, rounds: [{ ...report.rounds[1], number: 1 }] });
+  assert.match(zero, />漏 0<.*>兜 0<.*>零逃</);
+  assert.equal(zero.match(/class="d-unified-bar-val">0</g)?.length, 8);
+  const pending = buildSeatTelemetryMetrics(report, 5);
+  assert.equal(pending.team.leaks?.value, 2);
+  assert.equal(pending.cards[0].covered, 0);
+  assert.equal(pending.team.assists, undefined);
+  assert.equal(pending.team.escaped, undefined);
+  assert.match(render(report), />漏 5<.*>兜 2<.*>逃 1</);
+  assert.match(render({ ...report, rounds: report.rounds.slice(1) }), />逃 —</);
+});
+
+test('主窗和 HUD 跨回合缺包不沿用前一回合的零；自补不当作队友兜底', () => {
+  const zero = { 1: 0, 2: 0 };
+  const parsed = readBattleReport({ capture: { self: 1, round: 3 }, players: { 1: 'P1', 2: 'P2' }, rounds: {
+    1: { phase: 'settle', leaks: zero, leaks_status: 'reported', assists_others: zero },
+    3: { phase: 'assist', self_leaks: 1, assist_pairs: [{ owner: 1, killer: 1, count: 1 }] },
+  } });
+  const stats = buildSeatTelemetryMetrics(parsed, 'all');
+  assert.equal(stats.cards[0].covered, 0);
+  assert.equal(stats.cards[1].leaks, undefined);
+  assert.equal(stats.team.escaped, undefined);
+  const hud = buildHudLeakData({ parsed, leakCumulative: true, leakSelectedRound: 3, soloMode: false, selfSeat: 1 });
+  assert.equal(hud.totalLeaks, 1);
+  assert.equal(hud.escapesKnown, false);
+  assert.equal(hud.cards[1].leakKnown, false);
+  assert.equal(buildSeatTelemetryMetrics(parsed, 1).team.escaped?.value, 0);
+});
+
+test('SeatTelemetryStrip counts the elimination round, ignores later rows and preserves lower bounds', () => {
+  const report = readBattleReport({ capture: { self: 1, round: 4 }, players: {}, eliminated: { 2: 2 }, rounds: {
+    1: { self_leaks: 0, hp_costs: { 3: 4 } },
+    2: { leak_minimums: { 2: 3 }, uncovered_status: 'observed', uncovered_leaks: { 2: 1 }, assist_pairs: [{ killer: 1, owner: 2, count: 1 }] },
+    3: { leaks: { 2: 9 }, assists_others: { 2: 9 }, uncovered_leaks: { 2: 9 } },
+    4: { self_leaks: 1, uncovered_status: 'reported', uncovered_leaks: {} },
+  } });
+  const first = buildSeatTelemetryMetrics(report, 1);
+  assert.equal(first.cards[0].leaks?.value, 0);
+  assert.equal(first.cards[2].leaks, undefined);
+  assert.equal(first.team.leaks, undefined);
+  assert.equal(first.team.escaped, undefined);
+  const second = buildSeatTelemetryMetrics(report, 2);
+  assert.deepEqual(second.cards[1].leaks, { value: 3, quality: 'minimum' });
+  assert.equal(second.cards[1].covered, 1);
+  assert.equal(buildSeatTelemetryMetrics(report, 3).team.escaped, undefined);
+  assert.equal(buildSeatTelemetryMetrics(report, 4).team.escaped?.value, 0);
+  const html = renderToStaticMarkup(createElement(SeatTelemetryStrip, { report, focusSeat: 1 }));
+  assert.match(html, />漏 ≥4<.*>兜 1<.*>逃 ≥1</);
+  assert.match(html, /R2淘汰.*持卡已回流共享池/);
+});
+
 test('R8 all-players-leaked uses roundMetrics/skippedCosts and prevents false 零逃 in HUD & SeatTelemetryStrip', () => {
   assert.deepEqual(
     {
@@ -442,7 +544,7 @@ test('R8 all-players-leaked uses roundMetrics/skippedCosts and prevents false �
 
   const stripHtml = renderToStaticMarkup(createElement(SeatTelemetryStrip, { report: parsed, focusSeat: 1 }));
   assert.doesNotMatch(stripHtml, /零逃/);
-  assert.match(stripHtml, /逃\s*18|逃18/);
+  assert.match(stripHtml, /逃 ≈18/); // 三路来自跳过协防扣血估算，不能显示为确定值。
   assert.match(stripHtml, /data-tier="max"[^>]*>奥术999/);
   assert.match(stripHtml, /data-tier="high"[^>]*>精准245/);
   assert.match(stripHtml, /data-tier="high"[^>]*>乌萨斯128/);

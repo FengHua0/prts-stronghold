@@ -149,7 +149,7 @@ def _match_own_squad_slot(
 
 def decode_raw_bonds(raw_bonds, *, detailed: bool = False) -> list[dict]:
     """解析 7 字节盟约帧：b0=激活态，b1..b2(>H)=永久层数，b3..b4(>H)=附加/临时层数，b5=官方1..26枚举号，b6=人数。"""
-    decoded: list[dict] = []
+    decoded: dict[str, dict] = {}
     for item in raw_bonds or ():
         if not isinstance(item, str) or len(item) != 14:
             continue
@@ -168,6 +168,7 @@ def decode_raw_bonds(raw_bonds, *, detailed: bool = False) -> list[dict]:
         total_stacks = base_stacks + temp_stacks
         op_count = raw[6]
         if not active and total_stacks <= 0 and op_count <= 0:
+            decoded.pop(bond_id, None)
             continue
         if detailed:
             entry = {
@@ -188,8 +189,8 @@ def decode_raw_bonds(raw_bonds, *, detailed: bool = False) -> list[dict]:
             }
             if temp_stacks > 0:
                 entry["temp_stacks"] = min(999, temp_stacks)
-        decoded.append(entry)
-    return decoded
+        decoded[bond_id] = entry
+    return list(decoded.values())
 
 def _enemy_outcome(enemy_id: str, count: int) -> dict:
     name, raw, factor = _enemy(enemy_id)
@@ -741,6 +742,7 @@ class MatchStats:
             'deployed_count': deployed_count,
             'shop_level': prev.get('shop_level') or self.shop_levels.get(seat, 0),
             'raw_bonds': list(raw_bonds),
+            'board_bonds_received': True,  # 空棋盘快照也应清掉已撤下的盟约
         }
         self.seat_loadouts[seat] = loadout
         if 1 <= eff_round <= 15:
@@ -798,7 +800,7 @@ class MatchStats:
                     "chess_ids": [],
                 }
                 self.loadout_revision += 1
-            elif eff_round >= prev.get("round", 0) or not prev.get("raw_bonds"):
+            elif eff_round >= prev.get("round", 0):
                 prev["raw_bonds"] = cleaned
                 if eff_round > prev.get("round", 0):
                     prev["round"] = eff_round
@@ -2320,7 +2322,7 @@ class MatchStats:
                     }
                     for slot in slots
                 ],
-                **({"active_bonds": active_bonds} if active_bonds else {}),
+                **({"active_bonds": active_bonds} if loadout.get("raw_bonds") or loadout.get("board_bonds_received") else {}),
             }
 
         boss_rounds = sorted(self.expected_boss_rounds())

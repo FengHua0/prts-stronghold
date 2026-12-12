@@ -94,6 +94,39 @@ test('explicitly skipped assistance keeps the known net leaks without claiming t
   assert.equal(r.rounds[0].label, '未进入协防');
 });
 
+test('HUD and export keep local zero, teammate evidence and assist credit separate across conflicting settlements', () => {
+  const parsed = readBattleReport({ capture: { self: 1, round: 4 }, players: {}, rounds: { 4: {
+    phase: 'settle', self_leaks: 0, leaks: { 1: 3, 2: 2, 3: 0, 4: 0 }, leaks_status: 'reported',
+    assists_status: 'reported', assists_others: { 3: 3 },
+    assist_pairs: [{ killer: 3, owner: 1, count: 2 }, { killer: 3, owner: 2, count: 1 }],
+    assist_enemies: [{ killer: 3, owner: 1, id: 'conflict', count: 2 }, { killer: 3, owner: 2, id: 'saved', count: 1 }],
+    uncovered_status: 'reported', uncovered_leaks: { 1: 1, 2: 1 },
+    uncovered_enemies: [{ owner: 1, id: 'conflict', count: 1 }, { owner: 2, id: 'escaped', count: 1 }],
+  } } });
+  const exported = summarizeBattleReport(entry, parsed, false, date);
+  assert.deepEqual(values(exported), ['2', '3', '1']);
+  assert.equal(exportCount(exported.players[0].leaks), '0');
+  assert.equal(exported.rounds[0].lanes[0].kinds.length, 0);
+  for (const leakCumulative of [true, false]) {
+    const hud = buildHudLeakData({ parsed, leakCumulative, leakSelectedRound: 4, soloMode: false, selfSeat: 1 });
+    assert.deepEqual([hud.totalLeaks, hud.totalAssisted, hud.totalEscaped], [2, 3, 1]);
+    assert.deepEqual(hud.cards.slice(0, 2).map(c => [c.leaked, c.covered, c.escaped]), [[0, 0, 0], [2, 1, 1]]);
+    assert.deepEqual(hud.enemies.map(e => e.id).sort(), ['escaped', 'saved']);
+  }
+});
+
+test('export floors do not reintroduce conflicting local waves or skipped-assist estimates', () => {
+  const result = summary({ capture: { self: 1 }, players: {}, rounds: {
+    3: { self_leaks: 0, leaks: { 1: 5 }, wave_power: { rows: [{ player: 1, leaked: 5 }, { player: 0, leaked: 2 }] } },
+    4: { self_leaks: 1, assists_status: 'skipped', all_players_leaked: true,
+      skipped_hp_costs: { 1: 8, 2: 7 }, leak_minimums: { 1: 8, 2: 1, 3: 2, 4: 1 } },
+  } });
+  assert.equal(exportCount(result.rounds[0].gross), '≥2');
+  assert.equal(exportCount(result.rounds[1].gross), '≥5');
+  assert.equal(exportCount(result.rounds[1].net), '≥5');
+  assert.equal(exportCount(result.players[0].leaks), '1');
+});
+
 test('self-cleanups are not teammate assists, unknown owners remain unassigned and tied top seats are marked', () => {
   const r = summary({ players: {}, rounds: { 1: { phase: 'settle', assists_status: 'reported', assists_others_status: 'reported',
     assists_others: { 1: 2, 2: 2, 3: 0, 4: 0 }, assist_pairs: [{ killer: 3, owner: 3, count: 5 },

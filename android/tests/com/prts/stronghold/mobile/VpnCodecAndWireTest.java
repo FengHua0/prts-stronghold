@@ -904,6 +904,7 @@ public final class VpnCodecAndWireTest {
         testRealtimeFrames();
         testGroupCoverageAndFixedAnchors();
         testRealtimeBoardAndEscapes();
+        testLocalLeakSettlementPrecedence();
         testOwnVpnNetworkDetection();
         testV312ProtocolUnsealingPeaksAssistsAndRoundLineups();
         testPrepPace();
@@ -1691,6 +1692,70 @@ public final class VpnCodecAndWireTest {
         out.writeShort(0); // kills
         out.writeShort(0); // charStatus
         return wrapFrame(311, baos.toByteArray());
+    }
+
+    private static void testLocalLeakSettlementPrecedence() throws Exception {
+        for (boolean localFirst : new boolean[] {true, false}) {
+            BattleCaptureState.resetMatch();
+            StrongholdWireDecoder.Event start = singleFrame(1, buildSceneWithHpCosts(4, 4, new int[0][]));
+            start.selfUid = 1;
+            BattleCaptureState.accept(start);
+            StrongholdWireDecoder.Event held = singleFrame(0, buildSelfFinish311(4, new int[0], new int[0]));
+            check(!BattleCaptureState.buildLeakSnapshot(4).seats.get(0).leakKnown, "unsettled lane is unknown");
+            if (localFirst) {
+                BattleCaptureState.accept(held);
+                org.json.JSONArray seats = snapshot().getJSONArray("rounds").getJSONObject(0).getJSONArray("seats");
+                check(seats.getJSONObject(0).getBoolean("leakKnown") && seats.getJSONObject(0).getBoolean("escapeKnown"),
+                    "explicit zero supplies both leak and net for this seat");
+                check(!seats.getJSONObject(1).getBoolean("leakKnown") && !seats.getJSONObject(1).getBoolean("assistKnown"),
+                    "one seat cannot confirm a teammate's missing totals");
+            }
+            BattleCaptureState.accept(singleFrame(1, wrapFrame(302,
+                buildMinimalSceneBody(5, 4, 18, null, 0, 0, "enemy_1006_shield_2", -1, null))));
+            check(BattleCaptureState.buildLeakSnapshot(4).totalLeaks == (localFirst ? 0 : 2),
+                "302 may supply a missing result but cannot override a local zero");
+            check(BattleCaptureState.buildLeakSnapshot(4).totalEscaped == 0, "pending help is not a confirmed escape");
+            StrongholdWireDecoder.Event help = new StrongholdWireDecoder.Event("help_finish");
+            help.round = 4;
+            help.helpKills.add(new StrongholdWireDecoder.HelpKill(100, false, 3, 1, "enemy_1006_shield_2"));
+            help.escapedEnemies.add(new StrongholdWireDecoder.EscapedEnemy(1, 101, false, "enemy_1006_shield_2", false));
+            help.helpKills.add(new StrongholdWireDecoder.HelpKill(102, false, 3, 2, "enemy_1005_yokai_2"));
+            help.escapedEnemies.add(new StrongholdWireDecoder.EscapedEnemy(2, 103, false, "enemy_1005_yokai_2", false));
+            BattleCaptureState.accept(help);
+            if (!localFirst) BattleCaptureState.accept(held);
+            for (int round : new int[] {4, 0}) {
+                BattleCaptureState.LeakSnapshot snap = BattleCaptureState.buildLeakSnapshot(round);
+                BattleCaptureState.SeatLeakRow own = snap.seats.get(0), other = snap.seats.get(1);
+                check(own.leaked == 0 && own.escaped == 0 && own.covered == 0, "311 zero wins in either order");
+                check(other.leaked == 2 && other.escaped == 1 && other.covered == 1 && snap.totalAssisted == 2,
+                    "313 preserves teammate leak, net escape and both assist credits");
+                check(snap.enemies.size() == 1 && snap.enemies.get(0).count == 2
+                    && "enemy_1005_yokai_2".equals(snap.enemies.get(0).enemyId), "only supported leak kinds remain");
+            }
+            org.json.JSONObject json = snapshot();
+            check(json.getJSONArray("rounds").getJSONObject(0).getInt("totalLeaks") == 2
+                && json.getJSONObject("leak").getInt("cumEscaped") == 1, "round and cumulative JSON agree");
+        }
+
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.accept(singleFrame(1, buildSceneWithHpCosts(3, 5, new int[][] {{1, 8}})));
+        check(BattleCaptureState.buildLeakSnapshot(4).totalLeaks == 0, "HP cost without a skipped transition proves no leak count");
+
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.accept(singleFrame(1, buildSceneWithHpCosts(4, 4, new int[0][])));
+        BattleCaptureState.accept(singleFrame(0, buildSelfFinish311(4, new int[0], new int[0])));
+        BattleCaptureState.accept(singleFrame(1, buildSceneWithHpCosts(3, 5, new int[][] {{1, 6}, {2, 8}})));
+        BattleCaptureState.accept(singleFrame(0, wrapFrame(341, new byte[] {0, 0, 0, 1, 2, 0, 0})));
+        BattleCaptureState.LeakSnapshot skipped = BattleCaptureState.buildLeakSnapshot(4);
+        check(skipped.seats.get(1).isSelf && skipped.seats.get(1).leaked == 0 && skipped.seats.get(1).escaped == 0
+            && skipped.seats.get(0).leaked == 6, "late self identity removes only the local HP estimate");
+
+        BattleCaptureState.accept(singleFrame(1, buildSceneWithHpCosts(4, 5, new int[0][])));
+        BattleCaptureState.accept(singleFrame(0, wrapFrame(337, new byte[] {0, 0, 0, 7, 0})));
+        BattleCaptureState.accept(singleFrame(0, buildSelfFinish311(5, new int[] {7}, new int[] {7})));
+        BattleCaptureState.accept(singleFrame(1, buildSceneWithHpCosts(3, 6, new int[][] {{2, 9}})));
+        check(BattleCaptureState.buildLeakSnapshot(5).seats.get(1).leaked == 2
+            && BattleCaptureState.buildLeakSnapshot(0).totalEscaped == 8, "311 supplements 337, keeps tokens and supersedes HP estimates");
     }
 
     private static void testDuoSkippedAssistLastHpCostAndMidMatchSelfSeat() throws Exception {

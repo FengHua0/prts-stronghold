@@ -794,16 +794,33 @@ public class OverlayService extends Service {
     static int resolveIntentBondCount(BattleCaptureState.BondStatus bs) {
         if (bs == null || bs.active || bs.threshold <= 1) return 0;
         if ("独行".equals(bs.name) || "调和".equals(bs.name) || "协防干员".equals(bs.name)) return 0;
-        int raw;
-        if (bs.opCount > 0) {
-            raw = bs.opCount;
-        } else if (bs.stacks > 0) {
-            return 0;
-        } else {
-            raw = bs.count;
+        return bs.opCount > 0 && bs.opCount < bs.threshold ? bs.opCount : 0;
+    }
+
+    // 使用与 PC 相同的席位快照和槽位规则。异常快照不伪装成「差一人」。
+    static List<BattleCaptureState.BondStatus> companionIntents(List<BattleCaptureState.BondStatus> bonds) {
+        List<BattleCaptureState.BondStatus> candidates = new ArrayList<>();
+        int active = 0;
+        for (BattleCaptureState.BondStatus bs : bonds) {
+            if (bs == null) continue;
+            if (bs.active) {
+                if (StrongholdEnemyCatalog.CORE_COVENANTS.contains(bs.name) || ++active >= 3) return Collections.emptyList();
+            } else if (resolveIntentBondCount(bs) > 0) candidates.add(bs);
         }
-        if (raw <= 0) return 0;
-        return Math.min(bs.threshold - 1, raw);
+        Collections.sort(candidates, (a, b) -> {
+            if (a.opCount != b.opCount) return Integer.compare(b.opCount, a.opCount);
+            if (a.threshold != b.threshold) return Integer.compare(b.threshold, a.threshold);
+            if (a.stacks != b.stacks) return Integer.compare(b.stacks, a.stacks);
+            return a.name.compareTo(b.name);
+        });
+        return candidates.subList(0, Math.min(candidates.size(), Math.min(2, 3 - active)));
+    }
+
+    static String companionBondLabel(BattleCaptureState.BondStatus bs) {
+        String prefix = bs.name.length() > 2 ? bs.name.substring(0, 2) : bs.name;
+        if (bs.active) return prefix + (bs.opCount > 0 ? String.valueOf(bs.opCount) : bs.stacks > 0 ? bs.stacks + "层" : "");
+        int people = resolveIntentBondCount(bs);
+        return people > 0 ? prefix + people + "/" + bs.threshold : "";
     }
 
     static String normalizeHudDock(String raw) {
@@ -2503,7 +2520,7 @@ public class OverlayService extends Service {
         boolean minimal = "minimal".equals(currentLeftStyle());
 
         Map<Integer, BattleCaptureState.SeatLeakRow> roundLeakBySeat = new HashMap<>();
-        if (snap.currentRoundLeak != null && snap.currentRoundLeak.seats != null) {
+        if (snap.currentRoundLeak != null && snap.currentRoundLeak.round == curRound && snap.currentRoundLeak.seats != null) {
             for (BattleCaptureState.SeatLeakRow r : snap.currentRoundLeak.seats) {
                 if (r != null) roundLeakBySeat.put(r.seat, r);
             }
@@ -2536,13 +2553,11 @@ public class OverlayService extends Service {
         for (int i = 0; i < rowLimit; i++) {
             BattleCaptureState.SeatLeakRow seatRow = sortedSeats.get(i);
             boolean isKo = seatRow.gameState >= 0 ? seatRow.eliminated : seatRow.hp == 0;
-            BattleCaptureState.SeatLeakRow leakRow = roundLeakBySeat.containsKey(seatRow.seat)
-                ? roundLeakBySeat.get(seatRow.seat)
-                : seatRow;
+            BattleCaptureState.SeatLeakRow leakRow = roundLeakBySeat.get(seatRow.seat);
             int cumLeaked = Math.max(0, seatRow.leaked);
             int cumAssisted = Math.max(0, seatRow.assisted);
             boolean isLeakAlert = "leak".equals(effectiveView) && leakRow != null && leakRow.leaked > 0;
-            int shopTier = isKo ? 0 : (seatRow.shopLevel > 0 ? Math.min(6, seatRow.shopLevel) : (curRound >= 1 ? 1 : 0));
+            int shopTier = isKo ? 0 : Math.max(0, Math.min(6, seatRow.shopLevel));
 
             // Tier-reactive border/badge palette (1=silver, 2=emerald, 3=cyan, 4=violet, 5=gold, 6=crimson-gold)
             int tierTextCol = 0xfff1f5f9;
@@ -2720,9 +2735,8 @@ public class OverlayService extends Service {
                     for (BattleCaptureState.BondStatus bs : seatRow.bonds) {
                         if (bs == null || !bs.active) continue;
                         boolean isClash = !isKo && clashingCores.contains(bs.name);
-                        String shortName = bs.name.length() > 2 ? bs.name.substring(0, 2) : bs.name;
                         TextView bChip = new TextView(this);
-                        bChip.setText(isClash ? (shortName + bs.count + "撞") : (shortName + bs.count));
+                        bChip.setText(companionBondLabel(bs) + (isClash ? "撞" : ""));
                         bChip.setTextSize(TypedValue.COMPLEX_UNIT_PX, compPxSm);
                         bChip.setTypeface(prtsSans(true));
                         bChip.setGravity(Gravity.CENTER);
@@ -2742,15 +2756,10 @@ public class OverlayService extends Service {
                         shown++;
                         if (shown >= 3) break;
                     }
-                    // Pre-activation intentions when <2 active bonds (use opCount clamped < threshold)
-                    if (!isKo && shown < 2) {
-                        for (BattleCaptureState.BondStatus bs : seatRow.bonds) {
-                            int intentCnt = resolveIntentBondCount(bs);
-                            if (intentCnt <= 0) continue;
-                            if (shown > 0 && intentCnt < 2) continue;
-                            String shortName = bs.name.length() > 2 ? bs.name.substring(0, 2) : bs.name;
+                    if (!isKo && shown < 3) {
+                        for (BattleCaptureState.BondStatus bs : companionIntents(seatRow.bonds)) {
                             TextView iChip = new TextView(this);
-                            iChip.setText(shortName + intentCnt + "/" + bs.threshold);
+                            iChip.setText(companionBondLabel(bs));
                             iChip.setTextSize(TypedValue.COMPLEX_UNIT_PX, compPxSm);
                             iChip.setTypeface(prtsSans(true));
                             iChip.setGravity(Gravity.CENTER);
@@ -2763,7 +2772,6 @@ public class OverlayService extends Service {
                             if (shown > 0) cLp.leftMargin = dp(3);
                             bondLine.addView(iChip, cLp);
                             shown++;
-                            if (shown >= 2) break;
                         }
                     }
                 }
@@ -2799,6 +2807,11 @@ public class OverlayService extends Service {
                 } else if (isKo) {
                     rightBadge.setText("已淘汰");
                     rightBadge.setTextColor(0xffcbd5e1);
+                    pct = 0f;
+                    barCol = 0x00000000;
+                } else if (leakRow == null || !leakRow.leakKnown) {
+                    rightBadge.setText("待结算");
+                    rightBadge.setTextColor(pal.muted);
                     pct = 0f;
                     barCol = 0x00000000;
                 } else {

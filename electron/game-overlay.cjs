@@ -215,6 +215,7 @@ public static class PrtsGameViewportWatcher {
     public double MinLum;
     public double MaxLum;
     public double MeanSat;
+    public double GreyPct;
     public double DarkPct;
     public double GoldPct;
     public double AchromBrightPct;
@@ -1562,6 +1563,7 @@ public static class PrtsGameViewportWatcher {
     double maxLum = 0.0;
     int darkCount = 0;
     int goldCount = 0;
+    int greyCount = 0;
     int achromBrightCount = 0;
     int darkNavyCount = 0;
     int count = 0;
@@ -1593,6 +1595,7 @@ public static class PrtsGameViewportWatcher {
         sumSat += sat;
         if (lum < minLum) minLum = lum;
         if (lum > maxLum) maxLum = lum;
+        if (sat <= 36.0) greyCount++;
         if (lum < 48.0) darkCount++;
         if (r > 155 && g >= 85 && g <= 235 && b < 110 && (r - b) > 75) goldCount++;
         if (lum > 145.0 && sat < 30.0) achromBrightCount++;
@@ -1610,6 +1613,7 @@ public static class PrtsGameViewportWatcher {
     stats.MinLum = minLum;
     stats.MaxLum = maxLum;
     stats.MeanSat = sumSat / count;
+    stats.GreyPct = greyCount / (double)count;
     stats.DarkPct = darkCount / (double)count;
     stats.GoldPct = goldCount / (double)count;
     stats.AchromBrightPct = achromBrightCount / (double)count;
@@ -1710,17 +1714,20 @@ public static class PrtsGameViewportWatcher {
       double colW = coinW - 10.0 * scale;
       double colY = s5y + s5h - 68.0 * scale;
       double colH = 46.0 * scale;
-      bool collapseOk = false;
+      bool collapseOk = false, tintedCollapse = false;
       if (!rightCornerBlockedByPrts && colW > 8.0 && colH > 4.0) {
         RoiStats colStats = SampleRoi(bgra, stripW, stripH, colX, colY, colX + colW, colY + colH, 16, 8);
-        collapseOk = colStats.Count > 0
+        bool collapseShape = colStats.Count > 0
           && colStats.DarkPct >= 0.10
           && colStats.MeanLum >= 32.0
           && colStats.MeanLum <= 170.0
-          && colStats.MeanSat <= 36.0
           && colStats.AchromBrightPct >= 0.028
           && colStats.StdLum >= 22.0
           && colStats.MaxLum >= 160.0;
+        collapseOk = collapseShape && colStats.MeanSat <= 36.0;
+        // Saturated lettering can skew the mean on a mostly neutral button.
+        // Require independent price alignment before accepting this variant.
+        tintedCollapse = collapseShape && colStats.GreyPct >= 2.0 / 3.0;
       }
 
       // Fast-path: composite requires (coinOk || collapseOk) unless PRTS window covers right corner
@@ -1756,13 +1763,20 @@ public static class PrtsGameViewportWatcher {
       }
 
       // Anchor 4: Shop cards (slots 2, 3, 4, 5)
-      int cardHits = 0;
+      int cardHits = 0, priceHits = 0;
       for (int slot = 2; slot <= 5; slot++) {
         double cx = rightEdge - 960.0 * scale + (-599.0 + slot * 220.0) * scale - 72.0 * anchor;
         double cy = s5y;
         double cw = 210.0 * scale;
         double ch = s5h;
 
+        // The price digit is centred on the card, unlike the dark tier/gap
+        // regions that often overlap across neighbouring scale candidates.
+        if (coinOk) {
+          RoiStats price = SampleRoi(bgra, stripW, stripH, cx + 93 * scale, cy + 7 * scale,
+              cx + 117 * scale, cy + 31 * scale, 8, 8);
+          if (price.GoldPct >= 4.0 / 64.0 && price.DarkPct >= 0.5) priceHits++;
+        }
         RoiStats tierBox = SampleRoi(bgra, stripW, stripH, cx + 0.11 * cw, cy + 0.09 * ch, cx + 0.29 * cw, cy + 0.25 * ch, 8, 8);
         RoiStats midBox = SampleRoi(bgra, stripW, stripH, cx + 0.16 * cw, cy + 0.28 * ch, cx + 0.84 * cw, cy + 0.72 * ch, 12, 8);
         if (tierBox.Count <= 0 || midBox.Count <= 0) continue;
@@ -1783,11 +1797,14 @@ public static class PrtsGameViewportWatcher {
         }
       }
       bool cardsOk = (cardHits >= 3);
+      bool alignedPrices = cardsOk && priceHits >= 3;
+      if (alignedPrices && tintedCollapse) collapseOk = true;
 
       int score = (coinOk ? 1 : 0) + (collapseOk ? 1 : 0) + (levelOk ? 1 : 0) + (cardsOk ? 1 : 0);
       if (rightCornerBlockedByPrts ? !(levelOk && cardsOk) : score < minAnchors) continue;
       // Prefer the best supported grid, not the first plausible configured scale.
-      int quality = 1000 * score + 100 * cardHits + (int)Math.Round(16.0 * fit);
+      // Within one anchor count, a verified price row beats one extra card hit.
+      int quality = 1000 * score + (alignedPrices ? 200 : 0) + 100 * cardHits + (int)Math.Round(16.0 * fit);
       if (quality > best) { best = quality; matchedScale = scales[si]; }
     }
     return best;

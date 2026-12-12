@@ -1,0 +1,56 @@
+.calibration-guide {
+  --guide-accent: var(--st-accent);
+  --guide-base: var(--st-canvas);
+  --guide-ink: var(--st-ink);
+  --guide-line: var(--st-line);
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  padding: 7px 12px;
+  border-left: 3px solid var(--guide-accent);
+  border-bottom: 1px solid var(--guide-line);
+  background: color-mix(in srgb, var(--guide-accent) 6%, var(--guide-base));
+  color: var(--guide-ink);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.calibration-guide[data-surface="hud"] {
+  --guide-accent: var(--hud2-accent);
+  --guide-base: var(--hud2-card-bg);
+  --guide-ink: var(--hud2-ink);
+  --guide-line: var(--hud2-line);
+  font-size: 11px;
+  padding: 5px 10px;
+}
+.calibration-guide[data-surface="android"] {
+  --guide-accent: var(--ms-accent);
+  --guide-base: var(--ms-canvas);
+  --guide-ink: var(--ms-ink);
+  --guide-line: var(--ms-line);
+  padding: 7px 10px;
+}
+html[data-font-scale="lg"] .calibration-guide { font-size: 13px; }
+html[data-font-scale="xl"] .calibration-guide { font-size: 14px; }
+.calibration-guide-copy { flex: 1 1 225px; min-width: 0; }
+.calibration-guide-copy strong { margin-right: 8px; color: var(--guide-accent); }
+.calibration-guide-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.calibration-guide-actions button {
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid var(--guide-line);
+  border-radius: 2px;
+  padding: 3px 8px;
+  color: var(--guide-ink);
+  background: var(--guide-base);
+  white-space: nowrap;
+}
+.calibration-guide-actions button:first-child,
+.calibration-guide-actions button:hover {
+  border-color: var(--guide-accent);
+  background: color-mix(in srgb, var(--guide-accent) 14%, var(--guide-base));
+}
+.calibration-guide[data-surface="android"] button { padding: 6px 12px; }

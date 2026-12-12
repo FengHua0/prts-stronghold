@@ -480,15 +480,18 @@ html[data-theme="closure"] .m-shop-sheet {
   padding: 8px 10px 12px;
 }
 
+.m-shop-body-wrap.is-adjusting,
 .m-shop-backdrop.is-overlay .m-shop-body-wrap {
   overflow-y: auto;
 }
 
+.m-shop-body-wrap.is-adjusting .m-shop-tray,
 .m-shop-backdrop.is-overlay .m-shop-tray {
   max-height: none;
   overflow-y: visible;
 }
 
+.m-shop-body-wrap.is-adjusting .m-shop-catalog-body,
 .m-shop-backdrop.is-overlay .m-shop-catalog-body {
   flex: none;
   overflow-y: visible;
@@ -755,6 +758,11 @@ html[data-theme="closure"] .m-shop-sheet {
   padding: 5px 10px;
 }
 
+/* 常用入口留在一行；只有进入精调才展示挖孔方案和数值。已开始的共享随时可停。 */
+.calibration-guide ~ .m-shop-cutout-block .m-shop-cutout-row[data-compact="true"][data-idle="true"],
+.m-shop-cutout-row[data-compact="true"] > .m-shop-cutout-btn:not(.is-adjust, .is-wireframe, .is-alignment),
+.m-shop-cutout-row[data-compact="true"] > .m-shop-cutout-stepper { display: none; }
+.m-shop-cutout-row[data-compact="true"] .m-shop-cutout-label { margin-right: auto; }
 .m-shop-cutout-stepper {
   display: inline-flex;
   align-items: center;
@@ -804,14 +812,8 @@ html[data-theme="closure"] .m-shop-sheet {
 
 .m-shop-cal-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr));
   gap: 4px 6px;
-}
-
-@media (max-width: 390px) {
-  .m-shop-cal-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 .m-shop-cal-item {
@@ -823,7 +825,18 @@ html[data-theme="closure"] .m-shop-sheet {
   color: var(--ms-muted);
 }
 
+.m-shop-cal-item .m-shop-cutout-btn,
+.m-shop-cutout-stepper .m-shop-cutout-btn {
+  min-width: 34px;
+  min-height: 34px;
+  padding-inline: 4px;
+  font-size: 13px;
+  touch-action: manipulation;
+}
+.m-shop-cal-item .m-shop-cutout-val { font-size: 12px; min-width: 34px; }
 .m-shop-cal-item span {
+  font-size: 11px;
+  margin-right: auto;
   white-space: nowrap;
   font-weight: 700;
 }
@@ -836,6 +849,7 @@ html[data-theme="closure"] .m-shop-sheet {
 }
 
 .m-shop-cutout-btn {
+  min-height: 30px;
   appearance: none;
   cursor: pointer;
   padding: 2px 7px;
@@ -848,6 +862,7 @@ html[data-theme="closure"] .m-shop-sheet {
   line-height: 1.3;
 }
 
+html:is([data-font-scale="lg"], [data-font-scale="xl"]) .m-shop-cutout-row .m-shop-cutout-btn { font-size: 12px; }
 .m-shop-cutout-btn.is-active {
   border-color: var(--ms-accent);
   background: color-mix(in srgb, var(--ms-accent) 18%, var(--ms-canvas));

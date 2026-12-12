@@ -608,8 +608,9 @@ export function readSeatLineups(raw: unknown): Record<number, SeatLineup> {
         ...(cultivateId ? { cultivateId } : {}),
       };
     };
-    const activeBonds: SeatActiveBond[] | undefined = Array.isArray(entry.active_bonds)
-      ? entry.active_bonds.flatMap(item => {
+    const rawBonds = entry.active_bonds ?? entry.activeBonds;
+    const activeBonds: SeatActiveBond[] | undefined = Array.isArray(rawBonds)
+      ? rawBonds.flatMap(item => {
           const row = asObj(item);
           const bondId = asStr(row?.bond_id) || asStr(row?.bondId);
           if (!row || !bondId) return [];
@@ -623,19 +624,16 @@ export function readSeatLineups(raw: unknown): Record<number, SeatLineup> {
             : typeof row.tempStacks === 'number' && Number.isFinite(row.tempStacks)
               ? clampBondCount(row.tempStacks)
               : 0;
-          const rawOpCount = typeof row.count === 'number' && Number.isFinite(row.count)
-            ? clampBondCount(row.count)
-            : typeof row.op_count === 'number' && Number.isFinite(row.op_count)
-              ? clampBondCount(row.op_count)
-              : typeof row.opCount === 'number' && Number.isFinite(row.opCount)
-                ? clampBondCount(row.opCount)
-                : undefined;
+          // 原生/历史桥可能同时提供兼容展示 count 和显式人数；0 也是有效快照。
+          const rawPeople = [row.opCount, row.op_count, row.count]
+            .find((v): v is number => typeof v === 'number' && Number.isFinite(v));
+          const rawOpCount = rawPeople !== undefined ? clampBondCount(rawPeople) : undefined;
           const rawStacks = typeof row.stacks === 'number' && Number.isFinite(row.stacks)
             ? clampBondCount(row.stacks)
             : (baseStacks + tempStacks > 0 ? clampBondCount(baseStacks + tempStacks) : 0);
           const mappedName = mapBondIdToCovenant(bondId);
           const threshold = mappedName ? covenantThreshold(mappedName) : 2;
-          const thresholdCheckCount = rawOpCount !== undefined && rawOpCount > 0 ? rawOpCount : rawStacks;
+          const thresholdCheckCount = rawOpCount ?? 0;
           const active = typeof row.active === 'boolean'
             ? row.active
             : mappedName === '独行'
@@ -672,7 +670,7 @@ export function readSeatLineups(raw: unknown): Record<number, SeatLineup> {
       equips: readEquips(entry.equips),
       shopGoods: readShopGoods(entry.shop_goods),
       squad,
-      ...(activeBonds && activeBonds.length > 0 ? { activeBonds } : {}),
+      ...(activeBonds !== undefined ? { activeBonds } : {}),
     };
   }
   return result;

@@ -48,7 +48,11 @@ function fingerprintRecord(entry: ReportRecord): string {
     lastRound?.phase ?? '',
     lastRound?.leaksStatus ?? '',
     lastRound?.assistsStatus ?? '',
-    lastRound?.selfLeaks ?? '',
+    // 同回合的迟到结算、换人及撤下盟约不会改变 phase 或回合数，仍须刷新归档。
+    JSON.stringify(rounds.map(r => [r.selfLeaks, r.leaks, r.assists, r.uncoveredLeaks, r.leakMinimums, r.skippedCosts])),
+    JSON.stringify(Object.entries(entry.report.lineups ?? {}).map(([id, s]) => [id, s?.shopLevel, s?.activeBonds])),
+    JSON.stringify(Object.entries(entry.report.roundLineups ?? {}).map(([n, seats]) =>
+      [n, Object.entries(seats ?? {}).map(([id, s]) => [id, s?.activeBonds])])),
     bossKeys,
     bossOpSig,
     Object.keys(entry.report?.eliminated ?? {}).length,

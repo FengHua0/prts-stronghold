@@ -174,7 +174,7 @@ export function computeSeatCovenants(
 ): SeatCovenantStatus[] {
   if (!lineup) return [];
 
-  if (lineup.activeBonds && lineup.activeBonds.length > 0) {
+  if (Array.isArray(lineup.activeBonds)) {
     const byName = new Map<string, {
       count: number;
       opCount: number;
@@ -192,20 +192,9 @@ export function computeSeatCovenants(
       const stacks = rawStacks > 0 ? rawStacks : clampBondStacks(baseStacks + tempStacks);
       const opCount = item.opCount !== undefined ? clampBondStacks(item.opCount) : 0;
       const count = stacks > 0 ? stacks : opCount;
-      if (count <= 0 && !item.active) continue;
-      const prev = byName.get(name);
-      if (!prev) {
-        byName.set(name, { count, opCount, stacks, baseStacks, tempStacks, active: Boolean(item.active) });
-      } else {
-        byName.set(name, {
-          count: clampBondStacks(Math.max(prev.count, count)),
-          opCount: clampBondStacks(Math.max(prev.opCount, opCount)),
-          stacks: clampBondStacks(Math.max(prev.stacks, stacks)),
-          baseStacks: clampBondStacks(Math.max(prev.baseStacks, baseStacks)),
-          tempStacks: clampBondStacks(Math.max(prev.tempStacks, tempStacks)),
-          active: prev.active || Boolean(item.active),
-        });
-      }
+      // 同一盟约的后项是整条更正，不能拼接两个时刻的峰值或复活已失效的激活态。
+      if (count <= 0 && !item.active) byName.delete(name);
+      else byName.set(name, { count, opCount, stacks, baseStacks, tempStacks, active: Boolean(item.active) });
     }
     const directList: SeatCovenantStatus[] = [];
     for (const [name, entry] of byName.entries()) {
@@ -415,23 +404,10 @@ export function formatCovenantChipLabel(
 ): string {
   const opCount = b.opCount > 0 ? b.opCount : 0;
   const stacks = b.stacks > 0 ? b.stacks : 0;
-  const hasStackBreakdown = opCount > 0 || (b.baseStacks ?? 0) > 0 || (b.tempStacks ?? 0) > 0;
-  if (stacks > 0 && hasStackBreakdown) {
-    if (mode === 'narrow') {
-      const leadChar = Array.from(b.name)[0] ?? b.shortName;
-      return `${leadChar}${stacks}层`;
-    }
-    if (mode === 'compact') {
-      return `${b.shortName}${stacks}层`;
-    }
-    return `${b.name} ${stacks}层`;
-  }
   if (stacks > 0) {
-    if (mode === 'narrow') {
-      const leadChar = Array.from(b.name)[0] ?? b.shortName;
-      return `${leadChar}${stacks}`;
-    }
-    return mode === 'full' ? `${b.name}${stacks}` : `${b.shortName}${stacks}`;
+    const detailed = opCount > 0 || (b.baseStacks ?? 0) > 0 || (b.tempStacks ?? 0) > 0;
+    const name = mode === 'narrow' ? Array.from(b.name)[0] ?? b.shortName : mode === 'compact' ? b.shortName : b.name;
+    return name + (mode === 'full' && detailed ? ' ' : '') + stacks + '层';
   }
   const n = opCount > 0 ? opCount : b.count;
   if (mode === 'narrow') {
@@ -465,151 +441,27 @@ export function formatCovenantsTooltip(bonds: SeatCovenantStatus[]): string {
 
 const TRIVIAL_SINGLE_SUB_COVENANTS: ReadonlySet<string> = new Set<string>(['独行', '调和', '协防干员']);
 
-/**
- * 统计席位当前「尚未凑满激活阈值」的准成型盟约意向（合并场上已部署 + 整备区持有干员 + 持有转职装）。
- * 用于在前期 R1~R3 尚未激活 3 人核心阵营盟约（或仅激活了 1 人独行）时展示如「炎 2/3」「乌萨 2/3」，替代空洞的「待成型」。
- */
+/** 左栏分子只表示有效人数。不能拿永久/临时层数、背包库存或阈值减一代替人数。 */
+export function selectCovenantIntentions(
+  snapshot: readonly SeatCovenantStatus[],
+  maxItems: number,
+  activeNames: ReadonlySet<string> = new Set(),
+): SeatCovenantStatus[] {
+  return snapshot.filter(b => !b.active && !activeNames.has(b.name)
+    && !TRIVIAL_SINGLE_SUB_COVENANTS.has(b.name)
+    && b.opCount > 0 && b.opCount < b.threshold)
+    // 同人数优先三人盟约，其余沿用快照的稳定展示顺序，不以层数增加进度。
+    .sort((a, b) => b.opCount - a.opCount || b.threshold - a.threshold
+      || b.stacks - a.stacks || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .slice(0, Math.max(0, Math.trunc(maxItems)))
+    .map(b => ({ ...b, count: b.opCount, tierTone: 'normal' }));
+}
+
 export function computeSeatCovenantIntentions(
   lineup: SeatLineup | undefined,
   deckPool?: DeckPoolSnapshot | null,
   activeNames: ReadonlySet<string> = new Set(),
   maxItems = 2,
 ): SeatCovenantStatus[] {
-  const limit = Math.max(0, Math.trunc(maxItems));
-  if (!lineup || limit === 0) return [];
-
-  const byChess = new Map<string, string[]>();
-  const byChar = new Map<string, string[]>();
-  const byName = new Map<string, string[]>();
-  for (const s of lineup.squad) {
-    if (s.covenants.length > 0) {
-      const norm = normalizeOperatorName(s.name);
-      if (s.chessId) byChess.set(s.chessId, s.covenants);
-      if (s.charId) byChar.set(s.charId, s.covenants);
-      if (norm) byName.set(norm, s.covenants);
-    }
-  }
-  if (deckPool) {
-    for (const op of deckPool.operators) {
-      if (op.covenants.length > 0) {
-        const norm = normalizeOperatorName(op.name);
-        if (op.charId && !byChar.has(op.charId)) byChar.set(op.charId, op.covenants);
-        if (norm && !byName.has(norm)) byName.set(norm, op.covenants);
-      }
-    }
-  }
-
-  const catalog = getActiveSeasonCatalog();
-  const resolveUnitNative = (unit: PieceUnit): string[] => {
-    const normName = normalizeOperatorName(unit.name);
-    return (unit.chessId ? byChess.get(unit.chessId) : undefined)
-      ?? (unit.charId ? byChar.get(unit.charId) : undefined)
-      ?? (normName ? byName.get(normName) : undefined)
-      ?? (normName ? REF_COVENANTS_BY_NAME.get(normName) : undefined)
-      ?? catalog.operatorByName.get(unit.name)?.covenants
-      ?? catalog.operatorByName.get(normName)?.covenants
-      ?? catalog.operatorByName.get(catalog.charIdToOperator[unit.charId])?.covenants
-      ?? [];
-  };
-
-  const equipBondByTrap = new Map<string, string>();
-  const equipBondByChess = new Map<string, string>();
-  const equipBondByName = new Map<string, string>();
-  if (deckPool && deckPool.equips.length > 0) {
-    for (const eq of deckPool.equips) {
-      const cov = mapBondIdToCovenant(eq.giveBondId);
-      if (!cov) continue;
-      if (eq.trapId) equipBondByTrap.set(eq.trapId, cov);
-      if (eq.chessId) equipBondByChess.set(eq.chessId, cov);
-      if (eq.name) equipBondByName.set(eq.name, cov);
-    }
-  }
-  const resolveEquipCov = (held: EquipUnit): string => {
-    if (held.giveBondId) {
-      const direct = mapBondIdToCovenant(held.giveBondId);
-      if (direct) return direct;
-    }
-    return (held.trapId ? equipBondByTrap.get(held.trapId) : undefined)
-      ?? (held.chessId ? equipBondByChess.get(held.chessId) : undefined)
-      ?? (held.name ? equipBondByName.get(held.name) : undefined)
-      ?? '';
-  };
-
-  const unitCovs = new Map<string, Set<string>>();
-  for (const unit of [...lineup.deployed, ...lineup.bench]) {
-    const normName = normalizeOperatorName(unit.name);
-    const key = unit.charId || unit.chessId || normName || unit.name;
-    if (!key) continue;
-    let set = unitCovs.get(key);
-    if (!set) {
-      set = new Set<string>();
-      unitCovs.set(key, set);
-    }
-    for (const cov of resolveUnitNative(unit)) {
-      if (knownCovenant(cov)) set.add(cov);
-    }
-  }
-
-  const counts = new Map<string, number>();
-  for (const set of unitCovs.values()) {
-    for (const cov of set) {
-      counts.set(cov, (counts.get(cov) ?? 0) + 1);
-    }
-  }
-  for (const held of lineup.equips) {
-    if (held.instId <= 0) continue;
-    const cov = resolveEquipCov(held);
-    if (cov && knownCovenant(cov)) {
-      counts.set(cov, (counts.get(cov) ?? 0) + 1);
-    }
-  }
-  // 同时兼顾服务端 activeBonds 里尚未达到 active 的层数条目
-  if (lineup.activeBonds) {
-    for (const item of lineup.activeBonds) {
-      if (item.active) continue;
-      const name = mapBondIdToCovenant(item.bondId);
-      if (!name) continue;
-      const c = Math.max(clampBondStacks(item.stacks), clampBondStacks(item.opCount ?? 0));
-      if (c > (counts.get(name) ?? 0)) counts.set(name, c);
-    }
-  }
-
-  const hasAnyActive = activeNames.size > 0;
-  const candidates: SeatCovenantStatus[] = [];
-  for (const [name, rawCount] of counts.entries()) {
-    if (activeNames.has(name) || TRIVIAL_SINGLE_SUB_COVENANTS.has(name)) continue;
-    const threshold = covenantThreshold(name);
-    if (threshold <= 1) continue;
-    const count = Math.min(threshold - 1, clampBondStacks(rawCount));
-    if (count <= 0) continue;
-    const isCore = CORE_COVENANTS.has(name);
-    // 若已有其它激活盟约（如独行1），仅补充差 1 张即成型的 >=2 核心/高权盟约；若零激活盟约，允许展示 1/3 核心阵营意向
-    if (hasAnyActive && count < 2) continue;
-    if (!hasAnyActive && count < 2 && !isCore) continue;
-    candidates.push({
-      name,
-      shortName: shortCovenantName(name),
-      count,
-      opCount: count,
-      stacks: 0,
-      baseStacks: 0,
-      tempStacks: 0,
-      threshold,
-      active: false,
-      tierTone: 'normal',
-    });
-  }
-
-  candidates.sort((a, b) => {
-    const aCore = CORE_COVENANTS.has(a.name) ? 1 : 0;
-    const bCore = CORE_COVENANTS.has(b.name) ? 1 : 0;
-    if (b.count !== a.count) return b.count - a.count;
-    if (bCore !== aCore) return bCore - aCore;
-    const aRatio = a.count / Math.max(1, a.threshold);
-    const bRatio = b.count / Math.max(1, b.threshold);
-    if (bRatio !== aRatio) return bRatio - aRatio;
-    return a.name.localeCompare(b.name, 'zh-CN');
-  });
-
-  return candidates.slice(0, limit);
+  return selectCovenantIntentions(computeSeatCovenants(lineup, deckPool), maxItems, activeNames);
 }

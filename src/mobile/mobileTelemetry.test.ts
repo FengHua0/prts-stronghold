@@ -248,6 +248,15 @@ test('resolveEnemyPortraitIndex supports exact hits, boss_1..17 mapping, and _2/
   assert.equal(renderToStaticMarkup(createElement(MobileEnemyIcon, { id: 'enemy_unknown_999' })), '');
 });
 
+test('安卓席位卡按最后一条盟约快照和显式人数显示，不复活已撤下的标签', () => {
+  const base = { name: '叙拉古', count: 6, active: true, threshold: 3 };
+  const current = visibleMobileBonds([base, { ...base, op_count: 3 }]);
+  assert.equal(current.shown.length, 1);
+  assert.equal(formatMobileBondLabel(current.shown[0]), '叙拉古3');
+  assert.equal(formatMobileBondTitle({ ...base, opCount: 0, stacks: 6 }), '叙拉古 共6层');
+  assert.equal(visibleMobileBonds([base, { ...base, active: false, opCount: 1 }]).all.length, 0);
+});
+
 test('clampBondCount, visibleMobileBonds and resolveMobileLeakEnemies handle 999 stacks, +N overflow and round fallback', () => {
   assert.equal(clampBondCount(1500), 999);
   assert.equal(clampBondCount(-5), 0);

@@ -51,6 +51,7 @@ import {
   type ShopTargetUserState,
 } from '../desktop/shopTargetStore';
 import { useOverlayInputFocus } from './MobileLanPanel';
+import { CalibrationGuide } from '../shared/CalibrationGuide';
 import './mobileShopTargetSheet.css';
 
 // ---------- Shared Android Native Shop Highlight Payload ----------
@@ -391,6 +392,16 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
   const [calDrawerOpen, setCalDrawerOpen] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const adjusted = cutoutMarginPct >= 0 || (Object.keys(DEFAULT_ANDROID_OVERLAY_CALIBRATION) as (keyof AndroidOverlayCalibration)[])
+    .some(key => calibration[key] !== DEFAULT_ANDROID_OVERLAY_CALIBRATION[key]);
+  useEffect(() => {
+    if (!confirmReset) return;
+    const timeout = window.setTimeout(() => setConfirmReset(false), 4000);
+    return () => window.clearTimeout(timeout);
+  }, [confirmReset]);
+  useEffect(() => { setConfirmReset(false); }, [cutoutMarginPct, calibration.cutoutMode, calibration.uiScalePct,
+    calibration.leftOffsetXRef, calibration.leftOffsetYRef, calibration.shopOffsetXRef, calibration.shopOffsetYRef, calibration.shopScalePct]);
   const alignment = typeof window === 'undefined' ? undefined : window.PRTSOverlay as {
     getAlignmentStatus?(): string;
     requestAlignment?(): void;
@@ -400,7 +411,9 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   useEffect(() => {
     if (!alignment?.getAlignmentStatus) return;
     const refresh = () => {
-      if (!document.hidden) setAlignmentStatus(alignment.getAlignmentStatus?.() ?? 'idle');
+      if (document.hidden) return;
+      try { setAlignmentStatus(alignment.getAlignmentStatus?.() ?? 'idle'); }
+      catch { setAlignmentStatus('cancelled'); }
     };
     refresh();
     const timer = window.setInterval(refresh, 1000);
@@ -647,7 +660,19 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
           </button>
         </header>
 
-        <div className="m-shop-body-wrap">
+        <div className={`m-shop-body-wrap${calDrawerOpen ? ' is-adjusting' : ''}`}>
+        {onUpdateCalibration && (
+          <CalibrationGuide
+            product={productMode}
+            surface="android"
+            adjusted={adjusted}
+            canPreview={Boolean(overlay && onTriggerCalibrationPreview)}
+            onInspect={() => {
+              setCalDrawerOpen(true);
+              if (overlay) onTriggerCalibrationPreview?.(8000);
+            }}
+          />
+        )}
         <div className="m-shop-meta-bar">
           <span className="m-shop-mode-copy">
             {activeComp
@@ -705,9 +730,10 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
 
         {(onSetCutoutMarginPct || onUpdateCalibration) && (
           <div className="m-shop-cutout-block" data-testid="mobile-shop-cutout-row" aria-label="游戏去占位栏与屏距同步校准">
-            <div className="m-shop-cutout-row">
+            <div className="m-shop-cutout-row" data-compact={Boolean(onUpdateCalibration && !calDrawerOpen)}
+              data-idle={alignmentStatus === 'idle'}>
               <span className="m-shop-cutout-label" title="适配全面屏挖孔、单侧占位、双侧对称及游戏内UI缩放">
-                屏距校准
+                {onUpdateCalibration && !calDrawerOpen ? (adjusted ? '已微调' : '标准对齐') : '屏距校准'}
               </span>
               <button
                 type="button"
@@ -781,15 +807,17 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
                   </button>
                 </span>
               )}
-              {alignment?.requestAlignment && (alignmentStatus === 'active' ||
+              {alignment?.requestAlignment && alignment.getAlignmentStatus && (alignmentStatus === 'active' ||
                 (cutoutMarginPct < 0 && calibration.cutoutMode === -1)) && (
                 <button
                   type="button"
-                  className={`m-shop-cutout-btn${alignmentStatus === 'active' ? ' is-active' : ''}`}
+                  className={`m-shop-cutout-btn is-alignment${alignmentStatus === 'active' ? ' is-active' : ''}`}
                   disabled={alignmentStatus === 'pending' || alignmentStatus === 'shared'}
                   onClick={() => {
-                    if (alignmentStatus === 'active') alignment.stopAlignment?.();
-                    else { setAlignmentStatus('pending'); alignment.requestAlignment?.(); }
+                    try {
+                      if (alignmentStatus === 'active') alignment.stopAlignment?.();
+                      else { setAlignmentStatus('pending'); alignment.requestAlignment?.(); }
+                    } catch { setAlignmentStatus('cancelled'); }
                   }}
                 >
                   {alignmentStatus === 'active' ? '停止校准共享' : alignmentStatus === 'shared' ? '已复用画面' :
@@ -803,17 +831,17 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
                   onClick={() => onTriggerCalibrationPreview(8000)}
                   title="在屏幕上叠加8秒青色左框与金色商店槽对齐线框"
                 >
-                  线框8s
+                  试框 8 秒
                 </button>
               )}
               {onUpdateCalibration && (
                 <button
                   type="button"
-                  className={`m-shop-cutout-btn${calDrawerOpen ? ' is-active' : ''}`}
+                  className={`m-shop-cutout-btn is-adjust${calDrawerOpen ? ' is-active' : ''}`}
                   aria-expanded={calDrawerOpen}
-                  onClick={() => setCalDrawerOpen(prev => !prev)}
+                  onClick={() => { setConfirmReset(false); setCalDrawerOpen(prev => !prev); }}
                 >
-                  精调{calDrawerOpen ? '▴' : '▾'}
+                  {calDrawerOpen ? '收起精调 ▴' : '位置微调 ▾'}
                 </button>
               )}
             </div>
@@ -835,12 +863,14 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
                   <button
                     type="button"
                     className="m-shop-cutout-btn"
+                    disabled={!adjusted}
                     onClick={() => {
-                      onSetCutoutMarginPct?.(-1);
+                      if (!confirmReset) { setConfirmReset(true); return; }
+                      setConfirmReset(false);
                       onUpdateCalibration({ ...DEFAULT_ANDROID_OVERLAY_CALIBRATION });
                     }}
                   >
-                    重置校准
+                    {confirmReset ? '确认全部重置' : '恢复标准'}
                   </button>
                 </div>
                 <p className="m-shop-cutout-hint">有游戏画面授权时可自动识别，未授权时按屏幕与挖孔位置对齐。UI 缩放低于 100% 时优先使用手动值。</p>

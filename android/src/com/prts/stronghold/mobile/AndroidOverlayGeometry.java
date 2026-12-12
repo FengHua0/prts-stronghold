@@ -495,6 +495,28 @@ final class AndroidOverlayGeometry {
         return 0;
     }
 
+    private static boolean isShopGold(int r, int g, int b) {
+        return r > 155 && g >= 85 && g <= 235 && b < 110 && r - b > 75;
+    }
+
+    // Match the dark-backed price digit at the top centre, not just the broad
+    // header/interior regions that can match two neighbouring grids.
+    private static boolean hasShopPrice(ByteBuffer buf, int w, int h, int stride, int pixelStride,
+            float x, float y, float sc) {
+        // 24x24 reference units around (105, 19), sampled on an 8x8 grid.
+        int gold = 0, dark = 0;
+        for (int iy = 0; iy < 8; iy++) for (int ix = 0; ix < 8; ix++) {
+            int px = Math.round(x + (93 + (ix + 0.5f) * 3) * sc);
+            int py = Math.round(y + (7 + (iy + 0.5f) * 3) * sc);
+            if (px < 0 || px >= w || py < 0 || py >= h) return false;
+            int at = py * stride + px * pixelStride;
+            int r = buf.get(at) & 255, g = buf.get(at+1) & 255, b = buf.get(at+2) & 255;
+            if (isShopGold(r, g, b)) gold++;
+            if (r + g + b < 150) dark++;
+        }
+        return gold >= 4 && dark >= 32;
+    }
+
     // Shelf measurements are independent from the portrait fit. Only accept a grid
     // supported by the wallet, collapse control AND at least three card interiors.
     // Failed visual reads do not suppress protocol-based highlights.
@@ -525,7 +547,7 @@ final class AndroidOverlayGeometry {
                     if (px < 0 || px >= w || py < 0 || py >= h) continue;
                     int at = py * stride + px * pixelStride;
                     int r = buf.get(at) & 255, g = buf.get(at+1) & 255, b = buf.get(at+2) & 255;
-                    if (r > 155 && g >= 85 && g <= 235 && b < 110 && r - b > 75) gold++;
+                    if (isShopGold(r, g, b)) gold++;
                     if (r + g + b < 150) dark++;
                     py = Math.round(h - (78f - (iy + 0.5f) * 5.7f) * sc);
                     if (py < 0 || py >= h) continue;
@@ -555,8 +577,14 @@ final class AndroidOverlayGeometry {
                     }
                     if (tier >= 9 && mid >= 14) cards++;
                 }
-                int score = cards * 100 + Math.min(gold, 24) + Math.min(bright, 24);
-                if (cards >= 3 && score > best) { best = score; result = new HorizontalInsets(left, right, pct, left); }
+                if (cards < 3) continue;
+                int prices = 0;
+                for (int slot = 0; slot < 4; slot++) {
+                    if (hasShopPrice(buf, w, h, stride, pixelStride, x - slot * 220 * sc, y, sc)) prices++;
+                }
+                // Only rank already valid shelves; bought/covered tags are optional.
+                int score = (prices >= 3 ? 200 : 0) + cards * 100 + Math.min(gold, 24) + Math.min(bright, 24);
+                if (score > best) { best = score; result = new HorizontalInsets(left, right, pct, left); }
             }
         }
         return result;

@@ -2,13 +2,14 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { ChevronLeft, ChevronRight, Heart, Skull } from 'lucide-react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
-import { REPORT_SEATS, roundMetrics, type BattleReport } from './battleReportData';
+import type { BattleReport } from './battleReportData';
 import { seatDisplayText } from './BattleReportPanels';
 import { isArchivedBattleReport, type ReportSeat } from './battleReports';
+import { metricText } from './battleRoundOutcome';
 import { isSoloMode } from './combatTelemetry';
 import { formatCovenantChipLabel, formatCovenantChipTitle, formatCovenantsTooltip, visibleSeatCovenants } from './covenantBonds';
 import { useDesktopTheme } from './desktopTheme';
-import { computePrepReadyState } from './hudTelemetryViewModel';
+import { buildSeatTelemetryMetrics, computePrepReadyState } from './hudTelemetryViewModel';
 import { contrastInkForHex, getThemeChartPalette } from './prtsChartKit';
 
 export interface SeatTelemetryStripProps {
@@ -50,78 +51,29 @@ export function SeatTelemetryStrip({
 
   const effectiveRound = Math.max(1, Math.min(maxRound, selectedRound));
 
-  const { cards, maxMetric, totalLeaks, totalAssists, totalEscaped } = useMemo(() => {
-    const seats = solo ? ([1] as const) : REPORT_SEATS;
-    const targetRounds = cumulative
-      ? report.rounds
-      : report.rounds.filter(r => r.number === effectiveRound);
-
-    const allLeakedRounds = new Set<number>();
-    for (const r of targetRounds) {
-      if (r.allPlayersLeaked) {
-        allLeakedRounds.add(r.number);
-        continue;
-      }
-      if (r.assistsStatus === 'skipped') {
-        const aliveSeats = seats.filter(id => {
-          const el = report.eliminated[id];
-          return el === undefined || r.number <= el;
-        });
-        if (
-          aliveSeats.length > 0
-          && aliveSeats.every(id => (roundMetrics(r, id, report.self)[0]?.value ?? 0) > 0)
-        ) {
-          allLeakedRounds.add(r.number);
-        }
-      }
-    }
-
-    const list = seats.map(s => {
+  const { cards, maxMetric, team } = useMemo(() => {
+    const stats = buildSeatTelemetryMetrics(report, cumulative ? 'all' : effectiveRound);
+    const list = stats.cards.map(card => {
+      const s = card.seat;
       const lineup = report.lineups[s];
       const hp = report.hp[s];
       const elim = report.eliminated[s];
-      let leaks = 0;
-      let assists = 0;
-      let escaped = 0;
-      for (const r of targetRounds) {
-        if (elim !== undefined && r.number > elim) continue;
-        const [lk, as] = roundMetrics(r, s, report.self);
-        const rLeak = lk?.value ?? 0;
-        const rEsc = allLeakedRounds.has(r.number) && r.uncoveredLeaks[s] === undefined
-          ? rLeak
-          : Math.min(rLeak, r.uncoveredLeaks[s] ?? 0);
-        leaks += rLeak;
-        escaped += rEsc;
-        assists += as?.value ?? 0;
-      }
-      const covered = Math.max(0, leaks - escaped);
       const bonds = visibleSeatCovenants(lineup, report.deckPool, compact ? 4 : 8);
       return {
-        seat: s,
+        ...card,
         label: seatDisplayText(s, report),
         isSelf: report.self === s,
         isFocus: focusSeat === s,
         hp,
-        shopLevel: lineup?.shopLevel ?? null,
+        shopLevel: Math.max(lineup?.shopLevel ?? 0, report.shopLevels?.[s] ?? 0) || null,
         elim,
         eliminated: elim !== undefined,
-        leaks,
-        covered,
-        escaped,
-        assists,
         bonds,
       };
     });
 
-    const maxM = Math.max(1, ...list.map(c => Math.max(c.leaks, c.assists)));
-    return {
-      cards: list,
-      maxMetric: maxM,
-      totalLeaks: list.reduce((sum, c) => sum + c.leaks, 0),
-      totalAssists: list.reduce((sum, c) => sum + c.assists, 0),
-      totalEscaped: list.reduce((sum, c) => sum + c.escaped, 0),
-    };
-  }, [compact, cumulative, effectiveRound, focusSeat, report, solo]);
+    return { ...stats, cards: list };
+  }, [compact, cumulative, effectiveRound, focusSeat, report]);
 
   const stepRound = (delta: number) => {
     if (cumulative) {
@@ -211,14 +163,14 @@ export function SeatTelemetryStrip({
 
           {!solo && (
             <div className="d-unified-pills" aria-label="队伍漏兜汇总">
-              <span className="d-unified-pill" data-tone={totalLeaks > 0 ? 'leak' : 'muted'}>
-                漏 {totalLeaks}
+              <span className="d-unified-pill" data-tone={team.leaks?.value ? 'leak' : 'muted'}>
+                漏 {metricText(team.leaks)}
               </span>
-              <span className="d-unified-pill" data-tone={totalAssists > 0 ? 'assist' : 'muted'}>
-                兜 {totalAssists}
+              <span className="d-unified-pill" data-tone={team.assists?.value ? 'assist' : 'muted'}>
+                兜 {metricText(team.assists)}
               </span>
-              <span className="d-unified-pill" data-tone={totalEscaped > 0 ? 'escape' : 'muted'}>
-                {totalEscaped > 0 ? `逃 ${totalEscaped}` : '零逃'}
+              <span className="d-unified-pill" data-tone={team.escaped?.value ? 'escape' : 'muted'}>
+                {team.escaped?.value === 0 ? '零逃' : `逃 ${metricText(team.escaped)}`}
               </span>
             </div>
           )}
@@ -240,9 +192,11 @@ export function SeatTelemetryStrip({
 
       <div className="d-unified-seats-grid">
         {cards.map(card => {
-          const assistPct = (card.assists / maxMetric) * 100;
+          const assistPct = ((card.assists?.value ?? 0) / maxMetric) * 100;
           const coveredPct = (card.covered / maxMetric) * 100;
-          const escapedPct = (card.escaped / maxMetric) * 100;
+          const escapedPct = ((card.escaped?.value ?? 0) / maxMetric) * 100;
+          const assistTone = card.assists?.value ? 'assist' : undefined;
+          const leakTone = card.escaped?.value ? 'escape' : card.leaks?.value ? 'leak' : undefined;
           const seatPrep = !card.eliminated ? (prepReady?.bySeat[card.seat] ?? null) : null;
           const interactive = Boolean(onSelectSeat && !solo);
           const Tag = interactive ? 'button' : 'div';
@@ -253,7 +207,7 @@ export function SeatTelemetryStrip({
               className="d-unified-seat-card"
               data-self={card.isSelf}
               data-focus={card.isFocus}
-              data-escaped={card.escaped > 0 && !card.eliminated}
+              data-escaped={escapedPct > 0 && !card.eliminated}
               data-eliminated={card.eliminated}
               data-prep-solo={seatPrep?.isSoloBottleneck ? 'true' : undefined}
               title={interactive ? '点击切换主视角席位' : undefined}
@@ -320,27 +274,27 @@ export function SeatTelemetryStrip({
                 </div>
               )}
 
-              {card.eliminated ? (
+              {card.eliminated && (cumulative || effectiveRound > card.elim) ? (
                 <div className="d-unified-recycled">持卡已回流共享池</div>
               ) : (
                 <div className="d-unified-bars">
                   <div className="d-unified-bar-row">
-                    <span className="d-unified-bar-tag" data-tone={card.assists > 0 ? 'assist' : undefined}>兜</span>
+                    <span className="d-unified-bar-tag" data-tone={assistTone}>兜</span>
                     <span className="d-unified-bar-track">
                       {assistPct > 0 && <i className="is-assist" style={{ width: `${assistPct}%` }} />}
                     </span>
-                    <b className="d-unified-bar-val" data-tone={card.assists > 0 ? 'assist' : undefined}>
-                      {card.assists > 0 ? `+${card.assists}` : '0'}
+                    <b className="d-unified-bar-val" data-tone={assistTone}>
+                      {card.assists?.value ? '+' : ''}{metricText(card.assists)}
                     </b>
                   </div>
                   <div className="d-unified-bar-row">
-                    <span className="d-unified-bar-tag" data-tone={card.escaped > 0 ? 'escape' : card.leaks > 0 ? 'leak' : undefined}>漏</span>
+                    <span className="d-unified-bar-tag" data-tone={leakTone}>漏</span>
                     <span className="d-unified-bar-track">
                       {coveredPct > 0 && <i className="is-covered" style={{ width: `${coveredPct}%` }} />}
                       {escapedPct > 0 && <i className="is-escaped" style={{ width: `${escapedPct}%` }} />}
                     </span>
-                    <b className="d-unified-bar-val" data-tone={card.escaped > 0 ? 'escape' : card.leaks > 0 ? 'leak' : undefined}>
-                      {card.leaks === 0 ? '0' : card.escaped > 0 ? `${card.leaks} 逃${card.escaped}` : `${card.leaks}`}
+                    <b className="d-unified-bar-val" data-tone={leakTone}>
+                      {metricText(card.leaks)}{card.escaped?.value ? ` 逃${metricText(card.escaped)}` : ''}
                     </b>
                   </div>
                 </div>

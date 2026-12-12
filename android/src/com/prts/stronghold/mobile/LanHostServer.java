@@ -337,6 +337,7 @@ final class LanHostServer {
         String stageId = capture.optString("stage_id", "");
         JSONObject players = new JSONObject();
         JSONObject hp = new JSONObject();
+        JSONObject eliminated = new JSONObject();
         JSONObject lineups = new JSONObject();
         JSONArray seats = capture.getJSONArray("seats");
         for (int i = 0; i < seats.length(); i++) {
@@ -347,6 +348,7 @@ final class LanHostServer {
             String name = BattleCaptureState.playerName(number);
             int level = seat.optInt("shopLevel");
             players.put(key, name);
+            if (seat.optInt("elimRound") > 0) eliminated.put(key, seat.getInt("elimRound"));
             if (seat.optInt("hp", -1) >= 0) hp.put(key, seat.getInt("hp"));
             JSONArray active = new JSONArray();
             JSONArray bonds = seat.getJSONArray("bonds");
@@ -384,7 +386,7 @@ final class LanHostServer {
             }
             lineups.put(key, lineup.put("shop_level", level).put("active_bonds", active));
         }
-        report.put("stage_id", stageId).put("players", players).put("hp", hp).put("lineups", lineups)
+        report.put("stage_id", stageId).put("players", players).put("hp", hp).put("eliminated", eliminated).put("lineups", lineups)
             .put("self_operator_peaks", capture.optJSONArray("self_operator_peaks") != null ? capture.getJSONArray("self_operator_peaks") : new JSONArray())
             .put("round_lineups", capture.optJSONObject("round_lineups") != null ? capture.getJSONObject("round_lineups") : new JSONObject())
             .put("battle_config", new JSONObject()
@@ -409,10 +411,12 @@ final class LanHostServer {
             for (int j = 0; j < rows.length(); j++) {
                 JSONObject seat = rows.getJSONObject(j);
                 String key = String.valueOf(seat.getInt("seat"));
-                leaks.put(key, seat.getInt("leaked"));
-                assists.put(key, seat.getInt("assisted"));
-                escaped.put(key, seat.getInt("escaped"));
-                if (seat.getInt("seat") == self) row.put("self_leaks", seat.getInt("leaked"));
+                if (seat.optBoolean("leakKnown", true)) {
+                    leaks.put(key, seat.getInt("leaked"));
+                    if (seat.getInt("seat") == self) row.put("self_leaks", seat.getInt("leaked"));
+                }
+                if (seat.optBoolean("assistKnown", true)) assists.put(key, seat.getInt("assisted"));
+                if (seat.optBoolean("escapeKnown", true)) escaped.put(key, seat.getInt("escaped"));
             }
             rounds.put(String.valueOf(index), row.put("leaks", leaks).put("assists_others", assists).put("uncovered_leaks", escaped));
         }

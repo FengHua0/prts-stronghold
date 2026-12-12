@@ -503,7 +503,7 @@ function extractMobileSeatsBoardsAndBonds(seatsObj: unknown): {
         const bondId = sanitizeTraceString(b.bond_id ?? b.bondId, 48);
         if (!bondId) continue;
         const stacks = clampTraceInt(b.stacks, 0, MAX_BOND_INT_VALUE, 0);
-        const count = clampTraceInt(b.count ?? b.opCount ?? b.op_count, 0, MAX_BOND_INT_VALUE, 0);
+        const count = clampTraceInt(b.opCount ?? b.op_count ?? b.count, 0, MAX_BOND_INT_VALUE, 0);
         bondTuples.push([bondId, stacks, count]);
       }
       if (bondTuples.length > 0) bondsBySeat[seatKey] = bondTuples;
