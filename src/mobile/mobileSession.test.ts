@@ -659,6 +659,7 @@ test('resolveCompScoreTier 与 buildAndroidShopTargetsPayload 校验', async () 
     holdNames: [],
     equipNames: [],
     covenantNames: [],
+    bannedNames: [],
     autoTriple: true,
     stopOnGold: true,
     enabled: false,
@@ -677,7 +678,7 @@ test('resolveCompScoreTier 与 buildAndroidShopTargetsPayload 校验', async () 
         { id: 'char_1035_wisdel', kind: 'operator', name: '维什戴尔', tier: 6, mode: 'key' },
         { id: 'char_237_gravel', kind: 'operator', name: '砾', tier: 1, mode: 'track' },
         { id: 'char_1014_nearl2', kind: 'operator', name: '耀骑士临光', tier: 5, mode: 'hold' },
-        { id: 'trap_custom_1', kind: 'equip', name: '突击手徽章', tier: 2, mode: 'track' },
+        { id: 'trap_custom_1', kind: 'equip', name: '「突击手徽章」★', tier: 2, mode: 'track' },
       ],
       mutedIds: [],
       covenants: ['炎', '不屈'],
@@ -689,6 +690,8 @@ test('resolveCompScoreTier 与 buildAndroidShopTargetsPayload 校验', async () 
   assert.equal(freestylePayload.transitionNames.includes('砾'), false, 'banned custom operator must be excluded');
   assert.deepEqual(freestylePayload.holdNames, ['耀骑士临光']);
   assert.deepEqual(freestylePayload.equipNames, ['突击手徽章']);
+  assert.ok(freestylePayload.bannedNames.includes('砾'), 'bannedNames includes explicit banned operator');
+  assert.ok(freestylePayload.bannedNames.length > 1, 'bannedNames expands operators blocked by bannedCovenants');
   assert.ok(freestylePayload.covenantNames.length > 0, 'unbanned custom covenant 不屈 expands into covenantNames');
   assert.equal(freestylePayload.autoTriple, false);
   assert.equal(freestylePayload.stopOnGold, false);
@@ -710,17 +713,45 @@ test('resolveCompScoreTier 与 buildAndroidShopTargetsPayload 校验', async () 
   assert.deepEqual(litePayload.coreNames, ['维什戴尔']);
   assert.deepEqual(litePayload.equipNames, []);
 
-  // 3. parseHudPrefsJson 新增 shopHighlight 与 cutoutMarginPct 字段解析
+  // 3. parseHudPrefsJson 新增 shopHighlight / cutoutMarginPct / v3.2.6 校准与诊断字段解析
   const defaultHud = parseHudPrefsJson('{}');
   assert.equal(defaultHud.shopHighlight, true);
   assert.equal(defaultHud.cutoutMarginPct, -1);
+  assert.equal(defaultHud.calibration.uiScalePct, 100);
+  assert.equal(defaultHud.calibration.cutoutMode, -1);
 
-  const customHud = parseHudPrefsJson(JSON.stringify({ shopHighlight: false, cutoutMarginPct: 6 }));
+  const customHud = parseHudPrefsJson(JSON.stringify({
+    shopHighlight: false,
+    cutoutMarginPct: 6,
+    calUiScale: 94,
+    calLeftX: 16,
+    calLeftY: -12,
+    calShopX: -8,
+    calShopY: 10,
+    calShopScale: 106,
+    calCutoutMode: 1,
+    screenWidth: 2400,
+    screenHeight: 1080,
+    cutoutLeft: 108,
+    cutoutRight: 0,
+    autoInsetLocked: true,
+    targetCount: 9,
+  }));
   assert.equal(customHud.shopHighlight, false);
   assert.equal(customHud.cutoutMarginPct, 6);
+  assert.equal(customHud.calibration.uiScalePct, 94);
+  assert.equal(customHud.calibration.leftOffsetXRef, 16);
+  assert.equal(customHud.calibration.shopScalePct, 106);
+  assert.equal(customHud.calibration.cutoutMode, 1);
+  assert.equal(customHud.diagnostics.screenWidth, 2400);
+  assert.equal(customHud.diagnostics.cutoutLeft, 108);
+  assert.equal(customHud.diagnostics.autoInsetLocked, true);
+  assert.equal(customHud.diagnostics.targetCount, 9);
 
-  const clampedHud = parseHudPrefsJson(JSON.stringify({ cutoutMarginPct: 99 }));
+  const clampedHud = parseHudPrefsJson(JSON.stringify({ cutoutMarginPct: 99, calUiScale: 50, calShopScale: 200 }));
   assert.equal(clampedHud.cutoutMarginPct, 12);
+  assert.equal(clampedHud.calibration.uiScalePct, 90);
+  assert.equal(clampedHud.calibration.shopScalePct, 115);
 });
 
 test('悬浮抽屉移除扫盟约入口、禁选红标激活、分档评分胶囊与未抓包提示条', async () => {
@@ -808,6 +839,32 @@ test('悬浮抽屉移除扫盟约入口、禁选红标激活、分档评分胶�
   assert.doesNotMatch(runningHtml, /m-ov-capture-banner/);
   assert.match(runningHtml, /自定义描框库/);
   assert.match(runningHtml, /打开商店描框目标库/);
+});
+
+test('画面校准由两版安卓用户在自动模式主动授权，旧壳与手动模式不显示入口', async () => {
+  const { MobileShopTargetSheet } = await import('./MobileShopTargetSheet');
+  const globals = globalThis as Record<string, unknown>;
+  const prevWindow = globals.window;
+  let prompts = 0;
+  try {
+    for (const productMode of ['full', 'telemetry'] as const) {
+      const render = (cutoutMarginPct: number) => renderToStaticMarkup(createElement(MobileShopTargetSheet, {
+        open: true, productMode, overlay: true, enabled: true, round: 4, cutoutMarginPct,
+        onClose() {}, onToggleEnabled() {}, onSetCutoutMarginPct() {},
+      }));
+      globals.window = { location: { search: '?mobile=1&overlay=1' }, PRTSOverlay: {} };
+      assert.doesNotMatch(render(-1), /授权画面校准/);
+      globals.window = { location: { search: '?mobile=1&overlay=1' }, PRTSOverlay: {
+        requestAlignment() { prompts++; }, getAlignmentStatus: () => 'idle',
+      } };
+      assert.match(render(-1), /授权画面校准/);
+      assert.doesNotMatch(render(0), /授权画面校准/);
+    }
+    assert.equal(prompts, 0, 'render never requests MediaProjection');
+  } finally {
+    if (prevWindow === undefined) delete globals.window;
+    else globals.window = prevWindow;
+  }
 });
 
 test('MobileShopTargetSheet 完整版与 Lite 纯净版 SSR 渲染与零攻略泄漏校验', async () => {

@@ -4,63 +4,137 @@ import java.nio.ByteBuffer;
 
 final class AndroidOverlayGeometry {
     static final class HorizontalInsets {
-        final int leftInset, rightInset;
+        final int leftInset, rightInset, uiScale, shopLeft;
         HorizontalInsets(int leftInset, int rightInset) {
+            this(leftInset, rightInset, 0, leftInset);
+        }
+        HorizontalInsets(int leftInset, int rightInset, int uiScale, int shopLeft) {
             this.leftInset = leftInset;
             this.rightInset = rightInset;
+            this.uiScale = uiScale;
+            this.shopLeft = shopLeft;
         }
+    }
+
+    static final class OverlayCalibration {
+        static final OverlayCalibration DEFAULT = new OverlayCalibration(100, 0, 0, 0, 0, 100, -1);
+        final int uiScalePct;       // 90..100
+        final int leftOffsetXRef;   // -120..120
+        final int leftOffsetYRef;   // -120..120
+        final int shopOffsetXRef;   // -120..120
+        final int shopOffsetYRef;   // -120..120
+        final int shopScalePct;     // 85..115
+        /** -1=auto(detected/asymmetric), 0=edge-to-edge(0%), 1=cutout-side-only, 2=symmetric */
+        final int cutoutMode;
+
+        OverlayCalibration(int uiScalePct, int leftOffsetXRef, int leftOffsetYRef,
+                int shopOffsetXRef, int shopOffsetYRef, int shopScalePct, int cutoutMode) {
+            this.uiScalePct = Math.max(90, Math.min(100, uiScalePct));
+            this.leftOffsetXRef = Math.max(-120, Math.min(120, leftOffsetXRef));
+            this.leftOffsetYRef = Math.max(-120, Math.min(120, leftOffsetYRef));
+            this.shopOffsetXRef = Math.max(-120, Math.min(120, shopOffsetXRef));
+            this.shopOffsetYRef = Math.max(-120, Math.min(120, shopOffsetYRef));
+            this.shopScalePct = Math.max(85, Math.min(115, shopScalePct));
+            this.cutoutMode = Math.max(-1, Math.min(2, cutoutMode));
+        }
+
+        OverlayCalibration withDetectedScale(int pct) {
+            if (uiScalePct != 100 || (pct != 90 && pct != 95)) return this;
+            return new OverlayCalibration(pct, leftOffsetXRef, leftOffsetYRef, shopOffsetXRef, shopOffsetYRef, shopScalePct, cutoutMode);
+        }
+
+        boolean isDefault() {
+            return uiScalePct == 100 && leftOffsetXRef == 0 && leftOffsetYRef == 0
+                && shopOffsetXRef == 0 && shopOffsetYRef == 0 && shopScalePct == 100 && cutoutMode == -1;
+        }
+    }
+
+    static String cleanEquipName(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        while (s.endsWith("★")) s = s.substring(0, s.length() - 1).trim();
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == '“' || ch == '”' || ch == '"' || ch == '\'' || ch == '「' || ch == '」' || Character.isWhitespace(ch)) continue;
+            sb.append(ch);
+        }
+        return sb.toString().trim();
+    }
+
+    /**
+     * Converts visual horizontal insets detected on a downsampled MediaProjection frame (e.g. 1920x864)
+     * back into real physical display pixels (e.g. 2400x1080) so OverlayService screenLayout() matches 100%.
+     */
+    static HorizontalInsets scaleDetectedInsetsToScreen(
+        int captureW,
+        int captureH,
+        int screenW,
+        int screenH,
+        HorizontalInsets detected
+    ) {
+        if (detected == null || captureW <= 0 || captureH <= 0 || screenW <= 0 || screenH <= 0) return null;
+        if (captureW <= captureH || screenW <= screenH) return null;
+        float capAspect = captureW / (float) captureH;
+        float scrAspect = screenW / (float) screenH;
+        if (Math.abs(capAspect - scrAspect) > 0.08f) return null;
+        float ratio = screenW / (float) captureW;
+        int maxInset = Math.round(screenW * 0.14f);
+        int realL = Math.max(0, Math.min(maxInset, Math.round(detected.leftInset * ratio)));
+        int realR = Math.max(0, Math.min(maxInset, Math.round(detected.rightInset * ratio)));
+        int shopLeft = Math.max(0, Math.min(maxInset, Math.round(detected.shopLeft * ratio)));
+        return new HorizontalInsets(realL, realR, detected.uiScale, shopLeft);
     }
 
     static final class HorizontalInsetStabilizer {
         private int lastW = -1, lastH = -1;
-        private int candLeft = -1, candRight = -1;
-        private int candStreak = 0;
-        private int committedLeft = -1, committedRight = -1;
+        private HorizontalInsets candidate, committed;
+        private int streak, misses;
+        private long generation = -1;
 
         void reset() {
-            lastW = -1;
-            lastH = -1;
-            candLeft = -1;
-            candRight = -1;
-            candStreak = 0;
-            committedLeft = -1;
-            committedRight = -1;
+            lastW = lastH = -1;
+            candidate = committed = null;
+            streak = misses = 0;
         }
 
-        /**
-         * Feeds a raw visual horizontal inset detection and returns a newly committed HorizontalInsets
-         * only after 3 consecutive agreeing frames (±10px), suppressing transient glitches and <= 6px micro-jitter.
-         */
+        void setGeneration(long value) {
+            if (value != generation) { reset(); generation = value; }
+        }
+
+        void freeze() { streak = 0; }
+
+        private static boolean agrees(HorizontalInsets a, HorizontalInsets b, int tolerance) {
+            return a != null && b != null && a.uiScale == b.uiScale
+                && Math.abs(a.leftInset - b.leftInset) <= tolerance
+                && Math.abs(a.rightInset - b.rightInset) <= tolerance
+                && Math.abs(a.shopLeft - b.shopLeft) <= tolerance;
+        }
+
+        // A frozen frame (drawer, overlay or rotation) is not a failed board sample.
+        // Negative insets explicitly expire a stale lock after nine usable misses.
         HorizontalInsets update(int w, int h, HorizontalInsets sample) {
-            if (w != lastW || h != lastH) {
-                reset();
-                lastW = w;
-                lastH = h;
-            }
-            if (sample == null) {
-                candStreak = 0;
+            if (w != lastW || h != lastH) { reset(); lastW = w; lastH = h; }
+            if (sample != null && committed != null && committed.uiScale > 0 && sample.uiScale == 0
+                    && Math.abs(sample.leftInset - committed.leftInset) <= 5 && Math.abs(sample.rightInset - committed.rightInset) <= 5) {
+                streak = misses = 0;
                 return null;
             }
-            if (candStreak > 0
-                && Math.abs(sample.leftInset - candLeft) <= 10
-                && Math.abs(sample.rightInset - candRight) <= 10) {
-                candLeft = Math.round((candLeft * candStreak + sample.leftInset) / (float) (candStreak + 1));
-                candRight = Math.round((candRight * candStreak + sample.rightInset) / (float) (candStreak + 1));
-                candStreak++;
-            } else {
-                candLeft = sample.leftInset;
-                candRight = sample.rightInset;
-                candStreak = 1;
+            if (sample == null || (committed != null && committed.uiScale > 0 && sample.uiScale == 0)) {
+                streak = 0;
+                if (++misses < 9) return null;
+                misses = 0;
+                committed = null;
+                return new HorizontalInsets(-1, -1);
             }
-            if (candStreak < 3) return null;
-            if (committedLeft >= 0
-                && Math.abs(candLeft - committedLeft) <= 6
-                && Math.abs(candRight - committedRight) <= 6) {
-                return null;
-            }
-            committedLeft = candLeft;
-            committedRight = candRight;
-            return new HorizontalInsets(committedLeft, committedRight);
+            misses = 0;
+            if (streak == 0 || !agrees(candidate, sample, 8)) {
+                candidate = sample;
+                streak = 1;
+            } else if (streak < 3) streak++;
+            if (streak < 3 || agrees(committed, candidate, 4)) return null;
+            committed = candidate;
+            return committed;
         }
     }
 
@@ -153,13 +227,123 @@ final class AndroidOverlayGeometry {
         return new ScreenLayout(fullW, fullH, leftInset, gameW, gameH, Math.min(gameW / 1920f, gameH / 1080f), landscape);
     }
 
+    static ScreenLayout computeScreenLayout(
+        int fullW,
+        int fullH,
+        int cutoutLeft,
+        int cutoutRight,
+        int manualMarginPct,
+        float density,
+        int autoLeftInset,
+        int autoRightInset,
+        int cutoutMode
+    ) {
+        boolean landscape = isWideHudCanvas(fullW, fullH, density);
+        if (!landscape || manualMarginPct >= 0) {
+            return computeScreenLayout(fullW, fullH, cutoutLeft, cutoutRight, manualMarginPct, density, autoLeftInset, autoRightInset);
+        }
+        if (cutoutMode == 2) {
+            return computeScreenLayout(fullW, fullH, cutoutLeft, cutoutRight, -1, density, -1, -1);
+        }
+        if (cutoutMode == 0) {
+            int gameW = Math.max(1, fullW), gameH = Math.max(1, fullH);
+            return new ScreenLayout(fullW, fullH, 0, gameW, gameH, Math.min(gameW / 1920f, gameH / 1080f), true);
+        }
+        if (cutoutMode == 1) {
+            int maxInset = Math.round(fullW * 0.12f);
+            int leftInset = Math.max(0, Math.min(maxInset, cutoutLeft));
+            int rightInset = Math.max(0, Math.min(maxInset, cutoutRight));
+            int gameW = Math.max(1, fullW - leftInset - rightInset), gameH = Math.max(1, fullH);
+            return new ScreenLayout(fullW, fullH, leftInset, gameW, gameH, Math.min(gameW / 1920f, gameH / 1080f), true);
+        }
+        // cutoutMode == -1 (auto): prefer auto-detected visual insets, else asymmetric cutout or ultrawide safe-area
+        if (autoLeftInset >= 0 && autoRightInset >= 0) {
+            return computeScreenLayout(fullW, fullH, cutoutLeft, cutoutRight, -1, density, autoLeftInset, autoRightInset);
+        }
+        int maxInset = Math.round(fullW * 0.12f);
+        int uw = (fullH > 0 && (float) fullW / fullH > 2.10f)
+            ? Math.min(maxInset, Math.max(0, Math.round((fullW - fullH * 2.01f) * 0.5f)))
+            : 0;
+        int leftInset = Math.max(uw, Math.max(0, Math.min(maxInset, cutoutLeft)));
+        int rightInset = Math.max(uw, Math.max(0, Math.min(maxInset, cutoutRight)));
+        int gameW = Math.max(1, fullW - leftInset - rightInset), gameH = Math.max(1, fullH);
+        return new ScreenLayout(fullW, fullH, leftInset, gameW, gameH, Math.min(gameW / 1920f, gameH / 1080f), true);
+    }
+
+    private static boolean portraitEdge(ByteBuffer buf, int stride, int pixelStride, int x, int y, int dx, int dy) {
+        int p = y * stride + x * pixelStride;
+        int r = buf.get(p) & 255, g = buf.get(p+1) & 255, b = buf.get(p+2) & 255;
+        int lo = Math.min(r, Math.min(g, b));
+        if (lo < 155 || Math.max(r, Math.max(g, b)) - lo > 38) return false;
+        int q = p + dy * stride + dx * pixelStride;
+        return (buf.get(q) & 255) + (buf.get(q+1) & 255) + (buf.get(q+2) & 255) < 3 * (lo - 38);
+    }
+
+    // Keep the two-square/pitch check in sync with the desktop watcher. No bitmap copies.
+    private static HorizontalInsets detectPortraitAnchor(ByteBuffer buf, int w, int h, int stride, int pixelStride,
+            int blackLeft, int right) {
+        HorizontalInsets result = null;
+        double unit = Math.min(w / 1920.0, h / 1080.0);
+        int gap = Math.max(2, (int)Math.round(3 * unit));
+        int tol = Math.max(2, (int)Math.round(4 * unit));
+        int step = Math.max(2, (int)Math.round(8 * unit));
+        int endX = Math.min(w - gap - 1, (int)Math.round(w * 0.14 + 42 * unit));
+        int best = 0;
+        for (int x = Math.max(gap, (int)(14 * unit)); x <= endX; x++) {
+            int votes = 0;
+            for (int y = Math.max(0, (int)(h * 0.5 - 270 * unit)); y < Math.min(h, h * 0.5 + 148 * unit); y += step) {
+                if (portraitEdge(buf, stride, pixelStride, x, y, -gap, 0)) votes++;
+            }
+            if (votes < 9) continue;
+            for (int pct = 100; pct >= 90; pct -= 5) {
+                int origin = Math.max(0, (int)Math.round(x - 34.5 * unit * pct / 100.0));
+                double sc = Math.min((w - origin - right) / 1920.0, unit) * pct / 100.0;
+                origin = Math.max(0, (int)Math.round(x - 34.5 * sc));
+                if (origin <= Math.max(2, 4 * unit)) origin = 0;
+                if (origin > w * 0.14 || sc <= 0) continue;
+                int side = (int)Math.round(106.8 * sc);
+                if (x + side + tol + gap >= w) continue;
+                // Two-player positions are the middle two rows of the four-player grid.
+                for (int count = 4; count >= 3; count--) {
+                    int matches = 0, quality = 0;
+                    for (int i = 0; i < count; i++) {
+                        int top = (int)Math.round(h * 0.5 + (207.5 + (i + (4-count)*0.5) * 126.4 - 540) * sc);
+                        if (top - gap - tol < 0 || top + side + tol + gap >= h) continue;
+                        int vertical = 0, horizontal = 0, opposite = 0;
+                        for (int j = 1; j <= 9; j++) {
+                            int pos = j * side / 10;
+                            if (portraitEdge(buf, stride, pixelStride, x, top + pos, -gap, 0)) vertical++;
+                        }
+                        if (vertical < 5) continue;
+                        for (int d = -tol; d <= tol; d++) {
+                            int row = 0, col = 0;
+                            for (int j = 1; j <= 9; j++) {
+                                int pos = j * side / 10;
+                                if (portraitEdge(buf, stride, pixelStride, x + pos, top + d, 0, -gap)) row++;
+                                if (portraitEdge(buf, stride, pixelStride, x + side + d, top + pos, gap, 0)) col++;
+                            }
+                            horizontal = Math.max(horizontal, row);
+                            opposite = Math.max(opposite, col);
+                        }
+                        if (horizontal >= 5 && opposite >= 4) {
+                            matches++;
+                            quality += vertical + horizontal + opposite;
+                        }
+                    }
+                    if (matches >= 2 && quality > best) {
+                        result = new HorizontalInsets(origin, right, pct, blackLeft); best = quality;
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
     /**
      * Automatically detects the true left/right horizontal UI insets directly from a captured RGBA game frame:
      * 1. Guards against all-black loading/fade screens via center brightness sampling.
      * 2. Measures asymmetric pure-black system placeholder / notch bars on left & right independently.
-     * 3. Locates the solid crimson top-left exit door rectangle (center = 105.6 ref-px) to recover the
-     *    exact in-game horizontal UI margin (0px when system placeholder bar is removed, or asymmetric/symmetric
-     *    when camera cutout bar or in-game screen-edge adaptation is active).
+     * 3. Prefer repeated avatar edges; only accept an exit-only hint near a known screen boundary.
      */
     static HorizontalInsets detectHorizontalUiInsets(
         ByteBuffer buf,
@@ -169,9 +353,13 @@ final class AndroidOverlayGeometry {
         int rowStride,
         int pixelStride
     ) {
-        if (buf == null || w < 320 || h < 180 || w <= h || pixelStride < 3 || rowStride < w * pixelStride) {
-            return null;
-        }
+        return detectHorizontalUiInsets(buf, limit, w, h, rowStride, pixelStride, 0, 0, false);
+    }
+
+    static HorizontalInsets detectHorizontalUiInsets(ByteBuffer buf, int limit, int w, int h, int rowStride,
+            int pixelStride, int cutoutLeft, int cutoutRight, boolean exitCovered) {
+        if (buf == null || w < 320 || h < 180 || w <= h || pixelStride < 3 || rowStride < (long) w * pixelStride
+                || (h - 1L) * rowStride + (w - 1L) * pixelStride + 3 > Math.min(limit, buf.limit())) return null;
         int maxInset = Math.round(w * 0.14f);
 
         // 1. Center non-black check: ignore all-black loading / transition frames
@@ -226,6 +414,17 @@ final class AndroidOverlayGeometry {
             else break;
         }
 
+        // Never mirror a left-only software inset to the shop. Physical black bars
+        // and the known ultrawide safe area are independent evidence on the right.
+        int natural = resolveHorizontalInset(w, h, 0, 0, -1);
+        int slack = Math.max(5, Math.round(w * 0.012f));
+        HorizontalInsets portraits = detectPortraitAnchor(buf, w, h, rowStride, pixelStride, blackLeft, blackRight);
+        if (portraits != null && portraits.leftInset + slack >= blackLeft) {
+            int right = resolveVisualRight(portraits.leftInset, blackLeft, blackRight, natural, cutoutLeft, cutoutRight, slack);
+            return new HorizontalInsets(portraits.leftInset, right, portraits.uiScale, blackLeft);
+        }
+        if (exitCovered) return null;
+
         // 3. Locate the solid crimson exit door box in the top-left HUD strip (y_ref = 36..118)
         float baseScale = Math.min(Math.max(1, w - blackLeft - blackRight) / 1920f, h / 1080f);
         if (baseScale <= 0f) return null;
@@ -276,19 +475,102 @@ final class AndroidOverlayGeometry {
         }
         if (bestStart < 0) return null;
 
-        // Solid crimson exit door center is calibrated at 105.6 ref-px from game UI left edge (0.0-0.2px error on PC & Android)
+        // The exit icon is only a fallback; its centre varies by client and theme.
         float doorCenter = (bestStart + bestEnd) * 0.5f;
         int rawLeft = Math.round(doorCenter - 105.6f * baseScale);
         int internalMargin = Math.max(0, Math.min(maxInset, rawLeft - blackLeft));
         // Snap tiny noise (<= 6px) near 0 cleanly to 0 when no black bar exists
         if (internalMargin <= 6) internalMargin = 0;
         int uiLeft = Math.min(maxInset, blackLeft + internalMargin);
-        int uiRight = Math.min(maxInset, blackRight + internalMargin);
-        return new HorizontalInsets(uiLeft, uiRight);
+        if (internalMargin > slack && Math.abs(uiLeft - natural) > slack
+                && Math.abs(uiLeft - cutoutLeft) > slack) return null;
+        int uiRight = resolveVisualRight(uiLeft, blackLeft, blackRight, natural, cutoutLeft, cutoutRight, slack);
+        return new HorizontalInsets(uiLeft, uiRight, 0, blackLeft);
     }
+
+    static int resolveVisualRight(int left, int blackLeft, int blackRight, int natural, int cutL, int cutR, int slack) {
+        if (blackLeft > 0 || blackRight > 0) return blackRight;
+        if (cutL > 0 && cutR == 0 && Math.abs(left - cutL) <= slack) return 0;
+        if (natural > 0 && Math.abs(left - natural) <= slack) return natural;
+        return 0;
+    }
+
+    // Shelf measurements are independent from the portrait fit. Only accept a grid
+    // supported by the wallet, collapse control AND at least three card interiors.
+    // Failed visual reads do not suppress protocol-based highlights.
+    static HorizontalInsets detectShopAnchor(ByteBuffer buf, int w, int h, int stride, int pixelStride,
+            HorizontalInsets board, int cutRight) {
+        if (buf == null || w < 320 || h < 180 || w <= h || pixelStride < 3 || stride < (long)w * pixelStride
+                || (h - 1L) * stride + (w - 1L) * pixelStride + 3 > buf.limit()) return null;
+        int left = board == null ? 0 : board.shopLeft;
+        int natural = resolveHorizontalInset(w, h, 0, 0, -1);
+        int[] options = { board == null ? natural : board.rightInset, 0, natural, cutRight };
+        int best = 0;
+        HorizontalInsets result = null;
+        for (int i = 0; i < options.length; i++) {
+            int right = options[i];
+            if (right < 0 || right > w * 0.14) continue;
+            boolean duplicate = false;
+            for (int j = 0; j < i; j++) if (Math.abs(options[j] - right) <= 3) duplicate = true;
+            if (duplicate) continue;
+            float base = Math.min((w - left - right) / 1920f, h / 1080f);
+            for (int pct = 100; pct >= 90; pct -= 5) {
+                float sc = base * pct / 90f;
+                float x = (w - right) - 459f * sc - 72f * (sc - base);
+                float y = h - 272f * sc - 36f * (sc - base);
+                int gold = 0, dark = 0, bright = 0, grey = 0;
+                for (int iy = 0; iy < 8; iy++) for (int ix = 0; ix < 18; ix++) {
+                    int px = Math.round(x + (228f + (ix + 0.5f) * 10f) * sc);
+                    int py = Math.round(y + (iy + 0.5f) * 5f * sc);
+                    if (px < 0 || px >= w || py < 0 || py >= h) continue;
+                    int at = py * stride + px * pixelStride;
+                    int r = buf.get(at) & 255, g = buf.get(at+1) & 255, b = buf.get(at+2) & 255;
+                    if (r > 155 && g >= 85 && g <= 235 && b < 110 && r - b > 75) gold++;
+                    if (r + g + b < 150) dark++;
+                    py = Math.round(h - (78f - (iy + 0.5f) * 5.7f) * sc);
+                    if (py < 0 || py >= h) continue;
+                    at = py * stride + px * pixelStride;
+                    r = buf.get(at) & 255; g = buf.get(at+1) & 255; b = buf.get(at+2) & 255;
+                    if (Math.max(r, Math.max(g,b)) - Math.min(r, Math.min(g,b)) <= 36) {
+                        grey++;
+                        if (r + g + b > 450) bright++;
+                    }
+                }
+                if (gold < 2 || dark < 36 || grey < 88 || bright < 4 || bright > 104) continue;
+                int cards = 0;
+                for (int slot = 0; slot < 4; slot++) {
+                    int tier = 0, mid = 0;
+                    for (int iy = 0; iy < 6; iy++) for (int ix = 0; ix < 6; ix++) {
+                        int px = Math.round(x + (26 + ix * 6 - slot * 220) * sc);
+                        int py = Math.round(y + (26 + iy * 7) * sc);
+                        if (px < 0 || px >= w || py < 0 || py >= h) continue;
+                        int at = py * stride + px * pixelStride;
+                        if ((buf.get(at) & 255) + (buf.get(at+1) & 255) + (buf.get(at+2) & 255) < 150) tier++;
+                        px = Math.round(x + (42 + ix * 24 - slot * 220) * sc);
+                        py = Math.round(y + (86 + iy * 18) * sc);
+                        if (px < 0 || px >= w || py < 0 || py >= h) continue;
+                        at = py * stride + px * pixelStride;
+                        int lum = (buf.get(at) & 255) + (buf.get(at+1) & 255) + (buf.get(at+2) & 255);
+                        if (lum >= 144 && lum < 720) mid++;
+                    }
+                    if (tier >= 9 && mid >= 14) cards++;
+                }
+                int score = cards * 100 + Math.min(gold, 24) + Math.min(bright, 24);
+                if (cards >= 3 && score > best) { best = score; result = new HorizontalInsets(left, right, pct, left); }
+            }
+        }
+        return result;
+    }
+
+    static int previewRows(int populated) { return populated >= 2 ? Math.min(4, populated) : 4; }
 
     static int leftCompanionX(ScreenLayout layout) {
         return layout.gameLeft + Math.round(150.2f * layout.scale);
+    }
+    static int leftCompanionX(ScreenLayout layout, OverlayCalibration cal) {
+        OverlayCalibration c = cal != null ? cal : OverlayCalibration.DEFAULT;
+        float uiFactor = c.uiScalePct / 100f;
+        return Math.max(0, layout.gameLeft + Math.round(150.2f * layout.scale * uiFactor + c.leftOffsetXRef * layout.scale));
     }
     static int leftCompanionSlotY(ScreenLayout layout, int slotIndex) {
         return leftCompanionSlotY(layout, slotIndex, 4);
@@ -300,8 +582,30 @@ final class AndroidOverlayGeometry {
         float excessY = Math.max(0f, layout.fullH - 1080f * layout.scale);
         return Math.round(excessY * 0.5f + (207f + (clampedSlot + centerOffsetSlots) * 126.2f) * layout.scale);
     }
+    static int leftCompanionSlotY(ScreenLayout layout, int slotIndex, int totalSlots, OverlayCalibration cal) {
+        OverlayCalibration c = cal != null ? cal : OverlayCalibration.DEFAULT;
+        int clampedTotal = Math.max(1, Math.min(4, totalSlots));
+        int clampedSlot = Math.max(0, Math.min(clampedTotal - 1, slotIndex));
+        float centerOffsetSlots = (4 - clampedTotal) * 0.5f;
+        float uiFactor = c.uiScalePct / 100f;
+        float effScale = layout.scale * uiFactor;
+        float avatarYRef = 207f + (clampedSlot + centerOffsetSlots) * 126.2f;
+        return Math.max(0, Math.round(layout.fullH * 0.5f + (avatarYRef - 540f) * effScale + c.leftOffsetYRef * layout.scale));
+    }
     static int leftCompanionSlotPitch(ScreenLayout layout) {
         return Math.max(1, Math.round(126.2f * layout.scale));
+    }
+    static int leftCompanionSlotPitch(ScreenLayout layout, OverlayCalibration cal) {
+        OverlayCalibration c = cal != null ? cal : OverlayCalibration.DEFAULT;
+        return Math.max(1, Math.round(126.2f * layout.scale * (c.uiScalePct / 100f)));
+    }
+    static RectInt leftCompanionAvatarRect(ScreenLayout layout, int slotIndex, int totalSlots, OverlayCalibration cal) {
+        OverlayCalibration c = cal != null ? cal : OverlayCalibration.DEFAULT;
+        float effScale = layout.scale * (c.uiScalePct / 100f);
+        int size = Math.max(8, Math.round(109.2f * effScale));
+        int x = Math.max(0, layout.gameLeft + Math.round(32.5f * effScale + c.leftOffsetXRef * layout.scale));
+        int y = leftCompanionSlotY(layout, slotIndex, totalSlots, c);
+        return new RectInt(x, y, size, size);
     }
     static boolean isCrimsonExitPixel(int r, int g, int b) {
         return r >= 48 && (r - g) >= 25 && (r - b) >= 25 && (10 * r) >= (18 * g) && (10 * r) >= (18 * b);
@@ -329,25 +633,9 @@ final class AndroidOverlayGeometry {
                 if (hideStreak >= 2) hidden = true;
                 return hidden;
             }
-            if (!exitDoorBlockedByHud) {
-                if (crimsonPct >= 0.22f) {
-                    boardAnchorSeenOnce = true;
-                    hideStreak = 0;
-                    hidden = false;
-                    return false;
-                }
-                if (crimsonPct < 0.08f) {
-                    if (boardAnchorSeenOnce) {
-                        hideStreak++;
-                        if (hideStreak >= 2) hidden = true;
-                    } else {
-                        hideStreak = 0;
-                        hidden = false;
-                    }
-                    return hidden;
-                }
-                return hidden;
-            }
+            // Only a confirmed detail panel hides the strip; the exit icon can
+            // disappear during spectating or under a docked HUD.
+            if (!exitDoorBlockedByHud && crimsonPct >= 0.22f) boardAnchorSeenOnce = true;
             hideStreak = 0;
             hidden = false;
             return false;
@@ -357,15 +645,28 @@ final class AndroidOverlayGeometry {
         return Math.max(0, Math.min(5, 5 - protocolSlot));
     }
     static RectInt computeShopSlotRect(ScreenLayout layout, int visualSlot) {
+        return computeShopSlotRect(layout, visualSlot, OverlayCalibration.DEFAULT);
+    }
+    static RectInt computeShopSlotRect(ScreenLayout layout, int visualSlot, OverlayCalibration cal) {
+        OverlayCalibration c = cal != null ? cal : OverlayCalibration.DEFAULT;
         int slot = Math.max(0, Math.min(5, visualSlot));
-        float k = 100f / 90f, sc = layout.scale * k, anchor = (k - 1f) * layout.scale;
+        float k = c.uiScalePct / 90f;
+        float shopMul = c.shopScalePct / 100f;
+        float sc = layout.scale * k * shopMul;
+        float anchor = (k - 1f) * layout.scale * shopMul;
         int right = layout.gameLeft + layout.gameW;
-        return new RectInt(Math.round(right - 960f * sc + (-599f + slot * 220f) * sc - 72f * anchor),
-            Math.round(layout.fullH - 272f * sc - 36f * anchor),
-            Math.max(1, Math.round(210f * sc)), Math.max(1, Math.round(262f * sc + 36f * anchor)));
+        return new RectInt(
+            Math.round(right - 960f * sc + (-599f + slot * 220f) * sc - 72f * anchor + c.shopOffsetXRef * layout.scale),
+            Math.round(layout.fullH - 272f * sc - 36f * anchor + c.shopOffsetYRef * layout.scale),
+            Math.max(1, Math.round(210f * sc)),
+            Math.max(1, Math.round(262f * sc + 36f * anchor))
+        );
     }
     static RectInt computeShopStripBounds(ScreenLayout layout) {
-        RectInt first = computeShopSlotRect(layout, 0), last = computeShopSlotRect(layout, 5);
+        return computeShopStripBounds(layout, OverlayCalibration.DEFAULT);
+    }
+    static RectInt computeShopStripBounds(ScreenLayout layout, OverlayCalibration cal) {
+        RectInt first = computeShopSlotRect(layout, 0, cal), last = computeShopSlotRect(layout, 5, cal);
         int x = Math.max(0, first.x - 6), y = Math.max(0, first.y - 6);
         return new RectInt(x, y, Math.max(0, Math.min(layout.fullW, last.x + last.width + 6) - x),
             Math.max(0, Math.min(layout.fullH, first.y + first.height + 6) - y));

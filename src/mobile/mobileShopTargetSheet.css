@@ -741,15 +741,91 @@ html[data-theme="closure"] .m-shop-sheet {
   color: var(--ms-muted);
 }
 
+.m-shop-cutout-block {
+  flex: none;
+  border-bottom: 1px solid var(--ms-line);
+  background: color-mix(in srgb, var(--ms-canvas) 65%, var(--ms-elev));
+}
+
 .m-shop-cutout-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
   padding: 5px 10px;
-  border-bottom: 1px solid var(--ms-line);
-  background: color-mix(in srgb, var(--ms-canvas) 65%, var(--ms-elev));
+}
+
+.m-shop-cutout-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
   flex: none;
+}
+
+.m-shop-cutout-btn.is-wireframe {
+  border-color: color-mix(in srgb, var(--ms-sec) 65%, transparent);
+  background: color-mix(in srgb, var(--ms-sec) 14%, var(--ms-canvas));
+  color: var(--ms-sec);
+}
+
+.m-shop-cal-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 10px 7px;
+  border-top: 1px dashed var(--ms-line);
+  background: color-mix(in srgb, var(--ms-canvas) 82%, var(--ms-bg));
+}
+
+.m-shop-cal-diag {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--ms-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.m-shop-cal-diag span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-shop-cutout-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ms-muted);
+}
+
+.m-shop-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 6px;
+}
+
+@media (max-width: 390px) {
+  .m-shop-cal-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.m-shop-cal-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  font-size: 10px;
+  color: var(--ms-muted);
+}
+
+.m-shop-cal-item span {
+  white-space: nowrap;
+  font-weight: 700;
 }
 
 .m-shop-cutout-label {

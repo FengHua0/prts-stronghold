@@ -14,15 +14,21 @@ public class CapturePermissionActivity extends Activity {
 
     private String scanId;
     private String mode;
+    private boolean serviceStarted;
 
     private boolean isRound() { return "round".equals(mode); }
 
     private boolean pending() {
+        if ("alignment".equals(mode)) return CovenantScanService.pendingAlignment(scanId);
         if (isRound()) return RoundScanState.matches(scanId) && RoundScanState.is("permission");
         return CovenantScanState.matches(scanId) && CovenantScanState.permissionPending();
     }
 
     private void fail(String message) {
+        if ("alignment".equals(mode)) {
+            CovenantScanService.cancelAlignment(scanId);
+            return;
+        }
         if (isRound()) RoundScanState.stop(message);
         else CovenantScanState.set("cancelled", message);
         OverlayService.showAfterScan();
@@ -66,6 +72,7 @@ public class CapturePermissionActivity extends Activity {
                     .putExtra("resultCode", result)
                     .putExtra("data", data);
                 startForegroundService(svc);
+                serviceStarted = true;
                 moveTaskToBack(true);
             } catch (RuntimeException error) {
                 fail("无法启动识别，请从应用内重新授权");
@@ -77,6 +84,9 @@ public class CapturePermissionActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (!serviceStarted && !isChangingConfigurations() && "alignment".equals(mode)) {
+            CovenantScanService.cancelAlignment(scanId);
+        }
         active = false;
         super.onDestroy();
     }

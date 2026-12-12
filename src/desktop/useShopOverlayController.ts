@@ -98,6 +98,7 @@ function isSameOverlayBridgeUiState(
   return (
     prev.available === next.available
     && prev.reason === next.reason
+    && prev.blockingReason === next.blockingReason
     && prev.safeGpu === next.safeGpu
     && prev.enabled === next.enabled
     && prev.shortcut === next.shortcut
@@ -109,7 +110,22 @@ function isSameOverlayBridgeUiState(
     && prev.showSubtagProb === next.showSubtagProb
     && prev.suggestUpgrade === next.suggestUpgrade
     && prev.slotOrderMode === next.slotOrderMode
+    && prev.shopProtocolPriority === next.shopProtocolPriority
+    && prev.keepVisibleWhenUnfocused === next.keepVisibleWhenUnfocused
     && prev.calibrationPreview === next.calibrationPreview
+    && prev.calibrationPending === next.calibrationPending
+    && prev.visible === next.visible
+    && prev.clientSource === next.clientSource
+    && prev.physicalWidth === next.physicalWidth
+    && prev.physicalHeight === next.physicalHeight
+    && prev.dpiScalePct === next.dpiScalePct
+    && prev.shopVisualDegraded === next.shopVisualDegraded
+    && prev.autoInsets?.locked === next.autoInsets?.locked
+    && prev.autoInsets?.left === next.autoInsets?.left
+    && prev.autoInsets?.right === next.autoInsets?.right
+    && prev.autoInsets?.uiScale === next.autoInsets?.uiScale
+    && prev.shopInsets?.uiScale === next.shopInsets?.uiScale
+    && prev.shopInsets?.right === next.shopInsets?.right
   );
 }
 
@@ -180,6 +196,11 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
           && prev.companionOffsetX === nextLocal.companionOffsetX
           && prev.companionOffsetY === nextLocal.companionOffsetY
           && prev.companionScale === nextLocal.companionScale
+          && prev.companionLockVisible === nextLocal.companionLockVisible
+          && prev.shopOffsetX === nextLocal.shopOffsetX
+          && prev.shopOffsetY === nextLocal.shopOffsetY
+          && prev.shopScale === nextLocal.shopScale
+          && prev.liteAutoTripleAnyPair === nextLocal.liteAutoTripleAnyPair
             ? prev
             : {
                 ...prev,
@@ -187,6 +208,11 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
                 companionOffsetX: nextLocal.companionOffsetX,
                 companionOffsetY: nextLocal.companionOffsetY,
                 companionScale: nextLocal.companionScale,
+                companionLockVisible: nextLocal.companionLockVisible,
+                shopOffsetX: nextLocal.shopOffsetX,
+                shopOffsetY: nextLocal.shopOffsetY,
+                shopScale: nextLocal.shopScale,
+                liteAutoTripleAnyPair: nextLocal.liteAutoTripleAnyPair,
               }
         ));
       }
@@ -391,6 +417,8 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
         || patch.showSubtag !== undefined
         || patch.suggestUpgrade !== undefined
         || patch.slotOrderMode !== undefined
+        || patch.shopProtocolPriority !== undefined
+        || patch.keepVisibleWhenUnfocused !== undefined
         || patch.shortcut !== undefined;
       if (!hasNativeKey) return null;
       try {

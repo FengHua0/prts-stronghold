@@ -149,7 +149,28 @@ public final class OverlayRoundContinuityTest {
             "Extreme narrow viewport preserves fixedWidth without negative budget");
     }
 
+    private static void testAlignmentConsent() {
+        check("idle".equals(CovenantScanService.alignmentStatus()), "no projection on startup");
+        check(!CovenantScanService.pendingAlignment(null) && !CovenantScanService.pendingAlignment(""), "empty consent rejected");
+        RoundScanState.begin();
+        check(CovenantScanService.beginAlignment().isEmpty(), "do not steal a pending round request");
+        CovenantScanService.stopAlignment();
+        check(RoundScanState.is("permission"), "alignment stop cannot cancel round permission");
+        RoundScanState.reset();
+        String first = CovenantScanService.beginAlignment();
+        check(!first.isEmpty() && CovenantScanService.pendingAlignment(first), "consent request created");
+        check(CovenantScanService.beginAlignment().isEmpty() && "pending".equals(CovenantScanService.alignmentStatus()), "no parallel prompts");
+        CovenantScanService.cancelAlignment(first);
+        check("cancelled".equals(CovenantScanService.alignmentStatus()), "cancel returns to geometric fallback");
+        String retry = CovenantScanService.beginAlignment();
+        CovenantScanService.cancelAlignment(first);
+        check(!first.equals(retry) && CovenantScanService.pendingAlignment(retry), "stale result cannot replace the retry");
+        CovenantScanService.stopAlignment();
+        check(!CovenantScanService.pendingAlignment(retry), "HUD close revokes pending consent");
+    }
+
     public static void main(String[] args) {
+        testAlignmentConsent();
         testOverlayGeometry();
         testShopHighlights();
         testRibbonWidthBudget();
@@ -605,7 +626,146 @@ public final class OverlayRoundContinuityTest {
         AndroidOverlayGeometry.ScreenLayout manualWins = AndroidOverlayGeometry.computeScreenLayout(asymW, asymH, 108, 0, 5, 3.0f, 0, 0);
         check(manualWins.gameLeft == Math.round(asymW * 0.05f), "Explicit manual cutoutMarginPct overrides auto-detected insets");
 
+        // ===== v3.2.6 安卓几何降采样坐标还原、独立校准参数、单侧/双侧占位模式与商店目标过滤 =====
+        // 1. scaleDetectedInsetsToScreen: 将 1920px 降采样帧测得的 inset 还原到真实物理屏分辨率
+        AndroidOverlayGeometry.HorizontalInsets scaledPhone = AndroidOverlayGeometry.scaleDetectedInsetsToScreen(
+            1920, 864, 2400, 1080, new AndroidOverlayGeometry.HorizontalInsets(92, 92));
+        check(scaledPhone != null && scaledPhone.leftInset == 115 && scaledPhone.rightInset == 115,
+            "1920x864 downsampled insets (92,92) scale linearly back to 2400x1080 (115,115)");
+        AndroidOverlayGeometry.HorizontalInsets scaledTablet = AndroidOverlayGeometry.scaleDetectedInsetsToScreen(
+            1920, 1200, 2560, 1600, new AndroidOverlayGeometry.HorizontalInsets(60, 0));
+        check(scaledTablet != null && scaledTablet.leftInset == 80 && scaledTablet.rightInset == 0,
+            "1920x1200 downsampled asymmetric inset (60,0) scales linearly back to 2560x1600 (80,0)");
+        check(AndroidOverlayGeometry.scaleDetectedInsetsToScreen(1920, 864, 2400, 1080, null) == null,
+            "null inset returns null");
+
+        // 2. cutoutMode: 0=无占位全铺 / 1=仅挖孔侧单边 / 2=双侧对称 / -1=自动
+        AndroidOverlayGeometry.ScreenLayout cmEdge = AndroidOverlayGeometry.computeScreenLayout(2400, 1080, 108, 0, -1, 3.0f, 115, 115, 0);
+        check(cmEdge.gameLeft == 0 && cmEdge.gameW == 2400, "cutoutMode=0 forces edge-to-edge (0,0)");
+        AndroidOverlayGeometry.ScreenLayout cmOneSide = AndroidOverlayGeometry.computeScreenLayout(2400, 1080, 108, 0, -1, 3.0f, 115, 115, 1);
+        check(cmOneSide.gameLeft == 108 && cmOneSide.gameW == 2400 - 108, "cutoutMode=1 honors left cutout only");
+        AndroidOverlayGeometry.ScreenLayout cmSym = AndroidOverlayGeometry.computeScreenLayout(2400, 1080, 108, 0, -1, 3.0f, 0, 0, 2);
+        check(cmSym.gameLeft == 115 && cmSym.gameW == 2400 - 230, "cutoutMode=2 forces symmetric inset");
+
+        // 3. OverlayCalibration: 独立 UI 缩放 (90-100%)、左框 X/Y 与商店框 X/Y/缩放
+        AndroidOverlayGeometry.ScreenLayout base2400 = AndroidOverlayGeometry.computeScreenLayout(2400, 1080, 0, 0, -1);
+        AndroidOverlayGeometry.OverlayCalibration calShift = new AndroidOverlayGeometry.OverlayCalibration(100, 12, -8, -10, 6, 100, -1);
+        check(AndroidOverlayGeometry.leftCompanionX(base2400, calShift) == AndroidOverlayGeometry.leftCompanionX(base2400) + Math.round(12 * base2400.scale),
+            "leftCompanionX applies leftOffsetX cleanly at 100% UI scale");
+        AndroidOverlayGeometry.OverlayCalibration cal = new AndroidOverlayGeometry.OverlayCalibration(95, 12, -8, -10, 6, 104, -1);
+        check(AndroidOverlayGeometry.leftCompanionX(base2400, cal) != AndroidOverlayGeometry.leftCompanionX(base2400, calShift),
+            "leftCompanionX responds to uiScalePct=95");
+        check(AndroidOverlayGeometry.leftCompanionSlotY(base2400, 0, 4, cal) != AndroidOverlayGeometry.leftCompanionSlotY(base2400, 0),
+            "leftCompanionSlotY reacts to uiScalePct + leftOffsetY");
+        AndroidOverlayGeometry.RectInt baseShop0 = AndroidOverlayGeometry.computeShopSlotRect(base2400, 0);
+        AndroidOverlayGeometry.RectInt calShop0 = AndroidOverlayGeometry.computeShopSlotRect(base2400, 0, cal);
+        check(calShop0.width != baseShop0.width && calShop0.x != baseShop0.x,
+            "computeShopSlotRect applies calibration uiScalePct/shopScalePct/offsets");
+        AndroidOverlayGeometry.RectInt avatar0 = AndroidOverlayGeometry.leftCompanionAvatarRect(base2400, 0, 4, cal);
+        check(avatar0.width > 40 && avatar0.height > 40 && avatar0.x >= 0, "leftCompanionAvatarRect produces valid wireframe box");
+
+        // 4. cleanEquipName: 剥离星级后缀与书名号
+        check("随身身份牌".equals(AndroidOverlayGeometry.cleanEquipName("「随身身份牌」★★★")), "cleanEquipName strips brackets & stars");
+        check("战术电台".equals(AndroidOverlayGeometry.cleanEquipName("  “战术电台” ★  ")), "cleanEquipName strips quotes & star");
+
+        // 5. computeShopHighlights: hold 优先于 autoTriple (防三连卡普保护) + bannedNames 过滤禁选干员
+        List<BattleCaptureState.ShopGoodSnapshot> v326Goods = Arrays.asList(
+            new BattleCaptureState.ShopGoodSnapshot(0, 1, 0, false, "", "", "卡普干员", false),
+            new BattleCaptureState.ShopGoodSnapshot(1, 1, 1, false, "", "", "禁选干员", false),
+            new BattleCaptureState.ShopGoodSnapshot(2, 1, 2, false, "", "", "普通追金", false)
+        );
+        java.util.Map<String, Integer> ownedPairs = new java.util.HashMap<>();
+        ownedPairs.put("卡普干员", 2);
+        ownedPairs.put("禁选干员", 2);
+        ownedPairs.put("普通追金", 2);
+        BattleCaptureState.TelemetrySnapshot v326Snap = new BattleCaptureState.TelemetrySnapshot(true, 6, "prep", 1,
+            20, 0, 0, null, null, null, false, null, null, null, null, "", v326Goods,
+            ownedPairs, Collections.<String>emptySet(), 3L);
+        java.util.Map<Integer, String> v326Matches = OverlayService.computeShopHighlights(
+            v326Snap,
+            Collections.singleton("禁选干员"),
+            Collections.emptySet(),
+            Collections.singleton("卡普干员"),
+            Collections.emptySet(),
+            Collections.emptySet(),
+            true,
+            true,
+            Collections.singleton("禁选干员")
+        );
+        check("留牌观察".equals(v326Matches.get(5)), "holdNames takes priority over autoTriple to prevent accidental triple");
+        check(!v326Matches.containsKey(4), "bannedNames excludes banned operator from all shop highlights");
+        check("差1追金".equals(v326Matches.get(3)), "non-banned 2-copy pair still highlights 差1追金");
+
+        check(!probe.update(false, 0f, false) && !probe.update(false, 0f, false),
+            "Spectating: a lost exit alone cannot hide the rows after a valid board");
+        check(AndroidOverlayGeometry.previewRows(2) == 2 && AndroidOverlayGeometry.previewRows(3) == 3
+            && AndroidOverlayGeometry.previewRows(0) == 4, "Preview uses the live player count");
+        check(cal.withDetectedScale(90).uiScalePct == 95 && calShift.withDetectedScale(90).uiScalePct == 90,
+            "Explicit user settings win over auto scale");
+        check(AndroidOverlayGeometry.detectHorizontalUiInsets(leftBarBuf, 64, asymW, asymH, asymW*4, 4) == null,
+            "Truncated buffers cannot update geometry");
+        AndroidOverlayGeometry.HorizontalInsets oneSide = AndroidOverlayGeometry.detectHorizontalUiInsets(
+            symBuf, symBuf.limit(), dw, dh, dw*4, 4, 62, 0, false);
+        check(oneSide != null && oneSide.leftInset == 62 && oneSide.rightInset == 0 && oneSide.shopLeft == 0,
+            "A cutout-aligned internal margin must not be mirrored into the shop");
+        java.nio.ByteBuffer title = buildSyntheticFrame(1920, 1080, 0, 0, 218, 305, false);
+        check(AndroidOverlayGeometry.detectHorizontalUiInsets(title, title.limit(), 1920, 1080, 1920*4, 4) == null,
+            "Red title at x=261 cannot lock an ordinary viewport at 156px");
+        AndroidOverlayGeometry.HorizontalInsetStabilizer latch = new AndroidOverlayGeometry.HorizontalInsetStabilizer();
+        latch.setGeneration(1);
+        for (int i = 0; i < 2; ++i) latch.update(dw, dh, oneSide);
+        latch.freeze();
+        check(latch.update(dw, dh, oneSide) == null && latch.update(dw, dh, oneSide) == null
+            && latch.update(dw, dh, oneSide) != null, "Detail interrupts consecutive samples");
+        latch.setGeneration(2);
+        check(latch.update(dw, dh, oneSide) == null && latch.update(dw, dh, oneSide) == null
+            && latch.update(dw, dh, oneSide) != null, "Reset retriggers even the identical fit");
+        for (int i = 0; i < 8; ++i) check(latch.update(dw, dh, null) == null, "Keep a brief transition stable");
+        check(latch.update(dw, dh, null).leftInset < 0, "Lost geometry expires to the system fallback");
+        testVisualAnchors();
+
         System.out.println("OverlayRoundContinuity: " + checks + " checks passed");
+    }
+
+    private static void paint(java.nio.ByteBuffer buf, int stride, int x, int y, int w, int h, int color) {
+        for (int yy = y; yy < y+h; yy++) for (int xx = x; xx < x+w; xx++) buf.putInt(yy*stride + xx*4, color);
+    }
+
+    private static void testVisualAnchors() {
+        int w = 1920, h = 1080, stride = w*4 + 32;
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(stride*h);
+        for (int pct : new int[]{90, 95, 100}) {
+            for (int seats : new int[]{2, 3, 4}) {
+                paint(buf, stride, 0, 0, w, h, 0x343434ff);
+                paint(buf, stride, 218, 32, 88, 94, 0xa8181eff);
+                float scale = pct / 100f;
+                for (int i = 0; i < seats; i++) {
+                    int x = Math.round(34f*scale), y = Math.round(540f + (208 + (i + (4-seats)*0.5f)*126 - 540)*scale);
+                    int side = Math.round(107*scale);
+                    paint(buf, stride, x, y, side, side, 0xfefefeff);
+                    paint(buf, stride, x+1, y+1, side-2, side-2, 0x221144ff);
+                }
+                AndroidOverlayGeometry.HorizontalInsets actual = AndroidOverlayGeometry.detectHorizontalUiInsets(
+                        buf, buf.limit(), w, h, stride, 4, 0, 0, true);
+                check(actual != null && actual.leftInset == 0 && actual.rightInset == 0 && actual.uiScale == pct,
+                        "Portraits win over red art, stride padding and obstructed exit: " + seats + "/" + pct);
+            }
+            check(AndroidOverlayGeometry.detectShopAnchor(buf, w, h, stride, 4, null, 0) == null,
+                    "Closed shop cannot change shelf scale");
+            float k = pct / 90f;
+            int x = Math.round(w - 459*k - 72*(k-1)), y = Math.round(h - 272*k - 36*(k-1));
+            for (int i = 0; i < 4; i++) {
+                int xx = x - Math.round(i*220*k);
+                paint(buf, stride, xx, y, Math.round(210*k), Math.round(248*k), 0x969696ff);
+                paint(buf, stride, xx + Math.round(20*k), y + Math.round(20*k), Math.round(44*k), Math.round(48*k), 0x141414ff);
+            }
+            int control = x + Math.round(228*k);
+            paint(buf, stride, control, y, Math.round(182*k), Math.round(42*k), 0x080808ff);
+            paint(buf, stride, control + 30, y + 2, 25, 32, 0xeeb020ff);
+            paint(buf, stride, control + 20, h - Math.round(70*k), 80, 17, 0xeeeeeeff);
+            AndroidOverlayGeometry.HorizontalInsets shop = AndroidOverlayGeometry.detectShopAnchor(buf, w, h, stride, 4, null, 0);
+            check(shop != null && shop.uiScale == pct && shop.rightInset == 0, "Independent shop fit " + pct);
+        }
     }
 
     private static java.nio.ByteBuffer buildSyntheticFrame(int w, int h, int blackLeft, int blackRight, int doorStartX, int doorEndX, boolean allBlack) {

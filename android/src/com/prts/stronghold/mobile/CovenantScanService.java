@@ -43,7 +43,57 @@ public class CovenantScanService extends Service {
     private HandlerThread workerThread;
     private Handler workerHandler;
 
-    private MediaProjection projection;
+    private volatile MediaProjection projection;
+    private volatile boolean alignmentOnly;
+    private static volatile String alignmentRequest = "";
+    private static volatile boolean alignmentCancelled;
+
+    static boolean pendingAlignment(String id) {
+        return id != null && !id.isEmpty() && id.equals(alignmentRequest);
+    }
+
+    static void cancelAlignment(String id) {
+        if (!pendingAlignment(id)) return;
+        alignmentRequest = "";
+        alignmentCancelled = true;
+    }
+
+    static String alignmentStatus() {
+        CovenantScanService s = active;
+        if (s != null && s.projection != null && !s.finished) return s.alignmentOnly ? "active" : "shared";
+        if (!alignmentRequest.isEmpty() || RoundScanState.is("permission") || CovenantScanState.permissionPending()) return "pending";
+        return alignmentCancelled ? "cancelled" : "idle";
+    }
+
+    // Permission transitions run on the main thread. A late result must not
+    // grant a new request or take over an existing round/covenant projection.
+    static String beginAlignment() {
+        if (hasActiveProjection() || !alignmentRequest.isEmpty() || CapturePermissionActivity.isActive()
+                || RoundScanState.is("permission") || CovenantScanState.permissionPending()) return "";
+        alignmentCancelled = false;
+        alignmentRequest = java.util.UUID.randomUUID().toString();
+        return alignmentRequest;
+    }
+
+    // Only an explicit tap starts the system consent prompt, never OCR.
+    static void requestAlignment(android.content.Context context) {
+        String id = beginAlignment();
+        if (id.isEmpty()) return;
+        try {
+            context.startActivity(new Intent(context, CapturePermissionActivity.class)
+                    .putExtra("scanId", id).putExtra("mode", "alignment")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS));
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (!CapturePermissionActivity.isActive()) cancelAlignment(id);
+            }, 5000L);
+        } catch (RuntimeException error) { cancelAlignment(id); }
+    }
+
+    static void stopAlignment() {
+        cancelAlignment(alignmentRequest);
+        CovenantScanService s = active;
+        if (s != null && s.alignmentOnly && "standby".equals(s.activeMode)) stopActive();
+    }
     private VirtualDisplay display;
     private ImageReader reader;
     private TextRecognizer recognizer;
@@ -52,6 +102,7 @@ public class CovenantScanService extends Service {
     private volatile boolean pendingRescue;
     private volatile boolean finished;
     private volatile long lastFrame;
+    private int sourceWidth, sourceHeight;
     private int captureWidth, captureHeight;
     private final AtomicInteger inFlightOcrTasks = new AtomicInteger(0);
 
@@ -62,6 +113,8 @@ public class CovenantScanService extends Service {
     private long roundGeneration = -1;
     private final AndroidOverlayGeometry.BoardHudProbeState boardHudProbe = new AndroidOverlayGeometry.BoardHudProbeState();
     private final AndroidOverlayGeometry.HorizontalInsetStabilizer insetStabilizer = new AndroidOverlayGeometry.HorizontalInsetStabilizer();
+    private final AndroidOverlayGeometry.HorizontalInsetStabilizer shopStabilizer = new AndroidOverlayGeometry.HorizontalInsetStabilizer();
+    private long lastFitGeneration = -1;
     private long lastDetailProbeMs = 0L;
 
     private final Runnable covenantTimeout = () -> {
@@ -137,26 +190,28 @@ public class CovenantScanService extends Service {
             reqMode = (intent != null && intent.getBooleanExtra("roundMode", false)) ? "round" : "covenant";
         }
 
+        boolean alignment = "alignment".equals(reqMode);
         if (projection != null && !finished) {
+            if (alignment) { cancelAlignment(reqScanId); return START_NOT_STICKY; }
             if ("round".equals(reqMode)) activateRoundMode(reqScanId);
             else activateCovenantMode(reqScanId);
             return START_NOT_STICKY;
         }
 
-        boolean validPending = "round".equals(reqMode)
+        boolean validPending = alignment ? pendingAlignment(reqScanId) : "round".equals(reqMode)
             ? (RoundScanState.matches(reqScanId) && RoundScanState.is("permission"))
             : (CovenantScanState.matches(reqScanId) && CovenantScanState.permissionPending());
         if (!validPending) {
             try { updateNotification(reqMode); } catch (RuntimeException ignored) {}
             stopForeground(STOP_FOREGROUND_REMOVE);
-            mainHandler.post(OverlayService::showAfterScan);
+            if (!alignment) mainHandler.post(OverlayService::showAfterScan);
             stopSelf();
             return START_NOT_STICKY;
         }
 
         try {
+            alignmentOnly = alignment;
             updateNotification(reqMode);
-            recognizer = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build());
             Intent data = intent.getParcelableExtra("data");
             if (data == null) throw new IllegalArgumentException("Missing capture consent");
             projection = getSystemService(MediaProjectionManager.class).getMediaProjection(intent.getIntExtra("resultCode", 0), data);
@@ -178,10 +233,18 @@ public class CovenantScanService extends Service {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, mainHandler
             );
 
-            if ("round".equals(reqMode)) activateRoundMode(reqScanId);
+            if (display == null) throw new IllegalStateException("Capture display unavailable");
+            if (alignment) {
+                alignmentRequest = "";
+                activeMode = "standby";
+                // Expanded chrome deliberately blocks sampling. Return to the
+                // game only after consent; a rejection leaves controls intact.
+                if (OverlayService.isExpanded()) OverlayService.collapseDrawerFromBridge();
+            } else if ("round".equals(reqMode)) activateRoundMode(reqScanId);
             else activateCovenantMode(reqScanId);
         } catch (RuntimeException error) {
-            failMode(reqMode, "识别未能启动，请重新授权屏幕共享");
+            if (alignment) cancelAlignment(reqScanId);
+            else failMode(reqMode, "识别未能启动，请重新授权屏幕共享");
             shutdown("识别未能启动", true);
         }
         return START_NOT_STICKY;
@@ -193,15 +256,18 @@ public class CovenantScanService extends Service {
         PendingIntent stop = PendingIntent.getService(this, 10, new Intent(this, CovenantScanService.class).setAction("STOP"), PendingIntent.FLAG_IMMUTABLE);
         String title;
         String text;
-        if ("covenant".equals(mode)) {
+        if ("alignment".equals(mode) || (alignmentOnly && "standby".equals(mode))) {
+            title = "游戏画面校准中";
+            text = "仅在本机定位头像与商店，不保存画面；点此停止共享";
+        } else if ("covenant".equals(mode)) {
             title = "正在识别盟约 Ban";
             text = "停留本局盟约总览，约 1 秒自动完成；点此停止";
         } else if ("round".equals(mode)) {
             title = "回合自动同步中";
             text = "已复用本局屏幕共享自动跟进回合；点此停止共享";
         } else {
-            title = "PRTS 屏幕共享待命中";
-            text = "本局可免二次授权直接开启回合同步；点此关闭共享";
+            title = "屏幕共享待命中";
+            text = "可用于对局画面校准与回合同步；点此关闭共享";
         }
         Notification notice = new Notification.Builder(this, "prts_scan")
             .setSmallIcon(R.drawable.ic_notification)
@@ -222,8 +288,22 @@ public class CovenantScanService extends Service {
         }
     }
 
+    private boolean prepareOcr() {
+        try {
+            if (recognizer == null) recognizer = TextRecognition.getClient(new ChineseTextRecognizerOptions.Builder().build());
+            alignmentOnly = false;
+            return true;
+        } catch (RuntimeException failure) { return false; }
+    }
+
     private void activateCovenantMode(String nextScanId) {
         if (finished || projection == null) return;
+        if (!prepareOcr()) {
+            failMode("covenant", "识别组件初始化失败，请重新开启识别");
+            OverlayService.showAfterScan();
+            enterStandbyMode();
+            return;
+        }
         mainHandler.removeCallbacks(covenantTimeout);
         mainHandler.removeCallbacks(roundCalibrateTimeout);
         scanId = nextScanId != null ? nextScanId : "";
@@ -238,6 +318,12 @@ public class CovenantScanService extends Service {
 
     private void activateRoundMode(String nextScanId) {
         if (finished || projection == null) return;
+        if (!prepareOcr()) {
+            failMode("round", "识别组件初始化失败，请重新开启识别");
+            OverlayService.showAfterScan();
+            enterStandbyMode();
+            return;
+        }
         mainHandler.removeCallbacks(covenantTimeout);
         mainHandler.removeCallbacks(roundCalibrateTimeout);
         scanId = nextScanId != null ? nextScanId : "";
@@ -278,6 +364,8 @@ public class CovenantScanService extends Service {
     }
 
     private void createReader(int width, int height) {
+        sourceWidth = Math.max(1, width);
+        sourceHeight = Math.max(1, height);
         float scale = Math.min(1f, 1920f / Math.max(width, height));
         captureWidth = Math.max(1, Math.round(width * scale));
         captureHeight = Math.max(1, Math.round(height * scale));
@@ -335,11 +423,23 @@ public class CovenantScanService extends Service {
     }
 
     private void probeBoardHudFromImage(Image frame, long now) {
+        long generation = OverlayService.currentFitGeneration();
+        if (lastFitGeneration != generation) {
+            boardHudProbe.reset();
+            insetStabilizer.setGeneration(generation);
+            shopStabilizer.setGeneration(generation);
+            lastFitGeneration = generation;
+        }
         boolean monitorDetail = OverlayService.shouldMonitorDetailAutoHide();
         boolean monitorInset = OverlayService.shouldAutoDetectHorizontalInsets();
+        if (!monitorInset) {
+            // The UI can reject a pending fit while the panel is open. Keep
+            // its displayed geometry but require a fresh commit on return.
+            insetStabilizer.reset();
+            shopStabilizer.reset();
+        }
         if (!monitorDetail && !monitorInset) {
             boardHudProbe.reset();
-            insetStabilizer.reset();
             OverlayService.setDetailAutoHidden(false);
             return;
         }
@@ -354,27 +454,43 @@ public class CovenantScanService extends Service {
             int pixelStride = plane.getPixelStride();
             int rowStride = plane.getRowStride();
             int limit = buf.limit();
-            if (pixelStride < 3 || rowStride < w * pixelStride) return;
-
-            boolean exitBlocked = OverlayService.isRibbonDockedLeft();
-
-            // 1. Auto-detect true left/right horizontal UI bounds (handles removed placeholder bar, asymmetric notch bar, and in-game margin)
-            if (monitorInset && !exitBlocked) {
-                AndroidOverlayGeometry.HorizontalInsets rawInsets =
-                    AndroidOverlayGeometry.detectHorizontalUiInsets(buf, limit, w, h, rowStride, pixelStride);
-                AndroidOverlayGeometry.HorizontalInsets stable = insetStabilizer.update(w, h, rawInsets);
-                if (stable != null) {
-                    OverlayService.setAutoDetectedHorizontalInsets(w, h, stable.leftInset, stable.rightInset);
-                }
+            if (pixelStride < 3 || rowStride < (long)w * pixelStride
+                    || (h - 1L) * rowStride + (w - 1L) * pixelStride + 3 > limit) return;
+            int targetW = OverlayService.getFullScreenWidth(), targetH = OverlayService.getFullScreenHeight();
+            if (targetH <= 0 || Math.abs(w / (float)h - targetW / (float)targetH) > 0.08f) {
+                // Projection resize can trail the display rotation. Never commit that frame.
+                insetStabilizer.freeze();
+                shopStabilizer.freeze();
+                boardHudProbe.reset();
+                OverlayService.setDetailAutoHidden(false);
+                return;
             }
-
+            int insetX = OverlayService.currentGameLeftInset(w, h);
+            boolean exitBlocked = OverlayService.isRibbonDockedLeft();
+            boolean blueBar = detectDetailBlueBar(buf, limit, w, h, rowStride, pixelStride, insetX)
+                    || (insetX > 0 && detectDetailBlueBar(buf, limit, w, h, rowStride, pixelStride, 0));
+            // Test the drawer BEFORE changing either crop. Its red artwork must not
+            // become the next board origin, even when the left rows are disabled.
+            if (blueBar || !monitorInset) {
+                insetStabilizer.freeze();
+                shopStabilizer.freeze();
+            } else {
+                int cutRight = OverlayService.captureCutout(w, true);
+                AndroidOverlayGeometry.HorizontalInsets board = AndroidOverlayGeometry.detectHorizontalUiInsets(
+                        buf, limit, w, h, rowStride, pixelStride, OverlayService.captureCutout(w, false), cutRight, exitBlocked);
+                if (exitBlocked && board == null) insetStabilizer.freeze();
+                else OverlayService.applyVisualFit(generation, w, h, insetStabilizer.update(w, h, board), false);
+                if (OverlayService.shouldProbeShelf()) {
+                    AndroidOverlayGeometry.HorizontalInsets shelf = AndroidOverlayGeometry.detectShopAnchor(
+                            buf, w, h, rowStride, pixelStride, board, cutRight);
+                    OverlayService.applyVisualFit(generation, w, h, shopStabilizer.update(w, h, shelf), true);
+                } else shopStabilizer.freeze();
+            }
             if (!monitorDetail) {
                 boardHudProbe.reset();
                 OverlayService.setDetailAutoHidden(false);
                 return;
             }
-
-            int insetX = OverlayService.currentGameLeftInset(w, h);
             float crimPct = 0f;
             if (!exitBlocked) {
                 crimPct = sampleCrimsonExitDoorPct(buf, limit, w, h, rowStride, pixelStride, insetX);
@@ -383,13 +499,13 @@ public class CovenantScanService extends Service {
                     if (crimZero > crimPct) crimPct = crimZero;
                 }
             }
-            boolean blueBar = detectDetailBlueBar(buf, limit, w, h, rowStride, pixelStride, insetX);
-            if (!blueBar && insetX > 0) {
-                blueBar = detectDetailBlueBar(buf, limit, w, h, rowStride, pixelStride, 0);
+            if (generation == OverlayService.currentFitGeneration()) {
+                OverlayService.setDetailAutoHidden(boardHudProbe.update(exitBlocked, crimPct, blueBar));
             }
-            boolean hidden = boardHudProbe.update(exitBlocked, crimPct, blueBar);
-            OverlayService.setDetailAutoHidden(hidden);
-        } catch (RuntimeException ignored) {}
+        } catch (RuntimeException ignored) {
+            insetStabilizer.freeze();
+            shopStabilizer.freeze();
+        }
     }
 
     private static float sampleCrimsonExitDoorPct(ByteBuffer buf, int limit, int w, int h, int rowStride, int pixelStride, int offsetX) {
@@ -477,7 +593,7 @@ public class CovenantScanService extends Service {
         if (finished) return;
         String mode = activeMode;
         if ("standby".equals(mode)) {
-            // 零 Bitmap 分配：有左伴生条时仅采样约 140 像素检测干员详情页自动避让，否则直接排空队列
+            // 仅在有对局时按需取样；直接读取 RGBA，不分配整帧 Bitmap。
             try (Image frame = source.acquireLatestImage()) {
                 if (frame != null) probeBoardHudFromImage(frame, SystemClock.elapsedRealtime());
             } catch (RuntimeException ignored) {}
@@ -967,7 +1083,7 @@ public class CovenantScanService extends Service {
             if (error) CovenantScanState.set("error", message);
             else CovenantScanState.finish(message);
         }
-        mainHandler.post(OverlayService::showAfterScan);
+        if (!alignmentOnly) mainHandler.post(OverlayService::showAfterScan);
         release();
         stopSelf();
     }
@@ -990,7 +1106,7 @@ public class CovenantScanService extends Service {
         pendingRescue = false;
         busy = false;
         boardHudProbe.reset();
-        OverlayService.setDetailAutoHidden(false);
+        OverlayService.endVisualCapture();
         if (display != null) { display.release(); display = null; }
         if (reader != null) { reader.close(); reader = null; }
         if (projection != null) { MediaProjection old = projection; projection = null; old.stop(); }

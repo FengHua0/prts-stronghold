@@ -36,6 +36,8 @@ import {
   COMPANION_CALIBRATION_PRESETS,
   clampCompanionOffset,
   clampCompanionScalePercent,
+  clampShopOffset,
+  clampShopScalePercent,
   clampUiScalePercent,
   type ShopSlotOrderMode,
 } from './shopOverlayGeometry';
@@ -515,6 +517,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
   const [calFeedback, setCalFeedback] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
+  const [liveBridgeState, setLiveBridgeState] = useState<GameOverlayBridgeState | null>(null);
   const calTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const presetInputRef = useRef<HTMLInputElement>(null);
 
@@ -544,22 +547,22 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
     });
   }, [open, matchKey]);
 
-  // Sync IPC prefs on open when uncontrolled
+  // Sync IPC state & diagnostics on open
   useEffect(() => {
-    if (!open || prefsProp) return;
+    if (!open) return;
     const bridge = getGameOverlayBridge();
     if (!bridge) return;
     let alive = true;
-    void bridge.getState().then(state => {
+    const apply = (state: GameOverlayBridgeState | null | undefined) => {
       if (!alive || !state) return;
-      const next = normalizeShopOverlayPrefs(state.prefs ?? state, readLocalShopOverlayPrefs());
-      setLocalPrefs(next);
-    }).catch(() => {});
-    const off = bridge.onState(state => {
-      if (!alive || !state) return;
-      const next = normalizeShopOverlayPrefs(state.prefs ?? state, readLocalShopOverlayPrefs());
-      setLocalPrefs(next);
-    });
+      setLiveBridgeState(state);
+      if (!prefsProp) {
+        const next = normalizeShopOverlayPrefs(state.prefs ?? state, readLocalShopOverlayPrefs());
+        setLocalPrefs(next);
+      }
+    };
+    void bridge.getState().then(apply).catch(() => {});
+    const off = bridge.onState(apply);
     return () => {
       alive = false;
       off();
@@ -863,17 +866,29 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
     if (!state || state.clientSource === 'none') {
       setCalFeedback({
         tone: 'warn',
-        text: '未检测到运行中的明日方舟/模拟器窗口，请先打开游戏后再试',
+        text: '未检测到运行中的明日方舟/模拟器窗口，请先打开游戏（建议使用无边框窗口化）后再试',
+      });
+    } else if (state.safeGpu) {
+      setCalFeedback({
+        tone: 'warn',
+        text: '当前处于安全图形模式已停用覆层，请在主窗顶栏恢复硬件加速后重试',
+      });
+    } else if (state.calibrationPending) {
+      setCalFeedback({
+        tone: 'ok',
+        text: '正在拉起覆层窗口并在游戏画面显示校准框（8秒后自动隐藏）',
       });
     } else if (!state.visible) {
       setCalFeedback({
         tone: 'warn',
-        text: '已发送校准指令，请确保游戏窗口未被其他程序遮挡',
+        text: state.occluded
+          ? '游戏窗口当前被其他程序覆盖，切回游戏（无边框窗口化）即可看见校准框'
+          : '已发送校准指令，请确保游戏处于无边框窗口化/窗口化且未被遮挡',
       });
     } else {
       setCalFeedback({
         tone: 'ok',
-        text: '校准框已在游戏窗口显示（8秒后自动隐藏）',
+        text: '校准框已在游戏窗口显示（8秒后自动隐藏，青框为左框、金框为商店槽位）',
       });
     }
     if (calTimerRef.current) clearTimeout(calTimerRef.current);
@@ -1545,13 +1560,55 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
         ) : (
           /* Calibration Subview */
           <div className="st-cal-body">
+            {(() => {
+              const srcLabel = liveBridgeState?.clientSource === 'pc'
+                ? 'PC 官服/B服'
+                : liveBridgeState?.clientSource === 'mumu'
+                  ? 'MuMu 模拟器'
+                  : liveBridgeState?.clientSource === 'ldplayer'
+                    ? '雷电模拟器'
+                    : liveBridgeState?.clientSource === 'emulator'
+                      ? '模拟器'
+                      : '未检测到游戏窗口';
+              const resText = liveBridgeState?.physicalWidth && liveBridgeState?.physicalHeight
+                ? `${liveBridgeState.physicalWidth}×${liveBridgeState.physicalHeight} @${liveBridgeState.dpiScalePct || 100}%`
+                : (liveBridgeState?.viewportWidth && liveBridgeState?.viewportHeight
+                  ? `${liveBridgeState.viewportWidth}×${liveBridgeState.viewportHeight}`
+                  : '待检测');
+              const diagText = liveBridgeState?.safeGpu
+                ? '安全图形模式已停用透明覆层，请从主窗恢复硬件加速'
+                : liveBridgeState?.blockingReason === 'watcher-failed'
+                  ? '窗口探测进程启动受阻（可能被杀软拦截），点击下方校准按钮重试'
+                  : liveBridgeState?.blockingReason === 'minimized'
+                    ? '游戏窗口已最小化，恢复窗口后自动叠加'
+                    : liveBridgeState?.blockingReason === 'no-game-window'
+                      ? '请先启动明日方舟（设置画面为「无边框窗口化」或「窗口化」，独占全屏无法叠加）'
+                      : liveBridgeState?.blockingReason === 'occluded'
+                        ? '游戏画面正被其他窗口遮挡，切回游戏即刻显示'
+                        : liveBridgeState?.shopVisualDegraded
+                          ? '暂未识别到商店，已按对局数据提示目标（收起商店时仍可能显示）'
+                          : liveBridgeState?.autoInsets?.locked
+                            ? `左框内缩 ${liveBridgeState.autoInsets.left}px${liveBridgeState.autoInsets.uiScale ? ` · 识别缩放 ${liveBridgeState.autoInsets.uiScale}%` : ''}${liveBridgeState.shopInsets?.uiScale ? ` · 商店 ${liveBridgeState.shopInsets.uiScale}%` : ''}`
+                            : '已就绪：进入对局后自动识别窗口与锚点（支持 1080p / 2K / 4K / 16:10 / 21:9）';
+              const diagTone = liveBridgeState?.safeGpu
+                || liveBridgeState?.blockingReason === 'watcher-failed'
+                || liveBridgeState?.blockingReason === 'no-game-window'
+                || liveBridgeState?.blockingReason === 'occluded'
+                ? 'warn'
+                : 'ok';
+              return (
+                <div className="st-cal-feedback" data-tone={diagTone} data-testid="overlay-diag-banner" role="status">
+                  <strong>{srcLabel}</strong> · {resText} — {diagText}
+                </div>
+              );
+            })()}
             <section className="st-cal-card">
               <header className="st-cal-card-head">
                 <h3>商店框与左框位置校准</h3>
                 <span className="st-cal-scale-val">{Math.round(effectivePrefs.uiScale)}%</span>
               </header>
               <p className="st-cal-desc">
-                如果游戏内设置了异形屏 UI 缩放，拖动下方滑块与游戏设置保持一致即可同步贴合商店卡槽与左侧队友框。
+                缩放保持 100% 时自动匹配，调低后优先使用手动值。需要微调时，点击「显示校准框」对照青色左框和金色商店框。
               </p>
 
               <div className="st-slider-row">
@@ -1585,6 +1642,126 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                   {calFeedback.text}
                 </div>
               )}
+            </section>
+
+            <section className="st-cal-card" data-testid="shop-calibration-card">
+              <header className="st-cal-card-head">
+                <h3>商店描框独立微调</h3>
+                <button
+                  type="button"
+                  className="st-cal-reset-btn"
+                  disabled={
+                    clampShopOffset(effectivePrefs.shopOffsetX) === 0
+                    && clampShopOffset(effectivePrefs.shopOffsetY) === 0
+                    && clampShopScalePercent(effectivePrefs.shopScale) === 100
+                  }
+                  onClick={() => applyPrefPatch({
+                    shopOffsetX: 0,
+                    shopOffsetY: 0,
+                    shopScale: 100,
+                  })}
+                >
+                  <RotateCcw size={12} />
+                  <span>恢复默认</span>
+                </button>
+              </header>
+              <p className="st-cal-desc">
+                通常保持 0 / 0 / 100% 即可自动对齐；若特殊窗口比例或模拟器工具栏导致底部卡槽描框有偏差，可直接微调并实时生效。
+              </p>
+
+              <div className="st-slider-row">
+                <span className="st-slider-label">商店左右 X</span>
+                <button
+                  type="button"
+                  className="st-cal-step-btn"
+                  aria-label="商店框左移2"
+                  onClick={() => applyPrefPatch({
+                    shopOffsetX: clampShopOffset(effectivePrefs.shopOffsetX - 2),
+                  })}
+                >
+                  -2
+                </button>
+                <input
+                  type="range"
+                  min={-120}
+                  max={120}
+                  step={1}
+                  value={clampShopOffset(effectivePrefs.shopOffsetX)}
+                  aria-label="商店框左右偏移"
+                  onChange={e => applyPrefPatch({ shopOffsetX: clampShopOffset(Number(e.target.value)) })}
+                />
+                <button
+                  type="button"
+                  className="st-cal-step-btn"
+                  aria-label="商店框右移2"
+                  onClick={() => applyPrefPatch({
+                    shopOffsetX: clampShopOffset(effectivePrefs.shopOffsetX + 2),
+                  })}
+                >
+                  +2
+                </button>
+                <span className="st-cal-num-val" data-testid="shop-offset-x-val">
+                  {clampShopOffset(effectivePrefs.shopOffsetX) > 0
+                    ? `+${clampShopOffset(effectivePrefs.shopOffsetX)}`
+                    : `${clampShopOffset(effectivePrefs.shopOffsetX)}`}
+                </span>
+              </div>
+
+              <div className="st-slider-row">
+                <span className="st-slider-label">商店上下 Y</span>
+                <button
+                  type="button"
+                  className="st-cal-step-btn"
+                  aria-label="商店框上移2"
+                  onClick={() => applyPrefPatch({
+                    shopOffsetY: clampShopOffset(effectivePrefs.shopOffsetY - 2),
+                  })}
+                >
+                  -2
+                </button>
+                <input
+                  type="range"
+                  min={-120}
+                  max={120}
+                  step={1}
+                  value={clampShopOffset(effectivePrefs.shopOffsetY)}
+                  aria-label="商店框上下偏移"
+                  onChange={e => applyPrefPatch({ shopOffsetY: clampShopOffset(Number(e.target.value)) })}
+                />
+                <button
+                  type="button"
+                  className="st-cal-step-btn"
+                  aria-label="商店框下移2"
+                  onClick={() => applyPrefPatch({
+                    shopOffsetY: clampShopOffset(effectivePrefs.shopOffsetY + 2),
+                  })}
+                >
+                  +2
+                </button>
+                <span className="st-cal-num-val" data-testid="shop-offset-y-val">
+                  {clampShopOffset(effectivePrefs.shopOffsetY) > 0
+                    ? `+${clampShopOffset(effectivePrefs.shopOffsetY)}`
+                    : `${clampShopOffset(effectivePrefs.shopOffsetY)}`}
+                </span>
+              </div>
+
+              <div className="st-slider-row">
+                <span className="st-slider-label">商店独立缩放</span>
+                <span className="st-slider-bound">85%</span>
+                <input
+                  type="range"
+                  min={85}
+                  max={115}
+                  step={1}
+                  value={clampShopScalePercent(effectivePrefs.shopScale)}
+                  aria-label="商店独立缩放"
+                  onChange={e => applyPrefPatch({ shopScale: clampShopScalePercent(Number(e.target.value)) })}
+                />
+                <span className="st-slider-bound">115%</span>
+                <span className="st-cal-num-val" data-testid="shop-scale-val">
+                  {clampShopScalePercent(effectivePrefs.shopScale)}%
+                </span>
+              </div>
             </section>
 
             <section className="st-cal-card" data-testid="companion-calibration-card">
@@ -1654,8 +1831,8 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                 </button>
                 <input
                   type="range"
-                  min={-80}
-                  max={80}
+                  min={-120}
+                  max={120}
                   step={1}
                   value={clampCompanionOffset(effectivePrefs.companionOffsetX)}
                   aria-label="左框左右偏移"
@@ -1692,8 +1869,8 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                 </button>
                 <input
                   type="range"
-                  min={-80}
-                  max={80}
+                  min={-120}
+                  max={120}
                   step={1}
                   value={clampCompanionOffset(effectivePrefs.companionOffsetY)}
                   aria-label="左框上下偏移"
@@ -1750,6 +1927,35 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
               </header>
 
               <div className="st-check-list">
+                <label className="st-check-item" data-testid="shop-protocol-priority-toggle">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(effectivePrefs.shopProtocolPriority)}
+                    onChange={e => applyPrefPatch({ shopProtocolPriority: e.target.checked })}
+                  />
+                  <span>协议优先必显（HDR / 显卡色彩滤镜导致画面色差时自动保底显示商店描框，绝不丢框）</span>
+                </label>
+
+                <label className="st-check-item" data-testid="keep-visible-unfocused-toggle">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(effectivePrefs.keepVisibleWhenUnfocused)}
+                    onChange={e => applyPrefPatch({ keepVisibleWhenUnfocused: e.target.checked })}
+                  />
+                  <span>双屏点击副屏保持显示（游戏未被其他窗口遮挡时，切去副屏聊天/查攻略不隐藏覆层）</span>
+                </label>
+
+                {!isFullMode && (
+                  <label className="st-check-item" data-testid="lite-auto-triple-any-toggle">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(effectivePrefs.liteAutoTripleAnyPair)}
+                      onChange={e => applyPrefPatch({ liteAutoTripleAnyPair: e.target.checked })}
+                    />
+                    <span>无预选目标时自动高亮场上已有 2 张的干员（差1精锐）</span>
+                  </label>
+                )}
+
                 <label className="st-check-item">
                   <input
                     type="checkbox"

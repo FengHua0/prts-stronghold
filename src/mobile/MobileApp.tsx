@@ -46,7 +46,10 @@ import {
 } from '../desktop/shopTargetStore';
 import {
   buildAndroidShopTargetsPayload,
+  DEFAULT_ANDROID_OVERLAY_CALIBRATION,
   MobileShopTargetSheet,
+  type AndroidOverlayCalibration,
+  type AndroidOverlayDiagnostics,
   type AndroidShopTargetsPayload,
 } from './MobileShopTargetSheet';
 export { buildAndroidShopTargetsPayload, type AndroidShopTargetsPayload };
@@ -225,6 +228,8 @@ interface HudV2Prefs {
   theme: DesktopThemeId;
   shopHighlight: boolean;
   cutoutMarginPct: number;
+  calibration: AndroidOverlayCalibration;
+  diagnostics: AndroidOverlayDiagnostics;
 }
 
 interface PrtsOverlayHudV2Bridge {
@@ -251,6 +256,8 @@ interface PrtsOverlayHudV2Bridge {
   setShopTargets?(json: string): void;
   setShopHighlightEnabled?(enabled: boolean): void;
   setCutoutMarginPct?(pct: number): void;
+  setOverlayCalibration?(json: string): void;
+  triggerCalibrationPreview?(durationMs: number): void;
 }
 
 function getOverlayBridge(): PrtsOverlayHudV2Bridge | undefined {
@@ -288,6 +295,8 @@ export function parseHudPrefsJson(raw: unknown, fallbackTheme: DesktopThemeId = 
     theme: fallbackTheme,
     shopHighlight: true,
     cutoutMarginPct: -1,
+    calibration: { ...DEFAULT_ANDROID_OVERLAY_CALIBRATION },
+    diagnostics: {},
   };
   let obj: Record<string, unknown> | null = null;
   if (typeof raw === 'string' && raw.trim().startsWith('{')) {
@@ -324,6 +333,28 @@ export function parseHudPrefsJson(raw: unknown, fallbackTheme: DesktopThemeId = 
   const cutoutMarginPct = typeof rawCutout === 'number' && Number.isFinite(rawCutout)
     ? (rawCutout < 0 ? -1 : Math.max(0, Math.min(12, Math.trunc(rawCutout))))
     : defaults.cutoutMarginPct;
+  const clampInt = (val: unknown, min: number, max: number, fallback: number): number =>
+    typeof val === 'number' && Number.isFinite(val) ? Math.max(min, Math.min(max, Math.trunc(val))) : fallback;
+  const rawCutoutMode = clampInt(obj.calCutoutMode, -1, 2, -1) as -1 | 0 | 1 | 2;
+  const calibration: AndroidOverlayCalibration = {
+    uiScalePct: clampInt(obj.calUiScale, 90, 100, DEFAULT_ANDROID_OVERLAY_CALIBRATION.uiScalePct),
+    leftOffsetXRef: clampInt(obj.calLeftX, -120, 120, DEFAULT_ANDROID_OVERLAY_CALIBRATION.leftOffsetXRef),
+    leftOffsetYRef: clampInt(obj.calLeftY, -120, 120, DEFAULT_ANDROID_OVERLAY_CALIBRATION.leftOffsetYRef),
+    shopOffsetXRef: clampInt(obj.calShopX, -120, 120, DEFAULT_ANDROID_OVERLAY_CALIBRATION.shopOffsetXRef),
+    shopOffsetYRef: clampInt(obj.calShopY, -120, 120, DEFAULT_ANDROID_OVERLAY_CALIBRATION.shopOffsetYRef),
+    shopScalePct: clampInt(obj.calShopScale, 85, 115, DEFAULT_ANDROID_OVERLAY_CALIBRATION.shopScalePct),
+    cutoutMode: rawCutoutMode,
+  };
+  const diagnostics: AndroidOverlayDiagnostics = {
+    screenWidth: typeof obj.screenWidth === 'number' && obj.screenWidth > 0 ? Math.trunc(obj.screenWidth) : undefined,
+    screenHeight: typeof obj.screenHeight === 'number' && obj.screenHeight > 0 ? Math.trunc(obj.screenHeight) : undefined,
+    cutoutLeft: typeof obj.cutoutLeft === 'number' ? Math.max(0, Math.trunc(obj.cutoutLeft)) : undefined,
+    cutoutRight: typeof obj.cutoutRight === 'number' ? Math.max(0, Math.trunc(obj.cutoutRight)) : undefined,
+    autoInsetLocked: typeof obj.autoInsetLocked === 'boolean' ? obj.autoInsetLocked : undefined,
+    autoInsetLeft: typeof obj.autoInsetLeft === 'number' && obj.autoInsetLeft >= 0 ? Math.trunc(obj.autoInsetLeft) : undefined,
+    autoInsetRight: typeof obj.autoInsetRight === 'number' && obj.autoInsetRight >= 0 ? Math.trunc(obj.autoInsetRight) : undefined,
+    targetCount: typeof obj.targetCount === 'number' && obj.targetCount >= 0 ? Math.trunc(obj.targetCount) : undefined,
+  };
   return {
     dock,
     leftMode,
@@ -335,6 +366,8 @@ export function parseHudPrefsJson(raw: unknown, fallbackTheme: DesktopThemeId = 
     theme,
     shopHighlight,
     cutoutMarginPct,
+    calibration,
+    diagnostics,
   };
 }
 
@@ -452,10 +485,11 @@ export default function MobileApp(props: MobileAppProps) {
   useEffect(() => subscribeDesktopTheme(setThemeId), []);
   const overlay = isOverlayRuntime();
   const overlayBridge = getOverlayBridge();
-  const hasNativeHudV2 = Boolean(overlay && overlayBridge && typeof overlayBridge.getHudPrefsJson === 'function');
+  const hasNativeOverlayBridge = Boolean(overlayBridge && typeof overlayBridge.getHudPrefsJson === 'function');
+  const hasNativeHudV2 = Boolean(overlay && hasNativeOverlayBridge);
   const [hudPrefs, setHudPrefs] = useState<HudV2Prefs>(() => {
     const initialTheme = readDesktopTheme();
-    if (!overlay || !overlayBridge?.getHudPrefsJson) {
+    if (!overlayBridge?.getHudPrefsJson) {
       return parseHudPrefsJson(null, initialTheme);
     }
     try {
@@ -482,14 +516,14 @@ export default function MobileApp(props: MobileAppProps) {
     getOverlayBridge()?.setHudTheme?.(themeId);
   }, [overlay, themeId]);
   useEffect(() => {
-    if (!overlay || typeof window === 'undefined') return;
+    if (!hasNativeOverlayBridge || typeof window === 'undefined') return;
     const onHudPrefsChanged = (ev: Event) => {
       const detail = (ev as CustomEvent).detail;
       setHudPrefs(prev => parseHudPrefsJson(detail, prev.theme));
     };
     window.addEventListener('prts-hud-prefs-changed', onHudPrefsChanged);
     return () => window.removeEventListener('prts-hud-prefs-changed', onHudPrefsChanged);
-  }, [overlay]);
+  }, [hasNativeOverlayBridge]);
   const [fontScale, setFontScale] = useState<FontScaleId>(() => readFontScale());
   useEffect(() => subscribeFontScale(setFontScale), []);
   const [plazaSession, setPlazaSession] = useState<PlazaSession | null>(() => loadStoredPlazaSession());
@@ -985,7 +1019,6 @@ export default function MobileApp(props: MobileAppProps) {
     return best > 0 ? best : null;
   }, [captureSync.capture]);
   const androidShopTargetsJson = useMemo(() => {
-    if (!overlay) return '';
     return JSON.stringify(buildAndroidShopTargetsPayload({
       comp,
       round,
@@ -998,7 +1031,6 @@ export default function MobileApp(props: MobileAppProps) {
       productMode: 'full',
     }));
   }, [
-    overlay,
     comp,
     round,
     liveShopLevel,
@@ -1010,13 +1042,13 @@ export default function MobileApp(props: MobileAppProps) {
   ]);
   const lastSentShopTargetsRef = useRef<string>('');
   useEffect(() => {
-    if (!overlay || !androidShopTargetsJson) return;
+    if (!androidShopTargetsJson) return;
     const bridge = getOverlayBridge();
     if (!bridge?.setShopTargets) return;
     if (androidShopTargetsJson === lastSentShopTargetsRef.current) return;
     lastSentShopTargetsRef.current = androidShopTargetsJson;
     bridge.setShopTargets(androidShopTargetsJson);
-  }, [overlay, androidShopTargetsJson]);
+  }, [androidShopTargetsJson]);
   const lastReportScopeSigRef = useRef<{ serial: number; settled: boolean }>({ serial: -1, settled: false });
   useEffect(() => {
     const cap = captureSync.capture;
@@ -1367,6 +1399,17 @@ export default function MobileApp(props: MobileAppProps) {
     getOverlayBridge()?.setCutoutMarginPct?.(clamped);
     setHudPrefs(prev => ({ ...prev, cutoutMarginPct: clamped }));
   };
+  const handleUpdateOverlayCalibration = (patch: Partial<AndroidOverlayCalibration>) => {
+    getOverlayBridge()?.setOverlayCalibration?.(JSON.stringify(patch));
+    setHudPrefs(prev => ({
+      ...prev,
+      cutoutMarginPct: patch.cutoutMode !== undefined ? -1 : prev.cutoutMarginPct,
+      calibration: { ...prev.calibration, ...patch },
+    }));
+  };
+  const handleTriggerCalibrationPreview = (durationMs = 8000) => {
+    getOverlayBridge()?.triggerCalibrationPreview?.(durationMs);
+  };
   const handleCollapseDrawer = () => {
     setOvPickerOpen(false);
     const bridge = getOverlayBridge();
@@ -1479,20 +1522,39 @@ export default function MobileApp(props: MobileAppProps) {
                 <span>屏距微调</span>
                 <button
                   type="button"
-                  aria-pressed={hudPrefs.cutoutMarginPct < 0}
+                  aria-pressed={hudPrefs.cutoutMarginPct < 0 && hudPrefs.calibration.cutoutMode === -1}
                   title="自动适配挖孔/超宽屏（开启盟约或回合识别后可按画面自动同步占位栏）"
-                  onClick={() => handleSetCutoutMarginPct(-1)}
+                  onClick={() => {
+                    handleSetCutoutMarginPct(-1);
+                    handleUpdateOverlayCalibration({ cutoutMode: -1 });
+                  }}
                 >
                   自动
                 </button>
                 <button
                   type="button"
-                  aria-pressed={hudPrefs.cutoutMarginPct === 0}
+                  aria-pressed={hudPrefs.cutoutMarginPct === 0 || (hudPrefs.cutoutMarginPct < 0 && hudPrefs.calibration.cutoutMode === 0)}
                   title="去掉游戏占位栏/全面屏延伸到挖孔区时点此归零，同时校准左框与商店描框"
-                  onClick={() => handleSetCutoutMarginPct(0)}
+                  onClick={() => {
+                    if (typeof getOverlayBridge()?.setOverlayCalibration === 'function') {
+                      handleUpdateOverlayCalibration({ cutoutMode: 0 });
+                    } else {
+                      handleSetCutoutMarginPct(0);
+                    }
+                  }}
                 >
                   0%无占位
                 </button>
+                {typeof overlayBridge?.setOverlayCalibration === 'function' && (
+                  <button
+                    type="button"
+                    aria-pressed={hudPrefs.cutoutMarginPct < 0 && hudPrefs.calibration.cutoutMode === 1}
+                    title="仅避让摄像头挖孔所在一侧（解决单侧偏位）"
+                    onClick={() => handleUpdateOverlayCalibration({ cutoutMode: 1 })}
+                  >
+                    仅挖孔侧
+                  </button>
+                )}
                 <button
                   type="button"
                   aria-label="减小屏距"
@@ -1502,7 +1564,9 @@ export default function MobileApp(props: MobileAppProps) {
                   -
                 </button>
                 <span className="m-ov-cutout-val">
-                  {hudPrefs.cutoutMarginPct < 0 ? '自动' : `${hudPrefs.cutoutMarginPct}%`}
+                  {hudPrefs.cutoutMarginPct < 0
+                    ? (hudPrefs.calibration.cutoutMode === 0 ? '无占位' : hudPrefs.calibration.cutoutMode === 1 ? '单侧' : hudPrefs.calibration.cutoutMode === 2 ? '对称' : '自动')
+                    : `${hudPrefs.cutoutMarginPct}%`}
                 </span>
                 <button
                   type="button"
@@ -1512,9 +1576,19 @@ export default function MobileApp(props: MobileAppProps) {
                 >
                   +
                 </button>
+                {typeof overlayBridge?.triggerCalibrationPreview === 'function' && (
+                  <button
+                    type="button"
+                    className="m-ov-shop-lib-btn"
+                    title="显示8秒左框与商店槽位对齐线框"
+                    onClick={() => handleTriggerCalibrationPreview(8000)}
+                  >
+                    线框8s
+                  </button>
+                )}
               </div>
               <div className="m-ov-cutout-hint">
-                去掉游戏占位栏或全面屏延伸导致左框/描框右偏时，点「0%无占位」或 +/- 同步校准
+                去掉游戏占位栏、单侧挖孔偏位或 UI 缩放偏移时，点「线框8s」并在「定目标 → 精调」中同步校准
               </div>
             </div>
           </div>
@@ -2916,7 +2990,11 @@ export default function MobileApp(props: MobileAppProps) {
       bannedCovenants={session.bans.bannedCovenants}
       bannedOperators={session.bans.bannedOperators}
       cutoutMarginPct={hudPrefs.cutoutMarginPct}
-      onSetCutoutMarginPct={hasNativeHudV2 ? handleSetCutoutMarginPct : undefined}
+      onSetCutoutMarginPct={hasNativeOverlayBridge ? handleSetCutoutMarginPct : undefined}
+      calibration={hudPrefs.calibration}
+      diagnostics={hudPrefs.diagnostics}
+      onUpdateCalibration={hasNativeOverlayBridge && typeof overlayBridge?.setOverlayCalibration === 'function' ? handleUpdateOverlayCalibration : undefined}
+      onTriggerCalibrationPreview={overlay && typeof overlayBridge?.triggerCalibrationPreview === 'function' ? handleTriggerCalibrationPreview : undefined}
     />
   </div>;
 }

@@ -2693,12 +2693,13 @@ test('computePrepReminders matches 3 self-contained conditions only in prep, exi
 test('HudStripApp v2 renders 3-waiting-1 ribbon chip, prep reminder bar, and stacks dual-layer area tab (Full & Lite tab contracts)', async () => {
   const { default: HudStripApp, HUD_V2_TABS_FULL, HUD_V2_TABS_LITE, resolveHudV2EffectiveTab } = await import('./HudStripApp');
 
-  // Verify Full (7 tabs with 全局跟打) & Lite (3 tabs) contracts
-  assert.deepEqual(HUD_V2_TABS_LITE.map(t => t[0]), ['intel', 'telem', 'stacks']);
-  assert.deepEqual(HUD_V2_TABS_LITE.map(t => t[1]), ['牌池·出怪', '漏兜·DPS', '叠层曲线']);
+  // Verify Full (7 tabs with 全局跟打) & Lite (4 tabs including 描框预选) contracts
+  assert.deepEqual(HUD_V2_TABS_LITE.map(t => t[0]), ['intel', 'telem', 'targets', 'stacks']);
+  assert.deepEqual(HUD_V2_TABS_LITE.map(t => t[1]), ['牌池·出怪', '漏兜·DPS', '描框预选', '叠层曲线']);
   assert.deepEqual(HUD_V2_TABS_FULL.map(t => t[0]), ['round', 'global', 'equip', 'waves', 'telem', 'targets', 'stacks']);
   assert.deepEqual(HUD_V2_TABS_FULL.map(t => t[1]), ['本回合跟打', '全局跟打', '出装', '出怪预告', '漏兜·DPS', '描框预选', '叠层曲线']);
   assert.equal(resolveHudV2EffectiveTab('stacks', true), 'stacks');
+  assert.equal(resolveHudV2EffectiveTab('targets', true), 'targets');
   assert.equal(resolveHudV2EffectiveTab('stacks', false), 'stacks');
   assert.equal(resolveHudV2EffectiveTab('global', true), 'intel');
   assert.equal(resolveHudV2EffectiveTab('global', false), 'global');
@@ -3487,9 +3488,9 @@ test('computeCompanionSlotGeometry centers 16:10 vertically, insets 21:9 ultrawi
   // Maximized 16:9 windowed (2560x1404, aspect 1.823): zero ultrawide inset!
   assert.equal(resolveUltraWideHorizontalInset(2560, 1404), 0);
 
-  // 3. Custom calibration offsets & scale move avatar + strip in 1:1 lockstep and clamp cleanly
-  const clamped = normalizeCompanionCalibration({ offsetX: -120, offsetY: 99, scale: 130 });
-  assert.deepEqual(clamped, { offsetX: -80, offsetY: 80, scale: 115 });
+  // 3. Custom calibration offsets & scale move avatar + strip in 1:1 lockstep and clamp cleanly (±120)
+  const clamped = normalizeCompanionCalibration({ offsetX: -150, offsetY: 135, scale: 130 });
+  assert.deepEqual(clamped, { offsetX: -120, offsetY: 120, scale: 115 });
   const gCal = computeCompanionSlotGeometry(0, 1920, 1080, 100, 2, { offsetX: -20, offsetY: 12, scale: 95 });
   const gBase = computeCompanionSlotGeometry(0, 1920, 1080, 100, 2);
   assert.ok(gCal.avatar.x < gBase.avatar.x && gCal.avatar.x >= 0);

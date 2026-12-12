@@ -69,7 +69,13 @@ import {
   readShopTargetUserState,
   subscribeShopTargets,
 } from '../desktop/shopTargetStore';
-import { buildAndroidShopTargetsPayload, MobileShopTargetSheet } from './MobileShopTargetSheet';
+import {
+  buildAndroidShopTargetsPayload,
+  DEFAULT_ANDROID_OVERLAY_CALIBRATION,
+  MobileShopTargetSheet,
+  type AndroidOverlayCalibration,
+  type AndroidOverlayDiagnostics,
+} from './MobileShopTargetSheet';
 import { isOverlayRuntime } from './RoundSync';
 
 const MatchReport = lazy(() => import('./MatchReport'));
@@ -197,6 +203,8 @@ export default function TelemetryMobileApp() {
     setCutoutMarginPct?(pct: number): void;
     setShopTargets?(json: string): void;
     setShopHighlightEnabled?(enabled: boolean): void;
+    setOverlayCalibration?(json: string): void;
+    triggerCalibrationPreview?(durationMs: number): void;
     toggleLegacyBall?(): boolean;
   };
   const getLiteOverlayBridge = () =>
@@ -215,27 +223,58 @@ export default function TelemetryMobileApp() {
     cutoutMarginPct: number;
     legacyBall: boolean;
     shopHighlight: boolean;
+    calibration: AndroidOverlayCalibration;
+    diagnostics: AndroidOverlayDiagnostics;
   }>(() => {
+    const parseCal = (p: Record<string, unknown>): { calibration: AndroidOverlayCalibration; diagnostics: AndroidOverlayDiagnostics } => {
+      const ci = (v: unknown, lo: number, hi: number, fb: number) =>
+        typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, Math.trunc(v))) : fb;
+      return {
+        calibration: {
+          uiScalePct: ci(p.calUiScale, 90, 100, DEFAULT_ANDROID_OVERLAY_CALIBRATION.uiScalePct),
+          leftOffsetXRef: ci(p.calLeftX, -120, 120, 0),
+          leftOffsetYRef: ci(p.calLeftY, -120, 120, 0),
+          shopOffsetXRef: ci(p.calShopX, -120, 120, 0),
+          shopOffsetYRef: ci(p.calShopY, -120, 120, 0),
+          shopScalePct: ci(p.calShopScale, 85, 115, 100),
+          cutoutMode: ci(p.calCutoutMode, -1, 2, -1) as -1 | 0 | 1 | 2,
+        },
+        diagnostics: {
+          screenWidth: typeof p.screenWidth === 'number' && p.screenWidth > 0 ? Math.trunc(p.screenWidth) : undefined,
+          screenHeight: typeof p.screenHeight === 'number' && p.screenHeight > 0 ? Math.trunc(p.screenHeight) : undefined,
+          cutoutLeft: typeof p.cutoutLeft === 'number' ? Math.max(0, Math.trunc(p.cutoutLeft)) : undefined,
+          cutoutRight: typeof p.cutoutRight === 'number' ? Math.max(0, Math.trunc(p.cutoutRight)) : undefined,
+          autoInsetLocked: typeof p.autoInsetLocked === 'boolean' ? p.autoInsetLocked : undefined,
+          autoInsetLeft: typeof p.autoInsetLeft === 'number' && p.autoInsetLeft >= 0 ? Math.trunc(p.autoInsetLeft) : undefined,
+          autoInsetRight: typeof p.autoInsetRight === 'number' && p.autoInsetRight >= 0 ? Math.trunc(p.autoInsetRight) : undefined,
+          targetCount: typeof p.targetCount === 'number' && p.targetCount >= 0 ? Math.trunc(p.targetCount) : undefined,
+        },
+      };
+    };
     try {
       const raw = getLiteOverlayBridge()?.getHudPrefsJson?.();
       if (raw) {
-        const parsed = JSON.parse(raw) as Partial<{
-          dock: 'center' | 'right' | 'left';
-          leftStyle: 'minimal' | 'frosted';
-          cutoutMarginPct: number;
-          legacyBall: boolean;
-          shopHighlight: boolean;
-        }>;
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const extra = parseCal(parsed);
         return {
           dock: parsed.dock === 'left' || parsed.dock === 'right' ? parsed.dock : 'center',
           leftStyle: parsed.leftStyle === 'frosted' ? 'frosted' : 'minimal',
           cutoutMarginPct: typeof parsed.cutoutMarginPct === 'number' ? parsed.cutoutMarginPct : -1,
           legacyBall: Boolean(parsed.legacyBall),
           shopHighlight: typeof parsed.shopHighlight === 'boolean' ? parsed.shopHighlight : true,
+          ...extra,
         };
       }
     } catch { /* ignore */ }
-    return { dock: 'center', leftStyle: 'minimal', cutoutMarginPct: -1, legacyBall: false, shopHighlight: true };
+    return {
+      dock: 'center',
+      leftStyle: 'minimal',
+      cutoutMarginPct: -1,
+      legacyBall: false,
+      shopHighlight: true,
+      calibration: { ...DEFAULT_ANDROID_OVERLAY_CALIBRATION },
+      diagnostics: {},
+    };
   });
   const [shopTargetSheetOpen, setShopTargetSheetOpen] = useState(false);
   const [shopTargetState, setShopTargetState] = useState(() => readShopTargetUserState());
@@ -253,29 +292,55 @@ export default function TelemetryMobileApp() {
     getLiteOverlayBridge()?.setCutoutMarginPct?.(clamped);
     setLiteHudPrefs(prev => ({ ...prev, cutoutMarginPct: clamped }));
   }, []);
+  const handleUpdateLiteCalibration = useCallback((patch: Partial<AndroidOverlayCalibration>) => {
+    getLiteOverlayBridge()?.setOverlayCalibration?.(JSON.stringify(patch));
+    setLiteHudPrefs(prev => ({
+      ...prev,
+      cutoutMarginPct: patch.cutoutMode !== undefined ? -1 : prev.cutoutMarginPct,
+      calibration: { ...prev.calibration, ...patch },
+    }));
+  }, []);
+  const handleTriggerLiteCalibrationPreview = useCallback((durationMs = 8000) => {
+    getLiteOverlayBridge()?.triggerCalibrationPreview?.(durationMs);
+  }, []);
   useEffect(() => {
-    if (!overlay) return;
+    if (typeof window === 'undefined') return;
     const onHudPrefsChanged = (event: Event) => {
       const detail = (event as CustomEvent)?.detail;
       if (!detail || typeof detail !== 'object') return;
-      const obj = detail as Partial<{
-        dock: string;
-        leftStyle: string;
-        cutoutMarginPct: number;
-        legacyBall: boolean;
-        shopHighlight: boolean;
-      }>;
+      const obj = detail as Record<string, unknown>;
+      const ci = (v: unknown, lo: number, hi: number, fb: number) =>
+        typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, Math.trunc(v))) : fb;
       setLiteHudPrefs(prev => ({
         dock: obj.dock === 'left' || obj.dock === 'right' || obj.dock === 'center' ? obj.dock : prev.dock,
         leftStyle: obj.leftStyle === 'frosted' || obj.leftStyle === 'minimal' ? obj.leftStyle : prev.leftStyle,
         cutoutMarginPct: typeof obj.cutoutMarginPct === 'number' ? obj.cutoutMarginPct : prev.cutoutMarginPct,
         legacyBall: typeof obj.legacyBall === 'boolean' ? obj.legacyBall : prev.legacyBall,
         shopHighlight: typeof obj.shopHighlight === 'boolean' ? obj.shopHighlight : prev.shopHighlight,
+        calibration: {
+          uiScalePct: ci(obj.calUiScale, 90, 100, prev.calibration.uiScalePct),
+          leftOffsetXRef: ci(obj.calLeftX, -120, 120, prev.calibration.leftOffsetXRef),
+          leftOffsetYRef: ci(obj.calLeftY, -120, 120, prev.calibration.leftOffsetYRef),
+          shopOffsetXRef: ci(obj.calShopX, -120, 120, prev.calibration.shopOffsetXRef),
+          shopOffsetYRef: ci(obj.calShopY, -120, 120, prev.calibration.shopOffsetYRef),
+          shopScalePct: ci(obj.calShopScale, 85, 115, prev.calibration.shopScalePct),
+          cutoutMode: ci(obj.calCutoutMode, -1, 2, prev.calibration.cutoutMode) as -1 | 0 | 1 | 2,
+        },
+        diagnostics: {
+          screenWidth: typeof obj.screenWidth === 'number' && obj.screenWidth > 0 ? Math.trunc(obj.screenWidth) : prev.diagnostics.screenWidth,
+          screenHeight: typeof obj.screenHeight === 'number' && obj.screenHeight > 0 ? Math.trunc(obj.screenHeight) : prev.diagnostics.screenHeight,
+          cutoutLeft: typeof obj.cutoutLeft === 'number' ? Math.max(0, Math.trunc(obj.cutoutLeft)) : prev.diagnostics.cutoutLeft,
+          cutoutRight: typeof obj.cutoutRight === 'number' ? Math.max(0, Math.trunc(obj.cutoutRight)) : prev.diagnostics.cutoutRight,
+          autoInsetLocked: typeof obj.autoInsetLocked === 'boolean' ? obj.autoInsetLocked : prev.diagnostics.autoInsetLocked,
+          autoInsetLeft: typeof obj.autoInsetLeft === 'number' && obj.autoInsetLeft >= 0 ? Math.trunc(obj.autoInsetLeft) : prev.diagnostics.autoInsetLeft,
+          autoInsetRight: typeof obj.autoInsetRight === 'number' && obj.autoInsetRight >= 0 ? Math.trunc(obj.autoInsetRight) : prev.diagnostics.autoInsetRight,
+          targetCount: typeof obj.targetCount === 'number' && obj.targetCount >= 0 ? Math.trunc(obj.targetCount) : prev.diagnostics.targetCount,
+        },
       }));
     };
     window.addEventListener('prts-hud-prefs-changed', onHudPrefsChanged);
     return () => window.removeEventListener('prts-hud-prefs-changed', onHudPrefsChanged);
-  }, [overlay]);
+  }, []);
   const lanHost = useMobileLanHost();
   const [fontScale, setFontScale] = useState<FontScaleId>(() => readFontScale());
   useEffect(() => subscribeFontScale(setFontScale), []);
@@ -411,7 +476,6 @@ export default function TelemetryMobileApp() {
     return best > 0 ? best : null;
   }, [capture]);
   const liteShopTargetsJson = useMemo(() => {
-    if (!overlay) return '';
     return JSON.stringify(buildAndroidShopTargetsPayload({
       comp: null,
       round: curRound,
@@ -424,7 +488,6 @@ export default function TelemetryMobileApp() {
       productMode: 'telemetry',
     }));
   }, [
-    overlay,
     curRound,
     liteSelfShopLevel,
     capture?.bannedCovenants,
@@ -435,13 +498,13 @@ export default function TelemetryMobileApp() {
   ]);
   const lastLiteShopTargetsRef = useRef<string>('');
   useEffect(() => {
-    if (!overlay || !liteShopTargetsJson) return;
+    if (!liteShopTargetsJson) return;
     const bridge = getLiteOverlayBridge();
     if (!bridge?.setShopTargets) return;
     if (liteShopTargetsJson === lastLiteShopTargetsRef.current) return;
     lastLiteShopTargetsRef.current = liteShopTargetsJson;
     bridge.setShopTargets(liteShopTargetsJson);
-  }, [overlay, liteShopTargetsJson]);
+  }, [liteShopTargetsJson]);
   const rounds = useMemo(() => (Array.isArray(capture?.rounds) ? capture.rounds : []), [capture?.rounds]);
   const allWaves: MobileCaptureWave[] = useMemo(() => (Array.isArray(capture?.allWaves) ? capture.allWaves : []), [capture?.allWaves]);
   const nextTwoWaves: MobileCaptureWave[] = useMemo(
@@ -625,20 +688,39 @@ export default function TelemetryMobileApp() {
                   <span>屏距微调</span>
                   <button
                     type="button"
-                    aria-pressed={liteHudPrefs.cutoutMarginPct < 0}
+                    aria-pressed={liteHudPrefs.cutoutMarginPct < 0 && liteHudPrefs.calibration.cutoutMode === -1}
                     title="自动适配挖孔/超宽屏"
-                    onClick={() => handleSetLiteCutoutMarginPct(-1)}
+                    onClick={() => {
+                      handleSetLiteCutoutMarginPct(-1);
+                      handleUpdateLiteCalibration({ cutoutMode: -1 });
+                    }}
                   >
                     自动
                   </button>
                   <button
                     type="button"
-                    aria-pressed={liteHudPrefs.cutoutMarginPct === 0}
+                    aria-pressed={liteHudPrefs.cutoutMarginPct === 0 || (liteHudPrefs.cutoutMarginPct < 0 && liteHudPrefs.calibration.cutoutMode === 0)}
                     title="去掉游戏占位栏/全面屏延伸到挖孔区时点此归零，同时校准左框与商店描框"
-                    onClick={() => handleSetLiteCutoutMarginPct(0)}
+                    onClick={() => {
+                      if (typeof getLiteOverlayBridge()?.setOverlayCalibration === 'function') {
+                        handleUpdateLiteCalibration({ cutoutMode: 0 });
+                      } else {
+                        handleSetLiteCutoutMarginPct(0);
+                      }
+                    }}
                   >
                     0%无占位
                   </button>
+                  {typeof getLiteOverlayBridge()?.setOverlayCalibration === 'function' && (
+                    <button
+                      type="button"
+                      aria-pressed={liteHudPrefs.cutoutMarginPct < 0 && liteHudPrefs.calibration.cutoutMode === 1}
+                      title="仅避让摄像头挖孔所在一侧（解决单侧偏位）"
+                      onClick={() => handleUpdateLiteCalibration({ cutoutMode: 1 })}
+                    >
+                      仅挖孔侧
+                    </button>
+                  )}
                   <button
                     type="button"
                     aria-label="减小屏距"
@@ -648,7 +730,9 @@ export default function TelemetryMobileApp() {
                     -
                   </button>
                   <span className="m-ov-cutout-val">
-                    {liteHudPrefs.cutoutMarginPct < 0 ? '自动' : `${liteHudPrefs.cutoutMarginPct}%`}
+                    {liteHudPrefs.cutoutMarginPct < 0
+                      ? (liteHudPrefs.calibration.cutoutMode === 0 ? '无占位' : liteHudPrefs.calibration.cutoutMode === 1 ? '单侧' : liteHudPrefs.calibration.cutoutMode === 2 ? '对称' : '自动')
+                      : `${liteHudPrefs.cutoutMarginPct}%`}
                   </span>
                   <button
                     type="button"
@@ -658,6 +742,15 @@ export default function TelemetryMobileApp() {
                   >
                     +
                   </button>
+                  {typeof getLiteOverlayBridge()?.triggerCalibrationPreview === 'function' && (
+                    <button
+                      type="button"
+                      title="在屏幕上叠加8秒左框与商店槽位对齐线框"
+                      onClick={() => handleTriggerLiteCalibrationPreview(8000)}
+                    >
+                      线框8s
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -1067,40 +1160,54 @@ export default function TelemetryMobileApp() {
                       <span>屏距微调</span>
                       <button
                         type="button"
-                        aria-pressed={liteHudPrefs.cutoutMarginPct < 0}
+                        aria-pressed={liteHudPrefs.cutoutMarginPct < 0 && liteHudPrefs.calibration.cutoutMode === -1}
                         title="自动适配挖孔/超宽屏"
                         onClick={() => {
-                          getLiteOverlayBridge()?.setCutoutMarginPct?.(-1);
-                          setLiteHudPrefs(prev => ({ ...prev, cutoutMarginPct: -1 }));
+                          handleSetLiteCutoutMarginPct(-1);
+                          handleUpdateLiteCalibration({ cutoutMode: -1 });
                         }}
                       >
                         自动
                       </button>
                       <button
                         type="button"
-                        aria-pressed={liteHudPrefs.cutoutMarginPct === 0}
+                        aria-pressed={liteHudPrefs.cutoutMarginPct === 0 || (liteHudPrefs.cutoutMarginPct < 0 && liteHudPrefs.calibration.cutoutMode === 0)}
                         title="去掉游戏占位栏/全面屏延伸到挖孔区时点此归零，同时校准左框与商店描框"
                         onClick={() => {
-                          getLiteOverlayBridge()?.setCutoutMarginPct?.(0);
-                          setLiteHudPrefs(prev => ({ ...prev, cutoutMarginPct: 0 }));
+                          if (typeof getLiteOverlayBridge()?.setOverlayCalibration === 'function') {
+                            handleUpdateLiteCalibration({ cutoutMode: 0 });
+                          } else {
+                            handleSetLiteCutoutMarginPct(0);
+                          }
                         }}
                       >
                         0%无占位
                       </button>
+                      {typeof getLiteOverlayBridge()?.setOverlayCalibration === 'function' && (
+                        <button
+                          type="button"
+                          aria-pressed={liteHudPrefs.cutoutMarginPct < 0 && liteHudPrefs.calibration.cutoutMode === 1}
+                          title="仅避让摄像头挖孔所在一侧（解决单侧偏位）"
+                          onClick={() => handleUpdateLiteCalibration({ cutoutMode: 1 })}
+                        >
+                          仅挖孔侧
+                        </button>
+                      )}
                       <button
                         type="button"
                         aria-label="减小屏距"
                         disabled={liteHudPrefs.cutoutMarginPct === 0}
                         onClick={() => {
                           const next = liteHudPrefs.cutoutMarginPct < 0 ? 0 : Math.max(0, liteHudPrefs.cutoutMarginPct - 1);
-                          getLiteOverlayBridge()?.setCutoutMarginPct?.(next);
-                          setLiteHudPrefs(prev => ({ ...prev, cutoutMarginPct: next }));
+                          handleSetLiteCutoutMarginPct(next);
                         }}
                       >
                         -
                       </button>
                       <span className="m-ov-cutout-val">
-                        {liteHudPrefs.cutoutMarginPct < 0 ? '自动' : `${liteHudPrefs.cutoutMarginPct}%`}
+                        {liteHudPrefs.cutoutMarginPct < 0
+                          ? (liteHudPrefs.calibration.cutoutMode === 0 ? '无占位' : liteHudPrefs.calibration.cutoutMode === 1 ? '单侧' : liteHudPrefs.calibration.cutoutMode === 2 ? '对称' : '自动')
+                          : `${liteHudPrefs.cutoutMarginPct}%`}
                       </span>
                       <button
                         type="button"
@@ -1108,12 +1215,20 @@ export default function TelemetryMobileApp() {
                         disabled={liteHudPrefs.cutoutMarginPct >= 12}
                         onClick={() => {
                           const next = liteHudPrefs.cutoutMarginPct < 0 ? 1 : Math.min(12, liteHudPrefs.cutoutMarginPct + 1);
-                          getLiteOverlayBridge()?.setCutoutMarginPct?.(next);
-                          setLiteHudPrefs(prev => ({ ...prev, cutoutMarginPct: next }));
+                          handleSetLiteCutoutMarginPct(next);
                         }}
                       >
                         +
                       </button>
+                      {typeof getLiteOverlayBridge()?.triggerCalibrationPreview === 'function' && (
+                        <button
+                          type="button"
+                          title="显示8秒左框与商店槽位对齐线框"
+                          onClick={() => handleTriggerLiteCalibrationPreview(8000)}
+                        >
+                          线框8s
+                        </button>
+                      )}
                     </div>
                     <div className="m-ov-comp-ctrl-group">
                       <span>折叠形态</span>
@@ -1249,7 +1364,11 @@ export default function TelemetryMobileApp() {
         bannedCovenants={capture?.bannedCovenants}
         bannedOperators={capture?.bannedOperators}
         cutoutMarginPct={liteHudPrefs.cutoutMarginPct}
-        onSetCutoutMarginPct={overlay && typeof getLiteOverlayBridge()?.setCutoutMarginPct === 'function' ? handleSetLiteCutoutMarginPct : undefined}
+        onSetCutoutMarginPct={typeof getLiteOverlayBridge()?.setCutoutMarginPct === 'function' ? handleSetLiteCutoutMarginPct : undefined}
+        calibration={liteHudPrefs.calibration}
+        diagnostics={liteHudPrefs.diagnostics}
+        onUpdateCalibration={typeof getLiteOverlayBridge()?.setOverlayCalibration === 'function' ? handleUpdateLiteCalibration : undefined}
+        onTriggerCalibrationPreview={overlay && typeof getLiteOverlayBridge()?.triggerCalibrationPreview === 'function' ? handleTriggerLiteCalibrationPreview : undefined}
       />
     </div>
   );

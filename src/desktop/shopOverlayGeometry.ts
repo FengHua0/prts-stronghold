@@ -24,15 +24,39 @@ export interface CompanionSlotGeometry {
 }
 
 export interface CompanionCalibration {
-  /** Horizontal offset in 1920x1080 reference pixels (-80..+80) */
+  /** Horizontal offset in 1920x1080 reference pixels (-120..+120) */
   offsetX: number;
-  /** Vertical offset in 1920x1080 reference pixels (-80..+80) */
+  /** Vertical offset in 1920x1080 reference pixels (-120..+120) */
   offsetY: number;
   /** Independent left-companion scale multiplier percentage (85..115, default 100) */
   scale: number;
 }
 
+export interface ShopCalibration {
+  /** Horizontal offset in 1920x1080 reference pixels (-120..+120) */
+  offsetX: number;
+  /** Vertical offset in 1920x1080 reference pixels (-120..+120) */
+  offsetY: number;
+  /** Independent shop-slot scale multiplier percentage (85..115, default 100) */
+  scale: number;
+}
+
+export interface OverlayAutoInsets {
+  left: number;
+  right: number;
+  locked?: boolean;
+  physicalLeft?: number;
+  physicalRight?: number;
+  uiScale?: number;
+}
+
 export const DEFAULT_COMPANION_CALIBRATION: Readonly<CompanionCalibration> = Object.freeze({
+  offsetX: 0,
+  offsetY: 0,
+  scale: 100,
+});
+
+export const DEFAULT_SHOP_CALIBRATION: Readonly<ShopCalibration> = Object.freeze({
   offsetX: 0,
   offsetY: 0,
   scale: 100,
@@ -72,7 +96,7 @@ export const COMPANION_CALIBRATION_PRESETS: readonly CompanionCalibrationPreset[
 
 export function clampCompanionOffset(value = 0): number {
   if (!Number.isFinite(value)) return 0;
-  return Math.max(-80, Math.min(80, Math.round(value)));
+  return Math.max(-120, Math.min(120, Math.round(value)));
 }
 
 export function clampCompanionScalePercent(value = 100): number {
@@ -91,6 +115,61 @@ export function normalizeCompanionCalibration(
     offsetY: clampCompanionOffset(typeof raw.offsetY === 'number' ? raw.offsetY : 0),
     scale: clampCompanionScalePercent(typeof raw.scale === 'number' ? raw.scale : 100),
   };
+}
+
+export function clampShopOffset(value = 0): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(-120, Math.min(120, Math.round(value)));
+}
+
+export function clampShopScalePercent(value = 100): number {
+  if (!Number.isFinite(value)) return 100;
+  return Math.max(85, Math.min(115, Math.round(value)));
+}
+
+export function normalizeShopCalibration(
+  raw?: Partial<ShopCalibration> | null,
+): ShopCalibration {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_SHOP_CALIBRATION };
+  }
+  return {
+    offsetX: clampShopOffset(typeof raw.offsetX === 'number' ? raw.offsetX : 0),
+    offsetY: clampShopOffset(typeof raw.offsetY === 'number' ? raw.offsetY : 0),
+    scale: clampShopScalePercent(typeof raw.scale === 'number' ? raw.scale : 100),
+  };
+}
+
+/** Manual non-default settings win. Never write visual estimates into preferences. */
+export function resolveOverlayUiScale(configured: number, anchor?: OverlayAutoInsets | null): number {
+  const manual = clampUiScalePercent(configured);
+  return manual === 100 && anchor?.locked && (anchor.uiScale === 90 || anchor.uiScale === 95)
+    ? anchor.uiScale : manual;
+}
+
+export function resolveEffectiveHorizontalInsets(
+  viewportW: number,
+  viewportH: number,
+  autoInsets?: OverlayAutoInsets | null,
+): { left: number; right: number } {
+  if (
+    autoInsets
+    && autoInsets.locked !== false
+    && Number.isFinite(autoInsets.left)
+    && Number.isFinite(autoInsets.right)
+    && autoInsets.left >= 0
+    && autoInsets.right >= 0
+    && viewportW > 0
+  ) {
+    const maxInset = Math.round(viewportW * 0.14);
+    const left = Math.min(maxInset, Math.round(autoInsets.left));
+    const right = Math.min(maxInset, Math.round(autoInsets.right));
+    if (viewportW - left - right >= Math.round(viewportW * 0.70)) {
+      return { left, right };
+    }
+  }
+  const uw = resolveUltraWideHorizontalInset(viewportW, viewportH);
+  return { left: uw, right: uw };
 }
 
 /**
@@ -193,19 +272,25 @@ export function computeShopSlotRect(
   viewportH: number,
   uiScalePercent = 100,
   theme: OverlayThemeKey = 'closure',
+  shopCalibration?: Partial<ShopCalibration> | null,
+  autoInsets?: OverlayAutoInsets | null,
 ): OverlayRect {
   const safeSlot = Math.max(0, Math.min(5, Number.isFinite(visualSlot) ? Math.trunc(visualSlot) : 0));
   const safeW = Number.isFinite(viewportW) && viewportW > 0 ? viewportW : 1920;
   const safeH = Number.isFinite(viewportH) && viewportH > 0 ? viewportH : 1080;
   const clampedScale = clampUiScalePercent(uiScalePercent);
+  const cal = normalizeShopCalibration(shopCalibration);
+  const insets = resolveEffectiveHorizontalInsets(safeW, safeH, autoInsets);
+  const effectiveW = Math.max(1, safeW - insets.left - insets.right);
+  const rightEdge = Math.max(1, safeW - insets.right);
   const k = clampedScale / 90;
-  const baseScale = Math.min(safeW / 1920, safeH / 1080);
-  const scale = baseScale * k;
-  const anchor = (k - 1) * baseScale;
+  const baseScale = Math.min(effectiveW / 1920, safeH / 1080);
+  const scale = baseScale * k * (cal.scale / 100);
+  const anchor = (k - 1) * baseScale * (cal.scale / 100);
   const [top, bottom] = THEME_VERTICAL_BOUNDS[theme] ?? THEME_VERTICAL_BOUNDS.closure;
 
-  const x = safeW - 960 * scale + (-599 + safeSlot * 220) * scale - 72 * anchor;
-  const y = safeH - (1080 - top) * scale - 36 * anchor;
+  const x = rightEdge - 960 * scale + (-599 + safeSlot * 220) * scale - 72 * anchor + cal.offsetX * baseScale;
+  const y = safeH - (1080 - top) * scale - 36 * anchor + cal.offsetY * baseScale;
   const width = 210 * scale;
   const height = (bottom - top) * scale + 36 * anchor;
 
@@ -230,6 +315,7 @@ export function computeCompanionSlotGeometry(
   uiScalePercent = 100,
   totalSlots = 4,
   calibration?: Partial<CompanionCalibration> | null,
+  autoInsets?: OverlayAutoInsets | null,
 ): CompanionSlotGeometry {
   const clampedTotal = Math.max(1, Math.min(4, Number.isFinite(totalSlots) ? Math.trunc(totalSlots) : 4));
   const safeSlot = Math.max(0, Math.min(clampedTotal - 1, Number.isFinite(slotIndex) ? Math.trunc(slotIndex) : 0));
@@ -237,28 +323,17 @@ export function computeCompanionSlotGeometry(
   const safeH = Number.isFinite(viewportH) && viewportH > 0 ? viewportH : 1080;
   const cal = normalizeCompanionCalibration(calibration);
   const uiFactor = (clampUiScalePercent(uiScalePercent) / 100) * (cal.scale / 100);
-  const insetX = resolveUltraWideHorizontalInset(safeW, safeH);
-  const effectiveW = Math.max(1, safeW - insetX * 2);
+  const insets = resolveEffectiveHorizontalInsets(safeW, safeH, autoInsets);
+  const insetX = insets.left;
+  const effectiveW = Math.max(1, safeW - insets.left - insets.right);
   const baseScale = Math.min(effectiveW / 1920, safeH / 1080);
   const scale = baseScale * uiFactor;
 
-  // Calibrated against uncropped 2000x1125 (16:9), 2560x1425 (2K @ 1.25x DPR) 4-player captures
-  // and 2-player (duo) private room captures:
-  // - Native left portrait column is a vertically centered VerticalLayoutGroup (MiddleLeft pivot = safeH / 2):
-  //   - 4 players: slot indices 0, 1, 2, 3 -> y_100 = 205.5, 332.3, 459.1, 585.9
-  //   - 3 players (三排): centered offset +0.5 -> y_100 = 268.9, 395.7, 522.5
-  //   - 2 players (双排): centered offset +1.0 -> y_100 = 332.3, 459.1
-  // - On 16:9, safeH * 0.5 === 540 * baseScale; on 16:10 (2560x1600 / 1920x1200) & 3:2 / 4:3,
-  //   anchoring directly around safeH * 0.5 eliminates the 60-80px upward drift.
-  // - On 21:9 ultrawide (> 2.10 aspect), insetX shifts the left column into Arknights' 2.01:1 HUD safe area.
-  // - Right-side strip aligns 1:1 with `avatar.y`, starts 8.5 ref-px right of the portrait border,
-  //   and occupies ONLY the upper ~44% (~48 ref-px) so the lower ~56% native status animations
-  //   (●●○ preparing dots, sword combat icon, ✓ PERFECT! clear badge) remain 100% unobstructed.
   const centerOffsetSlots = (4 - clampedTotal) * 0.5;
   const avatarYRef100 = 205.5 + (safeSlot + centerOffsetSlots) * 126.8;
 
   const rawAvatarX = insetX + 32.5 * scale + cal.offsetX * baseScale;
-  const clampedAvatarX = Math.max(-80 * baseScale, rawAvatarX);
+  const clampedAvatarX = Math.max(-120 * baseScale, rawAvatarX);
   const avatarX = Math.round(clampedAvatarX * 10) / 10;
   const avatarY = Math.round((safeH * 0.5 + (avatarYRef100 - 540) * scale + cal.offsetY * baseScale) * 10) / 10;
   const avatarSize = Math.round(109.2 * scale * 10) / 10;
@@ -293,23 +368,28 @@ export function computeUpgradeBoxRect(
   viewportH: number,
   uiScalePercent = 100,
   theme: OverlayThemeKey = 'closure',
+  shopCalibration?: Partial<ShopCalibration> | null,
+  autoInsets?: OverlayAutoInsets | null,
 ): OverlayRect {
   const safeTotal = Math.max(1, Math.min(6, Number.isFinite(totalSlots) ? Math.trunc(totalSlots) : 5));
   const firstVisualSlot = Math.max(0, Math.min(5, 6 - safeTotal));
   const safeW = Number.isFinite(viewportW) && viewportW > 0 ? viewportW : 1920;
   const safeH = Number.isFinite(viewportH) && viewportH > 0 ? viewportH : 1080;
-  const firstCard = computeShopSlotRect(firstVisualSlot, safeW, safeH, uiScalePercent, theme);
+  const firstCard = computeShopSlotRect(firstVisualSlot, safeW, safeH, uiScalePercent, theme, shopCalibration, autoInsets);
 
   const clampedScale = clampUiScalePercent(uiScalePercent);
+  const cal = normalizeShopCalibration(shopCalibration);
+  const insets = resolveEffectiveHorizontalInsets(safeW, safeH, autoInsets);
+  const effectiveW = Math.max(1, safeW - insets.left - insets.right);
   const k = clampedScale / 90;
-  const baseScale = Math.min(safeW / 1920, safeH / 1080);
-  const scale = baseScale * k;
-  const anchor = (k - 1) * baseScale;
+  const baseScale = Math.min(effectiveW / 1920, safeH / 1080);
+  const scale = baseScale * k * (cal.scale / 100);
+  const anchor = (k - 1) * baseScale * (cal.scale / 100);
 
   let width = 150 * scale;
   const centerX = firstCard.x - 85 * scale;
   let x = centerX - width / 2;
-  const minLeft = safeW >= 640 ? 6 : Math.max(2, Math.round(6 * baseScale));
+  const minLeft = insets.left + (safeW >= 640 ? 6 : Math.max(2, Math.round(6 * baseScale)));
   if (x < minLeft) {
     const clampedX = minLeft;
     const maxRightGap = Math.max(4, 6 * scale);
@@ -319,7 +399,7 @@ export function computeUpgradeBoxRect(
   }
   const top = 808;
   const bottom = 1070;
-  const y = safeH - (1080 - top) * scale - 36 * anchor;
+  const y = safeH - (1080 - top) * scale - 36 * anchor + cal.offsetY * baseScale;
   const height = (bottom - top) * scale + 36 * anchor;
 
   return { x, y, width, height };

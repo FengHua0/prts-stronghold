@@ -26,13 +26,18 @@ import { normalizeOperatorName } from './covenantBonds';
 import {
   clampCompanionOffset,
   clampCompanionScalePercent,
+  clampShopOffset,
+  clampShopScalePercent,
   clampUiScalePercent,
   computeEffectiveTotalSlots,
   getShopSlotCounts,
   normalizeCompanionCalibration,
+  normalizeShopCalibration,
   normalizeSlotOrderMode,
   resolveVisualShopSlots,
   type CompanionCalibration,
+  type OverlayAutoInsets,
+  type ShopCalibration,
   type ShopSlotLayoutHint,
   type ShopSlotOrderMode,
 } from './shopOverlayGeometry';
@@ -82,6 +87,12 @@ export interface ShopOverlayPrefs {
   companionOffsetY: number;
   companionScale: number;
   companionLockVisible: boolean;
+  shopOffsetX: number;
+  shopOffsetY: number;
+  shopScale: number;
+  shopProtocolPriority: boolean;
+  keepVisibleWhenUnfocused: boolean;
+  liteAutoTripleAnyPair: boolean;
   autoTriple: boolean;
   stopOnGold: boolean;
   showSubtag: boolean;
@@ -110,16 +121,37 @@ export interface GameOverlayRenderPayload {
   totalSlots: number;
   uiScale: number;
   companionCalibration?: CompanionCalibration;
+  companionLockVisible?: boolean;
+  shopCalibration?: ShopCalibration;
 }
 
+export type OverlayClientSource = 'pc' | 'mumu' | 'ldplayer' | 'emulator' | 'none';
+
+export type GameOverlayBlockingReason =
+  | 'safe-gpu'
+  | 'watcher-failed'
+  | 'minimized'
+  | 'no-game-window'
+  | 'occluded'
+  | 'prts-occluded'
+  | 'unfocused'
+  | 'shop-disabled'
+  | 'no-shop-targets'
+  | 'shop-visual-hidden'
+  | 'ready';
+
 export interface GameOverlayViewportState {
-  clientSource: 'pc' | 'mumu' | 'ldplayer' | 'none';
+  clientSource: OverlayClientSource;
   x: number;
   y: number;
   width: number;
   height: number;
   viewportWidth: number;
   viewportHeight: number;
+  physicalRect?: { x: number; y: number; width: number; height: number };
+  dpiScalePct?: number;
+  autoInsets?: OverlayAutoInsets | null;
+  shopInsets?: OverlayAutoInsets | null;
   foreground: boolean;
   prtsFocused: boolean;
   occluded: boolean;
@@ -132,6 +164,7 @@ export interface GameOverlayViewportState {
 export interface GameOverlayBridgeState {
   available: boolean;
   reason?: string;
+  blockingReason?: GameOverlayBlockingReason;
   safeGpu: boolean;
   enabled: boolean;
   shortcut: string;
@@ -142,9 +175,14 @@ export interface GameOverlayBridgeState {
   showSubtagProb?: boolean;
   suggestUpgrade: boolean;
   slotOrderMode: ShopSlotOrderMode;
+  shopProtocolPriority?: boolean;
+  keepVisibleWhenUnfocused?: boolean;
   prefs?: ShopOverlayPrefs;
   visible: boolean;
+  calibrationPending?: boolean;
   hasVisibleContent: boolean;
+  hasShopContent?: boolean;
+  hasCompanionContent?: boolean;
   calibrationPreview: boolean;
   dragging: boolean;
   foreground?: boolean;
@@ -152,20 +190,31 @@ export interface GameOverlayBridgeState {
   occluded?: boolean;
   prtsOccluded?: boolean;
   shopUiVisible?: boolean;
+  shopVisualConfirmed?: boolean;
+  shopVisualDegraded?: boolean;
   companionUiVisible?: boolean;
-  clientSource?: 'pc' | 'mumu' | 'ldplayer' | 'none';
+  clientSource?: OverlayClientSource;
   viewportWidth?: number;
   viewportHeight?: number;
+  physicalWidth?: number;
+  physicalHeight?: number;
+  dpiScalePct?: number;
+  autoInsets?: OverlayAutoInsets | null;
+  shopInsets?: OverlayAutoInsets | null;
   bounds?: { x: number; y: number; width: number; height: number } | null;
   shortcutAvailable?: boolean;
+  watcherError?: string;
 }
 
 export interface GameOverlayPayloadPush {
   payload: GameOverlayRenderPayload | null;
   viewport?: GameOverlayViewportState | null;
-  clientSource?: 'pc' | 'mumu' | 'ldplayer' | 'none';
+  clientSource?: OverlayClientSource;
   viewportWidth?: number;
   viewportHeight?: number;
+  dpiScalePct?: number;
+  autoInsets?: OverlayAutoInsets | null;
+  shopInsets?: OverlayAutoInsets | null;
   prefs?: ShopOverlayPrefs;
   dragging?: boolean;
   calibrationPreview?: boolean;
@@ -196,6 +245,12 @@ export const DEFAULT_SHOP_OVERLAY_PREFS: Readonly<ShopOverlayPrefs> = Object.fre
   companionOffsetY: 0,
   companionScale: 100,
   companionLockVisible: false,
+  shopOffsetX: 0,
+  shopOffsetY: 0,
+  shopScale: 100,
+  shopProtocolPriority: true,
+  keepVisibleWhenUnfocused: true,
+  liteAutoTripleAnyPair: true,
   autoTriple: true,
   stopOnGold: true,
   showSubtag: true,
@@ -456,6 +511,24 @@ export function normalizeShopOverlayPrefs(
     companionLockVisible: typeof src.companionLockVisible === 'boolean'
       ? src.companionLockVisible
       : fallback.companionLockVisible,
+    shopOffsetX: clampShopOffset(
+      typeof src.shopOffsetX === 'number' ? src.shopOffsetX : fallback.shopOffsetX,
+    ),
+    shopOffsetY: clampShopOffset(
+      typeof src.shopOffsetY === 'number' ? src.shopOffsetY : fallback.shopOffsetY,
+    ),
+    shopScale: clampShopScalePercent(
+      typeof src.shopScale === 'number' ? src.shopScale : fallback.shopScale,
+    ),
+    shopProtocolPriority: typeof src.shopProtocolPriority === 'boolean'
+      ? src.shopProtocolPriority
+      : fallback.shopProtocolPriority,
+    keepVisibleWhenUnfocused: typeof src.keepVisibleWhenUnfocused === 'boolean'
+      ? src.keepVisibleWhenUnfocused
+      : fallback.keepVisibleWhenUnfocused,
+    liteAutoTripleAnyPair: typeof src.liteAutoTripleAnyPair === 'boolean'
+      ? src.liteAutoTripleAnyPair
+      : fallback.liteAutoTripleAnyPair,
     autoTriple: typeof src.autoTriple === 'boolean' ? src.autoTriple : fallback.autoTriple,
     stopOnGold: typeof src.stopOnGold === 'boolean' ? src.stopOnGold : fallback.stopOnGold,
     showSubtag: typeof src.showSubtag === 'boolean' ? src.showSubtag : fallback.showSubtag,
@@ -2288,6 +2361,12 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
     offsetY: prefs.companionOffsetY,
     scale: prefs.companionScale,
   });
+  const shopCalibration = normalizeShopCalibration({
+    offsetX: prefs.shopOffsetX,
+    offsetY: prefs.shopOffsetY,
+    scale: prefs.shopScale,
+  });
+  const companionLockVisible = Boolean(prefs.companionLockVisible);
   const selfSeat = report ? (report.self ?? (report.deckPool?.isSingle ? 1 : null)) : null;
   const selfLineup = selfSeat !== null ? report?.lineups?.[selfSeat] : undefined;
   const selfShopGoods = selfLineup?.shopGoods ?? [];
@@ -2310,6 +2389,8 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
       totalSlots: effectiveTotalSlots,
       uiScale,
       companionCalibration,
+      companionLockVisible,
+      shopCalibration,
     };
   }
 
@@ -2549,7 +2630,6 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
     }
 
     // Non-targeted, non-banned, non-excluded, non-golden operator sharing any selected covenant
-    // (autoTriple upgrades ONLY targeted or selected-covenant operators — never unrelated board cards!)
     const isCovExcluded = Boolean(
       (good.charId && covExcludedSet.has(good.charId))
       || (normName && covExcludedSet.has(normName)),
@@ -2566,7 +2646,28 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
           badge: isTriple ? '★ 差1精锐' : `凑·${matchedCov}`,
           subtag,
         });
+        continue;
       }
+    }
+
+    // PC Lite (telemetry) parity with Android Lite: in no-comp freestyle mode, auto-highlight any unbanned pair (ownedNormal >= 2)
+    if (
+      input.productMode === 'telemetry'
+      && !input.hasExplicitComp
+      && prefs.autoTriple
+      && prefs.liteAutoTripleAnyPair
+      && ownedGolden === 0
+      && ownedNormal >= 2
+      && !isCovExcluded
+    ) {
+      shopMarkers.push({
+        visualSlot,
+        kind: 'operator',
+        name: good.name,
+        tier: 'triple',
+        badge: '★ 差1精锐',
+        subtag,
+      });
     }
   }
 
@@ -2581,5 +2682,7 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
     totalSlots: effectiveTotalSlots,
     uiScale,
     companionCalibration,
+    companionLockVisible,
+    shopCalibration,
   };
 }

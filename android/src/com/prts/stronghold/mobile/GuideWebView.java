@@ -468,9 +468,18 @@ final class GuideWebView {
     private static final class OverlayBridge {
         private final Context appContext;
         OverlayBridge(Context appContext) { this.appContext = appContext; }
-        @JavascriptInterface public void setShopTargets(String json) { OverlayService.setShopTargetsFromBridge(json); }
+        @JavascriptInterface public void setShopTargets(String json) { OverlayService.setShopTargetsFromBridge(appContext, json); }
         @JavascriptInterface public void setShopHighlightEnabled(boolean enabled) { OverlayService.setShopHighlightEnabled(appContext, enabled); }
         @JavascriptInterface public void setCutoutMarginPct(int pct) { OverlayService.setCutoutMarginPct(appContext, pct); }
+        @JavascriptInterface public void setOverlayCalibration(String json) { OverlayService.setOverlayCalibrationFromBridge(appContext, json); }
+        @JavascriptInterface public String getAlignmentStatus() { return CovenantScanService.alignmentStatus(); }
+        @JavascriptInterface public void requestAlignment() {
+            new Handler(Looper.getMainLooper()).post(() -> CovenantScanService.requestAlignment(appContext));
+        }
+        @JavascriptInterface public void stopAlignment() {
+            new Handler(Looper.getMainLooper()).post(CovenantScanService::stopAlignment);
+        }
+        @JavascriptInterface public void triggerCalibrationPreview(int durationMs) { OverlayService.triggerCalibrationPreviewFromBridge(durationMs); }
         @JavascriptInterface public int getCurrentRound() { return OverlayService.getCurrentRound(); }
         @JavascriptInterface public void updateStrip(int round, String headline, String detail) {
             OverlayService.updateStripFromBridge(round, 0, headline, "", detail);

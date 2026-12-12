@@ -55,12 +55,52 @@ import './mobileShopTargetSheet.css';
 
 // ---------- Shared Android Native Shop Highlight Payload ----------
 
+export interface AndroidOverlayCalibration {
+  uiScalePct: number;
+  leftOffsetXRef: number;
+  leftOffsetYRef: number;
+  shopOffsetXRef: number;
+  shopOffsetYRef: number;
+  shopScalePct: number;
+  cutoutMode: -1 | 0 | 1 | 2;
+}
+
+export const DEFAULT_ANDROID_OVERLAY_CALIBRATION: AndroidOverlayCalibration = {
+  uiScalePct: 100,
+  leftOffsetXRef: 0,
+  leftOffsetYRef: 0,
+  shopOffsetXRef: 0,
+  shopOffsetYRef: 0,
+  shopScalePct: 100,
+  cutoutMode: -1,
+};
+
+export interface AndroidOverlayDiagnostics {
+  screenWidth?: number;
+  screenHeight?: number;
+  cutoutLeft?: number;
+  cutoutRight?: number;
+  autoInsetLocked?: boolean;
+  autoInsetLeft?: number;
+  autoInsetRight?: number;
+  targetCount?: number;
+}
+
+export function cleanAndroidEquipName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[★☆]+$/g, '')
+    .replace(/[“”"'「」\s]+/g, '')
+    .trim();
+}
+
 export interface AndroidShopTargetsPayload {
   coreNames: string[];
   transitionNames: string[];
   holdNames: string[];
   equipNames: string[];
   covenantNames: string[];
+  bannedNames: string[];
   autoTriple: boolean;
   stopOnGold: boolean;
   enabled: boolean;
@@ -137,9 +177,10 @@ export function buildAndroidShopTargetsPayload(input: BuildAndroidShopTargetsInp
         transitionNames.push(name);
       }
     } else if (entry.kind === 'equip') {
-      if (!equipSet.has(name)) {
-        equipSet.add(name);
-        equipNames.push(name);
+      const cleanEquip = cleanAndroidEquipName(name);
+      if (cleanEquip && !equipSet.has(cleanEquip)) {
+        equipSet.add(cleanEquip);
+        equipNames.push(cleanEquip);
       }
     }
   }
@@ -171,12 +212,33 @@ export function buildAndroidShopTargetsPayload(input: BuildAndroidShopTargetsInp
     }
   }
 
+  const bannedNames: string[] = [];
+  const bannedNameSet = new Set<string>();
+  const addBannedName = (rawName: string) => {
+    const clean = normalizeOperatorName(rawName) || rawName.trim();
+    if (!clean || bannedNameSet.has(clean)) return;
+    bannedNameSet.add(clean);
+    bannedNames.push(clean);
+  };
+  for (const rawBan of input.bannedOperators ?? []) {
+    if (rawBan) addBannedName(rawBan);
+  }
+  if (bannedCovSet.size > 0 || bannedOpSet.size > 0) {
+    for (const op of PACT_ALL_OPERATORS) {
+      if (op.isHidden || !op.name) continue;
+      if (isOperatorBlockedByBans(op.charId || op.name, bannedCovSet, bannedOpSet, op.bonds)) {
+        addBannedName(op.name);
+      }
+    }
+  }
+
   return {
     coreNames,
     transitionNames: dedupTransition,
     holdNames: dedupHold,
     equipNames,
     covenantNames,
+    bannedNames,
     autoTriple,
     stopOnGold,
     enabled: input.enabled,
@@ -287,6 +349,10 @@ export interface MobileShopTargetSheetProps {
   bannedOperators?: readonly string[];
   cutoutMarginPct?: number;
   onSetCutoutMarginPct?: (pct: number) => void;
+  calibration?: AndroidOverlayCalibration;
+  diagnostics?: AndroidOverlayDiagnostics;
+  onUpdateCalibration?: (patch: Partial<AndroidOverlayCalibration>) => void;
+  onTriggerCalibrationPreview?: (durationMs?: number) => void;
 }
 
 export const MobileShopTargetSheet: React.FC<MobileShopTargetSheetProps> = (props) => {
@@ -308,6 +374,10 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   bannedOperators = [],
   cutoutMarginPct = -1,
   onSetCutoutMarginPct,
+  calibration = DEFAULT_ANDROID_OVERLAY_CALIBRATION,
+  diagnostics,
+  onUpdateCalibration,
+  onTriggerCalibrationPreview,
 }) => {
   const isFull = productMode === 'full';
   const activeComp = isFull ? comp : null;
@@ -320,6 +390,26 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   const [query, setQuery] = useState('');
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
+  const [calDrawerOpen, setCalDrawerOpen] = useState(false);
+  const alignment = typeof window === 'undefined' ? undefined : window.PRTSOverlay as {
+    getAlignmentStatus?(): string;
+    requestAlignment?(): void;
+    stopAlignment?(): void;
+  } | undefined;
+  const [alignmentStatus, setAlignmentStatus] = useState('idle');
+  useEffect(() => {
+    if (!alignment?.getAlignmentStatus) return;
+    const refresh = () => {
+      if (!document.hidden) setAlignmentStatus(alignment.getAlignmentStatus?.() ?? 'idle');
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 1000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [alignment]);
   const presetInputRef = useRef<HTMLInputElement>(null);
 
   useOverlayInputFocus(open && overlay);
@@ -613,49 +703,263 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
           <span className="m-shop-count-tag">共 {totalActiveCount} 项</span>
         </div>
 
-        {overlay && onSetCutoutMarginPct && (
-          <div className="m-shop-cutout-row" data-testid="mobile-shop-cutout-row" aria-label="游戏去占位栏与屏距同步校准">
-            <span className="m-shop-cutout-label" title="去掉游戏占位栏或全面屏延伸导致左框和描框整体偏右时，点「0%无占位」或 +/- 同步对齐">
-              屏距校准
-            </span>
-            <button
-              type="button"
-              className={`m-shop-cutout-btn${cutoutMarginPct < 0 ? ' is-active' : ''}`}
-              aria-pressed={cutoutMarginPct < 0}
-              onClick={() => onSetCutoutMarginPct(-1)}
-            >
-              自动
-            </button>
-            <button
-              type="button"
-              className={`m-shop-cutout-btn${cutoutMarginPct === 0 ? ' is-active' : ''}`}
-              aria-pressed={cutoutMarginPct === 0}
-              title="去掉游戏占位栏/全面屏延伸到挖孔区时点此归零，同时校准左框与商店描框"
-              onClick={() => onSetCutoutMarginPct(0)}
-            >
-              0%无占位
-            </button>
-            <button
-              type="button"
-              className="m-shop-cutout-btn"
-              aria-label="减小屏距"
-              disabled={cutoutMarginPct === 0}
-              onClick={() => onSetCutoutMarginPct(cutoutMarginPct < 0 ? 0 : Math.max(0, cutoutMarginPct - 1))}
-            >
-              -
-            </button>
-            <span className="m-shop-cutout-val">
-              {cutoutMarginPct < 0 ? '自动' : `${cutoutMarginPct}%`}
-            </span>
-            <button
-              type="button"
-              className="m-shop-cutout-btn"
-              aria-label="增大屏距"
-              disabled={cutoutMarginPct >= 12}
-              onClick={() => onSetCutoutMarginPct(cutoutMarginPct < 0 ? 1 : Math.min(12, cutoutMarginPct + 1))}
-            >
-              +
-            </button>
+        {(onSetCutoutMarginPct || onUpdateCalibration) && (
+          <div className="m-shop-cutout-block" data-testid="mobile-shop-cutout-row" aria-label="游戏去占位栏与屏距同步校准">
+            <div className="m-shop-cutout-row">
+              <span className="m-shop-cutout-label" title="适配全面屏挖孔、单侧占位、双侧对称及游戏内UI缩放">
+                屏距校准
+              </span>
+              <button
+                type="button"
+                className={`m-shop-cutout-btn${cutoutMarginPct < 0 && calibration.cutoutMode === -1 ? ' is-active' : ''}`}
+                aria-pressed={cutoutMarginPct < 0 && calibration.cutoutMode === -1}
+                onClick={() => {
+                  onSetCutoutMarginPct?.(-1);
+                  onUpdateCalibration?.({ cutoutMode: -1 });
+                }}
+              >
+                自动
+              </button>
+              <button
+                type="button"
+                className={`m-shop-cutout-btn${cutoutMarginPct === 0 || (cutoutMarginPct < 0 && calibration.cutoutMode === 0) ? ' is-active' : ''}`}
+                aria-pressed={cutoutMarginPct === 0 || (cutoutMarginPct < 0 && calibration.cutoutMode === 0)}
+                title="去掉游戏占位栏/全面屏延伸到挖孔区时点此归零，同时校准左框与商店描框"
+                onClick={() => {
+                  if (onUpdateCalibration) onUpdateCalibration({ cutoutMode: 0 });
+                  else onSetCutoutMarginPct?.(0);
+                }}
+              >
+                0%无占位
+              </button>
+              {onUpdateCalibration && (
+                <>
+                  <button
+                    type="button"
+                    className={`m-shop-cutout-btn${cutoutMarginPct < 0 && calibration.cutoutMode === 1 ? ' is-active' : ''}`}
+                    aria-pressed={cutoutMarginPct < 0 && calibration.cutoutMode === 1}
+                    title="仅避让摄像头挖孔所在一侧（解决单侧偏位）"
+                    onClick={() => onUpdateCalibration({ cutoutMode: 1 })}
+                  >
+                    仅挖孔侧
+                  </button>
+                  <button
+                    type="button"
+                    className={`m-shop-cutout-btn${cutoutMarginPct < 0 && calibration.cutoutMode === 2 ? ' is-active' : ''}`}
+                    aria-pressed={cutoutMarginPct < 0 && calibration.cutoutMode === 2}
+                    title="强制左右双侧对称留白"
+                    onClick={() => onUpdateCalibration({ cutoutMode: 2 })}
+                  >
+                    双侧对称
+                  </button>
+                </>
+              )}
+              {onSetCutoutMarginPct && (
+                <span className="m-shop-cutout-stepper">
+                  <button
+                    type="button"
+                    className="m-shop-cutout-btn"
+                    aria-label="减小屏距"
+                    disabled={cutoutMarginPct === 0}
+                    onClick={() => onSetCutoutMarginPct(cutoutMarginPct < 0 ? 0 : Math.max(0, cutoutMarginPct - 1))}
+                  >
+                    -
+                  </button>
+                  <span className="m-shop-cutout-val">
+                    {cutoutMarginPct < 0
+                      ? (calibration.cutoutMode === 0 ? '无占位' : calibration.cutoutMode === 1 ? '单侧' : calibration.cutoutMode === 2 ? '对称' : '自动')
+                      : `${cutoutMarginPct}%`}
+                  </span>
+                  <button
+                    type="button"
+                    className="m-shop-cutout-btn"
+                    aria-label="增大屏距"
+                    disabled={cutoutMarginPct >= 12}
+                    onClick={() => onSetCutoutMarginPct(cutoutMarginPct < 0 ? 1 : Math.min(12, cutoutMarginPct + 1))}
+                  >
+                    +
+                  </button>
+                </span>
+              )}
+              {alignment?.requestAlignment && (alignmentStatus === 'active' ||
+                (cutoutMarginPct < 0 && calibration.cutoutMode === -1)) && (
+                <button
+                  type="button"
+                  className={`m-shop-cutout-btn${alignmentStatus === 'active' ? ' is-active' : ''}`}
+                  disabled={alignmentStatus === 'pending' || alignmentStatus === 'shared'}
+                  onClick={() => {
+                    if (alignmentStatus === 'active') alignment.stopAlignment?.();
+                    else { setAlignmentStatus('pending'); alignment.requestAlignment?.(); }
+                  }}
+                >
+                  {alignmentStatus === 'active' ? '停止校准共享' : alignmentStatus === 'shared' ? '已复用画面' :
+                    alignmentStatus === 'pending' ? '等待授权' : alignmentStatus === 'cancelled' ? '重新授权校准' : '授权画面校准'}
+                </button>
+              )}
+              {overlay && onTriggerCalibrationPreview && (
+                <button
+                  type="button"
+                  className="m-shop-cutout-btn is-wireframe"
+                  onClick={() => onTriggerCalibrationPreview(8000)}
+                  title="在屏幕上叠加8秒青色左框与金色商店槽对齐线框"
+                >
+                  线框8s
+                </button>
+              )}
+              {onUpdateCalibration && (
+                <button
+                  type="button"
+                  className={`m-shop-cutout-btn${calDrawerOpen ? ' is-active' : ''}`}
+                  aria-expanded={calDrawerOpen}
+                  onClick={() => setCalDrawerOpen(prev => !prev)}
+                >
+                  精调{calDrawerOpen ? '▴' : '▾'}
+                </button>
+              )}
+            </div>
+            {alignmentStatus === 'cancelled' && (
+              <p className="m-shop-cutout-hint" role="status">未开启屏幕共享，仍按屏幕参数对齐。若系统未弹窗，请从主应用授权。</p>
+            )}
+            {calDrawerOpen && onUpdateCalibration && (
+              <div className="m-shop-cal-drawer" data-testid="mobile-shop-cal-drawer">
+                <div className="m-shop-cal-diag">
+                  <span>
+                    {diagnostics?.screenWidth && diagnostics?.screenHeight
+                      ? `${diagnostics.screenWidth}×${diagnostics.screenHeight} · 挖孔 L${diagnostics.cutoutLeft ?? 0}/R${diagnostics.cutoutRight ?? 0}`
+                      : '打开悬浮窗后自动采集屏参'}
+                    {diagnostics?.autoInsetLocked
+                      ? ` · 自动锚点 L${diagnostics.autoInsetLeft ?? 0}/R${diagnostics.autoInsetRight ?? 0}`
+                      : ' · 按屏幕参数对齐'}
+                    {` · 目标 ${totalActiveCount} 项`}
+                  </span>
+                  <button
+                    type="button"
+                    className="m-shop-cutout-btn"
+                    onClick={() => {
+                      onSetCutoutMarginPct?.(-1);
+                      onUpdateCalibration({ ...DEFAULT_ANDROID_OVERLAY_CALIBRATION });
+                    }}
+                  >
+                    重置校准
+                  </button>
+                </div>
+                <p className="m-shop-cutout-hint">有游戏画面授权时可自动识别，未授权时按屏幕与挖孔位置对齐。UI 缩放低于 100% 时优先使用手动值。</p>
+                <div className="m-shop-cal-grid">
+                  <div className="m-shop-cal-item">
+                    <span>UI缩放</span>
+                    <button
+                      type="button"
+                      className="m-shop-cutout-btn"
+                      disabled={calibration.uiScalePct <= 90}
+                      onClick={() => onUpdateCalibration({ uiScalePct: Math.max(90, calibration.uiScalePct - 1) })}
+                    >
+                      -
+                    </button>
+                    <strong className="m-shop-cutout-val">{calibration.uiScalePct}%</strong>
+                    <button
+                      type="button"
+                      className="m-shop-cutout-btn"
+                      disabled={calibration.uiScalePct >= 100}
+                      onClick={() => onUpdateCalibration({ uiScalePct: Math.min(100, calibration.uiScalePct + 1) })}
+                    >
+                      +
+                    </button>
+                  </div>
+                  <div className="m-shop-cal-item">
+                    <span>左框X</span>
+                    <button
+                      type="button"
+                      className="m-shop-cutout-btn"
+                      onClick={() => onUpdateCalibration({ leftOffsetXRef: Math.max(-120, calibration.leftOffsetXRef - 4) })}
+                    >
+                      -4
+                    </button>
+                    <strong className="m-shop-cutout-val">{calibration.leftOffsetXRef}</strong>
+                    <button
+                      type="button"
+                      className="m-shop-cutout-btn"
+                      onClick={() => onUpdateCalibration({ leftOffsetXRef: Math.min(120, calibration.leftOffsetXRef + 4) })}
+                    >
+                      +4
+                    </button>
+                  </div>
+                  <div className="m-shop-cal-item">
+                    <span>左框Y</span>
+                    <button
+                      type="button"
+                      className="m-shop-cutout-btn"
+                      onClick={() => onUpdateCalibration({ leftOffsetYRef: Math.max(-120, calibration.leftOffsetYRef - 4) })}
+                    >
+                      -4
+                    </button>
+                    <strong className="m-shop-cutout-val">{calibration.leftOffsetYRef}</strong>
+                    <button
+                      type="button"
+                      className="m-shop-cutout-btn"
+                      onClick={() => onUpdateCalibration({ leftOffsetYRef: Math.min(120, calibration.leftOffsetYRef + 4) })}
+                    >
+                      +4
+                    </button>
+                  </div>
+                  <div className="m-shop-cal-item">
+                    <span>商店X</span>
+                    <button
+                      type="button"
+                      className="m-shop-cutout-btn"
+                      onClick={() => onUpdateCalibration({ shopOffsetXRef: Math.max(-120, calibration.shopOffsetXRef - 4) })}
+                    >
+                      -4
+                    </button>
+                    <strong className="m-shop-cutout-val">{calibration.shopOffsetXRef}</strong>
+                    <button
+                      type="button"
+                      className="m-shop-cutout-btn"
+                      onClick={() => onUpdateCalibration({ shopOffsetXRef: Math.min(120, calibration.shopOffsetXRef + 4) })}
+                    >
+                      +4
+                    </button>
+                  </div>
+                  <div className="m-shop-cal-item">
+                    <span>商店Y</span>
+                    <button
+                      type="button"
+                      className="m-shop-cutout-btn"
+                      onClick={() => onUpdateCalibration({ shopOffsetYRef: Math.max(-120, calibration.shopOffsetYRef - 4) })}
+                    >
+                      -4
+                    </button>
+                    <strong className="m-shop-cutout-val">{calibration.shopOffsetYRef}</strong>
+                    <button
+                      type="button"
+                      className="m-shop-cutout-btn"
+                      onClick={() => onUpdateCalibration({ shopOffsetYRef: Math.min(120, calibration.shopOffsetYRef + 4) })}
+                    >
+                      +4
+                    </button>
+                  </div>
+                  <div className="m-shop-cal-item">
+                    <span>商店宽</span>
+                    <button
+                      type="button"
+                      className="m-shop-cutout-btn"
+                      disabled={calibration.shopScalePct <= 85}
+                      onClick={() => onUpdateCalibration({ shopScalePct: Math.max(85, calibration.shopScalePct - 2) })}
+                    >
+                      -
+                    </button>
+                    <strong className="m-shop-cutout-val">{calibration.shopScalePct}%</strong>
+                    <button
+                      type="button"
+                      className="m-shop-cutout-btn"
+                      disabled={calibration.shopScalePct >= 115}
+                      onClick={() => onUpdateCalibration({ shopScalePct: Math.min(115, calibration.shopScalePct + 2) })}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

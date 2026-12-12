@@ -158,6 +158,7 @@ function createFixture({
   readyShowFallbackMs = 50,
   dpiSettleMs = 20,
   prefsPersistDebounceMs = 150,
+  shopProtocolFallbackMs,
 } = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-game-overlay-'));
   const appEmitter = new EventEmitter();
@@ -285,6 +286,7 @@ function createFixture({
     readyShowFallbackMs,
     dpiSettleMs,
     prefsPersistDebounceMs,
+    ...(shopProtocolFallbackMs !== undefined ? { shopProtocolFallbackMs } : {}),
   });
 
   const invoke = (channel, arg, senderObj = mainWindow.webContents) => {
@@ -331,6 +333,8 @@ test('prefs normalization clamps uiScale to 90..100, validates flags/shortcut/sl
     showSubtag: true,
     suggestUpgrade: true,
     slotOrderMode: 'auto',
+    shopProtocolPriority: true,
+    keepVisibleWhenUnfocused: true,
   });
 
   assert.equal(clampUiScale(50), 90);
@@ -370,6 +374,8 @@ test('prefs normalization clamps uiScale to 90..100, validates flags/shortcut/sl
     showSubtag: false,
     suggestUpgrade: false,
     slotOrderMode: 'rtl',
+    shopProtocolPriority: true,
+    keepVisibleWhenUnfocused: true,
   });
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-overlay-prefs-'));
@@ -674,7 +680,8 @@ test('visibility truth table, lazy BrowserWindow creation, click-through flags, 
     const dragPush = win.sent.filter(m => m.channel === 'game-overlay-payload-push').at(-1);
     assert.equal(dragPush.payload.dragging, true);
 
-    // 5. Game loses focus to foreign window -> immediately hides
+    // 5. Dual-monitor default (keepVisibleWhenUnfocused=true): losing focus while unobstructed keeps overlay visible;
+    // disabling keepVisibleWhenUnfocused hides immediately on unfocus!
     f.emitViewport({
       client: 'mumu',
       x: 375,
@@ -686,7 +693,11 @@ test('visibility truth table, lazy BrowserWindow creation, click-through flags, 
       occluded: false,
       dragging: false,
     });
+    assert.equal(win.isVisible(), true);
+    f.invoke('game-overlay-prefs', { keepVisibleWhenUnfocused: false });
     assert.equal(win.isVisible(), false);
+    f.invoke('game-overlay-prefs', { keepVisibleWhenUnfocused: true });
+    assert.equal(win.isVisible(), true);
 
     // 6. Focus moves to PRTS -> visible; then back to Game -> re-asserts setAlwaysOnTop(true, 'screen-saver')
     f.emitViewport({
@@ -1060,7 +1071,7 @@ test('PS_VIEWPORT_WATCHER_SCRIPT and createWin32ViewportWatcher cover v2 DPI awa
   assert.match(occludedSection, /out bool prtsOccluded/);
   assert.match(occludedSection, /ww <= \(int\)\(780 \* dpiScale\) \|\| wh <= \(int\)\(540 \* dpiScale\)/);
   assert.match(occludedSection, /clientArea \* 45L/);
-  assert.match(occludedSection, /bottomInterArea \* 100L >= bottomZoneArea \* 6L \|\| \(\(ix2 - ix1\) >= 140 && \(biy2 - biy1\) >= 80\)/);
+  assert.match(occludedSection, /bottomInterArea \* 100L >= bottomZoneArea \* 12L \|\| \(\(ix2 - ix1\) >= 260 && \(biy2 - biy1\) >= 130\)/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /\\"prtsOccluded\\":/);
 
   // P1-4: index.html suppresses #app-startup synchronously before first paint for ?game-overlay=1 and ?hud=1
@@ -2228,3 +2239,301 @@ test('PC black-bar trim threshold ignores maximized 16:9 windowed ratios and Alt
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('v3.2.6 overlay resilience: shopProtocolPriority HDR fallback, companionLockVisible main-process bypass, enableLargerThanScreen, DIP autoInsets, and C# 21:9/anchor checks', async () => {
+  // 1. Protocol-priority auto-degradation when GDI never confirms (e.g. Windows HDR / color filter)
+  const f = createFixture({
+    withShopCheckWatcher: true,
+    shopProtocolFallbackMs: 40,
+    screenApi: {
+      screenToDipRect: (_w, rect) => ({
+        x: Math.round(rect.x / 1.25),
+        y: Math.round(rect.y / 1.25),
+        width: Math.round(rect.width / 1.25),
+        height: Math.round(rect.height / 1.25),
+      }),
+    },
+  });
+  try {
+    f.emitViewport({
+      client: 'pc',
+      x: 0,
+      y: 0,
+      width: 2560,
+      height: 1440,
+      foreground: true,
+      prtsFocused: false,
+      occluded: false,
+      shopUiVisible: false,
+      companionUiVisible: true,
+      autoInsetLeft: 250,
+      autoInsetRight: 250,
+      autoAnchorLocked: true,
+    });
+    const st0 = f.overlay.getState();
+    assert.equal(st0.physicalWidth, 2560);
+    assert.equal(st0.physicalHeight, 1440);
+    assert.equal(st0.dpiScalePct, 125);
+    assert.deepEqual(st0.autoInsets, { locked: true, left: 200, right: 200, physicalLeft: 250, physicalRight: 250 });
+
+    // Shop payload arrives; watcher keeps returning shopUiVisible: false (simulating HDR GDI failure)
+    f.invoke('game-overlay-payload', {
+      matchKey: 'hdr-match-1',
+      active: true,
+      totalSlots: 5,
+      shopMarkers: [{ visualSlot: 5, kind: 'operator', name: '风絮', tier: 'key', badge: '★ 核心', subtag: '' }],
+    });
+    const gateSeq = f.shopConfigWrites.at(-1).seq;
+    f.emitViewport({
+      client: 'pc', x: 0, y: 0, width: 2560, height: 1440,
+      foreground: true, prtsFocused: false, occluded: false,
+      shopUiVisible: false, companionUiVisible: true, shopCheckSeq: gateSeq,
+    });
+    assert.equal(f.overlay.getState().visible, false);
+
+    // After fallback window (40ms), protocol-priority automatically engages & reveals shop overlay!
+    await new Promise(resolve => setTimeout(resolve, 90));
+    assert.equal(f.overlay.getState().shopVisualDegraded, true);
+    assert.equal(f.overlay.getState().shopUiVisible, true);
+    assert.equal(f.overlay.getState().visible, true);
+    assert.equal(f.instances[0].options.enableLargerThanScreen, true);
+
+    // 2. companionLockVisible keeps main overlayWindow visible even when companionUiVisible === false
+    f.invoke('game-overlay-payload', { active: false, shopMarkers: [] });
+    f.invoke('game-overlay-companions', {
+      visible: true,
+      view: 'bonds',
+      lockVisible: true,
+      rows: [{ seat: 1, name: '1P', shopLevel: 2, bonds: [] }],
+    });
+    f.emitViewport({
+      client: 'pc', x: 0, y: 0, width: 2560, height: 1440,
+      foreground: true, prtsFocused: false, occluded: false,
+      shopUiVisible: false, companionUiVisible: false,
+    });
+    assert.equal(f.overlay.getState().visible, true);
+    f.invoke('game-overlay-companions', {
+      visible: true,
+      view: 'bonds',
+      lockVisible: false,
+      rows: [{ seat: 1, name: '1P', shopLevel: 2, bonds: [] }],
+    });
+    assert.equal(f.overlay.getState().visible, false);
+  } finally {
+    f.cleanup();
+  }
+
+  // 3. C# DetectPcHorizontalAnchor + EvaluateShopUi on 21:9 ultrawide (3440x1440)
+  if (process.platform === 'win32') {
+    const { spawnSync } = require('node:child_process');
+    const csMatch = PS_VIEWPORT_WATCHER_SCRIPT.match(/\$cs = @'\r?\n([\s\S]*?)\r?\n'@/);
+    assert.ok(csMatch);
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-go-v326-cs-'));
+    try {
+      const csPath = path.join(tmpDir, 'watcher.cs');
+      fs.writeFileSync(csPath, csMatch[1], 'utf8');
+      const psScript = `
+        $code = Get-Content -LiteralPath '${csPath.replace(/'/g, "''")}' -Raw -Encoding UTF8
+        Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
+        $fullW = 3440; $fullH = 1440; $inset = [PrtsGameViewportWatcher]::ResolveUltraWideHorizontalInset($fullW, $fullH)
+        $capW = 900; $capH = 200
+        $buf = New-Object byte[] ($capW * $capH * 4)
+        for ($i = 0; $i -lt $buf.Length; $i += 4) { $buf[$i] = 30; $buf[$i+1] = 30; $buf[$i+2] = 30; $buf[$i+3] = 255 }
+        $baseScale = [Math]::Min(($fullW - $inset * 2) / 1920.0, $fullH / 1080.0)
+        # Paint synthetic crimson exit door at inset + 105.6*baseScale (width 80*baseScale)
+        $x0 = [int][Math]::Round($inset + (105.6 - 40.0) * $baseScale)
+        $x1 = [int][Math]::Round($inset + (105.6 + 40.0) * $baseScale)
+        $y0 = [int][Math]::Round(36.0 * $baseScale)
+        $y1 = [int][Math]::Round(118.0 * $baseScale)
+        for ($py = $y0; $py -le $y1; $py++) {
+          for ($px = $x0; $px -le $x1; $px++) {
+            $off = ($py * $capW + $px) * 4
+            $buf[$off] = 28; $buf[$off+1] = 32; $buf[$off+2] = 185; $buf[$off+3] = 255
+          }
+        }
+        $detL = 0; $detR = 0
+        $ok = [PrtsGameViewportWatcher]::DetectPcHorizontalAnchor($buf, $capW, $capH, $fullW, $fullH, [ref]$detL, [ref]$detR)
+        Write-Output "$ok|$inset|$detL|$detR"
+      `;
+      const res = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript], { encoding: 'utf8' });
+      assert.equal(res.status, 0, res.stderr);
+      const [okStr, insetStr, detLStr, detRStr] = res.stdout.trim().split('|');
+      assert.equal(okStr, 'True');
+      const expectedInset = Number(insetStr);
+      assert.ok(expectedInset > 200, `21:9 inset should be >200px, got ${expectedInset}`);
+      assert.ok(Math.abs(Number(detLStr) - expectedInset) <= 6, `detected left inset ${detLStr} should match ${expectedInset}`);
+      assert.ok(Math.abs(Number(detRStr) - expectedInset) <= 6, `detected right inset ${detRStr} should match ${expectedInset}`);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+});
+
+
+test('shop fallback waits for the window, rearms after occlusion and resets on a new match only', async () => {
+  const f = createFixture({ withShopCheckWatcher: true, shopProtocolFallbackMs: 30 });
+  const wait = () => new Promise(resolve => setTimeout(resolve, 65));
+  const payload = matchKey => f.invoke('game-overlay-payload', {
+    matchKey, active: true, totalSlots: 5,
+    shopMarkers: [{ visualSlot: 5, kind: 'operator', name: 'test', tier: 'key' }],
+  });
+  const viewport = extra => f.emitViewport({
+    client: 'pc', hwnd: 17, x: 0, y: 0, width: 1920, height: 1080,
+    foreground: true, occluded: false, shopUiVisible: false, shopCheckSeq: f.shopConfigWrites.at(-1).seq, ...extra,
+  });
+  try {
+    payload('first');
+    await wait();
+    assert.equal(f.overlay.getState().shopVisualDegraded, false);
+    viewport({});
+    await wait();
+    assert.equal(f.overlay.getState().visible, true, 'a late game window must get a new countdown');
+    f.invoke('game-overlay-prefs', { shopProtocolPriority: false });
+    assert.equal(f.overlay.getState().visible, false, 'disabling fallback cannot leave a synthesized true flag');
+    f.invoke('game-overlay-prefs', { shopProtocolPriority: true });
+    viewport({ shopUiVisible: true });
+    assert.equal(f.overlay.getState().shopVisualConfirmed, true);
+    viewport({});
+    await wait();
+    assert.equal(f.overlay.getState().visible, false, 'do not undo a real shop collapse');
+    f.invoke('game-overlay-prefs', { shopProtocolPriority: false });
+    viewport({ shopUiVisible: true, shopCaptureFailed: true });
+    await wait();
+    assert.equal(f.overlay.getState().shopVisualConfirmed, false, 'capture failure cannot be counted as detection');
+    assert.equal(f.overlay.getState().visible, false, 'failed capture must respect disabled protocol fallback');
+    f.invoke('game-overlay-prefs', { shopProtocolPriority: true });
+    await wait();
+    assert.equal(f.overlay.getState().shopVisualDegraded, true, 'persistent capture failure may fall back after a prior match hit');
+    viewport({ shopUiVisible: true });
+    assert.equal(f.overlay.getState().shopVisualConfirmed, true);
+    assert.equal(f.overlay.getState().shopVisualDegraded, false);
+    payload('next');
+    assert.equal(f.overlay.getState().shopVisualConfirmed, false);
+    viewport({ occluded: true });
+    await wait();
+    assert.equal(f.overlay.getState().shopVisualDegraded, false);
+    viewport({});
+    await wait();
+    assert.equal(f.overlay.getState().visible, true);
+    assert.equal(f.overlay.getState().shopVisualDegraded, true);
+    viewport({ shopUiVisible: true, shopCheckSeq: 0 });
+    assert.equal(f.overlay.getState().shopVisualConfirmed, false, 'a stale reply cannot confirm a new match');
+    viewport({ shopUiVisible: true });
+    assert.equal(f.overlay.getState().shopVisualDegraded, false);
+    assert.equal(f.overlay.getState().shopVisualConfirmed, true);
+  } finally { f.cleanup(); }
+});
+
+test('board and shop fits travel independently through IPC and are reprojected from physical px after DPI changes', () => {
+  const screen = new EventEmitter();
+  let dpi = 1;
+  screen.screenToDipRect = (_win, r) => ({ ...r, width: Math.round(r.width / dpi), height: Math.round(r.height / dpi) });
+  const f = createFixture({ screenApi: screen, withShopCheckWatcher: true });
+  try {
+    const frame = { client: 'pc', x: 0, y: 0, width: 3440, height: 1440, foreground: true,
+      autoAnchorLocked: true, autoInsetLeft: 150, autoInsetRight: 272, boardUiScale: 95, shopInset: 270, shopUiScale: 90 };
+    f.invoke('game-overlay-companions', { visible: true, view: 'bonds', rows: [{ seat: 1, bonds: [] }] });
+    f.emitViewport(frame);
+    for (dpi of [1.25, 1.5, 2, 1]) {
+      screen.emit('display-metrics-changed');
+      const state = f.overlay.getState();
+      assert.equal(state.autoInsets.left, Math.round(150 / dpi));
+      assert.equal(state.autoInsets.right, Math.round(272 / dpi));
+      assert.equal(state.shopInsets.right, Math.round(270 / dpi));
+      assert.equal(state.shopInsets.uiScale, 90);
+      assert.equal(state.autoInsets.uiScale, 95);
+    }
+    f.emitViewport({ ...frame, autoAnchorLocked: false, shopUiScale: 100 });
+    assert.equal(f.overlay.getState().autoInsets, null);
+    assert.equal(f.overlay.getState().shopInsets.uiScale, 100);
+    const last = f.instances[0].sent.filter(msg => msg.channel === 'game-overlay-payload-push').at(-1);
+    assert.equal(last.payload.shopInsets.uiScale, 100);
+    assert.equal(last.payload.autoInsets, null);
+  } finally { f.cleanup(); }
+});
+
+test('native watcher: 2/3/4-seat portrait grids, scale selection, red title, detail, expiry and independent shelf',
+  { skip: process.platform !== 'win32' }, () => {
+    const source = PS_VIEWPORT_WATCHER_SCRIPT.match(/\$cs = @'\r?\n([\s\S]*?)\r?\n'@/)[1];
+    const harness = `
+public static class OverlayRegression {
+  static void Require(bool ok, string name) { if (!ok) throw new Exception(name); }
+  static void Fill(byte[] b, int w, int x, int y, int dx, int dy, int r, int g, int blue) {
+    for (int j=y; j<y+dy; j++) for (int i=x; i<x+dx; i++) {
+      int p = (j*w+i)*4; b[p]=(byte)blue; b[p+1]=(byte)g; b[p+2]=(byte)r;
+    }
+  }
+  static void Portrait(int w, int h, int seats, int pct) {
+    double unit = Math.Min(w/1920.0,h/1080.0);
+    double k = unit*pct/100.0;
+    int right = PrtsGameViewportWatcher.ResolveUltraWideHorizontalInset(w,h);
+    int width = (int)Math.Round(w*0.14+740*unit), top = (int)Math.Round(h*165.0/1080);
+    int sh = (int)Math.Round(h*805.0/1080) - top;
+    byte[] frame = new byte[width*sh*4];
+    for(int i=0; i<seats; i++) {
+      int x=right+(int)Math.Round(34*k), y=(int)Math.Round(h*0.5+(208+(i+(4-seats)*0.5)*126-540)*k)-top;
+      int side=(int)Math.Round(107*k);
+      Fill(frame,width,x,y,side,side,254,254,254);
+      Fill(frame,width,x+1,y+1,side-2,side-2,24,30,58);
+    }
+    int left, ui;
+    bool hit=PrtsGameViewportWatcher.DetectPortraitAnchor(frame,width,sh,top,w,h,right,out left,out ui);
+    Require(hit && Math.Abs(left-right)<=3 && ui==pct,"portrait "+w+"x"+h+" seats="+seats+" pct="+pct+" result="+left+"/"+ui);
+  }
+  static void Shop(int pct) {
+    int w=1920,h=1080,top=712;
+    byte[] b = new byte[w*(h-top)*4];
+    double k = pct/90.0;
+    int x=(int)Math.Round(w-459*k-72*(k-1)), y=(int)Math.Round(h-272*k-36*(k-1))-top;
+    for (int i=0; i<4; i++) {
+      int xx=x-(int)Math.Round(i*220*k);
+      Fill(b,w,xx,y,(int)(210*k),(int)(248*k),150,150,150);
+      Fill(b,w,xx+(int)(20*k),y+(int)(20*k),(int)(44*k),(int)(48*k),20,20,20);
+    }
+    int controls=x+(int)(228*k);
+    Fill(b,w,controls+30,y+2,25,32,238,176,32);
+    Fill(b,w,controls+20,h-top-(int)(70*k),90,19,238,238,238);
+    var shelf=new PrtsGameViewportWatcher.ShopAnchor();
+    for (int i=0;i<2;i++) Require(shelf.Observe(b,w,h-top,h,top,100,5,3,156,false),"shop visible "+pct);
+    Require(shelf.Ui==pct && shelf.Inset==0,"shop grid "+pct+" got "+shelf.Ui+"/"+shelf.Inset);
+    Array.Clear(b,0,b.Length);
+    Require(!shelf.Observe(b,w,h-top,h,top,100,5,3,156,false),"empty shop");
+  }
+  public static void Run() {
+    foreach(int pct in new int[]{90,95,100}) {
+      for(int n=2;n<=4;n++) {
+        Portrait(1280,720,n,pct); Portrait(1920,1080,n,pct); Portrait(1920,1200,n,pct);
+        Portrait(2560,1440,n,pct); Portrait(3440,1440,n,pct); Portrait(3840,2160,n,pct);
+        Portrait(1920,1009,n,pct); Portrait(2560,1404,n,pct); Portrait(1366,768,n,pct);
+        Portrait(1280,800,n,pct); Portrait(1024,700,n,pct); Portrait(1440,900,n,pct);
+        Portrait(2560,1080,n,pct); Portrait(3840,1600,n,pct); Portrait(5120,1440,n,pct);
+      }
+      Shop(pct);
+    }
+    var board=new PrtsGameViewportWatcher.BoardAnchor();
+    for(int i=0;i<3;i++) board.Observe(1920,0,0,0,100,false);
+    for(int i=0;i<8;i++) board.Observe(1920,0,156,156,0,true);
+    Require(board.Locked && board.Left==0 && board.Ui==100,"hidden drawer freezes verified fit");
+    for(int i=0;i<3;i++) board.Observe(1920,0,156,156,0,false);
+    Require(board.Left==0,"spectator title cannot replace fit");
+    for(int i=0;i<6;i++) board.Observe(1920,0,-1,-1,0,false);
+    Require(!board.Locked,"missed frames must expire");
+    for(int i=0;i<6;i++) board.Observe(1920,0,156,156,0,false);
+    Require(!board.Locked,"false red jump cannot initialize an empty fit");
+    bool seen=true, visible=true; int streak=0;
+    for(int i=0;i<6;i++) PrtsGameViewportWatcher.EvaluateBoardHudState(false,0,false,ref seen,ref streak,ref visible);
+    Require(visible,"missing exit alone cannot hide the board");
+    for(int i=0;i<2;i++) PrtsGameViewportWatcher.EvaluateBoardHudState(false,0.8,true,ref seen,ref streak,ref visible);
+    Require(!visible,"drawer hides board even with the exit visible");
+    Require(PrtsGameViewportWatcher.EvaluateBoardHudState(false,0,false,ref seen,ref streak,ref visible),"drawer dismissal");
+  }
+}`;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'overlay-fit-'));
+    try {
+      const filename = path.join(dir, 'native.cs');
+      fs.writeFileSync(filename, source + '\n' + harness, 'utf8');
+      execFileSync('powershell.exe', ['-NoProfile', '-Command',
+        `$ErrorActionPreference='Stop'; Add-Type -TypeDefinition (Get-Content -LiteralPath '${filename.replace(/'/g, "''")}' -Raw -Encoding UTF8); [OverlayRegression]::Run()`],
+      { windowsHide: true });
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });

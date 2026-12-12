@@ -15,6 +15,8 @@ import {
   computeUpgradeBoxRect,
   getShopSlotCounts,
   resolveVisualShopSlots,
+  resolveOverlayUiScale,
+  computeCompanionSlotGeometry,
 } from './shopOverlayGeometry';
 import type { ShopTargetEntry } from './shopTargetStore';
 
@@ -1232,7 +1234,7 @@ test('GameOverlayApp renders board+shop layers, all 5 marker tiers, upgrade box,
   assert.doesNotMatch(html, /go-upgrade-frame|升 \d+ 本/);
   // All 5 card frames = 5 frames × 4 corners = 20 tactical L-brackets (upgrade frame removed)
   assert.equal((html.match(/go-corner /g) ?? []).length, 20);
-  assert.match(html, /商店槽位校准预览 · UI 95%/);
+  assert.match(html, /双区对齐校准预览 .* UI 95%/);
   // 1-based calibration slot labels: active 5-slot demo payload renders 卡槽 1..5 (NO 卡槽 0 / 槽0, NO LEVEL box)
   assert.doesNotMatch(html, /卡槽 0|槽0/);
   for (let slot = 1; slot <= 5; slot++) {
@@ -2790,4 +2792,95 @@ test('Covenant selection highlights unbanned operators in grid, supports single-
     });
     assert.equal(mergedComp.some(e => e.id === 'char_328_cammou' && e.source === 'comp'), true);
   });
+});
+
+test('v3.2.6 PC overlay calibration: 21:9 shop inset, independent shopCalibration, autoInsets, and PC Lite pair autoTriple', () => {
+  // 1. 21:9 ultrawide (3440x1440): shop slot 5 is inset from the physical right edge just like Arknights' SafeArea
+  const uwSlot5 = computeShopSlotRect(5, 3440, 1440, 100, 'closure');
+  const fhdSlot5 = computeShopSlotRect(5, 1920, 1080, 100, 'closure');
+  const uwRightGap = 3440 - (uwSlot5.x + uwSlot5.width);
+  const expectedMinInset = Math.round((3440 - 1440 * 2.01) * 0.5);
+  assert.ok(uwRightGap > expectedMinInset + 100, `21:9 shop slot 5 must respect ultrawide right inset, got gap ${uwRightGap}`);
+  assert.ok(fhdSlot5.x > 0 && fhdSlot5.x + fhdSlot5.width < 1920);
+
+  // 2. Shop calibration offsets & scale shift slot rect cleanly
+  const shiftedSlot5 = computeShopSlotRect(5, 1920, 1080, 100, 'closure', { offsetX: -18, offsetY: -12, scale: 100 });
+  assert.ok(Math.abs((shiftedSlot5.x - fhdSlot5.x) - (-18)) <= 0.2);
+  assert.ok(Math.abs((shiftedSlot5.y - fhdSlot5.y) - (-12)) <= 0.2);
+  const scaledSlot5 = computeShopSlotRect(5, 1920, 1080, 100, 'closure', { offsetX: 0, offsetY: 0, scale: 96 });
+  assert.ok(scaledSlot5.width < fhdSlot5.width);
+
+  // 3. Auto-anchor insets override default calculation cleanly when locked
+  const autoSlot5 = computeShopSlotRect(5, 2560, 1440, 100, 'closure', null, { left: 100, right: 100, locked: true });
+  const raw2kSlot5 = computeShopSlotRect(5, 2560, 1440, 100, 'closure');
+  assert.ok((raw2kSlot5.x + raw2kSlot5.width) - (autoSlot5.x + autoSlot5.width) >= 60);
+  assert.ok(autoSlot5.width < raw2kSlot5.width);
+
+  // 4. GameOverlayApp renders shopCalibration badge and respects IPC-supplied calibration (never reading localStorage)
+  const calHtml = renderToStaticMarkup(
+    createElement(GameOverlayApp, {
+      initialPayload: {
+        matchKey: 'none',
+        active: false,
+        shopMarkers: [],
+        upgradeTargetLevel: null,
+        totalSlots: 6,
+        uiScale: 100,
+        companionCalibration: { offsetX: -25, offsetY: 4, scale: 95 },
+        shopCalibration: { offsetX: 10, offsetY: -6, scale: 98 },
+      },
+      initialCalibrationPreview: true,
+      initialViewport: { width: 2048, height: 1152 },
+    }),
+  );
+  assert.match(calHtml, /左框 X-25 Y\+4 95%/);
+  assert.match(calHtml, /商店 X\+10 Y-6 98%/);
+
+  // 5. PC Lite (telemetry) auto-highlights any unbanned 2-copy board pair even with 0 manually selected targets
+  const liteReport = readBattleReport({
+    capture: { match: 777, round: 5, self: 1, phase: 'prep' },
+    battle_config: { mode_id: 'mode_multi_hard' },
+    players: { 1: '测试' },
+    rounds: { 5: { phase: 'prep' } },
+    lineups: {
+      1: {
+        shop_level: 3,
+        deployed: [
+          { char_id: 'char_193_frostl', name: '霜叶', is_golden: false },
+          { char_id: 'char_193_frostl', name: '霜叶', is_golden: false },
+        ],
+        shop_goods: [
+          { slot: 0, kind: 'operator', char_id: 'char_193_frostl', name: '霜叶', tier: 1 },
+        ],
+      },
+    },
+  });
+  const litePayload = buildGameOverlayPayload({
+    report: liteReport,
+    live: true,
+    prefs: { ...DEFAULT_SHOP_OVERLAY_PREFS },
+    targets: [],
+    hasExplicitComp: false,
+    productMode: 'telemetry',
+  });
+  assert.equal(litePayload.active, true);
+  assert.equal(litePayload.shopMarkers.length, 1);
+  assert.equal(litePayload.shopMarkers[0].tier, 'triple');
+  assert.equal(litePayload.shopMarkers[0].badge, '★ 差1精锐');
+});
+
+
+test('visual estimates do not override explicit calibration or reuse the board fit for shop rendering', () => {
+  const board = { left: 0, right: 0, locked: true, uiScale: 95 };
+  const shop = { left: 0, right: 0, locked: true, uiScale: 90 };
+  assert.equal(resolveOverlayUiScale(100, board), 95);
+  assert.equal(resolveOverlayUiScale(100, shop), 90);
+  assert.equal(resolveOverlayUiScale(96, board), 96);
+  assert.equal(resolveOverlayUiScale(100, { ...board, locked: false }), 100);
+  assert.equal(resolveOverlayUiScale(100, null), 100);
+  for (let i = 0; i < 4; i++) {
+    const av = computeCompanionSlotGeometry(i, 1920, 1080, 100, 4, null, board).avatar;
+    assert.ok(Math.abs(1 + av.x - 35) <= 2 && Math.abs(45 + av.y - (253 + 126 * i)) < 3);
+    assert.ok(Math.abs(av.width - 107) < 3);
+  }
 });
