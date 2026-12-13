@@ -1,5 +1,5 @@
 // 青逝痕 Tenkinoko 制作
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { fitFramePoints, type FramePoint, type PickGrid } from './framePointFit';
 import { getGameOverlayBridge } from './shopTargetStore';
 import './framePicker.css';
@@ -7,8 +7,8 @@ import './framePicker.css';
 export interface FramePointPickerProps {
   grid: PickGrid;
   pickId: number;
-  /** 当调用方已明确知道当前局人数/总槽数是否来自实时对局时可直接传入。 */
-  countKnown?: boolean;
+  /** 只使用发起取点时的实时快照，避免异步读到另一回合。 */
+  countKnown: boolean;
 }
 
 /** Only the native, timed pick session can enable mouse input on this window. */
@@ -20,9 +20,6 @@ export function FramePointPicker({ grid, pickId, countKnown }: FramePointPickerP
   const initialCount = Number.isInteger(grid.count) && grid.count >= minCount && grid.count <= maxCount
     ? grid.count
     : (left ? 4 : 6);
-  // GameOverlayApp 未进对局时左框默认 4、商店默认 6；非默认合法值必为实时对局自动识别。
-  const inferredKnown = !isSolo && (left ? (grid.count === 2 || grid.count === 3) : (grid.count === 4 || grid.count === 5));
-  const [bridgeKnown, setBridgeKnown] = useState(false);
   const [manualCountOpen, setManualCountOpen] = useState(false);
   const [count, setCount] = useState(initialCount);
   const [points, setPoints] = useState<FramePoint[]>([]);
@@ -31,22 +28,7 @@ export function FramePointPicker({ grid, pickId, countKnown }: FramePointPickerP
     isSolo ? '单人模式仅 1 个头像，无需两点校准（右键或点「取消」退出）' : '',
   );
 
-  useEffect(() => {
-    if (countKnown !== undefined || inferredKnown || isSolo) return;
-    const bridge = getGameOverlayBridge();
-    if (!bridge?.getState) return;
-    let alive = true;
-    void bridge.getState().then(state => {
-      if (!alive || !state) return;
-      const liveKnown = left
-        ? Boolean(state.hasCompanionContent && initialCount >= 2 && initialCount <= 4)
-        : Boolean(state.hasShopContent && initialCount >= 4 && initialCount <= 6);
-      if (liveKnown) setBridgeKnown(true);
-    }).catch(() => {});
-    return () => { alive = false; };
-  }, [countKnown, inferredKnown, initialCount, isSolo, left]);
-
-  const autoCountKnown = countKnown !== undefined ? countKnown : (inferredKnown || bridgeKnown);
+  const autoCountKnown = countKnown;
   const showCountSelector = !autoCountKnown || manualCountOpen;
   const fit = points.length === 2 ? fitFramePoints({ ...grid, count }, points[0], points[1]) : null;
   const activeStep = fit ? 2 : points.length;

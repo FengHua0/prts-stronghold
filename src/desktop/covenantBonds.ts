@@ -63,23 +63,6 @@ export const COVENANT_THRESHOLDS: Readonly<Record<string, number>> = {
   莱塔尼亚: 3,
 };
 
-const CORE_COVENANTS: ReadonlySet<string> = new Set<string>(ALL_CORE_COVENANT_NAMES);
-const BENCH_ACTIVATABLE_COVENANTS: ReadonlySet<string> = new Set<string>(['远见', '奇迹', '投资人']);
-
-const SHORT_COVENANT_LABELS: Readonly<Record<string, string>> = {
-  萨尔贡: '萨尔',
-  阿戈尔: '阿戈',
-  叙拉古: '叙拉',
-  卡西米尔: '卡西',
-  维多利亚: '维多',
-  谢拉格: '谢拉',
-  乌萨斯: '乌萨',
-  伊比利亚: '伊比',
-  莱塔尼亚: '莱塔',
-  投资人: '投资',
-  协防干员: '协防',
-};
-
 export type CovenantTierTone = 'normal' | 'high' | 'max';
 
 export interface SeatCovenantStatus {
@@ -119,12 +102,11 @@ function knownCovenant(name: string): boolean {
 
 export function mapBondIdToCovenant(raw: string): string {
   if (!raw) return '';
-  const override = getActiveSeasonCatalog().bondIdToCovenant;
-  if (getActiveSeasonCatalog().overrideTelemetryBonds && Object.hasOwn(override, raw)) return override[raw];
+  const { bondIdToCovenant: ids, overrideTelemetryBonds } = getActiveSeasonCatalog();
+  if (overrideTelemetryBonds && Object.hasOwn(ids, raw)) return ids[raw];
   if (Object.hasOwn(BOND_ID_TO_COVENANT, raw)) return BOND_ID_TO_COVENANT[raw];
   if (Object.hasOwn(BOND_ID_ALIASES, raw)) return BOND_ID_ALIASES[raw];
   if (VALID_COVENANTS.has(raw)) return raw;
-  const ids = getActiveSeasonCatalog().bondIdToCovenant;
   return Object.hasOwn(ids, raw) ? ids[raw] : knownCovenant(raw) ? raw : '';
 }
 
@@ -151,7 +133,7 @@ export function covenantThreshold(name: string): number {
 }
 
 export function shortCovenantName(name: string): string {
-  return getActiveSeasonCatalog().shortCovenantLabels[name] ?? SHORT_COVENANT_LABELS[name] ?? (name.length > 2 ? name.slice(0, 2) : name);
+  return getActiveSeasonCatalog().shortCovenantLabels[name] ?? (name.length > 2 ? name.slice(0, 2) : name);
 }
 
 function sortSeatCovenants(list: SeatCovenantStatus[]): SeatCovenantStatus[] {
