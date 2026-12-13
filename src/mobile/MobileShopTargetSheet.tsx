@@ -52,40 +52,17 @@ import {
 } from '../desktop/shopTargetStore';
 import { useOverlayInputFocus } from './MobileLanPanel';
 import { CalibrationGuide } from '../shared/CalibrationGuide';
+import {
+  DEFAULT_ANDROID_OVERLAY_CALIBRATION,
+  resetCalibrationPatch,
+  type AndroidOverlayCalibration,
+  type AndroidOverlayDiagnostics,
+} from './androidHudPrefs';
 import './mobileShopTargetSheet.css';
 
+export { DEFAULT_ANDROID_OVERLAY_CALIBRATION, type AndroidOverlayCalibration, type AndroidOverlayDiagnostics };
+
 // ---------- Shared Android Native Shop Highlight Payload ----------
-
-export interface AndroidOverlayCalibration {
-  uiScalePct: number;
-  leftOffsetXRef: number;
-  leftOffsetYRef: number;
-  shopOffsetXRef: number;
-  shopOffsetYRef: number;
-  shopScalePct: number;
-  cutoutMode: -1 | 0 | 1 | 2;
-}
-
-export const DEFAULT_ANDROID_OVERLAY_CALIBRATION: AndroidOverlayCalibration = {
-  uiScalePct: 100,
-  leftOffsetXRef: 0,
-  leftOffsetYRef: 0,
-  shopOffsetXRef: 0,
-  shopOffsetYRef: 0,
-  shopScalePct: 100,
-  cutoutMode: -1,
-};
-
-export interface AndroidOverlayDiagnostics {
-  screenWidth?: number;
-  screenHeight?: number;
-  cutoutLeft?: number;
-  cutoutRight?: number;
-  autoInsetLocked?: boolean;
-  autoInsetLeft?: number;
-  autoInsetRight?: number;
-  targetCount?: number;
-}
 
 export function cleanAndroidEquipName(raw: string): string {
   return raw
@@ -350,6 +327,7 @@ export interface MobileShopTargetSheetProps {
   bannedOperators?: readonly string[];
   cutoutMarginPct?: number;
   onSetCutoutMarginPct?: (pct: number) => void;
+  supportsShopPositionLock?: boolean;
   calibration?: AndroidOverlayCalibration;
   diagnostics?: AndroidOverlayDiagnostics;
   onUpdateCalibration?: (patch: Partial<AndroidOverlayCalibration>) => void;
@@ -360,6 +338,30 @@ export const MobileShopTargetSheet: React.FC<MobileShopTargetSheetProps> = (prop
   if (!props.open) return null;
   return <MobileShopTargetSheetOpen {...props} />;
 };
+
+export function ShopPositionLock({
+  calibration, supportsShopPositionLock, onUpdateCalibration,
+}: Pick<MobileShopTargetSheetProps, 'calibration' | 'supportsShopPositionLock' | 'onUpdateCalibration'>) {
+  const hintId = React.useId();
+  const locked = calibration?.shopPositionLocked;
+  if (!supportsShopPositionLock || !onUpdateCalibration || typeof locked !== 'boolean') return null;
+  return (
+    <div className="m-shop-cal-diag">
+      <button
+        type="button"
+        className={`m-shop-cutout-btn${locked ? ' is-active' : ''}`}
+        role="switch"
+        aria-label="锁定位置"
+        aria-checked={locked}
+        aria-describedby={hintId}
+        onClick={() => onUpdateCalibration({ shopPositionLocked: !locked })}
+      >
+        锁定位置 · {locked ? '开' : '关'}
+      </button>
+      <p id={hintId} className="m-shop-cutout-hint">只锁商店位置，不强制常显，仍可手调。</p>
+    </div>
+  );
+}
 
 const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   open,
@@ -375,6 +377,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   bannedOperators = [],
   cutoutMarginPct = -1,
   onSetCutoutMarginPct,
+  supportsShopPositionLock = false,
   calibration = DEFAULT_ANDROID_OVERLAY_CALIBRATION,
   diagnostics,
   onUpdateCalibration,
@@ -401,7 +404,8 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
     return () => window.clearTimeout(timeout);
   }, [confirmReset]);
   useEffect(() => { setConfirmReset(false); }, [cutoutMarginPct, calibration.cutoutMode, calibration.uiScalePct,
-    calibration.leftOffsetXRef, calibration.leftOffsetYRef, calibration.shopOffsetXRef, calibration.shopOffsetYRef, calibration.shopScalePct]);
+    calibration.leftOffsetXRef, calibration.leftOffsetYRef, calibration.shopOffsetXRef, calibration.shopOffsetYRef,
+    calibration.shopScalePct, calibration.shopPositionLocked]);
   const alignment = typeof window === 'undefined' ? undefined : window.PRTSOverlay as {
     getAlignmentStatus?(): string;
     requestAlignment?(): void;
@@ -867,7 +871,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
                     onClick={() => {
                       if (!confirmReset) { setConfirmReset(true); return; }
                       setConfirmReset(false);
-                      onUpdateCalibration({ ...DEFAULT_ANDROID_OVERLAY_CALIBRATION });
+                      onUpdateCalibration(resetCalibrationPatch(supportsShopPositionLock));
                     }}
                   >
                     {confirmReset ? '确认全部重置' : '恢复标准'}
@@ -988,6 +992,11 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
                     </button>
                   </div>
                 </div>
+                <ShopPositionLock
+                  calibration={calibration}
+                  supportsShopPositionLock={supportsShopPositionLock}
+                  onUpdateCalibration={onUpdateCalibration}
+                />
               </div>
             )}
           </div>

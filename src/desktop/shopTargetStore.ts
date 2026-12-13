@@ -175,6 +175,8 @@ export interface GameOverlayBridgeState {
   showSubtagProb?: boolean;
   suggestUpgrade: boolean;
   slotOrderMode: ShopSlotOrderMode;
+  /** Native only: the main process owns the physical grid, not localStorage. */
+  shopPositionLocked?: boolean;
   shopProtocolPriority?: boolean;
   keepVisibleWhenUnfocused?: boolean;
   prefs?: ShopOverlayPrefs;
@@ -224,7 +226,7 @@ export interface GameOverlayPayloadPush {
 
 export interface GameOverlayBridge {
   getState(): Promise<GameOverlayBridgeState>;
-  updatePrefs(patch: Partial<ShopOverlayPrefs>): Promise<GameOverlayBridgeState>;
+  updatePrefs(patch: Partial<ShopOverlayPrefs> & { shopPositionLocked?: boolean }): Promise<GameOverlayBridgeState>;
   syncPayload(payload: GameOverlayRenderPayload | null): Promise<GameOverlayBridgeState>;
   triggerCalibration(durationMs?: number | boolean): Promise<GameOverlayBridgeState>;
   onState(callback: (state: GameOverlayBridgeState) => void): () => void;
@@ -264,6 +266,32 @@ export function getGameOverlayBridge(): GameOverlayBridge | undefined {
   if (typeof window === 'undefined') return undefined;
   const api = (window as unknown as { electronAPI?: { gameOverlay?: GameOverlayBridge } }).electronAPI;
   return api?.gameOverlay;
+}
+
+// Subscribe before requesting the initial snapshot. A late reply must never
+// overwrite a newer native lock, geometry, or visibility push.
+export function subscribeGameOverlayState(
+  bridge: Pick<GameOverlayBridge, 'onState' | 'onPayload' | 'getState'>,
+  apply: (state: GameOverlayBridgeState) => void,
+  onPayload?: Parameters<GameOverlayBridge['onPayload']>[0],
+): () => void {
+  let awaitingInitial = true;
+  const offState = bridge.onState(state => {
+    awaitingInitial = false;
+    apply(state);
+  });
+  const offPayload = onPayload && bridge.onPayload(push => {
+    if (push && 'viewport' in push && 'shopInsets' in push) awaitingInitial = false;
+    onPayload(push);
+  });
+  void bridge.getState().then(state => {
+    if (awaitingInitial) apply(state);
+  }).catch(() => {});
+  return () => {
+    awaitingInitial = false;
+    offPayload?.();
+    offState();
+  };
 }
 
 // ---------- Static Catalog Indexes (lightweight; never imports operatorReference.json) ----------

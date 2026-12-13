@@ -95,7 +95,8 @@ public class CovenantScanService extends Service {
         if (s != null && s.alignmentOnly && "standby".equals(s.activeMode)) stopActive();
     }
     private VirtualDisplay display;
-    private ImageReader reader;
+    private volatile ImageReader reader;
+    private volatile boolean captureVisible = true;
     private TextRecognizer recognizer;
 
     private volatile boolean busy;
@@ -113,7 +114,6 @@ public class CovenantScanService extends Service {
     private long roundGeneration = -1;
     private final AndroidOverlayGeometry.BoardHudProbeState boardHudProbe = new AndroidOverlayGeometry.BoardHudProbeState();
     private final AndroidOverlayGeometry.HorizontalInsetStabilizer insetStabilizer = new AndroidOverlayGeometry.HorizontalInsetStabilizer();
-    private final AndroidOverlayGeometry.HorizontalInsetStabilizer shopStabilizer = new AndroidOverlayGeometry.HorizontalInsetStabilizer();
     private long lastFitGeneration = -1;
     private long lastDetailProbeMs = 0L;
 
@@ -217,6 +217,12 @@ public class CovenantScanService extends Service {
             projection = getSystemService(MediaProjectionManager.class).getMediaProjection(intent.getIntExtra("resultCode", 0), data);
             projection.registerCallback(new MediaProjection.Callback() {
                 @Override public void onStop() { shutdown("系统已结束屏幕共享；可重新识别", false); }
+                @Override public void onCapturedContentVisibilityChanged(boolean visible) {
+                    if (finished || captureVisible == visible) return;
+                    captureVisible = visible;
+                    if (visible) OverlayService.interruptVisualSampling();
+                    else OverlayService.onVisualCaptureLost();
+                }
                 @Override public void onCapturedContentResize(int width, int height) {
                     if (display != null && !finished) {
                         try { resize(width, height); }
@@ -373,11 +379,19 @@ public class CovenantScanService extends Service {
         reader.setOnImageAvailableListener(this::onFrameAvailable, workerHandler);
     }
 
+    private void closeReader() {
+        ImageReader old = reader;
+        if (old == null) return;
+        reader = null;
+        OverlayService.onVisualCaptureLost();
+        old.close();
+    }
+
     private void resize(int width, int height) {
-        float scale = Math.min(1f, 1920f / Math.max(width, height));
-        if (Math.round(width * scale) == captureWidth && Math.round(height * scale) == captureHeight) return;
+        // Two different windows can downsample to exactly the same 1920px frame.
+        if (width == sourceWidth && height == sourceHeight) return;
         display.setSurface(null);
-        if (reader != null) reader.close();
+        closeReader();
         createReader(width, height);
         display.resize(captureWidth, captureHeight, getResources().getDisplayMetrics().densityDpi);
         display.setSurface(reader.getSurface());
@@ -422,25 +436,21 @@ public class CovenantScanService extends Service {
         return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888);
     }
 
-    private void probeBoardHudFromImage(Image frame, long now) {
-        long generation = OverlayService.currentFitGeneration();
+    private void probeBoardHudFromImage(Image frame, long now, long generation) {
+        if (!captureVisible || finished || generation != OverlayService.currentFitGeneration()) return;
         if (lastFitGeneration != generation) {
             boardHudProbe.reset();
             insetStabilizer.setGeneration(generation);
-            shopStabilizer.setGeneration(generation);
             lastFitGeneration = generation;
         }
         boolean monitorDetail = OverlayService.shouldMonitorDetailAutoHide();
         boolean monitorInset = OverlayService.shouldAutoDetectHorizontalInsets();
-        if (!monitorInset) {
-            // The UI can reject a pending fit while the panel is open. Keep
-            // its displayed geometry but require a fresh commit on return.
-            insetStabilizer.reset();
-            shopStabilizer.reset();
-        }
-        if (!monitorDetail && !monitorInset) {
+        // A manual margin/lock disables learning, not open/closed evidence.
+        boolean monitorShelf = OverlayService.shouldProbeShelf();
+        if (!monitorInset) insetStabilizer.reset();
+        if (!monitorDetail && !monitorInset && !monitorShelf) {
             boardHudProbe.reset();
-            OverlayService.setDetailAutoHidden(false);
+            OverlayService.setDetailAutoHidden(generation, false);
             return;
         }
         if (now - lastDetailProbeMs < 220L) return;
@@ -457,12 +467,12 @@ public class CovenantScanService extends Service {
             if (pixelStride < 3 || rowStride < (long)w * pixelStride
                     || (h - 1L) * rowStride + (w - 1L) * pixelStride + 3 > limit) return;
             int targetW = OverlayService.getFullScreenWidth(), targetH = OverlayService.getFullScreenHeight();
-            if (targetH <= 0 || Math.abs(w / (float)h - targetW / (float)targetH) > 0.08f) {
+            if (!AndroidOverlayGeometry.matchesDisplay(sourceWidth, sourceHeight, targetW, targetH)
+                    || Math.abs(w / (float)h - targetW / (float)targetH) > 0.08f) {
                 // Projection resize can trail the display rotation. Never commit that frame.
                 insetStabilizer.freeze();
-                shopStabilizer.freeze();
                 boardHudProbe.reset();
-                OverlayService.setDetailAutoHidden(false);
+                OverlayService.setDetailAutoHidden(generation, false);
                 return;
             }
             int insetX = OverlayService.currentGameLeftInset(w, h);
@@ -471,24 +481,22 @@ public class CovenantScanService extends Service {
                     || (insetX > 0 && detectDetailBlueBar(buf, limit, w, h, rowStride, pixelStride, 0));
             // Test the drawer BEFORE changing either crop. Its red artwork must not
             // become the next board origin, even when the left rows are disabled.
-            if (blueBar || !monitorInset) {
-                insetStabilizer.freeze();
-                shopStabilizer.freeze();
-            } else {
-                int cutRight = OverlayService.captureCutout(w, true);
-                AndroidOverlayGeometry.HorizontalInsets board = AndroidOverlayGeometry.detectHorizontalUiInsets(
-                        buf, limit, w, h, rowStride, pixelStride, OverlayService.captureCutout(w, false), cutRight, exitBlocked);
-                if (exitBlocked && board == null) insetStabilizer.freeze();
-                else OverlayService.applyVisualFit(generation, w, h, insetStabilizer.update(w, h, board), false);
-                if (OverlayService.shouldProbeShelf()) {
-                    AndroidOverlayGeometry.HorizontalInsets shelf = AndroidOverlayGeometry.detectShopAnchor(
-                            buf, w, h, rowStride, pixelStride, board, cutRight);
-                    OverlayService.applyVisualFit(generation, w, h, shopStabilizer.update(w, h, shelf), true);
-                } else shopStabilizer.freeze();
+            int cutRight = OverlayService.captureCutout(w, true);
+            AndroidOverlayGeometry.HorizontalInsets board = null;
+            if (!blueBar && (monitorInset || monitorShelf)) {
+                board = AndroidOverlayGeometry.detectHorizontalUiInsets(buf, limit, w, h, rowStride, pixelStride,
+                        OverlayService.captureCutout(w, false), cutRight, exitBlocked);
+            }
+            if (blueBar || !monitorInset || (exitBlocked && board == null)) insetStabilizer.freeze();
+            else OverlayService.applyBoardFit(generation, w, h, insetStabilizer.update(w, h, board), now);
+            if (monitorShelf) {
+                AndroidOverlayGeometry.ShopProbe probe = blueBar ? null : AndroidOverlayGeometry.probeShop(
+                        buf, w, h, rowStride, pixelStride, board, cutRight);
+                OverlayService.applyShopProbe(generation, w, h, probe, board != null, blueBar, now);
             }
             if (!monitorDetail) {
                 boardHudProbe.reset();
-                OverlayService.setDetailAutoHidden(false);
+                OverlayService.setDetailAutoHidden(generation, false);
                 return;
             }
             float crimPct = 0f;
@@ -500,11 +508,10 @@ public class CovenantScanService extends Service {
                 }
             }
             if (generation == OverlayService.currentFitGeneration()) {
-                OverlayService.setDetailAutoHidden(boardHudProbe.update(exitBlocked, crimPct, blueBar));
+                OverlayService.setDetailAutoHidden(generation, boardHudProbe.update(exitBlocked, crimPct, blueBar));
             }
         } catch (RuntimeException ignored) {
             insetStabilizer.freeze();
-            shopStabilizer.freeze();
         }
     }
 
@@ -590,12 +597,13 @@ public class CovenantScanService extends Service {
     }
 
     private void onFrameAvailable(ImageReader source) {
-        if (finished) return;
+        long generation = OverlayService.currentFitGeneration();
+        if (finished || source != reader) return;
         String mode = activeMode;
         if ("standby".equals(mode)) {
             // 仅在有对局时按需取样；直接读取 RGBA，不分配整帧 Bitmap。
             try (Image frame = source.acquireLatestImage()) {
-                if (frame != null) probeBoardHudFromImage(frame, SystemClock.elapsedRealtime());
+                if (frame != null) probeBoardHudFromImage(frame, SystemClock.elapsedRealtime(), generation);
             } catch (RuntimeException ignored) {}
             return;
         }
@@ -604,7 +612,7 @@ public class CovenantScanService extends Service {
             if (frame == null || busy) return;
             long now = SystemClock.elapsedRealtime();
             if ("round".equals(mode)) {
-                probeBoardHudFromImage(frame, now);
+                probeBoardHudFromImage(frame, now, generation);
             }
             long minInterval = "round".equals(mode) ? 900 : 260;
             if (now - lastFrame < minInterval) return;
@@ -1105,10 +1113,8 @@ public class CovenantScanService extends Service {
         mainHandler.removeCallbacks(roundCalibrateTimeout);
         pendingRescue = false;
         busy = false;
-        boardHudProbe.reset();
-        OverlayService.endVisualCapture();
         if (display != null) { display.release(); display = null; }
-        if (reader != null) { reader.close(); reader = null; }
+        closeReader();
         if (projection != null) { MediaProjection old = projection; projection = null; old.stop(); }
         if (recognizer != null) { recognizer.close(); recognizer = null; }
         stopForeground(STOP_FOREGROUND_REMOVE);

@@ -120,11 +120,13 @@ import {
   toggleShopTargetEntry,
   trackBoardNonGoldenOperators,
   writeLocalShopOverlayPrefs,
+  subscribeGameOverlayState,
   type GameOverlayBridgeState,
   type ShopOverlayPrefs,
   type ShopTargetEntry,
   type ShopTargetTier,
 } from './shopTargetStore';
+import { ShopPositionLock } from './ShopPositionLock';
 import { CalibrationGuide, hasDesktopAdjustment } from '../shared/CalibrationGuide';
 import './desktop.css';
 import './battleReports.css';
@@ -733,16 +735,7 @@ export default function HudStripApp({
 
   useEffect(() => {
     if (!gameOverlayApi) return;
-    let mounted = true;
-    const apply = (next: GameOverlayBridgeState | null | undefined) => {
-      if (mounted && next) setGameOverlayState(next);
-    };
-    const off = gameOverlayApi.onState(apply);
-    void gameOverlayApi.getState().then(apply).catch(() => {});
-    return () => {
-      mounted = false;
-      off();
-    };
+    return subscribeGameOverlayState(gameOverlayApi, setGameOverlayState);
   }, [gameOverlayApi]);
 
   const hasNativeCollapse = Boolean(hudApi?.setCollapsed);
@@ -4075,18 +4068,22 @@ export default function HudStripApp({
                           </button>
                         );
                       })}
-                      <button
-                        type="button"
-                        className={`d-hud-v2-cal-btn${liveCompanionOverlayPrefs.companionLockVisible ? ' is-active' : ''}`}
-                        aria-pressed={liveCompanionOverlayPrefs.companionLockVisible}
-                        data-testid="hud-v2-cal-lock-btn"
-                        title="开启后对局内忽略切屏/暗场瞬时隐藏信号，根治切屏闪烁（局末仍自动隐藏）"
-                        onClick={() => patchHudCompanionPrefs({
-                          companionLockVisible: !liveCompanionOverlayPrefs.companionLockVisible,
-                        })}
-                      >
-                        {liveCompanionOverlayPrefs.companionLockVisible ? '防闪已开' : '防闪常驻'}
-                      </button>
+                      {calTarget === 'shop' ? (
+                        <ShopPositionLock locked={gameOverlayState?.shopPositionLocked} compact />
+                      ) : (
+                        <button
+                          type="button"
+                          className={`d-hud-v2-cal-btn${liveCompanionOverlayPrefs.companionLockVisible ? ' is-active' : ''}`}
+                          aria-pressed={liveCompanionOverlayPrefs.companionLockVisible}
+                          data-testid="hud-v2-cal-lock-btn"
+                          title="开启后对局内忽略切屏/暗场瞬时隐藏信号，根治切屏闪烁（局末仍自动隐藏）"
+                          onClick={() => patchHudCompanionPrefs({
+                            companionLockVisible: !liveCompanionOverlayPrefs.companionLockVisible,
+                          })}
+                        >
+                          {liveCompanionOverlayPrefs.companionLockVisible ? '防闪已开' : '防闪常驻'}
+                        </button>
+                      )}
                       {gameOverlayApi?.triggerCalibration && (
                         <button
                           type="button"

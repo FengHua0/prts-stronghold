@@ -27,6 +27,7 @@ const DEFAULT_GAME_OVERLAY_PREFS = Object.freeze({
   showSubtag: true,
   suggestUpgrade: true,
   slotOrderMode: 'auto',
+  shopPositionLocked: false,
   shopProtocolPriority: true,
   keepVisibleWhenUnfocused: true,
 });
@@ -1638,7 +1639,17 @@ public static class PrtsGameViewportWatcher {
   public static int ScoreShopUi(byte[] bgra, int stripW, int stripH, int fullW, int fullH, int stripTopOffset,
       int configuredUiScale, int configuredTotalSlots, int minAnchorsRequired, int overrideLeftInset,
       int overrideRightInset, bool rightCornerBlockedByPrts, out int matchedScale) {
+    bool hasPrices;
+    return ScoreShopUi(bgra, stripW, stripH, fullW, fullH, stripTopOffset, configuredUiScale,
+        configuredTotalSlots, minAnchorsRequired, overrideLeftInset, overrideRightInset,
+        rightCornerBlockedByPrts, out matchedScale, out hasPrices);
+  }
+
+  static int ScoreShopUi(byte[] bgra, int stripW, int stripH, int fullW, int fullH, int stripTopOffset,
+      int configuredUiScale, int configuredTotalSlots, int minAnchorsRequired, int overrideLeftInset,
+      int overrideRightInset, bool rightCornerBlockedByPrts, out int matchedScale, out bool hasPrices) {
     matchedScale = 0;
+    hasPrices = false;
     int best = 0;
     if (bgra == null || stripW <= 0 || stripH <= 0 || fullW < 320 || fullH < 180) return 0;
     if (bgra.Length < stripW * stripH * 4) return 0;
@@ -1805,20 +1816,22 @@ public static class PrtsGameViewportWatcher {
       // Prefer the best supported grid, not the first plausible configured scale.
       // Within one anchor count, a verified price row beats one extra card hit.
       int quality = 1000 * score + (alignedPrices ? 200 : 0) + 100 * cardHits + (int)Math.Round(16.0 * fit);
-      if (quality > best) { best = quality; matchedScale = scales[si]; }
+      if (quality > best) { best = quality; matchedScale = scales[si]; hasPrices = alignedPrices; }
     }
     return best;
   }
 
   public sealed class ShopAnchor {
     public int Inset = -1, Ui;
-    int nextInset, nextUi, hits, misses;
+    public bool Ready { get { return Inset >= 0; } }
+    int nextInset, nextUi, hits;
     public void Freeze() { hits = 0; }
-    public void Reset() { Inset = -1; Ui = hits = misses = 0; }
+    public void Reset() { Inset = -1; Ui = hits = 0; }
     public bool Observe(byte[] pixels, int w, int stripH, int h, int top, int configured, int slots,
         int required, int leftHint, bool blocked, bool freezeFit = false) {
       int natural = ResolveUltraWideHorizontalInset(w, h);
       int best = 0, inset = -1, scale = 0;
+      bool confirmedPrices = false;
       // The board's left margin is a hypothesis, never the shop's right edge.
       // Require the shelf's own coin, collapse, level and card evidence.
       int[] candidates = new int[] { natural, 0, leftHint };
@@ -1826,20 +1839,25 @@ public static class PrtsGameViewportWatcher {
         int n = candidates[i];
         if (n < 0 || (i > 0 && Math.Abs(n-natural) <= 4) || (i == 2 && (n <= 4 || blocked))) continue;
         int matched;
-        int quality = ScoreShopUi(pixels, w, stripH, w, h, top, configured, slots, required, n, n, blocked, out matched);
-        if (quality > best) { best = quality; inset = n; scale = matched; }
+        bool prices;
+        int quality = ScoreShopUi(pixels, w, stripH, w, h, top, configured, slots, required,
+            n, n, blocked, out matched, out prices);
+        if (quality > best) { best = quality; inset = n; scale = matched; confirmedPrices = prices; }
       }
-      if (freezeFit) { Freeze(); return best > 0; }
-      if (best == 0) {
-        hits = 0;
-        if (++misses >= 9) Reset();
-        return false;
+      // Absence is evidence about visibility, never a new coordinate system.
+      // Keep a verified grid across purchases, a collapsed shelf and long idle spells.
+      if (freezeFit || blocked || best == 0) { Freeze(); return best > 0; }
+      // Require a sustained, independently aligned price row to change an existing
+      // grid. Never chase the left panel or accumulate a few pixels of jitter.
+      if (Ready && (!confirmedPrices || (scale == Ui && Math.Abs(inset - Inset) <= 4))) {
+        Freeze();
+        return true;
       }
-      misses = 0;
-      if (hits == 0 || scale != nextUi || Math.Abs(inset-nextInset) > 4) {
+      int requiredHits = Ready ? 5 : 2;
+      if (hits == 0 || scale != nextUi || Math.Abs(inset - nextInset) > 4) {
         nextInset = inset; nextUi = scale; hits = 1;
-      } else if (hits < 2) hits++;
-      if (hits >= 2) { Inset = nextInset; Ui = nextUi; }
+      } else hits++;
+      if (hits >= requiredHits) { Inset = nextInset; Ui = nextUi; Freeze(); }
       return true;
     }
   }
@@ -1854,7 +1872,7 @@ public static class PrtsGameViewportWatcher {
     bool minimizedTarget = false;
     IntPtr minimizedHwnd = IntPtr.Zero;
     long lastDiscoveryMs = -10000;
-    long lbtnDownSinceMs = -1;
+    long lbtnDownSinceMs = -1, shelfSettleUntilMs = -1;
     string lastPreferredClient = _preferredClient;
 
     IntPtr lastTrimHwnd = IntPtr.Zero;
@@ -1892,7 +1910,7 @@ public static class PrtsGameViewportWatcher {
     string lastClient = "";
     int lastX = 0, lastY = 0, lastW = 0, lastH = 0;
     bool lastFg = false, lastPrtsFg = false, lastOcc = false, lastPrtsOcc = false, lastDrag = false;
-    bool lastShopUiVisible = false;
+    bool lastShopUiVisible = false, lastShopColdPause = false;
     bool lastCompanionUiVisible = true;
     int lastEmittedShopSeq = -1;
     long lastHwnd = 0;
@@ -1917,6 +1935,7 @@ public static class PrtsGameViewportWatcher {
 
         if (_shopResetPending) {
           _shopResetPending = false;
+          shelf.Freeze();
           shopUiVisible = false;
           shopNegStreak = 0;
           shopSteadyTicks = 0;
@@ -2073,8 +2092,15 @@ public static class PrtsGameViewportWatcher {
               dragging = false;
             }
 
+            // Suppress sampling from the first press through the release animation,
+            // not just after the slower HUD drag indicator switches on.
+            if (lbtnDown && gameFocused) shelfSettleUntilMs = nowMs + SHOP_CHECK_INTERVAL_MS;
+            bool shelfInMotion = nowMs < shelfSettleUntilMs;
+
             if (width != anchorLastW || height != anchorLastH || lastConfiguredUi != uiScale) {
               lastConfiguredUi = uiScale;
+              shopUiVisible = false;
+              shopNegStreak = shopSteadyTicks = 0;
               freezeShelfFit = true;
               companionHideStreak = 0;
               companionUiVisible = true;
@@ -2162,10 +2188,11 @@ public static class PrtsGameViewportWatcher {
               lastCompanionCheckMs = -10000;
             }
 
+            if (!checkShopUi || shelfInMotion || freezeShelfFit) shelf.Freeze();
             if (checkShopUi && !occluded && !prtsOccluded) {
               bool seqChanged = (seenCfgSeq != lastCheckedSeq);
               int shopIntervalMs = (shopSteadyTicks >= 2 && shopNegStreak == 0) ? SHOP_STEADY_INTERVAL_MS : SHOP_CHECK_INTERVAL_MS;
-              if (dragging && shopUiVisible) {
+              if (shelfInMotion) {
                 if (seqChanged) {
                   lastCheckedSeq = seenCfgSeq;
                   shopCheckSeq = seenCfgSeq;
@@ -2199,7 +2226,9 @@ public static class PrtsGameViewportWatcher {
                     bool prevShopVisible = shopUiVisible;
                     bool rawVisible = shelf.Observe(stripBuf, width, stripH, height, stripTopOffset, uiScale,
                       totalSlots, minAnchorsRequired, board.Left, rightCornerBlocked, freezeShelfFit);
-                    if (rawVisible) {
+                    // On a cold start do not paint one frame at the configured
+                    // scale while the first detected grid is still unconfirmed.
+                    if (rawVisible && shelf.Ready) {
                       shopUiVisible = true;
                       shopNegStreak = 0;
                       shopSteadyTicks = prevShopVisible ? Math.Min(10, shopSteadyTicks + 1) : 1;
@@ -2275,6 +2304,9 @@ public static class PrtsGameViewportWatcher {
 
         long hwndVal = current != null ? current.TopHwnd.ToInt64() : (minimizedTarget ? minimizedHwnd.ToInt64() : 0L);
         bool minimized = (current == null && minimizedTarget);
+        // The protocol timeout must not run before we can sample the first grid.
+        bool shopColdPause = checkShopUi && current != null && !shelf.Ready
+          && (nowMs < shelfSettleUntilMs || nowMs < focusSettleUntilMs);
 
         bool changed = !hasEmitted
           || !string.Equals(client, lastClient, StringComparison.Ordinal)
@@ -2288,6 +2320,7 @@ public static class PrtsGameViewportWatcher {
           || prtsOccluded != lastPrtsOcc
           || dragging != lastDrag
           || (gdiFailStreak >= 3) != lastShopCaptureFailed
+          || shopColdPause != lastShopColdPause
           || shopUiVisible != lastShopUiVisible
           || companionUiVisible != lastCompanionUiVisible
           || shopCheckSeq != lastEmittedShopSeq
@@ -2310,6 +2343,7 @@ public static class PrtsGameViewportWatcher {
           lastDrag = dragging;
           lastShopCaptureFailed = gdiFailStreak >= 3;
           lastShopUiVisible = shopUiVisible;
+          lastShopColdPause = shopColdPause;
           lastCompanionUiVisible = companionUiVisible;
           lastEmittedShopSeq = shopCheckSeq;
           lastHwnd = hwndVal;
@@ -2319,7 +2353,7 @@ public static class PrtsGameViewportWatcher {
           try {
             Console.Out.WriteLine(string.Format(
               CultureInfo.InvariantCulture,
-              "{{\"client\":\"{0}\",\"x\":{1},\"y\":{2},\"width\":{3},\"height\":{4},\"foreground\":{5},\"prtsFocused\":{6},\"occluded\":{7},\"prtsOccluded\":{8},\"dragging\":{9},\"shopUiVisible\":{10},\"companionUiVisible\":{11},\"shopCheckSeq\":{12},\"hwnd\":{13},\"minimized\":{14},\"autoInsetLeft\":{15},\"autoInsetRight\":{16},\"autoAnchorLocked\":{17},\"boardUiScale\":{18},\"shopUiScale\":{19},\"shopInset\":{20},\"shopCaptureFailed\":{21}}}",
+              "{{\"client\":\"{0}\",\"x\":{1},\"y\":{2},\"width\":{3},\"height\":{4},\"foreground\":{5},\"prtsFocused\":{6},\"occluded\":{7},\"prtsOccluded\":{8},\"dragging\":{9},\"shopUiVisible\":{10},\"companionUiVisible\":{11},\"shopCheckSeq\":{12},\"hwnd\":{13},\"minimized\":{14},\"autoInsetLeft\":{15},\"autoInsetRight\":{16},\"autoAnchorLocked\":{17},\"boardUiScale\":{18},\"shopUiScale\":{19},\"shopInset\":{20},\"shopCaptureFailed\":{21},\"shopColdPause\":{22}}}",
               client, x, y, width, height,
               foreground ? "true" : "false",
               prtsFocused ? "true" : "false",
@@ -2332,7 +2366,8 @@ public static class PrtsGameViewportWatcher {
               hwndVal,
               minimized ? "true" : "false",
               board.Left, board.Right, board.Locked ? "true" : "false",
-              board.Ui, shelf.Ui, shelf.Inset, lastShopCaptureFailed ? "true" : "false"
+              board.Ui, shelf.Ui, shelf.Inset, lastShopCaptureFailed ? "true" : "false",
+              shopColdPause ? "true" : "false"
             ));
             Console.Out.Flush();
           } catch {
@@ -2395,6 +2430,17 @@ function normalizeDetectorOverrides(raw) {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+// Store only physical shelf geometry, never a window handle, screen origin or
+// user offsets. Limit the history so a resize cannot create unbounded profiles.
+const MAX_SHOP_PINS = 4;
+function validShopPin(pin) {
+  return pin && normalizeClientSource(pin.client) !== 'none'
+    && Number.isInteger(pin.width) && pin.width >= 320 && pin.width <= 65536
+    && Number.isInteger(pin.height) && pin.height >= 180 && pin.height <= 65536
+    && Number.isInteger(pin.inset) && pin.inset >= -1 && pin.inset <= Math.round(pin.width * 0.14)
+    && Number.isInteger(pin.uiScale) && pin.uiScale >= 90 && pin.uiScale <= 100;
+}
+
 function normalizeGameOverlayPrefs(raw, fallback = DEFAULT_GAME_OVERLAY_PREFS) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const base = fallback && typeof fallback === 'object' ? fallback : DEFAULT_GAME_OVERLAY_PREFS;
@@ -2416,6 +2462,7 @@ function normalizeGameOverlayPrefs(raw, fallback = DEFAULT_GAME_OVERLAY_PREFS) {
     slotOrderMode: normalizeSlotOrderMode(src.slotOrderMode)
       || normalizeSlotOrderMode(base.slotOrderMode)
       || DEFAULT_GAME_OVERLAY_PREFS.slotOrderMode,
+    shopPositionLocked: typeof src.shopPositionLocked === 'boolean' ? src.shopPositionLocked : base.shopPositionLocked === true,
     shopProtocolPriority: typeof src.shopProtocolPriority === 'boolean'
       ? src.shopProtocolPriority
       : (typeof base.shopProtocolPriority === 'boolean' ? base.shopProtocolPriority : DEFAULT_GAME_OVERLAY_PREFS.shopProtocolPriority),
@@ -2423,6 +2470,11 @@ function normalizeGameOverlayPrefs(raw, fallback = DEFAULT_GAME_OVERLAY_PREFS) {
       ? src.keepVisibleWhenUnfocused
       : (typeof base.keepVisibleWhenUnfocused === 'boolean' ? base.keepVisibleWhenUnfocused : DEFAULT_GAME_OVERLAY_PREFS.keepVisibleWhenUnfocused),
   };
+  const pins = src.shopPositionPins ?? base.shopPositionPins;
+  if (result.shopPositionLocked && Array.isArray(pins)) {
+    result.shopPositionPins = pins.filter(validShopPin).slice(0, MAX_SHOP_PINS)
+      .map(({ client, width, height, inset, uiScale }) => ({ client, width, height, inset, uiScale }));
+  }
   if (detectorOverrides) {
     result.detectorOverrides = detectorOverrides;
   }
@@ -3010,6 +3062,7 @@ function installGameOverlay({
     return Boolean(watcher?.setShopCheckConfig && computeCheckShopUi() && prefs.shopProtocolPriority
       && !shopVisualConfirmed && !shopVisualDegraded && shopProtocolFallbackMs > 0
       && currentViewport?.dipRect && !currentViewport.occluded && !currentViewport.prtsOccluded
+      && !currentViewport.dragging && !currentViewport.shopColdPause
       && (currentViewport.foreground || prefs.keepVisibleWhenUnfocused));
   }
 
@@ -3177,8 +3230,15 @@ function installGameOverlay({
     return 'ready';
   }
 
+  function rendererPrefs() {
+    // Only the current resolved grid leaves the main process, never other displays' pins.
+    const { shopPositionPins, ...visiblePrefs } = prefs;
+    return visiblePrefs;
+  }
+
   function getState() {
     const available = !safeGpu && !watcherFailed;
+    const visiblePrefs = rendererPrefs();
     const reason = safeGpu ? 'safe-gpu' : (watcherFailed ? 'watcher-failed' : '');
     const effectiveShopVisible = Boolean(
       currentViewport
@@ -3201,8 +3261,8 @@ function installGameOverlay({
       reason,
       blockingReason: computeBlockingReason(),
       safeGpu: Boolean(safeGpu),
-      ...prefs,
-      prefs: { ...prefs },
+      ...visiblePrefs,
+      prefs: visiblePrefs,
       visible: Boolean(overlayVisible),
       calibrationPending,
       hasVisibleContent: Boolean(hasVisibleContent),
@@ -3270,7 +3330,7 @@ function installGameOverlay({
       dpiScalePct,
       autoInsets: currentViewport?.autoInsets ? { ...currentViewport.autoInsets } : null,
       shopInsets: currentViewport?.shopInsets ? { ...currentViewport.shopInsets } : null,
-      prefs: { ...prefs },
+      prefs: rendererPrefs(),
       dragging: Boolean(currentViewport?.dragging),
       calibrationPreview: Boolean(calibrationPreview),
       visible: Boolean(overlayVisible),
@@ -3728,14 +3788,42 @@ function installGameOverlay({
     startViewportWatcher();
   }
 
+  function resolveShopPosition(viewport, lockNow = false) {
+    const { client, physicalRect, dipRect, detectedShopInsets: detected } = viewport;
+    if (!prefs.shopPositionLocked) return detected;
+    const { width, height } = physicalRect;
+    const pins = prefs.shopPositionPins ?? [];
+    let pin = pins.find(p => p.client === client && p.width === width && p.height === height);
+    if (!pin) {
+      // On a different display/client wait for its own verified fit. An explicit
+      // lock without a fit freezes the standard preview, including manual offsets.
+      if (!lockNow && pins.length && !detected) return null;
+      pin = { client, width, height, inset: detected?.physicalRight ?? -1,
+        uiScale: prefs.uiScale === 100 ? (detected?.uiScale ?? 100) : prefs.uiScale };
+      if (!validShopPin(pin)) return detected;
+      prefs = { ...prefs, shopPositionPins: [pin, ...pins].slice(0, MAX_SHOP_PINS) };
+      if (!lockNow) schedulePersistPrefs();
+    }
+    // -1 is the standard layout (including automatic ultra-wide safe margins).
+    return toDipInsets(physicalRect, dipRect, pin.inset, pin.inset, pin.uiScale);
+  }
+
   function updatePrefs(patch) {
     if (disposed) return getState();
     const prevEnabled = prefs.enabled;
     const prevShortcut = prefs.shortcut;
-    const nextPrefs = normalizeGameOverlayPrefs(patch, prefs);
+    // Renderer requests are switches, not a source of native geometry.
+    const nextPrefs = normalizeGameOverlayPrefs({ ...patch, shopPositionPins: prefs.shopPositionPins }, prefs);
+    const scaleChanged = nextPrefs.uiScale !== prefs.uiScale;
+    const lockChanged = nextPrefs.shopPositionLocked !== prefs.shopPositionLocked;
     if (!nextPrefs.shopProtocolPriority) shopVisualDegraded = false;
-    if (!nextPrefs.enabled || nextPrefs.uiScale !== prefs.uiScale) resetVisualSession();
+    if (!nextPrefs.enabled || scaleChanged) resetVisualSession();
+    if (scaleChanged) delete nextPrefs.shopPositionPins;
     prefs = nextPrefs;
+    if (currentViewport && (lockChanged || scaleChanged)) {
+      if (scaleChanged) currentViewport.detectedShopInsets = null;
+      currentViewport.shopInsets = resolveShopPosition(currentViewport, true);
+    }
     schedulePersistPrefs();
     if (prefs.shortcut !== prevShortcut) {
       registerToggleShortcut(prefs.shortcut);
@@ -3743,7 +3831,7 @@ function installGameOverlay({
     if (!prevEnabled && prefs.enabled && watcherFailed) {
       maybeRecoverFailedWatcher();
     } else {
-      syncWatcherShopConfig();
+      syncWatcherShopConfig({ forceGate: scaleChanged });
     }
     reconcileWindow();
     pushPayloadToOverlay();
@@ -3920,7 +4008,9 @@ function installGameOverlay({
       if (dipRect) {
         const autoInsets = raw.autoAnchorLocked
           ? toDipInsets(physicalRect, dipRect, raw.autoInsetLeft, raw.autoInsetRight, raw.boardUiScale) : null;
-        const shopInsets = toDipInsets(physicalRect, dipRect, raw.shopInset, raw.shopInset, raw.shopUiScale);
+        const detectedShopInsets = seqSatisfied
+          ? toDipInsets(physicalRect, dipRect, raw.shopInset, raw.shopInset, raw.shopUiScale)
+          : (!targetChanged && prevViewport?.detectedShopInsets) || null;
         if (resolvedShopUiVisible && raw.shopUiVisible === true && computeCheckShopUi() && !raw.occluded && !raw.prtsOccluded) {
           shopVisualConfirmed = true;
           shopVisualDegraded = false;
@@ -3930,17 +4020,19 @@ function installGameOverlay({
           physicalRect,
           dipRect,
           autoInsets,
-          shopInsets,
+          detectedShopInsets,
           foreground: Boolean(raw.foreground),
           prtsFocused: Boolean(raw.prtsFocused),
           occluded: Boolean(raw.occluded),
           prtsOccluded: Boolean(raw.prtsOccluded),
           shopUiVisible: resolvedShopUiVisible,
+          shopColdPause: Boolean(raw.shopColdPause),
           companionUiVisible: rawCompanionUiVisible,
           shopCheckSeq: incomingSeq,
           dragging: Boolean(raw.dragging),
           hwnd: lastRawHwnd,
         };
+        nextViewport.shopInsets = resolveShopPosition(nextViewport);
       }
     }
 
@@ -4019,6 +4111,7 @@ function installGameOverlay({
       ...currentViewport,
       dipRect: nextDipRect,
       autoInsets: rescale(currentViewport.autoInsets),
+      detectedShopInsets: rescale(currentViewport.detectedShopInsets),
       shopInsets: rescale(currentViewport.shopInsets),
     };
     reconcileWindow();

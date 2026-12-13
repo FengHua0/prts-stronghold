@@ -66,6 +66,7 @@ import {
   toggleShopTargetEntry,
   trackBoardNonGoldenOperators,
   writeLocalShopOverlayPrefs,
+  subscribeGameOverlayState,
   type GameOverlayBridgeState,
   type ResolvedShopTargetEntry,
   type ShopOverlayPrefs,
@@ -73,6 +74,7 @@ import {
   type ShopTargetTier,
   type ShopTargetUserState,
 } from './shopTargetStore';
+import { ShopPositionLock } from './ShopPositionLock';
 import { CalibrationGuide, hasDesktopAdjustment } from '../shared/CalibrationGuide';
 import './shopOverlay.css';
 
@@ -562,8 +564,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
         setLocalPrefs(next);
       }
     };
-    void bridge.getState().then(apply).catch(() => {});
-    const off = bridge.onState(apply);
+    const off = subscribeGameOverlayState(bridge, apply);
     return () => {
       alive = false;
       off();
@@ -1569,6 +1570,15 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
           /* Calibration Subview */
           <div className="st-cal-body">
             {(() => {
+              if ((!liveBridgeState?.clientSource || liveBridgeState.clientSource === 'none')
+                && !liveBridgeState?.safeGpu && liveBridgeState?.blockingReason !== 'watcher-failed'
+                && liveBridgeState?.blockingReason !== 'minimized') {
+                return (
+                  <div className="st-cal-feedback" data-tone="warn" data-testid="overlay-diag-banner" role="status">
+                    等待游戏窗口 · 打开游戏后自动识别，建议使用无边框窗口或窗口模式。
+                  </div>
+                );
+              }
               const srcLabel = liveBridgeState?.clientSource === 'pc'
                 ? 'PC 官服/B服'
                 : liveBridgeState?.clientSource === 'mumu'
@@ -1673,9 +1683,14 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                   <span>恢复默认</span>
                 </button>
               </header>
-              <p className="st-cal-desc">
-                通常保持 0 / 0 / 100% 即可自动对齐；若特殊窗口比例或模拟器工具栏导致底部卡槽描框有偏差，可直接微调并实时生效。
-              </p>
+              <div className="st-cal-preset-row">
+                <ShopPositionLock locked={liveBridgeState?.shopPositionLocked} />
+                <span className="st-cal-desc">
+                  {liveBridgeState?.shopPositionLocked
+                    ? '已锁定，仍可微调。收起商店后再展开，描框回到原位。'
+                    : '默认自动对齐，位置有偏差时再微调。'}
+                </span>
+              </div>
 
               <div className="st-slider-row">
                 <span className="st-slider-label">商店左右 X</span>

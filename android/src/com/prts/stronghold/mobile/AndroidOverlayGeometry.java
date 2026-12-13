@@ -62,6 +62,13 @@ final class AndroidOverlayGeometry {
         return sb.toString().trim();
     }
 
+    // The projection can be a proportional downscale of a full-screen app.
+    // Reject cropped/rotated windows whose point of origin cannot be recovered.
+    static boolean matchesDisplay(int sourceW, int sourceH, int displayW, int displayH) {
+        if (sourceW <= sourceH || sourceH <= 0 || displayW <= displayH || displayH <= 0) return false;
+        return Math.abs((long)sourceW * displayH - (long)displayW * sourceH) <= Math.max(displayW, sourceW);
+    }
+
     /**
      * Converts visual horizontal insets detected on a downsampled MediaProjection frame (e.g. 1920x864)
      * back into real physical display pixels (e.g. 2400x1080) so OverlayService screenLayout() matches 100%.
@@ -114,6 +121,10 @@ final class AndroidOverlayGeometry {
         // A frozen frame (drawer, overlay or rotation) is not a failed board sample.
         // Negative insets explicitly expire a stale lock after nine usable misses.
         HorizontalInsets update(int w, int h, HorizontalInsets sample) {
+            return update(w, h, sample, 3);
+        }
+
+        private HorizontalInsets update(int w, int h, HorizontalInsets sample, int required) {
             if (w != lastW || h != lastH) { reset(); lastW = w; lastH = h; }
             if (sample != null && committed != null && committed.uiScale > 0 && sample.uiScale == 0
                     && Math.abs(sample.leftInset - committed.leftInset) <= 5 && Math.abs(sample.rightInset - committed.rightInset) <= 5) {
@@ -131,10 +142,148 @@ final class AndroidOverlayGeometry {
             if (streak == 0 || !agrees(candidate, sample, 8)) {
                 candidate = sample;
                 streak = 1;
-            } else if (streak < 3) streak++;
-            if (streak < 3 || agrees(committed, candidate, 4)) return null;
+            } else if (streak < required) streak++;
+            if (streak < required || agrees(committed, candidate, 4)) return null;
             committed = candidate;
             return committed;
+        }
+    }
+
+    static final long SHOP_SAMPLE_GAP_MS = 750L;
+
+    // The board is a provisional hint only. Once the shelf itself has been measured,
+    // losing cards, moving portraits or closing the shop cannot move it in this window.
+    static final class ShopPosition {
+        private final HorizontalInsetStabilizer pending = new HorizontalInsetStabilizer();
+        private HorizontalInsets anchor;
+        private boolean confirmed, locked;
+        private String savedBase;
+        private long lastSample;
+
+        boolean locked() { return locked; }
+        HorizontalInsets fit() { return anchor; }
+        String savedBase() { return savedBase; }
+
+        void freeze() { pending.freeze(); }
+
+        void resetAutomatic() {
+            pending.reset();
+            if (!locked) anchor = null;
+            confirmed = false;
+        }
+
+        void load(boolean lock, String base) {
+            locked = lock;
+            savedBase = lock ? base : null;
+            anchor = null;
+            resetAutomatic();
+        }
+
+        boolean hint(HorizontalInsets board) {
+            if (locked || anchor != null || board == null || board.uiScale <= 0) return false;
+            anchor = new HorizontalInsets(board.shopLeft, board.rightInset, board.uiScale, board.shopLeft);
+            return true;
+        }
+
+        void observe(int w, int h, HorizontalInsets sample, long now) {
+            observe(w, h, sample, now, false);
+        }
+
+        void observe(int w, int h, HorizontalInsets sample, long now, boolean alignedPrices) {
+            if (locked) return;
+            if (sample == null || sample.leftInset < 0) { freeze(); return; }
+            // Relearn a real in-game UI change only from a sustained price row.
+            // Left-only changes (spectators, portraits) are never shelf movement.
+            if (confirmed && (!alignedPrices || (sample.uiScale == anchor.uiScale
+                    && Math.abs(sample.rightInset - anchor.rightInset) <= 8))) {
+                freeze();
+                return;
+            }
+            if (now - lastSample > SHOP_SAMPLE_GAP_MS) freeze();
+            lastSample = now;
+            HorizontalInsets fit = pending.update(w, h, sample, confirmed ? 5 : 3);
+            if (fit != null) { anchor = fit; confirmed = true; freeze(); }
+        }
+
+        // Only the effective, unadjusted base is pinned. Offsets and shopScalePct
+        // remain live; no detected base means the user's own geometry is the lock.
+        void setLocked(boolean next, String window, ShopLayout current) {
+            if (locked == next) return;
+            if (!next) {
+                // Keep the last rendered base until automatic sampling catches up.
+                locked = confirmed = false;
+                savedBase = null;
+                pending.reset();
+                return;
+            }
+            locked = true;
+            freeze();
+            if (anchor == null || current == null || window == null) return;
+            ScreenLayout l = current.layout;
+            savedBase = window + ":" + l.gameLeft + ":" + (l.fullW - l.gameLeft - l.gameW) + ":" + current.cal.uiScalePct;
+        }
+
+        static String windowKey(int w, int h, int cutL, int cutR, int margin, OverlayCalibration cal) {
+            return w + "/" + h + "/" + cutL + "/" + cutR + "/" + margin + "/" + cal.cutoutMode + "/" + cal.uiScalePct;
+        }
+
+        void onWindow(int w, int h, String window) {
+            resetAutomatic();
+            anchor = null;
+            // A temporary rotation uses the new system geometry, not the old
+            // pixels. Preserve the pin for a return to this exact window only.
+            if (savedBase == null || w <= h) return;
+            String[] parts = savedBase.split(":");
+            if (parts.length == 4 && parts[0].equals(window)) {
+                try {
+                    int left = Integer.parseInt(parts[1]), right = Integer.parseInt(parts[2]), pct = Integer.parseInt(parts[3]);
+                    if (left >= 0 && right >= 0 && Math.max(left, right) <= Math.round(w * 0.14f) && pct >= 90 && pct <= 100) {
+                        anchor = new HorizontalInsets(left, right, pct, left);
+                    }
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+
+        ShopLayout resolve(int w, int h, int cutL, int cutR, int margin, float density, OverlayCalibration cal) {
+            ScreenLayout layout = computeScreenLayout(w, h, cutL, cutR, margin, density,
+                    anchor == null ? -1 : anchor.shopLeft, anchor == null ? -1 : anchor.rightInset, cal.cutoutMode);
+            return new ShopLayout(layout, anchor == null ? cal : cal.withDetectedScale(anchor.uiScale));
+        }
+    }
+
+    static final class ShopLayout {
+        final ScreenLayout layout;
+        final OverlayCalibration cal;
+        ShopLayout(ScreenLayout layout, OverlayCalibration cal) { this.layout = layout; this.cal = cal; }
+    }
+
+    // A missing grid alone says nothing: cards may be sold, covered or in flight.
+    // Only repeated live board evidence after an open shelf can signal collapse.
+    static final class ShopVisibility {
+        private static final long EVIDENCE_TTL_MS = 1500L;
+        private boolean seenOpen;
+        private int closedFrames, detailFrames;
+        private long lastFrame;
+        private volatile long hiddenUntil;
+
+        boolean hidden(long now) { return now < hiddenUntil; }
+        void freeze() { closedFrames = detailFrames = 0; }
+        void reset() { freeze(); seenOpen = false; hiddenUntil = 0; }
+
+        void observe(long now, boolean board, boolean detail, boolean controls) {
+            if (now - lastFrame > SHOP_SAMPLE_GAP_MS) freeze();
+            lastFrame = now;
+            if (detail) {
+                closedFrames = 0;
+                if (++detailFrames >= 2) hiddenUntil = now + EVIDENCE_TTL_MS;
+            } else if (controls) {
+                freeze();
+                seenOpen = true;
+                hiddenUntil = 0;
+            } else if (seenOpen && board) {
+                detailFrames = 0;
+                if (++closedFrames >= 3) hiddenUntil = now + EVIDENCE_TTL_MS;
+            } else freeze();
         }
     }
 
@@ -517,18 +666,28 @@ final class AndroidOverlayGeometry {
         return gold >= 4 && dark >= 32;
     }
 
+    static final class ShopProbe {
+        boolean controls, alignedPrices;
+        HorizontalInsets anchor;
+    }
+
     // Shelf measurements are independent from the portrait fit. Only accept a grid
     // supported by the wallet, collapse control AND at least three card interiors.
     // Failed visual reads do not suppress protocol-based highlights.
     static HorizontalInsets detectShopAnchor(ByteBuffer buf, int w, int h, int stride, int pixelStride,
             HorizontalInsets board, int cutRight) {
+        return probeShop(buf, w, h, stride, pixelStride, board, cutRight).anchor;
+    }
+
+    static ShopProbe probeShop(ByteBuffer buf, int w, int h, int stride, int pixelStride,
+            HorizontalInsets board, int cutRight) {
+        ShopProbe probe = new ShopProbe();
         if (buf == null || w < 320 || h < 180 || w <= h || pixelStride < 3 || stride < (long)w * pixelStride
-                || (h - 1L) * stride + (w - 1L) * pixelStride + 3 > buf.limit()) return null;
+                || (h - 1L) * stride + (w - 1L) * pixelStride + 3 > buf.limit()) return probe;
         int left = board == null ? 0 : board.shopLeft;
         int natural = resolveHorizontalInset(w, h, 0, 0, -1);
         int[] options = { board == null ? natural : board.rightInset, 0, natural, cutRight };
         int best = 0;
-        HorizontalInsets result = null;
         for (int i = 0; i < options.length; i++) {
             int right = options[i];
             if (right < 0 || right > w * 0.14) continue;
@@ -559,6 +718,7 @@ final class AndroidOverlayGeometry {
                     }
                 }
                 if (gold < 2 || dark < 36 || grey < 88 || bright < 4 || bright > 104) continue;
+                probe.controls = true;
                 int cards = 0;
                 for (int slot = 0; slot < 4; slot++) {
                     int tier = 0, mid = 0;
@@ -584,10 +744,14 @@ final class AndroidOverlayGeometry {
                 }
                 // Only rank already valid shelves; bought/covered tags are optional.
                 int score = (prices >= 3 ? 200 : 0) + cards * 100 + Math.min(gold, 24) + Math.min(bright, 24);
-                if (score > best) { best = score; result = new HorizontalInsets(left, right, pct, left); }
+                if (score > best) {
+                    best = score;
+                    probe.alignedPrices = prices >= 3;
+                    probe.anchor = new HorizontalInsets(left, right, pct, left);
+                }
             }
         }
-        return result;
+        return probe;
     }
 
     static int previewRows(int populated) { return populated >= 2 ? Math.min(4, populated) : 4; }

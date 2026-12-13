@@ -45,14 +45,20 @@ import {
   subscribeShopTargets,
 } from '../desktop/shopTargetStore';
 import {
-  buildAndroidShopTargetsPayload,
-  DEFAULT_ANDROID_OVERLAY_CALIBRATION,
-  MobileShopTargetSheet,
+  applyCalibrationPatch,
+  parseHudPrefsJson,
   type AndroidOverlayCalibration,
-  type AndroidOverlayDiagnostics,
+  type HudDock,
+  type HudLeftMode,
+  type HudLeftStyle,
+  type HudV2Prefs,
+} from './androidHudPrefs';
+import {
+  buildAndroidShopTargetsPayload,
+  MobileShopTargetSheet,
   type AndroidShopTargetsPayload,
 } from './MobileShopTargetSheet';
-export { buildAndroidShopTargetsPayload, type AndroidShopTargetsPayload };
+export { parseHudPrefsJson, buildAndroidShopTargetsPayload, type AndroidShopTargetsPayload };
 import { resolveOperatorAvatars } from '../data/prtsAvatars';
 import { mentionedOperators, roundOperators } from './guideContent';
 import {
@@ -214,25 +220,6 @@ function revealActiveHorizontalItem(el: HTMLElement | null) {
 type MobileStep = 'ban' | 'plans' | 'guide' | 'report' | 'library';
 type PlanPoolTab = 's1' | 's0' | 'local';
 type OverlayDrawerTab = 'round' | 'roster' | 'equip' | 'board' | 'telem';
-type HudDock = 'center' | 'right' | 'left';
-type HudLeftMode = 'auto' | 'bonds' | 'leak' | 'dps' | 'off';
-type HudLeftStyle = 'minimal' | 'frosted';
-
-interface HudV2Prefs {
-  dock: HudDock;
-  leftMode: HudLeftMode;
-  leftStyle: HudLeftStyle;
-  widePanel: boolean;
-  alphaIndex: number;
-  alphaPct: number;
-  legacyBall: boolean;
-  theme: DesktopThemeId;
-  shopHighlight: boolean;
-  cutoutMarginPct: number;
-  calibration: AndroidOverlayCalibration;
-  diagnostics: AndroidOverlayDiagnostics;
-}
-
 interface PrtsOverlayHudV2Bridge {
   getCurrentRound?(): number;
   updateStrip?(round: number, headline: string, detail: string): void;
@@ -283,94 +270,6 @@ const OVERLAY_TABS: ReadonlyArray<{ id: OverlayDrawerTab; label: string }> = [
   { id: 'board', label: '站位·全程' },
   { id: 'telem', label: '漏兜·DPS' },
 ];
-
-export function parseHudPrefsJson(raw: unknown, fallbackTheme: DesktopThemeId = 'closure'): HudV2Prefs {
-  const defaults: HudV2Prefs = {
-    dock: 'center',
-    leftMode: 'auto',
-    leftStyle: 'minimal',
-    widePanel: false,
-    alphaIndex: 0,
-    alphaPct: 100,
-    legacyBall: false,
-    theme: fallbackTheme,
-    shopHighlight: true,
-    cutoutMarginPct: -1,
-    calibration: { ...DEFAULT_ANDROID_OVERLAY_CALIBRATION },
-    diagnostics: {},
-  };
-  let obj: Record<string, unknown> | null = null;
-  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        obj = parsed as Record<string, unknown>;
-      }
-    } catch {
-      return defaults;
-    }
-  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    obj = raw as Record<string, unknown>;
-  }
-  if (!obj) return defaults;
-  const dock: HudDock = obj.dock === 'right' || obj.dock === 'left' || obj.dock === 'center' ? obj.dock : defaults.dock;
-  const leftMode: HudLeftMode =
-    obj.leftMode === 'auto' || obj.leftMode === 'bonds' || obj.leftMode === 'leak' || obj.leftMode === 'dps' || obj.leftMode === 'off'
-      ? obj.leftMode
-      : defaults.leftMode;
-  const leftStyle: HudLeftStyle = obj.leftStyle === 'frosted' || obj.leftStyle === 'minimal' ? obj.leftStyle : defaults.leftStyle;
-  const alphaIndex = typeof obj.alphaIndex === 'number' && Number.isFinite(obj.alphaIndex)
-    ? Math.max(0, Math.min(2, Math.trunc(obj.alphaIndex)))
-    : defaults.alphaIndex;
-  const alphaPct = typeof obj.alphaPct === 'number' && Number.isFinite(obj.alphaPct)
-    ? Math.trunc(obj.alphaPct)
-    : (alphaIndex === 1 ? 86 : alphaIndex === 2 ? 72 : 100);
-  const theme: DesktopThemeId =
-    obj.theme === 'closure' || obj.theme === 'protocol' || obj.theme === 'ursus' || obj.theme === 'endfield'
-      ? obj.theme
-      : defaults.theme;
-  const shopHighlight = typeof obj.shopHighlight === 'boolean' ? obj.shopHighlight : defaults.shopHighlight;
-  const rawCutout = obj.cutoutMarginPct;
-  const cutoutMarginPct = typeof rawCutout === 'number' && Number.isFinite(rawCutout)
-    ? (rawCutout < 0 ? -1 : Math.max(0, Math.min(12, Math.trunc(rawCutout))))
-    : defaults.cutoutMarginPct;
-  const clampInt = (val: unknown, min: number, max: number, fallback: number): number =>
-    typeof val === 'number' && Number.isFinite(val) ? Math.max(min, Math.min(max, Math.trunc(val))) : fallback;
-  const rawCutoutMode = clampInt(obj.calCutoutMode, -1, 2, -1) as -1 | 0 | 1 | 2;
-  const calibration: AndroidOverlayCalibration = {
-    uiScalePct: clampInt(obj.calUiScale, 90, 100, DEFAULT_ANDROID_OVERLAY_CALIBRATION.uiScalePct),
-    leftOffsetXRef: clampInt(obj.calLeftX, -120, 120, DEFAULT_ANDROID_OVERLAY_CALIBRATION.leftOffsetXRef),
-    leftOffsetYRef: clampInt(obj.calLeftY, -120, 120, DEFAULT_ANDROID_OVERLAY_CALIBRATION.leftOffsetYRef),
-    shopOffsetXRef: clampInt(obj.calShopX, -120, 120, DEFAULT_ANDROID_OVERLAY_CALIBRATION.shopOffsetXRef),
-    shopOffsetYRef: clampInt(obj.calShopY, -120, 120, DEFAULT_ANDROID_OVERLAY_CALIBRATION.shopOffsetYRef),
-    shopScalePct: clampInt(obj.calShopScale, 85, 115, DEFAULT_ANDROID_OVERLAY_CALIBRATION.shopScalePct),
-    cutoutMode: rawCutoutMode,
-  };
-  const diagnostics: AndroidOverlayDiagnostics = {
-    screenWidth: typeof obj.screenWidth === 'number' && obj.screenWidth > 0 ? Math.trunc(obj.screenWidth) : undefined,
-    screenHeight: typeof obj.screenHeight === 'number' && obj.screenHeight > 0 ? Math.trunc(obj.screenHeight) : undefined,
-    cutoutLeft: typeof obj.cutoutLeft === 'number' ? Math.max(0, Math.trunc(obj.cutoutLeft)) : undefined,
-    cutoutRight: typeof obj.cutoutRight === 'number' ? Math.max(0, Math.trunc(obj.cutoutRight)) : undefined,
-    autoInsetLocked: typeof obj.autoInsetLocked === 'boolean' ? obj.autoInsetLocked : undefined,
-    autoInsetLeft: typeof obj.autoInsetLeft === 'number' && obj.autoInsetLeft >= 0 ? Math.trunc(obj.autoInsetLeft) : undefined,
-    autoInsetRight: typeof obj.autoInsetRight === 'number' && obj.autoInsetRight >= 0 ? Math.trunc(obj.autoInsetRight) : undefined,
-    targetCount: typeof obj.targetCount === 'number' && obj.targetCount >= 0 ? Math.trunc(obj.targetCount) : undefined,
-  };
-  return {
-    dock,
-    leftMode,
-    leftStyle,
-    widePanel: Boolean(obj.widePanel),
-    alphaIndex,
-    alphaPct,
-    legacyBall: Boolean(obj.legacyBall),
-    theme,
-    shopHighlight,
-    cutoutMarginPct,
-    calibration,
-    diagnostics,
-  };
-}
 
 export type MobileCompScoreTier = 'tier-s' | 'tier-a' | 'tier-b' | 'tier-c';
 
@@ -520,7 +419,7 @@ export default function MobileApp(props: MobileAppProps) {
     if (!hasNativeOverlayBridge || typeof window === 'undefined') return;
     const onHudPrefsChanged = (ev: Event) => {
       const detail = (ev as CustomEvent).detail;
-      setHudPrefs(prev => parseHudPrefsJson(detail, prev.theme));
+      setHudPrefs(prev => parseHudPrefsJson(detail, prev.theme, prev));
     };
     window.addEventListener('prts-hud-prefs-changed', onHudPrefsChanged);
     return () => window.removeEventListener('prts-hud-prefs-changed', onHudPrefsChanged);
@@ -1402,11 +1301,7 @@ export default function MobileApp(props: MobileAppProps) {
   };
   const handleUpdateOverlayCalibration = (patch: Partial<AndroidOverlayCalibration>) => {
     getOverlayBridge()?.setOverlayCalibration?.(JSON.stringify(patch));
-    setHudPrefs(prev => ({
-      ...prev,
-      cutoutMarginPct: patch.cutoutMode !== undefined ? -1 : prev.cutoutMarginPct,
-      calibration: { ...prev.calibration, ...patch },
-    }));
+    setHudPrefs(prev => applyCalibrationPatch(prev, patch));
   };
   const handleTriggerCalibrationPreview = (durationMs = 8000) => {
     getOverlayBridge()?.triggerCalibrationPreview?.(durationMs);
@@ -2890,6 +2785,7 @@ export default function MobileApp(props: MobileAppProps) {
       bannedOperators={session.bans.bannedOperators}
       cutoutMarginPct={hudPrefs.cutoutMarginPct}
       onSetCutoutMarginPct={hasNativeOverlayBridge ? handleSetCutoutMarginPct : undefined}
+      supportsShopPositionLock={hudPrefs.supportsShopPositionLock}
       calibration={hudPrefs.calibration}
       diagnostics={hudPrefs.diagnostics}
       onUpdateCalibration={hasNativeOverlayBridge && typeof overlayBridge?.setOverlayCalibration === 'function' ? handleUpdateOverlayCalibration : undefined}

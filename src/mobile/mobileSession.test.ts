@@ -9,6 +9,7 @@ import { readBattleReport } from '../desktop/battleReportData';
 import { demoReport } from '../desktop/demo/battleReportFixture';
 import { rankCompsByBanState } from '../utils/tacticalLogic';
 import { buildLanJournalImportPayload } from './MobileLanPanel';
+import { applyCalibrationPatch, DEFAULT_ANDROID_OVERLAY_CALIBRATION, parseHudPrefsJson, resetCalibrationPatch } from './androidHudPrefs';
 import { isOverlayRuntime } from './RoundSync';
 import { emptySession, MOBILE_SESSION_KEY, mobileReducer, nextOwnershipState, restoreFavorites, restoreSession, toggleFavoriteId } from './mobileSession';
 
@@ -839,6 +840,55 @@ test('悬浮抽屉移除扫盟约入口、禁选红标激活、分档评分胶�
   assert.doesNotMatch(runningHtml, /m-ov-capture-banner/);
   assert.match(runningHtml, /自定义描框库/);
   assert.match(runningHtml, /打开商店描框目标库/);
+});
+
+test('安卓商店位置锁：旧桥不显示假锁，新桥开关状态和说明可由读屏识别', async () => {
+  const { ShopPositionLock } = await import('./MobileShopTargetSheet');
+  const render = (raw: unknown) => {
+    const prefs = parseHudPrefsJson(raw);
+    return renderToStaticMarkup(createElement(ShopPositionLock, {
+      calibration: prefs.calibration,
+      supportsShopPositionLock: prefs.supportsShopPositionLock,
+      onUpdateCalibration() { assert.fail('渲染不得写入校准'); },
+    }));
+  };
+  for (const raw of ['{}', '{bad', { shopPositionLocked: 'false' }, { shopPositionLocked: 1 }]) {
+    assert.equal(parseHudPrefsJson(raw).calibration.shopPositionLocked, false);
+    assert.equal(render(raw), '');
+  }
+  const readOnly = parseHudPrefsJson({ shopPositionLocked: false });
+  assert.equal(renderToStaticMarkup(createElement(ShopPositionLock, readOnly)), '');
+  assert.ok(!('shopPositionLocked' in resetCalibrationPatch(false)));
+  for (const locked of [false, true]) {
+    const html = render(JSON.stringify({ shopPositionLocked: locked }));
+    assert.match(html, /role="switch" aria-label="锁定位置"/);
+    assert.ok(html.includes(`aria-checked="${locked}"`));
+    assert.ok(html.includes(`锁定位置 · ${locked ? '开' : '关'}`));
+    assert.match(html, /aria-describedby="([^"]+)".*id="\1"[^>]*>只锁商店位置，不强制常显，仍可手调/);
+  }
+});
+
+test('安卓两版 HUD：锁定、增量通知、手调和解锁互不覆盖，全部重置才恢复标准', () => {
+  const prefs = parseHudPrefsJson(JSON.stringify({
+    shopPositionLocked: false, shopHighlight: false, cutoutMarginPct: 6, calCutoutMode: 1,
+    calUiScale: 94, calLeftX: 16, calLeftY: -12, calShopX: -8, calShopY: 10, calShopScale: 106,
+    leftMode: 'bonds', leftStyle: 'frosted', widePanel: true, autoInsetLocked: true, screenWidth: 2400,
+  }));
+  const locked = applyCalibrationPatch(prefs, { shopPositionLocked: true });
+  assert.deepEqual(locked, { ...prefs, calibration: { ...prefs.calibration, shopPositionLocked: true } });
+  assert.deepEqual(parseHudPrefsJson({ shopPositionLocked: true }, prefs.theme, prefs), locked);
+  const adjusted = applyCalibrationPatch(locked, { shopOffsetXRef: -4 });
+  assert.deepEqual(adjusted, { ...locked, calibration: { ...locked.calibration, shopOffsetXRef: -4 } });
+  assert.deepEqual(parseHudPrefsJson('{"calShopX":-4}', locked.theme, locked), adjusted);
+  assert.deepEqual(parseHudPrefsJson({ shopPositionLocked: 'false' }, adjusted.theme, adjusted), adjusted);
+  const unlocked = applyCalibrationPatch(adjusted, { shopPositionLocked: false });
+  assert.deepEqual(unlocked, applyCalibrationPatch(prefs, { shopOffsetXRef: -4 }));
+  assert.deepEqual(parseHudPrefsJson({ shopPositionLocked: false }, adjusted.theme, adjusted), unlocked);
+  const reset = applyCalibrationPatch(adjusted, resetCalibrationPatch(adjusted.supportsShopPositionLock));
+  assert.deepEqual(reset.calibration, DEFAULT_ANDROID_OVERLAY_CALIBRATION);
+  assert.equal(reset.cutoutMarginPct, -1);
+  assert.equal(reset.shopHighlight, false);
+  assert.equal(reset.supportsShopPositionLock, true);
 });
 
 test('画面校准由两版安卓用户在自动模式主动授权，旧壳与手动模式不显示入口', async () => {

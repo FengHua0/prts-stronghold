@@ -69,12 +69,10 @@ import {
   readShopTargetUserState,
   subscribeShopTargets,
 } from '../desktop/shopTargetStore';
+import { applyCalibrationPatch, parseHudPrefsJson, type AndroidOverlayCalibration, type HudV2Prefs } from './androidHudPrefs';
 import {
   buildAndroidShopTargetsPayload,
-  DEFAULT_ANDROID_OVERLAY_CALIBRATION,
   MobileShopTargetSheet,
-  type AndroidOverlayCalibration,
-  type AndroidOverlayDiagnostics,
 } from './MobileShopTargetSheet';
 import { isOverlayRuntime } from './RoundSync';
 
@@ -217,64 +215,12 @@ export default function TelemetryMobileApp() {
     setThemeId(applied);
     getLiteOverlayBridge()?.setHudTheme?.(applied);
   };
-  const [liteHudPrefs, setLiteHudPrefs] = useState<{
-    dock: 'center' | 'right' | 'left';
-    leftStyle: 'minimal' | 'frosted';
-    cutoutMarginPct: number;
-    legacyBall: boolean;
-    shopHighlight: boolean;
-    calibration: AndroidOverlayCalibration;
-    diagnostics: AndroidOverlayDiagnostics;
-  }>(() => {
-    const parseCal = (p: Record<string, unknown>): { calibration: AndroidOverlayCalibration; diagnostics: AndroidOverlayDiagnostics } => {
-      const ci = (v: unknown, lo: number, hi: number, fb: number) =>
-        typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, Math.trunc(v))) : fb;
-      return {
-        calibration: {
-          uiScalePct: ci(p.calUiScale, 90, 100, DEFAULT_ANDROID_OVERLAY_CALIBRATION.uiScalePct),
-          leftOffsetXRef: ci(p.calLeftX, -120, 120, 0),
-          leftOffsetYRef: ci(p.calLeftY, -120, 120, 0),
-          shopOffsetXRef: ci(p.calShopX, -120, 120, 0),
-          shopOffsetYRef: ci(p.calShopY, -120, 120, 0),
-          shopScalePct: ci(p.calShopScale, 85, 115, 100),
-          cutoutMode: ci(p.calCutoutMode, -1, 2, -1) as -1 | 0 | 1 | 2,
-        },
-        diagnostics: {
-          screenWidth: typeof p.screenWidth === 'number' && p.screenWidth > 0 ? Math.trunc(p.screenWidth) : undefined,
-          screenHeight: typeof p.screenHeight === 'number' && p.screenHeight > 0 ? Math.trunc(p.screenHeight) : undefined,
-          cutoutLeft: typeof p.cutoutLeft === 'number' ? Math.max(0, Math.trunc(p.cutoutLeft)) : undefined,
-          cutoutRight: typeof p.cutoutRight === 'number' ? Math.max(0, Math.trunc(p.cutoutRight)) : undefined,
-          autoInsetLocked: typeof p.autoInsetLocked === 'boolean' ? p.autoInsetLocked : undefined,
-          autoInsetLeft: typeof p.autoInsetLeft === 'number' && p.autoInsetLeft >= 0 ? Math.trunc(p.autoInsetLeft) : undefined,
-          autoInsetRight: typeof p.autoInsetRight === 'number' && p.autoInsetRight >= 0 ? Math.trunc(p.autoInsetRight) : undefined,
-          targetCount: typeof p.targetCount === 'number' && p.targetCount >= 0 ? Math.trunc(p.targetCount) : undefined,
-        },
-      };
-    };
+  const [liteHudPrefs, setLiteHudPrefs] = useState<HudV2Prefs>(() => {
     try {
-      const raw = getLiteOverlayBridge()?.getHudPrefsJson?.();
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        const extra = parseCal(parsed);
-        return {
-          dock: parsed.dock === 'left' || parsed.dock === 'right' ? parsed.dock : 'center',
-          leftStyle: parsed.leftStyle === 'frosted' ? 'frosted' : 'minimal',
-          cutoutMarginPct: typeof parsed.cutoutMarginPct === 'number' ? parsed.cutoutMarginPct : -1,
-          legacyBall: Boolean(parsed.legacyBall),
-          shopHighlight: typeof parsed.shopHighlight === 'boolean' ? parsed.shopHighlight : true,
-          ...extra,
-        };
-      }
-    } catch { /* ignore */ }
-    return {
-      dock: 'center',
-      leftStyle: 'minimal',
-      cutoutMarginPct: -1,
-      legacyBall: false,
-      shopHighlight: true,
-      calibration: { ...DEFAULT_ANDROID_OVERLAY_CALIBRATION },
-      diagnostics: {},
-    };
+      return parseHudPrefsJson(getLiteOverlayBridge()?.getHudPrefsJson?.(), themeId);
+    } catch {
+      return parseHudPrefsJson(null, themeId);
+    }
   });
   const [shopTargetSheetOpen, setShopTargetSheetOpen] = useState(false);
   const [shopTargetState, setShopTargetState] = useState(() => readShopTargetUserState());
@@ -294,11 +240,7 @@ export default function TelemetryMobileApp() {
   }, []);
   const handleUpdateLiteCalibration = useCallback((patch: Partial<AndroidOverlayCalibration>) => {
     getLiteOverlayBridge()?.setOverlayCalibration?.(JSON.stringify(patch));
-    setLiteHudPrefs(prev => ({
-      ...prev,
-      cutoutMarginPct: patch.cutoutMode !== undefined ? -1 : prev.cutoutMarginPct,
-      calibration: { ...prev.calibration, ...patch },
-    }));
+    setLiteHudPrefs(prev => applyCalibrationPatch(prev, patch));
   }, []);
   const handleTriggerLiteCalibrationPreview = useCallback((durationMs = 8000) => {
     getLiteOverlayBridge()?.triggerCalibrationPreview?.(durationMs);
@@ -306,37 +248,8 @@ export default function TelemetryMobileApp() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onHudPrefsChanged = (event: Event) => {
-      const detail = (event as CustomEvent)?.detail;
-      if (!detail || typeof detail !== 'object') return;
-      const obj = detail as Record<string, unknown>;
-      const ci = (v: unknown, lo: number, hi: number, fb: number) =>
-        typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, Math.trunc(v))) : fb;
-      setLiteHudPrefs(prev => ({
-        dock: obj.dock === 'left' || obj.dock === 'right' || obj.dock === 'center' ? obj.dock : prev.dock,
-        leftStyle: obj.leftStyle === 'frosted' || obj.leftStyle === 'minimal' ? obj.leftStyle : prev.leftStyle,
-        cutoutMarginPct: typeof obj.cutoutMarginPct === 'number' ? obj.cutoutMarginPct : prev.cutoutMarginPct,
-        legacyBall: typeof obj.legacyBall === 'boolean' ? obj.legacyBall : prev.legacyBall,
-        shopHighlight: typeof obj.shopHighlight === 'boolean' ? obj.shopHighlight : prev.shopHighlight,
-        calibration: {
-          uiScalePct: ci(obj.calUiScale, 90, 100, prev.calibration.uiScalePct),
-          leftOffsetXRef: ci(obj.calLeftX, -120, 120, prev.calibration.leftOffsetXRef),
-          leftOffsetYRef: ci(obj.calLeftY, -120, 120, prev.calibration.leftOffsetYRef),
-          shopOffsetXRef: ci(obj.calShopX, -120, 120, prev.calibration.shopOffsetXRef),
-          shopOffsetYRef: ci(obj.calShopY, -120, 120, prev.calibration.shopOffsetYRef),
-          shopScalePct: ci(obj.calShopScale, 85, 115, prev.calibration.shopScalePct),
-          cutoutMode: ci(obj.calCutoutMode, -1, 2, prev.calibration.cutoutMode) as -1 | 0 | 1 | 2,
-        },
-        diagnostics: {
-          screenWidth: typeof obj.screenWidth === 'number' && obj.screenWidth > 0 ? Math.trunc(obj.screenWidth) : prev.diagnostics.screenWidth,
-          screenHeight: typeof obj.screenHeight === 'number' && obj.screenHeight > 0 ? Math.trunc(obj.screenHeight) : prev.diagnostics.screenHeight,
-          cutoutLeft: typeof obj.cutoutLeft === 'number' ? Math.max(0, Math.trunc(obj.cutoutLeft)) : prev.diagnostics.cutoutLeft,
-          cutoutRight: typeof obj.cutoutRight === 'number' ? Math.max(0, Math.trunc(obj.cutoutRight)) : prev.diagnostics.cutoutRight,
-          autoInsetLocked: typeof obj.autoInsetLocked === 'boolean' ? obj.autoInsetLocked : prev.diagnostics.autoInsetLocked,
-          autoInsetLeft: typeof obj.autoInsetLeft === 'number' && obj.autoInsetLeft >= 0 ? Math.trunc(obj.autoInsetLeft) : prev.diagnostics.autoInsetLeft,
-          autoInsetRight: typeof obj.autoInsetRight === 'number' && obj.autoInsetRight >= 0 ? Math.trunc(obj.autoInsetRight) : prev.diagnostics.autoInsetRight,
-          targetCount: typeof obj.targetCount === 'number' && obj.targetCount >= 0 ? Math.trunc(obj.targetCount) : prev.diagnostics.targetCount,
-        },
-      }));
+      const detail = (event as CustomEvent).detail;
+      setLiteHudPrefs(prev => parseHudPrefsJson(detail, prev.theme, prev));
     };
     window.addEventListener('prts-hud-prefs-changed', onHudPrefsChanged);
     return () => window.removeEventListener('prts-hud-prefs-changed', onHudPrefsChanged);
@@ -1265,6 +1178,7 @@ export default function TelemetryMobileApp() {
         bannedOperators={capture?.bannedOperators}
         cutoutMarginPct={liteHudPrefs.cutoutMarginPct}
         onSetCutoutMarginPct={typeof getLiteOverlayBridge()?.setCutoutMarginPct === 'function' ? handleSetLiteCutoutMarginPct : undefined}
+        supportsShopPositionLock={liteHudPrefs.supportsShopPositionLock}
         calibration={liteHudPrefs.calibration}
         diagnostics={liteHudPrefs.diagnostics}
         onUpdateCalibration={typeof getLiteOverlayBridge()?.setOverlayCalibration === 'function' ? handleUpdateLiteCalibration : undefined}

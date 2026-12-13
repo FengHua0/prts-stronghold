@@ -18,6 +18,7 @@ import {
   resetCompTargetOverrides,
   subscribeShopTargets,
   writeLocalShopOverlayPrefs,
+  subscribeGameOverlayState,
   type GameOverlayBridgeState,
   type GameOverlayRenderPayload,
   type ResolvedShopTargetEntry,
@@ -110,6 +111,7 @@ function isSameOverlayBridgeUiState(
     && prev.showSubtagProb === next.showSubtagProb
     && prev.suggestUpgrade === next.suggestUpgrade
     && prev.slotOrderMode === next.slotOrderMode
+    && prev.shopPositionLocked === next.shopPositionLocked
     && prev.shopProtocolPriority === next.shopProtocolPriority
     && prev.keepVisibleWhenUnfocused === next.keepVisibleWhenUnfocused
     && prev.calibrationPreview === next.calibrationPreview
@@ -175,8 +177,7 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
         writeLocalShopOverlayPrefs({ enabled: nextPrefs.enabled, shortcut: nextPrefs.shortcut });
       }
     };
-    const off = bridge.onState(applyState);
-    void bridge.getState().then(applyState).catch(() => {});
+    const off = subscribeGameOverlayState(bridge, applyState);
     return () => {
       alive = false;
       off();

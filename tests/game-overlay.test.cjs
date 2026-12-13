@@ -333,6 +333,7 @@ test('prefs normalization clamps uiScale to 90..100, validates flags/shortcut/sl
     showSubtag: true,
     suggestUpgrade: true,
     slotOrderMode: 'auto',
+    shopPositionLocked: false,
     shopProtocolPriority: true,
     keepVisibleWhenUnfocused: true,
   });
@@ -374,6 +375,7 @@ test('prefs normalization clamps uiScale to 90..100, validates flags/shortcut/sl
     showSubtag: false,
     suggestUpgrade: false,
     slotOrderMode: 'rtl',
+    shopPositionLocked: false,
     shopProtocolPriority: true,
     keepVisibleWhenUnfocused: true,
   });
@@ -2385,6 +2387,12 @@ test('shop fallback waits for the window, rearms after occlusion and resets on a
     payload('first');
     await wait();
     assert.equal(f.overlay.getState().shopVisualDegraded, false);
+    viewport({ dragging: true });
+    await wait();
+    assert.equal(f.overlay.getState().shopVisualDegraded, false, 'long press cannot start a cold fallback');
+    viewport({ shopColdPause: true });
+    await wait();
+    assert.equal(f.overlay.getState().visible, false, 'wait for the release animation before starting fallback');
     viewport({});
     await wait();
     assert.equal(f.overlay.getState().visible, true, 'a late game window must get a new countdown');
@@ -2452,6 +2460,90 @@ test('board and shop fits travel independently through IPC and are reprojected f
   } finally { f.cleanup(); }
 });
 
+test('shop position lock follows the physical viewport, not the left bar, visibility or DPI', () => {
+  let dpi = 1;
+  const screen = new EventEmitter();
+  screen.screenToDipRect = (_, rect) => ({ ...rect, width: rect.width / dpi, height: rect.height / dpi });
+  const f = createFixture({ screenApi: screen, withShopCheckWatcher: true });
+  const state = () => f.overlay.getState();
+  const emit = patch => f.emitViewport({ client: 'pc', hwnd: 7, x: 30, y: 40, width: 3440, height: 1440,
+    foreground: true, shopCheckSeq: f.shopConfigWrites.at(-1).seq, shopUiVisible: true,
+    autoAnchorLocked: true, autoInsetLeft: 55, autoInsetRight: 0, boardUiScale: 95,
+    shopInset: 260, shopUiScale: 90, ...patch });
+  const payload = { active: true, shopMarkers: [{ visualSlot: 3, name: 'test' }], totalSlots: 4,
+    shopCalibration: { scale: 99, offsetX: 12, offsetY: -4 } };
+  try {
+    f.invoke('game-overlay-payload', payload);
+    emit({});
+    const baseline = state().shopInsets;
+    assert.equal(baseline.uiScale, 90);
+    f.invoke('game-overlay-prefs', { shopPositionLocked: true }, f.hudWindow.webContents);
+    for (const sent of [f.mainSent, f.hudSent]) {
+      assert.equal(sent.at(-1).payload.shopPositionLocked, true);
+    assert.equal(sent.at(-1).payload.shopPositionPins, undefined);
+    assert.equal(sent.at(-1).payload.prefs.shopPositionPins, undefined);
+    }
+    emit({ shopInset: -1, shopUiScale: 0, shopUiVisible: false });
+    assert.equal(state().visible, false, 'a position lock never forces the shelf to stay open');
+    assert.deepEqual(state().shopInsets, baseline);
+    emit({ x: 200, shopInset: 4, shopUiScale: 100, autoInsetLeft: 15 });
+    assert.deepEqual(state().shopInsets, baseline);
+    assert.equal(state().autoInsets.left, 15);
+    f.invoke('game-overlay-calibrate', 8000);
+    f.invoke('game-overlay-payload', { ...payload, shopCalibration: { ...payload.shopCalibration, offsetX: 22 } });
+    const preview = f.instances[0].sent.filter(m => m.channel === 'game-overlay-payload-push').at(-1).payload;
+    assert.equal(preview.calibrationPreview, true);
+    assert.equal(preview.payload.shopCalibration.offsetX, 22, 'manual tweaks still pass through');
+    assert.deepEqual(preview.shopInsets, baseline);
+    f.invoke('game-overlay-calibrate', 0);
+    dpi = 2;
+    screen.emit('display-metrics-changed');
+    assert.equal(state().shopInsets.right, 130);
+    emit({ width: 2560, shopInset: -1, shopUiScale: 0 });
+    assert.equal(state().shopInsets, null, 'a resize cannot reuse the old fit');
+    emit({ width: 2560, shopInset: 0, shopUiScale: 95 });
+    emit({ width: 2560, shopInset: 20, shopUiScale: 90 });
+    assert.equal(state().shopInsets.uiScale, 95);
+    emit({ client: 'mumu', shopInset: 36 });
+    assert.equal(state().shopInsets.right, 18, 'different client uses its own fit');
+    emit({ client: 'none' });
+    emit({ hwnd: 17, shopInset: 0, shopUiScale: 100 });
+    assert.equal(state().shopInsets.right, 130, 'restoring same layout restores its own grid');
+    f.invoke('game-overlay-prefs', { shopPositionLocked: false });
+    assert.equal(state().shopInsets.right, 0);
+    assert.equal(state().shopInsets.uiScale, 100, 'unlock immediately resumes current detection');
+    assert.equal(state().shopPositionLocked, false);
+  } finally { f.cleanup(); }
+});
+
+test('explicit lock survives restart including standard position, ignores injected pins, and respects manual scale', () => {
+  for (const detected of [true, false]) {
+    const f = createFixture();
+    let restored;
+    const frame = { client: 'pc', hwnd: 1, width: 2000, height: 1125, x: 0, y: 0, foreground: true };
+    try {
+      f.emitViewport({ ...frame, shopInset: detected ? 0 : -1, shopUiScale: detected ? 90 : 0 });
+      f.invoke('game-overlay-prefs', { shopPositionLocked: true, shopPositionPins: [{ ...frame, inset: 99, uiScale: 95 }] });
+      const baseline = f.overlay.getState().shopInsets;
+      assert.equal(baseline?.uiScale, detected ? 90 : undefined);
+      f.overlay.dispose();
+      let sample;
+      const handlers = new Map();
+      restored = installGameOverlay({ app: f.app, mainWindow: f.mainWindow,
+        ipcMain: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
+        globalShortcut: null, createViewportWatcher: options => { sample = options.onUpdate; return { stop() {} }; } });
+      sample({ ...frame, hwnd: 9, shopInset: 40, shopUiScale: 95 });
+      assert.equal(restored.getState().shopPositionLocked, true);
+      assert.deepEqual(restored.getState().shopInsets, baseline);
+      const sender = f.mainWindow.webContents;
+      handlers.get('game-overlay-prefs')({ sender, senderFrame: sender.mainFrame }, { uiScale: 96 });
+      assert.equal(restored.getState().uiScale, 96);
+      sample({ ...frame, shopInset: 60, shopUiScale: 90 });
+      assert.equal(restored.getState().shopInsets, null);
+    } finally { restored?.dispose(); f.cleanup(); }
+  }
+});
+
 test('native watcher: 2/3/4-seat portrait grids, scale selection, red title, detail, expiry and independent shelf',
   { skip: process.platform !== 'win32' }, () => {
     const source = PS_VIEWPORT_WATCHER_SCRIPT.match(/\$cs = @'\r?\n([\s\S]*?)\r?\n'@/)[1];
@@ -2494,10 +2586,15 @@ public static class OverlayRegression {
     Fill(b,w,controls+30,y+2,25,32,238,176,32);
     Fill(b,w,controls+20,h-top-(int)(70*k),90,19,238,238,238);
     var shelf=new PrtsGameViewportWatcher.ShopAnchor();
-    for (int i=0;i<2;i++) Require(shelf.Observe(b,w,h-top,h,top,100,5,3,156,false),"shop visible "+pct);
+    Require(shelf.Observe(b,w,h-top,h,top,100,5,3,156,false) && !shelf.Ready,"cold hit must wait for grid");
+    Require(shelf.Observe(b,w,h-top,h,top,100,5,3,156,false) && shelf.Ready,"shop visible "+pct);
     Require(shelf.Ui==pct && shelf.Inset==0,"shop grid "+pct+" got "+shelf.Ui+"/"+shelf.Inset);
-    Array.Clear(b,0,b.Length);
-    Require(!shelf.Observe(b,w,h-top,h,top,100,5,3,156,false),"empty shop");
+    byte[] empty = new byte[b.Length];
+    for(int i=0;i<40;i++) Require(!shelf.Observe(empty,w,h-top,h,top,100,5,3,156,false),"empty shop");
+    Require(shelf.Ready && shelf.Ui==pct && shelf.Inset==0,"long collapse must not erase shop");
+    Require(shelf.Observe(b,w,h-top,h,top,100,5,3,156,false) && shelf.Ui==pct,"first reopened frame");
+    shelf.Reset();
+    Require(!shelf.Ready && shelf.Ui==0,"real geometry change invalidates fit");
   }
   static void AmbiguousShop(int pct) {
     int w=1600,h=900,top=594;
@@ -2522,6 +2619,15 @@ public static class OverlayRegression {
       for(int i=0;i<2;i++) shelf.Observe(b,w,h-top,h,top,cfg,slots,3,0,false);
       Require(shelf.Ui==pct && shelf.Inset==0,"price grid "+pct+" got "+shelf.Ui+" cfg="+cfg+" slots="+slots);
     }
+    var held=new PrtsGameViewportWatcher.ShopAnchor();
+    int previous=pct==90 ? 100 : 90;
+    held.Inset=0; held.Ui=previous;
+    for (int i=0;i<4;i++) held.Observe(b,w,h-top,h,top,100,4,3,0,false);
+    held.Observe(b,w,h-top,h,top,100,4,3,0,false,true);
+    for (int i=0;i<4;i++) held.Observe(b,w,h-top,h,top,100,4,3,0,false);
+    Require(held.Ui==previous,"short bursts interrupted by drag cannot change fit");
+    held.Observe(b,w,h-top,h,top,100,4,3,0,false);
+    Require(held.Ui==pct,"sustained price grid can confirm real scale change");
     // LEVEL and card interiors still work when the entire corner is covered.
     int level=x-(int)((3*220+85)*k);
     Fill(b,w,level-(int)(60*k),y+(int)(55*k),(int)(90*k),(int)(115*k),220,220,220);

@@ -18,7 +18,7 @@ import {
   resolveOverlayUiScale,
   computeCompanionSlotGeometry,
 } from './shopOverlayGeometry';
-import type { ShopTargetEntry } from './shopTargetStore';
+import type { GameOverlayBridge, GameOverlayBridgeState, ShopTargetEntry } from './shopTargetStore';
 
 // Register minimal loader hook so .css / image asset imports resolve cleanly in Node tsx tests.
 const assetHook = `
@@ -2870,6 +2870,41 @@ test('v3.2.6 PC overlay calibration: 21:9 shop inset, independent shopCalibratio
   assert.equal(litePayload.shopMarkers[0].badge, '★ 差1精锐');
 });
 
+
+test('原生锁定、实框和卸载优先于延迟返回的冷启动快照', async () => {
+  const { subscribeGameOverlayState } = await import('./shopTargetStore');
+  for (const event of ['initial', 'lock', 'viewport', 'disposed']) {
+    let state!: Parameters<GameOverlayBridge['onState']>[0];
+    let payload!: Parameters<GameOverlayBridge['onPayload']>[0];
+    const updates: string[] = [];
+    const snapshot = { shopPositionLocked: false } as GameOverlayBridgeState;
+    const off = subscribeGameOverlayState({
+      getState: async () => snapshot,
+      onState(callback) { state = callback; return () => {}; },
+      onPayload(callback) { payload = callback; return () => {}; },
+    }, next => updates.push(next.shopPositionLocked ? 'lock' : 'initial'), () => updates.push('viewport'));
+    if (event === 'disposed') off();
+    if (event === 'lock') state({ ...snapshot, shopPositionLocked: true });
+    if (event === 'viewport') payload({ payload: null, viewport: null, shopInsets: null });
+    await Promise.resolve();
+    assert.deepEqual(updates, event === 'disposed' ? [] : [event]);
+    if (event !== 'disposed') off();
+  }
+});
+
+test('商店位置锁跟随原生状态，旧壳不显示无效开关，挂载不写偏好', async () => {
+  const { ShopPositionLock } = await import('./ShopPositionLock');
+  for (const compact of [true, false]) {
+    assert.equal(renderToStaticMarkup(createElement(ShopPositionLock, { compact })), '');
+    for (const locked of [false, true]) {
+      const html = renderToStaticMarkup(createElement(ShopPositionLock, { locked, compact }));
+      assert.ok(html.includes(compact ? 'd-hud-v2-cal-btn' : 'st-cal-preset-btn'));
+      assert.ok(html.includes('aria-pressed="' + locked + '"'));
+      assert.ok(html.includes(locked ? '解除锁定' : '锁定位置'));
+      assert.equal(html.includes(' is-active'), locked);
+    }
+  }
+});
 
 test('visual estimates do not override explicit calibration or reuse the board fit for shop rendering', () => {
   const board = { left: 0, right: 0, locked: true, uiScale: 95 };

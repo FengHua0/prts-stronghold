@@ -24,6 +24,7 @@ import {
 } from './shopOverlayGeometry';
 import {
   getGameOverlayBridge,
+  subscribeGameOverlayState,
   type GameOverlayBridgeState,
   type GameOverlayPayloadPush,
   type GameOverlayRenderPayload,
@@ -305,7 +306,15 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       }, COMPANION_HIDE_GRACE_MS);
     };
 
-    const applyShopVisibility = (nextVisible: boolean) => {
+    const applyShopVisibility = (nextVisible: boolean, gridUnavailable: boolean) => {
+      // A companion-only window can already be open on the first shop payload.
+      // Do not spend the fade grace period drawing a default grid while the
+      // detector is still warming up or the viewport has just been resized.
+      if (!nextVisible && gridUnavailable) {
+        clearShopHideTimer();
+        setShopUiVisible(false);
+        return;
+      }
       if (nextVisible) {
         clearShopHideTimer();
         setShopUiVisible(true);
@@ -346,7 +355,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
         setIsDragging(state.dragging);
       }
       if (typeof state.shopUiVisible === 'boolean') {
-        applyShopVisibility(state.shopUiVisible);
+        applyShopVisibility(state.shopUiVisible, state.shopInsets === null);
       }
       if (typeof state.companionUiVisible === 'boolean') {
         applyCompanionVisibility(state.companionUiVisible);
@@ -407,7 +416,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
         setShopEnabled(envelope.prefs.enabled);
       }
       if (typeof envelope.viewport?.shopUiVisible === 'boolean') {
-        applyShopVisibility(envelope.viewport.shopUiVisible);
+        applyShopVisibility(envelope.viewport.shopUiVisible, envelope.shopInsets === null);
       }
       if (typeof envelope.viewport?.companionUiVisible === 'boolean') {
         applyCompanionVisibility(envelope.viewport.companionUiVisible);
@@ -433,16 +442,13 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       syncViewportFromWindowOrFallback(envelope.viewportWidth, envelope.viewportHeight);
     };
 
-    const offPayload = bridge.onPayload(applyPush);
-    const offState = bridge.onState(applyBridgeState);
-    void bridge.getState().then(applyBridgeState).catch(() => {});
+    const unsubscribe = subscribeGameOverlayState(bridge, applyBridgeState, applyPush);
 
     return () => {
       alive = false;
       clearCompanionHideTimer();
       clearShopHideTimer();
-      offPayload();
-      offState();
+      unsubscribe();
     };
   }, [isDemo, initialViewport]);
 

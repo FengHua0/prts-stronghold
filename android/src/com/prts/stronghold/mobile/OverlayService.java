@@ -357,6 +357,8 @@ public class OverlayService extends Service {
     private static final String PREF_HUD_WIDE_PANEL = "hudWidePanel";
     private static final String PREF_HUD_LEGACY_BALL = "hudLegacyBall";
     private static final String PREF_SHOP_TARGETS_JSON = "shopTargetsJson";
+    private static final String PREF_SHOP_LOCKED = "shopPositionLocked";
+    private static final String PREF_SHOP_BASE = "shopPositionBase";
     private static final String PREF_CAL_UI_SCALE = "calUiScale";
     private static final String PREF_CAL_LEFT_X = "calLeftX";
     private static final String PREF_CAL_LEFT_Y = "calLeftY";
@@ -373,7 +375,10 @@ public class OverlayService extends Service {
     // A fit belongs to one display orientation and one calibration generation.
     // Never restore the legacy width-only cache after a rotation or a new session.
     private static volatile long fitGeneration;
-    private static volatile AndroidOverlayGeometry.HorizontalInsets boardFit, shopFit;
+    private static volatile AndroidOverlayGeometry.HorizontalInsets boardFit;
+    private static final AndroidOverlayGeometry.ShopPosition shopPosition = new AndroidOverlayGeometry.ShopPosition();
+    private static final AndroidOverlayGeometry.ShopVisibility shopVisibility = new AndroidOverlayGeometry.ShopVisibility();
+    private boolean shopHiddenByProbe;
     private static volatile AndroidOverlayGeometry.OverlayCalibration overlayCalibration = AndroidOverlayGeometry.OverlayCalibration.DEFAULT;
     private static Set<String> coreNames = Collections.emptySet(), transitionNames = Collections.emptySet(),
         holdNames = Collections.emptySet(), equipNames = Collections.emptySet(), covenantNames = Collections.emptySet(),
@@ -447,8 +452,9 @@ public class OverlayService extends Service {
 
     private LinearLayout leftMenuView;
     private WindowManager.LayoutParams leftMenuParams;
-    private boolean leftMenuOpen = false;
-    private boolean ribbonButtonDown;
+    private volatile boolean leftMenuOpen = false;
+    private volatile boolean hudGesture;
+    private volatile boolean ribbonButtonDown;
     private long lastRibbonTapElapsedMs = 0L;
     private final Runnable dismissMenuTask = this::dismissLeftModeMenu;
 
@@ -592,6 +598,8 @@ public class OverlayService extends Service {
                     || liveTelemetry.vpnRunning != BattleCaptureState.isRunning()) {
                 applyTelemetrySnapshotOnMain(BattleCaptureState.buildTelemetrySnapshot());
             }
+            // MediaProjection can silently stop producing usable frames.
+            if (shopHiddenByProbe && !shopVisibility.hidden(SystemClock.elapsedRealtime())) refreshShopOverlay();
             mainHandler().postDelayed(this, 800L);
         }
     };
@@ -619,6 +627,8 @@ public class OverlayService extends Service {
     }
 
     private void syncChromeVisibility() {
+        hudGesture = false;
+        interruptVisualSampling();
         mainHandler().removeCallbacks(telemetryWatchdogTask);
         if (shouldShowFloatingChrome()) {
             measureScreen();
@@ -658,10 +668,14 @@ public class OverlayService extends Service {
         return autoHidden || quickHidden;
     }
 
+    private boolean canSampleHud() {
+        return shouldShowFloatingChrome() && isLandscapeScreen() && !expanded && !calibrationPreviewActive
+                && !leftMenuOpen && !hudGesture && !ribbonButtonDown;
+    }
+
     static boolean shouldMonitorDetailAutoHide() {
         OverlayService s = active;
-        if (s == null || !s.shouldShowFloatingChrome() || !s.isLandscapeScreen()
-                || s.expanded || s.calibrationPreviewActive) return false;
+        if (s == null || !s.canSampleHud()) return false;
         if ("off".equals(s.currentLeftMode())) return false;
         BattleCaptureState.TelemetrySnapshot snap = liveTelemetry;
         return snap != null && snap.vpnRunning && snap.currentRound > 0 && hasMultiSeatTelemetry(snap);
@@ -669,9 +683,9 @@ public class OverlayService extends Service {
 
     static boolean shouldAutoDetectHorizontalInsets() {
         OverlayService s = active;
-        if (s == null || !s.shouldShowFloatingChrome() || !s.isLandscapeScreen()) return false;
+        if (s == null || !s.canSampleHud()) return false;
         BattleCaptureState.TelemetrySnapshot snap = liveTelemetry;
-        if (cutoutMarginPct >= 0 || overlayCalibration.cutoutMode != -1 || s.calibrationPreviewActive || s.expanded
+        if (cutoutMarginPct >= 0 || overlayCalibration.cutoutMode != -1
                 || snap == null || !snap.vpnRunning || snap.currentRound <= 0) return false;
         return !"off".equals(s.currentLeftMode()) || shopHighlight;
     }
@@ -710,14 +724,32 @@ public class OverlayService extends Service {
 
     static boolean shouldProbeShelf() {
         BattleCaptureState.TelemetrySnapshot snap = liveTelemetry;
-        return shopHighlight && snap != null && !snap.selfShopGoods.isEmpty()
+        OverlayService s = active;
+        return s != null && s.canSampleHud() && shopHighlight && snap != null && snap.vpnRunning && snap.currentRound > 0
+                && !snap.selfShopGoods.isEmpty()
                 && ("prep".equals(snap.phase) || "special_prep".equals(snap.phase));
     }
 
     static long currentFitGeneration() { return fitGeneration; }
 
-    static void endVisualCapture() {
-        resetVisualFits();
+    // Invalidate in-flight samples, not the accepted coordinates.
+    static void interruptVisualSampling() {
+        synchronized (HUD_PREFS_LOCK) {
+            fitGeneration++;
+            shopPosition.freeze();
+            shopVisibility.freeze();
+        }
+    }
+
+    static void onVisualCaptureLost() {
+        // Stopping sharing does not change the game geometry. measureScreen()
+        // invalidates positions independently on an actual window change.
+        synchronized (HUD_PREFS_LOCK) {
+            interruptVisualSampling();
+            shopVisibility.reset();
+            detailAutoHidden = false;
+        }
+        if (active == null) return;
         mainHandler().post(() -> {
             OverlayService s = active;
             if (s == null) return;
@@ -729,30 +761,69 @@ public class OverlayService extends Service {
 
     static void resetVisualFits() {
         synchronized (HUD_PREFS_LOCK) {
-            boardFit = shopFit = null;
+            boardFit = null;
+            shopPosition.resetAutomatic();
+            shopVisibility.reset();
             detailAutoHidden = detailAutoSuppressed = false;
             fitGeneration++;
         }
     }
 
-    static void applyVisualFit(long generation, int w, int h, AndroidOverlayGeometry.HorizontalInsets sample, boolean shelf) {
+    static void applyBoardFit(long generation, int w, int h, AndroidOverlayGeometry.HorizontalInsets sample, long sampledAt) {
         if (sample == null) return;
         final boolean expired = sample.leftInset < 0;
-        if (expired && (shelf ? shopFit : boardFit) == null) return;
+        if (expired && boardFit == null) return;
         mainHandler().post(() -> {
             OverlayService s = active;
-            if (s == null || !shouldAutoDetectHorizontalInsets()) return;
+            if (s == null || generation != fitGeneration || !shouldAutoDetectHorizontalInsets()) return;
+            if (SystemClock.elapsedRealtime() - sampledAt > AndroidOverlayGeometry.SHOP_SAMPLE_GAP_MS) {
+                // Re-arm the worker latch: it already considers this dropped fit committed.
+                interruptVisualSampling();
+                return;
+            }
             AndroidOverlayGeometry.HorizontalInsets fit = expired ? null : AndroidOverlayGeometry.scaleDetectedInsetsToScreen(
                     w, h, s.fullScreenWidth, s.fullScreenHeight, sample);
             if (!expired && fit == null) return;
+            boolean moved;
             synchronized (HUD_PREFS_LOCK) {
                 if (generation != fitGeneration) return;
-                if (shelf) shopFit = fit; else boardFit = fit;
+                boardFit = fit;
+                moved = shopPosition.hint(fit);
             }
-            if (!shelf) s.refreshLeftCompanion();
-            s.refreshShopOverlay();
+            s.refreshLeftCompanion();
+            if (moved) s.refreshShopOverlay();
             s.notifyWebHudPrefsChanged();
         });
+    }
+
+    static void applyShopProbe(long generation, int w, int h, AndroidOverlayGeometry.ShopProbe probe,
+            boolean board, boolean detail, long sampledAt) {
+        mainHandler().post(() -> {
+            OverlayService s = active;
+            long now = SystemClock.elapsedRealtime();
+            if (s == null || generation != fitGeneration || !shouldProbeShelf()
+                    || now - sampledAt > AndroidOverlayGeometry.SHOP_SAMPLE_GAP_MS) return;
+            AndroidOverlayGeometry.HorizontalInsets fit = probe == null ? null : AndroidOverlayGeometry.scaleDetectedInsetsToScreen(
+                    w, h, s.fullScreenWidth, s.fullScreenHeight, probe.anchor);
+            boolean moved = recordShopProbe(generation, s.fullScreenWidth, s.fullScreenHeight, fit,
+                    board, detail, probe, sampledAt);
+            if (moved || s.shopHiddenByProbe != shopVisibility.hidden(now)) s.refreshShopOverlay();
+            if (moved) s.notifyWebHudPrefsChanged();
+        });
+    }
+
+    static boolean recordShopProbe(long generation, int w, int h, AndroidOverlayGeometry.HorizontalInsets fit,
+            boolean board, boolean detail, AndroidOverlayGeometry.ShopProbe probe, long sampledAt) {
+        synchronized (HUD_PREFS_LOCK) {
+            if (generation != fitGeneration) return false;
+            boolean controls = probe != null && probe.controls;
+            shopVisibility.observe(sampledAt, board, detail, controls);
+            AndroidOverlayGeometry.HorizontalInsets previous = shopPosition.fit();
+            if (!detail && controls && cutoutMarginPct < 0 && overlayCalibration.cutoutMode == -1) {
+                shopPosition.observe(w, h, fit, sampledAt, probe.alignedPrices);
+            } else shopPosition.freeze();
+            return previous != shopPosition.fit();
+        }
     }
 
     static boolean isRibbonDockedLeft() {
@@ -760,14 +831,14 @@ public class OverlayService extends Service {
         return s != null && "left".equals(s.currentDock());
     }
 
-    static void setDetailAutoHidden(boolean hidden) {
-        if (!hidden) {
-            detailAutoSuppressed = false;
-        } else if (detailAutoSuppressed) {
-            return;
+    static void setDetailAutoHidden(long generation, boolean hidden) {
+        synchronized (HUD_PREFS_LOCK) {
+            if (generation != fitGeneration) return;
+            if (!hidden) detailAutoSuppressed = false;
+            else if (detailAutoSuppressed) return;
+            if (detailAutoHidden == hidden) return;
+            detailAutoHidden = hidden;
         }
-        if (detailAutoHidden == hidden) return;
-        detailAutoHidden = hidden;
         mainHandler().post(() -> {
             OverlayService s = active;
             if (s != null) {
@@ -1005,6 +1076,7 @@ public class OverlayService extends Service {
     static void resetHudPrefsForTests() {
         synchronized (HUD_PREFS_LOCK) {
             hudPrefsLoaded = false;
+            shopPosition.load(false, null);
             shopHighlight = true;
             cutoutMarginPct = -1;
             resetVisualFits();
@@ -1044,6 +1116,7 @@ public class OverlayService extends Service {
                     sp.getInt(PREF_CAL_SHOP_SCALE, 100),
                     sp.getInt(PREF_CAL_CUTOUT_MODE, -1)
                 );
+                shopPosition.load(sp.getBoolean(PREF_SHOP_LOCKED, false), sp.getString(PREF_SHOP_BASE, null));
                 String savedTargets = sp.getString(PREF_SHOP_TARGETS_JSON, null);
                 if (savedTargets != null && !savedTargets.isEmpty()) {
                     applyShopTargetsJsonSync(savedTargets);
@@ -1080,6 +1153,7 @@ public class OverlayService extends Service {
             JSONObject obj = new JSONObject();
             synchronized (HUD_PREFS_LOCK) {
                 obj.put("shopHighlight", shopHighlight);
+                obj.put(PREF_SHOP_LOCKED, shopPosition.locked());
                 obj.put("cutoutMarginPct", cutoutMarginPct);
                 obj.put("dock", hudDock);
                 obj.put("leftMode", hudLeftMode);
@@ -1097,7 +1171,7 @@ public class OverlayService extends Service {
                 obj.put("calShopY", cal.shopOffsetYRef);
                 obj.put("calShopScale", cal.shopScalePct);
                 obj.put("calCutoutMode", cal.cutoutMode);
-                AndroidOverlayGeometry.HorizontalInsets fit = boardFit != null ? boardFit : shopFit;
+                AndroidOverlayGeometry.HorizontalInsets fit = boardFit != null ? boardFit : shopPosition.fit();
                 obj.put("autoInsetLocked", fit != null);
                 obj.put("autoInsetLeft", fit != null ? fit.leftInset : -1);
                 obj.put("autoInsetRight", fit != null ? fit.rightInset : -1);
@@ -1112,7 +1186,7 @@ public class OverlayService extends Service {
             obj.put("targetCount", coreNames.size() + transitionNames.size() + holdNames.size() + equipNames.size() + covenantNames.size());
             return obj.toString();
         } catch (Exception ignored) {
-            return "{\"shopHighlight\":true,\"cutoutMarginPct\":-1,\"dock\":\"center\",\"leftMode\":\"auto\",\"leftStyle\":\"minimal\",\"widePanel\":false,\"alphaIndex\":0,\"alphaPct\":100,\"legacyBall\":false,\"theme\":\"closure\"}";
+            return "{\"shopHighlight\":true,\"shopPositionLocked\":false,\"cutoutMarginPct\":-1,\"dock\":\"center\",\"leftMode\":\"auto\",\"leftStyle\":\"minimal\",\"widePanel\":false,\"alphaIndex\":0,\"alphaPct\":100,\"legacyBall\":false,\"theme\":\"closure\"}";
         }
     }
 
@@ -1448,8 +1522,12 @@ public class OverlayService extends Service {
         if (active != null) {
             String nextPhaseKey = snap == null ? "" : (snap.currentRound + "|" + (snap.phase == null ? "" : snap.phase));
             if (!nextPhaseKey.equals(active.lastCompanionPhaseKey)) {
+                interruptVisualSampling();
+                shopVisibility.reset();
                 active.lastCompanionPhaseKey = nextPhaseKey;
                 active.detailQuickHidden = false;
+            } else if (previous != null && snap != null && previous.selfShopGoods.isEmpty() != snap.selfShopGoods.isEmpty()) {
+                interruptVisualSampling();
             }
         }
         if (snap != null && snap.currentRound >= 1 && snap.currentRound <= 15 && roundChanged) {
@@ -1701,13 +1779,17 @@ public class OverlayService extends Service {
         boolean changed = fullScreenWidth != nextW || fullScreenHeight != nextH || rotation != lastRotation
                 || cutLeft != cutoutInsetLeft || cutRight != cutoutInsetRight
                 || lastDensityDpi != getResources().getDisplayMetrics().densityDpi;
-        fullScreenWidth = nextW;
-        fullScreenHeight = nextH;
-        lastRotation = rotation;
-        cutoutInsetLeft = cutLeft;
-        cutoutInsetRight = cutRight;
-        lastDensityDpi = getResources().getDisplayMetrics().densityDpi;
-        if (changed) resetVisualFits();
+        if (changed) synchronized (HUD_PREFS_LOCK) {
+            fullScreenWidth = nextW;
+            fullScreenHeight = nextH;
+            lastRotation = rotation;
+            cutoutInsetLeft = cutLeft;
+            cutoutInsetRight = cutRight;
+            lastDensityDpi = getResources().getDisplayMetrics().densityDpi;
+            resetVisualFits();
+            hudGesture = false;
+            shopPosition.onWindow(nextW, nextH, shopWindowKey());
+        }
         int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
         int resStatusBar = resId > 0 ? getResources().getDimensionPixelSize(resId) : dp(28);
         statusBarInsetTop = Math.max(cutTop, resStatusBar);
@@ -1716,19 +1798,29 @@ public class OverlayService extends Service {
         usableHeight = Math.max(dp(200), isLandscapeScreen() ? fullScreenHeight : Math.max(dp(200), fullScreenHeight - statusBarInsetTop));
     }
 
-    private AndroidOverlayGeometry.ScreenLayout screenLayout() { return screenLayout(false); }
-
-    private AndroidOverlayGeometry.ScreenLayout screenLayout(boolean shelf) {
-        AndroidOverlayGeometry.HorizontalInsets fit = shelf && shopFit != null ? shopFit : boardFit;
-        int left = fit == null ? -1 : (shelf ? fit.shopLeft : fit.leftInset);
+    private AndroidOverlayGeometry.ScreenLayout screenLayout() {
+        AndroidOverlayGeometry.HorizontalInsets fit = boardFit;
         return AndroidOverlayGeometry.computeScreenLayout(
             fullScreenWidth, fullScreenHeight, cutoutInsetLeft, cutoutInsetRight, cutoutMarginPct,
-            getResources().getDisplayMetrics().density, left, fit == null ? -1 : fit.rightInset, overlayCalibration.cutoutMode);
+            getResources().getDisplayMetrics().density, fit == null ? -1 : fit.leftInset,
+            fit == null ? -1 : fit.rightInset, overlayCalibration.cutoutMode);
     }
 
-    private static AndroidOverlayGeometry.OverlayCalibration effectiveCalibration(boolean shelf) {
-        AndroidOverlayGeometry.HorizontalInsets fit = shelf && shopFit != null ? shopFit : boardFit;
+    private static AndroidOverlayGeometry.OverlayCalibration boardCalibration() {
+        AndroidOverlayGeometry.HorizontalInsets fit = boardFit;
         return fit == null ? overlayCalibration : overlayCalibration.withDetectedScale(fit.uiScale);
+    }
+
+    private String shopWindowKey() {
+        return AndroidOverlayGeometry.ShopPosition.windowKey(fullScreenWidth, fullScreenHeight,
+                cutoutInsetLeft, cutoutInsetRight, cutoutMarginPct, overlayCalibration);
+    }
+
+    private AndroidOverlayGeometry.ShopLayout shopLayout() {
+        synchronized (HUD_PREFS_LOCK) {
+            return shopPosition.resolve(fullScreenWidth, fullScreenHeight, cutoutInsetLeft, cutoutInsetRight,
+                    cutoutMarginPct, getResources().getDisplayMetrics().density, overlayCalibration);
+        }
     }
 
     private static void applyFullscreenCutoutMode(WindowManager.LayoutParams lp) {
@@ -2128,6 +2220,7 @@ public class OverlayService extends Service {
         try {
             addOrUpdateOverlayWindow(leftMenuView, leftMenuParams);
             leftMenuOpen = true;
+            interruptVisualSampling();
             refreshRibbonContent();
         } catch (RuntimeException ignored) {
             leftMenuOpen = false;
@@ -2469,7 +2562,7 @@ public class OverlayService extends Service {
     private void updateLeftCompanionGeometry(int totalSlots) {
         if (leftCompanionParams == null) return;
         AndroidOverlayGeometry.ScreenLayout layout = screenLayout();
-        AndroidOverlayGeometry.OverlayCalibration cal = effectiveCalibration(false);
+        AndroidOverlayGeometry.OverlayCalibration cal = boardCalibration();
         leftCompanionParams.width = WindowManager.LayoutParams.WRAP_CONTENT;
         leftCompanionParams.height = WindowManager.LayoutParams.WRAP_CONTENT;
         leftCompanionParams.x = AndroidOverlayGeometry.leftCompanionX(layout, cal);
@@ -2545,7 +2638,7 @@ public class OverlayService extends Service {
             if (row.connState != 1 || row.gameState != 3) unready++;
         }
         AndroidOverlayGeometry.ScreenLayout compLayout = screenLayout();
-        AndroidOverlayGeometry.OverlayCalibration compCal = effectiveCalibration(false);
+        AndroidOverlayGeometry.OverlayCalibration compCal = boardCalibration();
         int slotPitchPx = AndroidOverlayGeometry.leftCompanionSlotPitch(compLayout, compCal);
         // Lock companion text strictly in physical px proportional to game layout.scale so Android system Large Font never breaks slotPitchPx!
         float compPxLg = Math.max(10f, Math.min(28f, 17.5f * compLayout.scale));
@@ -2896,22 +2989,41 @@ public class OverlayService extends Service {
 
     static void setCutoutMarginPct(Context context, int pct) {
         ensureHudPrefsLoaded(context);
-        cutoutMarginPct = normalizeCutoutMarginPct(pct);
-        savePrefInt(context, "cutoutMarginPct", cutoutMarginPct);
-        resetVisualFits();
+        synchronized (HUD_PREFS_LOCK) {
+            int next = normalizeCutoutMarginPct(pct);
+            if (next == cutoutMarginPct) return;
+            cutoutMarginPct = next;
+            shopPosition.load(shopPosition.locked(), null);
+            resetVisualFits();
+            if (context != null) try {
+                context.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("cutoutMarginPct", next)
+                        .remove(PREF_SHOP_BASE).apply();
+            } catch (RuntimeException ignored) {}
+        }
+        refreshCalibration();
+    }
+
+    private static void refreshCalibration() {
+        if (active == null) return;
         mainHandler().post(() -> {
-            if (active != null) {
-                active.refreshLeftCompanion();
-                active.refreshShopOverlay();
-                active.refreshCalibrationPreview();
-                active.notifyWebHudPrefsChanged();
-            }
+            OverlayService s = active;
+            if (s == null) return;
+            s.refreshLeftCompanion();
+            s.refreshShopOverlay();
+            s.refreshCalibrationPreview();
+            s.notifyWebHudPrefsChanged();
         });
+    }
+
+    private static void updateShopHighlight(boolean enabled) {
+        if (shopHighlight == enabled) return;
+        shopHighlight = enabled;
+        interruptVisualSampling();
     }
 
     static void setShopHighlightEnabled(Context context, boolean enabled) {
         ensureHudPrefsLoaded(context);
-        shopHighlight = enabled;
+        updateShopHighlight(enabled);
         savePrefBool(context, "shopHighlight", enabled);
         mainHandler().post(() -> {
             if (active != null) {
@@ -2981,7 +3093,7 @@ public class OverlayService extends Service {
                 bannedNames = banned;
                 if (hasAutoTriple) shopAutoTriple = nextAutoTriple;
                 if (hasStopOnGold) shopStopOnGold = nextStopOnGold;
-                if (hasEnabled) shopHighlight = nextEnabled;
+                if (hasEnabled) updateShopHighlight(nextEnabled);
                 if (active != null) active.refreshShopOverlay();
             });
         } catch (org.json.JSONException ignored) {}
@@ -2992,47 +3104,42 @@ public class OverlayService extends Service {
         if (json == null || json.isEmpty()) return;
         try {
             JSONObject obj = new JSONObject(json);
-            AndroidOverlayGeometry.OverlayCalibration prev = overlayCalibration;
-            AndroidOverlayGeometry.OverlayCalibration next = new AndroidOverlayGeometry.OverlayCalibration(
-                obj.has("uiScalePct") ? obj.optInt("uiScalePct", prev.uiScalePct) : prev.uiScalePct,
-                obj.has("leftOffsetXRef") ? obj.optInt("leftOffsetXRef", prev.leftOffsetXRef) : prev.leftOffsetXRef,
-                obj.has("leftOffsetYRef") ? obj.optInt("leftOffsetYRef", prev.leftOffsetYRef) : prev.leftOffsetYRef,
-                obj.has("shopOffsetXRef") ? obj.optInt("shopOffsetXRef", prev.shopOffsetXRef) : prev.shopOffsetXRef,
-                obj.has("shopOffsetYRef") ? obj.optInt("shopOffsetYRef", prev.shopOffsetYRef) : prev.shopOffsetYRef,
-                obj.has("shopScalePct") ? obj.optInt("shopScalePct", prev.shopScalePct) : prev.shopScalePct,
-                obj.has("cutoutMode") ? obj.optInt("cutoutMode", prev.cutoutMode) : prev.cutoutMode
-            );
             synchronized (HUD_PREFS_LOCK) {
+                AndroidOverlayGeometry.OverlayCalibration prev = overlayCalibration;
+                AndroidOverlayGeometry.OverlayCalibration next = new AndroidOverlayGeometry.OverlayCalibration(
+                    obj.optInt("uiScalePct", prev.uiScalePct), obj.optInt("leftOffsetXRef", prev.leftOffsetXRef),
+                    obj.optInt("leftOffsetYRef", prev.leftOffsetYRef), obj.optInt("shopOffsetXRef", prev.shopOffsetXRef),
+                    obj.optInt("shopOffsetYRef", prev.shopOffsetYRef), obj.optInt("shopScalePct", prev.shopScalePct),
+                    obj.optInt("cutoutMode", prev.cutoutMode));
                 overlayCalibration = next;
-                if (obj.has("cutoutMode")) {
-                    cutoutMarginPct = -1;
+                // An explicit mode (even auto -> auto) supersedes the legacy margin.
+                int previousMargin = cutoutMarginPct;
+                if (obj.has("cutoutMode")) cutoutMarginPct = -1;
+                if (next.uiScalePct != prev.uiScalePct || next.cutoutMode != prev.cutoutMode || previousMargin != cutoutMarginPct) {
+                    shopPosition.load(shopPosition.locked(), null);
                     resetVisualFits();
                 }
-            }
-            if (context != null) {
-                try {
-                    SharedPreferences.Editor ed = context.getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                boolean lock = obj.optBoolean(PREF_SHOP_LOCKED, shopPosition.locked());
+                if (lock != shopPosition.locked()) {
+                    OverlayService s = active;
+                    shopPosition.setLocked(lock, s == null ? null : s.shopWindowKey(), s == null ? null : s.shopLayout());
+                    interruptVisualSampling();
+                }
+                if (context != null) try {
+                    context.getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                         .putInt(PREF_CAL_UI_SCALE, next.uiScalePct)
                         .putInt(PREF_CAL_LEFT_X, next.leftOffsetXRef)
                         .putInt(PREF_CAL_LEFT_Y, next.leftOffsetYRef)
                         .putInt(PREF_CAL_SHOP_X, next.shopOffsetXRef)
                         .putInt(PREF_CAL_SHOP_Y, next.shopOffsetYRef)
                         .putInt(PREF_CAL_SHOP_SCALE, next.shopScalePct)
-                        .putInt(PREF_CAL_CUTOUT_MODE, next.cutoutMode);
-                    if (obj.has("cutoutMode")) {
-                        ed.putInt("cutoutMarginPct", -1);
-                    }
-                    ed.apply();
+                        .putInt(PREF_CAL_CUTOUT_MODE, next.cutoutMode)
+                        .putInt("cutoutMarginPct", cutoutMarginPct)
+                        .putBoolean(PREF_SHOP_LOCKED, shopPosition.locked())
+                        .putString(PREF_SHOP_BASE, shopPosition.savedBase()).apply();
                 } catch (RuntimeException ignored) {}
             }
-            mainHandler().post(() -> {
-                if (active != null) {
-                    active.refreshLeftCompanion();
-                    active.refreshShopOverlay();
-                    active.refreshCalibrationPreview();
-                    active.notifyWebHudPrefsChanged();
-                }
-            });
+            refreshCalibration();
         } catch (org.json.JSONException ignored) {}
     }
 
@@ -3048,6 +3155,7 @@ public class OverlayService extends Service {
             }
             int clamped = Math.max(1000, Math.min(30000, durationMs));
             s.calibrationPreviewActive = true;
+            interruptVisualSampling();
             s.refreshCalibrationPreview();
             mainHandler().postDelayed(s.calibrationHideTask, clamped);
         });
@@ -3112,9 +3220,10 @@ public class OverlayService extends Service {
         AndroidOverlayGeometry.ScreenLayout layout = screenLayout();
         if (calibrationPreviewView == null) calibrationPreviewView = new CalibrationWireframeOverlayView();
         calibrationPreviewView.layout = layout;
-        calibrationPreviewView.cal = effectiveCalibration(false);
-        calibrationPreviewView.shelfLayout = screenLayout(true);
-        calibrationPreviewView.shelfCal = effectiveCalibration(true);
+        calibrationPreviewView.cal = boardCalibration();
+        AndroidOverlayGeometry.ShopLayout shelf = shopLayout();
+        calibrationPreviewView.shelfLayout = shelf.layout;
+        calibrationPreviewView.shelfCal = shelf.cal;
         BattleCaptureState.TelemetrySnapshot snap = liveTelemetry;
         int rows = snap != null && snap.cumulativeLeak != null ? filterPopulatedCompanionSeats(snap.cumulativeLeak.seats).size() : 0;
         calibrationPreviewView.rows = AndroidOverlayGeometry.previewRows(rows);
@@ -3132,7 +3241,8 @@ public class OverlayService extends Service {
     }
 
     private void refreshShopOverlay() {
-        if (!shouldShowFloatingChrome() || !isLandscapeScreen() || !shopHighlight || expanded) {
+        shopHiddenByProbe = shopVisibility.hidden(SystemClock.elapsedRealtime());
+        if (!shouldShowFloatingChrome() || !isLandscapeScreen() || !shopHighlight || expanded || shopHiddenByProbe) {
             detachShopOverlay();
             return;
         }
@@ -3142,8 +3252,9 @@ public class OverlayService extends Service {
             detachShopOverlay();
             return;
         }
-        AndroidOverlayGeometry.ScreenLayout layout = screenLayout(true);
-        AndroidOverlayGeometry.OverlayCalibration cal = effectiveCalibration(true);
+        AndroidOverlayGeometry.ShopLayout shelf = shopLayout();
+        AndroidOverlayGeometry.ScreenLayout layout = shelf.layout;
+        AndroidOverlayGeometry.OverlayCalibration cal = shelf.cal;
         AndroidOverlayGeometry.RectInt bounds = AndroidOverlayGeometry.computeShopStripBounds(layout, cal);
         if (shopOverlayView == null) shopOverlayView = new ShopHighlightOverlayView();
         shopOverlayView.matches = matches;
@@ -3296,6 +3407,7 @@ public class OverlayService extends Service {
 
             @Override public boolean onTouch(View v, MotionEvent event) {
                 int action = event.getActionMasked();
+                trackHudGesture(action);
                 if (action == MotionEvent.ACTION_DOWN) {
                     downX = event.getRawX();
                     downY = event.getRawY();
@@ -3342,6 +3454,16 @@ public class OverlayService extends Service {
         }
     }
 
+    private void trackHudGesture(int action) {
+        if (action == MotionEvent.ACTION_DOWN) {
+            hudGesture = true;
+            interruptVisualSampling();
+        } else if (hudGesture && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            hudGesture = false;
+            interruptVisualSampling();
+        }
+    }
+
     private void createBall() {
         ball = new TextView(this);
         ball.setTextSize(12f);
@@ -3366,6 +3488,7 @@ public class OverlayService extends Service {
 
             @Override public boolean onTouch(View view, MotionEvent event) {
                 int action = event.getActionMasked();
+                trackHudGesture(action);
                 if (action == MotionEvent.ACTION_DOWN) {
                     downX = event.getRawX();
                     downY = event.getRawY();
@@ -3876,6 +3999,8 @@ public class OverlayService extends Service {
             panel.setVisibility(View.VISIBLE);
             addOrUpdateOverlayWindow(panel, panelParams);
             expanded = true;
+            hudGesture = false;
+            interruptVisualSampling();
             detachShopOverlay();
             refreshRibbonContent();
             refreshLeftCompanion();
@@ -4040,6 +4165,8 @@ public class OverlayService extends Service {
         unlockChip = null; sizeButton = null; alphaButton = null;
         detailAutoHidden = false; detailAutoSuppressed = false; detailQuickHidden = false; lastCompanionPhaseKey = "";
         hudInitialized = false; expanded = false; stripMode = false; stripLocked = false;
+        hudGesture = false;
+        resetVisualFits();
         ribbonMinimizedToBall = false; portraitBallCollapsed = true;
         leftMenuOpen = false; hiddenForCapture = false; panelFocusable = false;
     }
