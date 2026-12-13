@@ -1,4 +1,5 @@
 // 青逝痕 Tenkinoko 制作
+import { OverlayDiagnosticButton } from '../shared/OverlayDiagnosticButton';
 import { useEffect, useId, useState } from 'react';
 import { Check, ChevronDown, ChevronUp } from 'lucide-react';
 import { CalibrationGuide } from '../shared/CalibrationGuide';
@@ -61,20 +62,58 @@ function CutoutControls({
   );
 }
 
-// 两版悬浮窗的实时页和系统菜单使用相同的屏距、预览入口。
+// 两版悬浮窗的实时页和系统菜单使用相同的极简校准入口，高级屏距默认折叠。
 export function OverlayCutoutControls(props: MobileCalibrationProps & { onOpenCalibration?: () => void }) {
+  const [previewNonce, setPreviewNonce] = useState(0);
+  useEffect(() => {
+    if (!previewNonce) return;
+    const timer = window.setTimeout(() => setPreviewNonce(0), 8500);
+    return () => window.clearTimeout(timer);
+  }, [previewNonce]);
   if (!props.onSetCutoutMarginPct && !props.onUpdateCalibration) return null;
+  const cal = props.calibration ?? DEFAULT_ANDROID_OVERLAY_CALIBRATION;
+  const diag = props.diagnostics ?? {};
+  const locked = Boolean(cal.leftPositionLocked || cal.shopPositionLocked);
+  const detected = Boolean((diag.leftFitScale ?? 0) >= 90 || (diag.shopFitScale ?? 0) >= 90);
+  const statusBadge = locked ? '已锁定' : cal.uiScalePct < 100 ? `手动${cal.uiScalePct}%` : detected ? '自动对齐' : '标准对齐';
+  const triggerPreview = () => {
+    setPreviewNonce(n => n + 1);
+    props.onTriggerCalibrationPreview?.(8000);
+  };
+  if (!props.onUpdateCalibration) {
+    return (
+      <div className="m-ov-comp-ctrl-group">
+        <span>屏距微调</span>
+        <CutoutControls {...props} />
+        {props.onTriggerCalibrationPreview && (
+          <button type="button" title="在游戏画面显示 8 秒对齐试框（青框对左侧头像，金框对底部商店槽，不影响点击）"
+            onClick={triggerPreview}>试框 8 秒</button>
+        )}
+      </div>
+    );
+  }
   return (
-    <div className="m-ov-comp-ctrl-group">
-      <span>屏距微调</span>
-      <CutoutControls {...props} />
+    <div className="m-ov-comp-ctrl-group m-ov-cal-quick-group">
+      <span>框位对齐</span>
+      <em className={`m-ov-cal-state-pill${locked ? ' is-locked' : ''}`}>{statusBadge}</em>
       {props.onTriggerCalibrationPreview && (
         <button type="button" title="在游戏画面显示 8 秒对齐试框（青框对左侧头像，金框对底部商店槽，不影响点击）"
-          onClick={() => props.onTriggerCalibrationPreview?.(8000)}>试框 8 秒</button>
+          onClick={triggerPreview}>试框 8 秒</button>
       )}
-      {props.onOpenCalibration && props.onUpdateCalibration && (
+      {props.onOpenCalibration && (
         <button type="button" className="m-ov-shop-lib-btn" data-testid="mobile-hud-calibration"
           onClick={props.onOpenCalibration}>框位校准</button>
+      )}
+      <details className="m-ov-cutout-adv" data-testid="mobile-ov-cutout-advanced">
+        <summary>屏距微调</summary>
+        <div className="m-ov-cutout-adv-row">
+          <CutoutControls {...props} />
+        </div>
+      </details>
+      {previewNonce > 0 && (
+        <span className="m-ov-cutout-hint" role="status">
+          已请求 8 秒试框（不挡点击）：青框=左头像，金框=商店槽；偏了点「框位校准」。
+        </span>
       )}
     </div>
   );
@@ -121,6 +160,7 @@ function CalibrationDrawer({ overlay, adjusted, settings, onUpdate, children }: 
   // R4 仅商店有锁，沿用它的直达操作；切换页签本身绝不写设置。
   const [target, setTarget] = useState<CalibrationTarget>(!dual && supportsShopPositionLock ? 'shop' : 'left');
   const [confirm, setConfirm] = useState<'standard' | 'all' | null>(null);
+  const [actionHint, setActionHint] = useState('');
   const id = useId();
   const frame = calibrationFrame(settings, target, overlay);
   const left = target === 'left';
@@ -130,18 +170,36 @@ function CalibrationDrawer({ overlay, adjusted, settings, onUpdate, children }: 
   const y = left ? 'leftOffsetYRef' : 'shopOffsetYRef';
   const scale = left ? 'leftScalePct' : 'shopScalePct';
   const lock = left ? 'leftPositionLocked' : 'shopPositionLocked';
-  const update = (patch: AndroidCalibrationPatch) => { setConfirm(null); onUpdate(patch); };
+  const update = (patch: AndroidCalibrationPatch, hint = '') => {
+    setConfirm(null);
+    setActionHint(hint);
+    onUpdate(patch);
+  };
   useEffect(() => {
     if (!confirm) return;
     const timer = window.setTimeout(() => setConfirm(null), 6000);
     return () => window.clearTimeout(timer);
   }, [confirm]);
-  useEffect(() => { setConfirm(null); }, [target, frame.ready, frame.fit, diag.calibrationScreen, settings.cutoutMarginPct,
+  useEffect(() => {
+    if (!actionHint) return;
+    const timer = window.setTimeout(() => setActionHint(''), 4500);
+    return () => window.clearTimeout(timer);
+  }, [actionHint]);
+  useEffect(() => { setConfirm(null); setActionHint(''); }, [target, frame.ready, frame.fit, diag.calibrationScreen, settings.cutoutMarginPct,
     cal.uiScalePct, cal.cutoutMode, cal.leftOffsetXRef, cal.leftOffsetYRef, cal.leftScalePct, cal.leftPositionLocked,
     cal.shopOffsetXRef, cal.shopOffsetYRef, cal.shopScalePct, cal.shopPositionLocked]);
 
+  const targetOffsetText = cal[x] !== 0 || cal[y] !== 0 || ((!left || dual) && cal[scale] !== 100)
+    ? `X${cal[x] > 0 ? `+${cal[x]}` : cal[x]} Y${cal[y] > 0 ? `+${cal[y]}` : cal[y]}${!left || dual ? ` ${cal[scale]}%` : ''}`
+    : adjusted ? '已微调' : '标准默认';
+
   return (
     <div className="m-shop-cal-drawer" data-testid="mobile-shop-cal-drawer">
+      <div className="m-shop-cal-steps" data-testid="mobile-cal-wizard" aria-label="校准三步向导">
+        <span className={`m-shop-cal-step-chip${!frame.locked ? ' is-current' : ' is-done'}`}>① 试框核对</span>
+        <span className={`m-shop-cal-step-chip${frame.locked ? ' is-done' : ''}`}>② 两点校准</span>
+        <span className={`m-shop-cal-step-chip${frame.locked ? ' is-done' : ''}`}>③ 套准锁定</span>
+      </div>
       <div className="m-shop-cal-tabs" role="tablist" aria-label="选择校准框位">
         {(['left', 'shop'] as const).map(key => (
           <button type="button" role="tab" key={key} id={`${id}-${key}`} aria-controls={`${id}-frame`}
@@ -165,9 +223,9 @@ function CalibrationDrawer({ overlay, adjusted, settings, onUpdate, children }: 
               <button type="button" className={`m-shop-cutout-btn${frame.locked ? ' is-active' : ''}`}
                 role="switch" aria-label="锁定位置" aria-checked={frame.locked} aria-describedby={`${id}-hint`}
                 disabled={!frame.locked && !frame.ready} onClick={() => {
-                  if (frame.locked) update({ [lock]: false });
+                  if (frame.locked) update({ [lock]: false }, `已发送解锁${label}请求，等待悬浮窗回执`);
                   else if (frame.fit === 0) setConfirm('standard');
-                  else update({ [lock]: true });
+                  else update({ [lock]: true }, `已发送锁定${label}请求，等待悬浮窗回执`);
                 }}>
                 {dual ? (frame.locked ? '解锁位置' : '锁定位置') : `锁定位置 · ${frame.locked ? '开' : '关'}`}
               </button>
@@ -175,63 +233,89 @@ function CalibrationDrawer({ overlay, adjusted, settings, onUpdate, children }: 
           </div>
           {confirm === 'standard' && frame.ready && !frame.locked && frame.fit === 0 && (
             <Confirmation action="确认锁定标准" onCancel={() => setConfirm(null)}
-              onConfirm={() => update(dual ? { [lock]: true, confirmStandard: true } : { shopPositionLocked: true })}>
+              onConfirm={() => update(
+                dual ? { [lock]: true, confirmStandard: true } : { shopPositionLocked: true },
+                `已发送锁定${label}标准位置请求`,
+              )}>
               {`未识别到${label}，确定锁定标准位置？`}
             </Confirmation>
           )}
-          <div className="m-shop-cal-fields">
-            <CalibrationStep label={`${label}X`} value={cal[x]} step={4} min={-120} max={120}
-              onChange={value => update({ [x]: value })} />
-            <CalibrationStep label={`${label}Y`} value={cal[y]} step={4} min={-120} max={120}
-              onChange={value => update({ [y]: value })} />
-            {(!left || dual) && (
-              <CalibrationStep label={`${label}缩放`} value={cal[scale]} step={2} min={85} max={115} percent
-                onChange={value => update({ [scale]: value })} />
-            )}
-          </div>
           {dual && (
             <div className="m-shop-cal-actions">
               {overlay && (
-                <button type="button" className="m-shop-cutout-btn" disabled={!frame.ready} data-testid="mobile-cal-pick"
-                  aria-describedby={`${id}-hint`} onClick={() => update({ pickTarget: target })}>两点校准</button>
+                <button type="button" className="m-shop-cutout-btn is-pick-primary" disabled={!frame.ready} data-testid="mobile-cal-pick"
+                  aria-describedby={`${id}-hint`}
+                  onClick={() => update({ pickTarget: target }, `已请求启动${label}两点校准，请切回游戏画面依次点选两端中心`)}>
+                  两点校准
+                </button>
               )}
               <button type="button" className="m-shop-cutout-btn" disabled={!frame.canUndo} data-testid="mobile-cal-undo"
-                onClick={() => update({ undoCalibration: target })}>撤销</button>
-              <button type="button" className="m-shop-cutout-btn" data-testid="mobile-cal-reset"
-                onClick={() => update({ resetCalibration: target })}>仅重置{label}</button>
+                onClick={() => update({ undoCalibration: target }, `已发送撤销${label}微调请求`)}>撤销</button>
             </div>
+          )}
+          {actionHint && (
+            <p role="status" className="m-shop-cal-notice" data-testid="mobile-cal-action-hint">{actionHint}</p>
           )}
           <p className="m-shop-cutout-hint" id={`${id}-hint`}>
             {dual && frame.locked ? '已锁定基准，仍可微调。解锁后恢复自动对齐。' : dual ? (overlay ? `依次点选${left ? '最上、最下的' : '最左、最右的'}${point}，确认后锁定。` : `在悬浮窗试框，或点选${point}做两点校准。`)
               : left ? '只调整左框位置。' : '只锁商店位置，不强制常显，仍可手调。'}
           </p>
         </div>
-        <div className="m-shop-cal-common">
-          <div className="m-shop-cal-status">
-            <strong>两框共用<span className="m-shop-cal-scroll-cue"> · 下方可调缩放与屏距</span></strong>
-            <button type="button" className="m-shop-cutout-btn" disabled={!adjusted}
-              onClick={() => setConfirm('all')}>恢复标准</button>
+
+        <details className="m-shop-cal-adv" data-testid="mobile-cal-advanced">
+          <summary className="m-shop-cal-adv-summary">
+            <span>高级微调与屏距（X/Y/缩放 · UI缩放 · 屏距与重置）</span>
+            <span className="m-shop-cal-adv-meta">
+              <em>{targetOffsetText}</em>
+              <ChevronDown size={14} className="m-shop-cal-adv-chevron" aria-hidden="true" />
+            </span>
+          </summary>
+          <div className="m-shop-cal-adv-body">
+            <div><OverlayDiagnosticButton className="m-shop-cutout-btn" /></div>
+            <div className="m-shop-cal-fields">
+              <CalibrationStep label={`${label}X`} value={cal[x]} step={4} min={-120} max={120}
+                onChange={value => update({ [x]: value })} />
+              <CalibrationStep label={`${label}Y`} value={cal[y]} step={4} min={-120} max={120}
+                onChange={value => update({ [y]: value })} />
+              {(!left || dual) && (
+                <CalibrationStep label={`${label}缩放`} value={cal[scale]} step={2} min={85} max={115} percent
+                  onChange={value => update({ [scale]: value })} />
+              )}
+            </div>
+            {dual && (
+              <div className="m-shop-cal-actions">
+                <button type="button" className="m-shop-cutout-btn" data-testid="mobile-cal-reset"
+                  onClick={() => update({ resetCalibration: target }, `已发送重置${label}请求`)}>仅重置{label}</button>
+              </div>
+            )}
+            <div className="m-shop-cal-common">
+              <div className="m-shop-cal-status">
+                <strong>两框共用<span className="m-shop-cal-scroll-cue"> · 下方可调缩放与屏距</span></strong>
+                <button type="button" className="m-shop-cutout-btn" disabled={!adjusted}
+                  onClick={() => setConfirm('all')}>恢复标准</button>
+              </div>
+              {confirm === 'all' && (
+                <Confirmation action="确认全部重置" onCancel={() => setConfirm(null)}
+                  onConfirm={() => update(resetCalibrationPatch(supportsShopPositionLock, dual), '已发送恢复全部标准参数请求')}>
+                  清除两框微调和位置锁，恢复自动屏距和默认缩放？
+                </Confirmation>
+              )}
+              <CalibrationStep label="UI缩放" value={cal.uiScalePct} step={1} min={90} max={100} percent
+                onChange={value => update({ uiScalePct: value })} />
+              <div className="m-shop-cutout-row">
+                <span className="m-shop-cutout-label">屏距</span>
+                <CutoutControls {...settings} sheet onUpdateCalibration={patch => update(patch)} />
+                {children}
+              </div>
+              {diag.screenWidth && diag.screenHeight && (
+                <p className="m-shop-cal-diag">
+                  {`${diag.screenWidth}×${diag.screenHeight} · 挖孔 ${diag.cutoutLeft ?? 0}/${diag.cutoutRight ?? 0}`}
+                  {diag.autoInsetLocked && ` · 自动屏距 ${diag.autoInsetLeft ?? 0}/${diag.autoInsetRight ?? 0}`}
+                </p>
+              )}
+            </div>
           </div>
-          {confirm === 'all' && (
-            <Confirmation action="确认全部重置" onCancel={() => setConfirm(null)}
-              onConfirm={() => update(resetCalibrationPatch(supportsShopPositionLock, dual))}>
-              清除两框微调和位置锁，恢复自动屏距和默认缩放？
-            </Confirmation>
-          )}
-          <CalibrationStep label="UI缩放" value={cal.uiScalePct} step={1} min={90} max={100} percent
-            onChange={value => update({ uiScalePct: value })} />
-          <div className="m-shop-cutout-row">
-            <span className="m-shop-cutout-label">屏距</span>
-            <CutoutControls {...settings} sheet onUpdateCalibration={update} />
-            {children}
-          </div>
-          {diag.screenWidth && diag.screenHeight && (
-            <p className="m-shop-cal-diag">
-              {`${diag.screenWidth}×${diag.screenHeight} · 挖孔 ${diag.cutoutLeft ?? 0}/${diag.cutoutRight ?? 0}`}
-              {diag.autoInsetLocked && ` · 自动屏距 ${diag.autoInsetLeft ?? 0}/${diag.autoInsetRight ?? 0}`}
-            </p>
-          )}
-        </div>
+        </details>
       </div>
     </div>
   );
@@ -249,6 +333,7 @@ export function MobileCalibrationPanel({
   const adjusted = cutoutMarginPct >= 0 || (Object.keys(calibration) as (keyof typeof calibration)[])
     .some(key => calibration[key] !== DEFAULT_ANDROID_OVERLAY_CALIBRATION[key]);
   const alignment = typeof window === 'undefined' ? undefined : window.PRTSOverlay as {
+    diagnostic?(): string;
     getAlignmentStatus?(): string;
     requestAlignment?(): void;
     stopAlignment?(): void;
@@ -269,7 +354,7 @@ export function MobileCalibrationPanel({
       document.removeEventListener('visibilitychange', refresh);
     };
   }, [alignment]);
-  const sharing = alignment?.requestAlignment && alignment.getAlignmentStatus && (alignmentStatus === 'active' ||
+  const sharing = alignment?.requestAlignment && alignment.getAlignmentStatus && (alignment.diagnostic || alignmentStatus === 'active' ||
     (cutoutMarginPct < 0 && calibration.cutoutMode === -1)) && (
     <button type="button" className={`m-shop-cutout-btn is-alignment${alignmentStatus === 'active' ? ' is-active' : ''}`}
       disabled={alignmentStatus === 'pending' || alignmentStatus === 'shared'}
@@ -280,7 +365,7 @@ export function MobileCalibrationPanel({
         } catch { setAlignmentStatus('cancelled'); }
       }}>
       {alignmentStatus === 'active' ? '停止校准共享' : alignmentStatus === 'shared' ? '已复用画面' :
-        alignmentStatus === 'pending' ? '等待授权' : alignmentStatus === 'cancelled' ? '重新授权校准' : '可选：授权画面校准'}
+        alignmentStatus === 'pending' ? '等待授权' : alignmentStatus === 'cancelled' ? '重新授权校准' : alignment.diagnostic ? '授权画面以显示贴框' : '可选：授权画面校准'}
     </button>
   );
   const [previewHintNonce, setPreviewHintNonce] = useState(0);
@@ -322,6 +407,10 @@ export function MobileCalibrationPanel({
             <button type="button" className="m-shop-cutout-btn is-wireframe" onClick={triggerPreview}
               title="在游戏画面显示 8 秒对齐试框（青框对左侧头像，金框对底部商店槽，不影响点击）">试框 8 秒</button>
           )}
+          {expanded && onUpdateCalibration && (
+            <button type="button" className="m-shop-cutout-btn" data-testid="mobile-cal-back-to-pool"
+              onClick={() => setExpanded(false)}>返回选牌</button>
+          )}
           {!expanded && sharing}
         </div>
         {previewHintNonce > 0 && !notice && (
@@ -336,7 +425,7 @@ export function MobileCalibrationPanel({
           </CalibrationDrawer>
         )}
         {alignmentStatus === 'cancelled' && (
-          <p className="m-shop-cutout-hint" role="status">未开启屏幕共享，仍按屏幕参数对齐。可从主应用授权。</p>
+          <p className="m-shop-cutout-hint" role="status">未开启屏幕共享，贴框已隐藏。请点「重新授权校准」后返回棋盘。</p>
         )}
       </div>
     </>

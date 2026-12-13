@@ -296,6 +296,22 @@ test('coop_elim tracks eliminated seat, clean board lineup, and deck pool hyperg
   );
 });
 
+test('同屏四席：总层不重复加临时层，附加盟约按席隔离，更正不沿用峰值', () => {
+  const precision = {bond_id: 'preciShip', active: true, count: 2};
+  const lines = readSeatLineups({
+    1: {round: 6, active_bonds: [precision]},
+    2: {round: 6, active_bonds: [{bond_id: 'siracusaShip', active: true, stacks: 15}]},
+    3: {round: 6, active_bonds: [{bond_id: 'suntShip', active: true, count: 2}]},
+    4: {round: 6, active_bonds: [{bond_id: 'siracusaShip', active: true, base_stacks: 15, temp_stacks: 15, stacks: 30},
+      precision, {bond_id: 'soloShip', count: 1, active: true}]},
+  }, 6);
+  const values = (seat: number) => Object.fromEntries(visibleSeatCovenants(lines[seat]).shown.map(b => [b.name, b.count]));
+  assert.deepEqual(values(4), {叙拉古: 30, 精准: 2, 独行: 1});
+  assert.deepEqual(values(1), {精准: 2});
+  assert.deepEqual(values(2), {叙拉古: 15});
+  assert.deepEqual(values(3), {绝技: 2});
+});
+
 test('computeSeatCovenants deduplicates deployed copies, applies transfer equip +1, and handles soloShip=1', () => {
   assert.deepEqual(computeSeatCovenants(undefined, null), []);
   assert.equal(shortCovenantName('卡西米尔'), '卡西');

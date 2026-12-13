@@ -164,7 +164,9 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   };
   const builtinDistDir = path.join(app.getAppPath(), 'dist');
   const directHotUpdateFetch = createDirectHotUpdateFetch({ allowedHosts: ALLOWED_DOWNLOAD_HOSTS });
+  let gameOverlay = null;
   const hotUpdate = createHotUpdateManager({
+    onUiRootChanged: () => gameOverlay?.reloadSceneRules(),
     app, shell,
     product,
     userDataDir: app.getPath('userData'),
@@ -809,7 +811,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     }
   });
 
-  let gameOverlay = null;
+
   hudOverlay = process.platform === 'win32'
     ? installHudOverlay({
         app,
@@ -860,6 +862,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     : null;
   gameOverlay = process.platform === 'win32'
     ? installGameOverlay({
+        getActiveUiDir: () => hotUpdate?.getActiveUiDir?.() ?? builtinDistDir,
         app,
         mainWindow,
         ipcMain,
@@ -1207,7 +1210,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       rendererRecoverCount,
     });
     if (isQuitting || mainWindow.isDestroyed() || details?.reason === 'clean-exit') return;
-    if (hotUpdate.handleRendererGone()) return;
+    if (hotUpdate.handleRendererGone({ reloadInProcess: true })) return;
     const now = Date.now();
     if (now - lastRendererCrashAt > 60_000) rendererRecoverCount = 0;
     lastRendererCrashAt = now;

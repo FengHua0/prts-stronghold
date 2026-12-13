@@ -125,8 +125,18 @@ public final class HotUpdateManagerTest {
         m.handleRendererCrash();
         check("stable".equals(state(m).getString("activeKind")) && "2.4.0-p1".equals(state(m).getString("uiVersion")), "crash restores prior stable");
         stage(m);
-        check("pending".equals(state(f.start("2.2.3")).getString("activeKind")), "first unconfirmed boot");
-        check("pending".equals(state(f.start("2.2.3")).getString("activeKind")), "second unconfirmed boot");
+        for (int i = 0; i < 3; i++) {
+            HotUpdateManager home = f.start("2.2.3");
+            try (InputStream ignored = home.openUiAsset("catalog/overlay.json", n -> new ByteArrayInputStream(utf(n)))) {
+                check("stable".equals(state(home).getString("activeKind")), "native-only reads do not start pending watchdog");
+            }
+        }
+        for (int i = 0; i < 2; i++) {
+            HotUpdateManager boot = f.start("2.2.3");
+            try (InputStream ignored = boot.openUiAsset("index.html", n -> { throw new AssertionError(n); })) {
+                check("pending".equals(state(boot).getString("activeKind")), "unconfirmed WebView boot " + i);
+            }
+        }
         JSONObject recovered = state(f.start("2.2.3"));
         check("stable".equals(recovered.getString("activeKind")) && "startup-failure-limit".equals(recovered.getString("lastRollbackReason")), "startup recovery");
         m = f.start("2.4.0");
@@ -490,6 +500,157 @@ public final class HotUpdateManagerTest {
         }
     }
 
+    private static void activeSelfProtection(File root) throws Exception {
+        // 1. 准备 activeUi = 2.4.0-p2, previousUi = 2.4.0-p1
+        File dir1 = new File(root, "consecutive");
+        Fixture f = new Fixture(dir1);
+        HotUpdateManager m = f.start("2.4.0");
+        stage(m);
+        m.applyPendingAndReload();
+        m.confirmHealthy(m.currentSlot());
+        f.manifest.put("ui", new JSONObject(PATCH2));
+        stage(m);
+        m.applyPendingAndReload();
+        m.confirmHealthy(m.currentSlot());
+        check("stable".equals(state(m).getString("activeKind")) && "2.4.0-p2".equals(state(m).getString("uiVersion"))
+            && "2.4.0-p1".equals(state(m).getString("previousUiVersion")), "setup active p2 + previous p1");
+
+        // 2. 防误回滚：仅打开原生首页（构造 HotUpdateManager 但不打开 WebView 加载 index.html）连续 5 次绝不回滚
+        for (int i = 0; i < 5; i++) {
+            HotUpdateManager homeOnly = f.start("2.4.0");
+            JSONObject s = state(homeOnly);
+            check("stable".equals(s.getString("activeKind")) && "2.4.0-p2".equals(s.getString("uiVersion")),
+                "native home-only startup must not increment active failures #" + i);
+        }
+
+        // 3. 防误回滚：偶发 2 次未确认启动后第 3 次成功 confirmHealthy 重置计数；已确认后的运行时崩溃不误回滚；过期 documentSlot 不得清除失败计数
+        for (int i = 0; i < 2; i++) {
+            HotUpdateManager unconfirmed = f.start("2.4.0");
+            try (InputStream in = unconfirmed.openUiAsset("index.html", n -> new ByteArrayInputStream(utf("builtin")))) {
+                check(in.read() == 'u', "unconfirmed boot still serves active slot #" + i);
+            }
+        }
+        HotUpdateManager healthyBoot = f.start("2.4.0");
+        try (InputStream in = healthyBoot.openUiAsset("index.html", n -> new ByteArrayInputStream(utf("builtin")))) {
+            check(in.read() == 'u', "third boot still tries active slot");
+        }
+        healthyBoot.confirmHealthy(null);
+        // 过期/空 documentSlot 不能清除失败计数，也不能标记已确认；用正确 currentSlot 才重置
+        healthyBoot.confirmHealthy(healthyBoot.currentSlot());
+        healthyBoot.handleRendererCrash();
+        check("stable".equals(state(healthyBoot).getString("activeKind")) && "2.4.0-p2".equals(state(healthyBoot).getString("uiVersion")),
+            "runtime crash after confirmHealthy must not roll back");
+
+        // 4. 连续 3 次 WebView 启动失败（均未 confirmHealthy），第 4 次冷启动自动回滚至 previousUi (2.4.0-p1)
+        for (int i = 0; i < 3; i++) {
+            HotUpdateManager failBoot = f.start("2.4.0");
+            try (InputStream in = failBoot.openUiAsset("index.html", n -> new ByteArrayInputStream(utf("builtin")))) {
+                check(in.read() == 'u', "consecutive failed boot #" + i);
+            }
+        }
+        HotUpdateManager rolledPrev = f.start("2.4.0");
+        JSONObject rolledPrevState = state(rolledPrev);
+        check("stable".equals(rolledPrevState.getString("activeKind"))
+            && "2.4.0-p1".equals(rolledPrevState.getString("uiVersion"))
+            && rolledPrevState.isNull("previousUiVersion")
+            && "active-startup-failure-limit".equals(rolledPrevState.getString("lastRollbackReason")),
+            "active rollback to previousUi after 3 consecutive failures");
+
+        // 5. 若回退后的 previousUi (2.4.0-p1) 也连续 3 次启动失败，继续兜底回滚到 builtin
+        for (int i = 0; i < 3; i++) {
+            HotUpdateManager failPrev = f.start("2.4.0");
+            try (InputStream in = failPrev.openUiAsset("index.html", n -> new ByteArrayInputStream(utf("builtin")))) {
+                check(in.read() == 'u', "cascading failed boot #" + i);
+            }
+        }
+        HotUpdateManager rolledBuiltin = f.start("2.4.0");
+        JSONObject rolledBuiltinState = state(rolledBuiltin);
+        check("builtin".equals(rolledBuiltinState.getString("activeKind"))
+            && "2.4.0".equals(rolledBuiltinState.getString("uiVersion"))
+            && "active-startup-failure-limit".equals(rolledBuiltinState.getString("lastRollbackReason")),
+            "cascading active rollback to builtin when no previousUi remains");
+
+        // 6. 同进程内未确认的 activeUi 连续 3 次渲染进程崩溃立即回滚至 previousUi 并触发 reload
+        File dir2 = new File(root, "crash-loop");
+        Fixture f2 = new Fixture(dir2);
+        HotUpdateManager m2 = f2.start("2.4.0");
+        stage(m2);
+        m2.applyPendingAndReload();
+        m2.confirmHealthy(m2.currentSlot());
+        f2.manifest.put("ui", new JSONObject(PATCH2));
+        stage(m2);
+        m2.applyPendingAndReload();
+        m2.confirmHealthy(m2.currentSlot());
+        int reloadsBefore = f2.reloads;
+        HotUpdateManager crashMgr = f2.start("2.4.0");
+        for (int i = 0; i < 2; i++) {
+            try (InputStream in = crashMgr.openUiAsset("index.html", n -> new ByteArrayInputStream(utf("builtin")))) {
+                check(in.read() == 'u', "crash attempt #" + i);
+            }
+            crashMgr.handleRendererCrash();
+            check("stable".equals(state(crashMgr).getString("activeKind")) && "2.4.0-p2".equals(state(crashMgr).getString("uiVersion")),
+                "first two crashes do not roll back yet #" + i);
+        }
+        try (InputStream in = crashMgr.openUiAsset("index.html", n -> new ByteArrayInputStream(utf("builtin")))) {
+            check(in.read() == 'u', "third crash attempt");
+        }
+        crashMgr.handleRendererCrash();
+        JSONObject crashedState = state(crashMgr);
+        check("stable".equals(crashedState.getString("activeKind"))
+            && "2.4.0-p1".equals(crashedState.getString("uiVersion"))
+            && "active-renderer-gone".equals(crashedState.getString("lastRollbackReason"))
+            && f2.reloads == reloadsBefore + 1,
+            "third consecutive unconfirmed renderer crash rolls back activeUi to previousUi");
+
+        // 7. 运行时磁盘损坏（activeUi/index.html 丢失）在下次加载 index.html 时自动回退到有效 previousUi
+        File dir3 = new File(root, "corrupt-slot");
+        Fixture f3 = new Fixture(dir3);
+        HotUpdateManager m3 = f3.start("2.4.0");
+        stage(m3);
+        m3.applyPendingAndReload();
+        m3.confirmHealthy(m3.currentSlot());
+        f3.manifest.put("ui", new JSONObject(PATCH2));
+        stage(m3);
+        m3.applyPendingAndReload();
+        m3.confirmHealthy(m3.currentSlot());
+        HotUpdateManager corruptMgr = f3.start("2.4.0");
+        check(new File(corruptMgr.currentSlot(), "index.html").delete(), "simulate active slot corruption");
+        try (InputStream in = corruptMgr.openUiAsset("index.html", n -> new ByteArrayInputStream(utf("builtin")))) {
+            check(in.read() == 'u', "corrupt activeUi falls back to previousUi and serves its index.html");
+        }
+        JSONObject corruptState = state(corruptMgr);
+        check("stable".equals(corruptState.getString("activeKind"))
+            && "2.4.0-p1".equals(corruptState.getString("uiVersion"))
+            && "active-slot-invalid".equals(corruptState.getString("lastRollbackReason")),
+            "corrupt active slot recovers to previousUi");
+
+        // 8. 无签名配置（空公钥/缺失签名）和被篡改的 minNativeVersion 槽位必须严格拒绝
+        try {
+            new HotUpdateManager(new File(root, "bad-pem"), "fixture", "2.4.0",
+                "https://api.prts325.top/v1/manifest.json", "", (u, l, p) -> new byte[0], () -> {});
+            throw new AssertionError("empty PEM must be rejected");
+        } catch (IllegalArgumentException expected) { checks++; }
+
+        File dir4 = new File(root, "unsigned-and-min-native");
+        Fixture f4 = new Fixture(dir4);
+        f4.manifest.getJSONObject("ui").remove("signature");
+        HotUpdateManager unsignedMgr = f4.start("2.4.0");
+        unsignedMgr.checkForUpdates();
+        check(settled(unsignedMgr).isNull("availableUi"), "unsigned ui entry rejected");
+
+        // 篡改 state.json 中的 minNativeVersion > 当前 nativeVersion 时，槽位必须被丢弃
+        File badSlotDir = new File(dir4, "hot-update/slots/ui-2.4.0-p1-tampered");
+        badSlotDir.mkdirs();
+        Files.write(new File(badSlotDir, "index.html").toPath(), utf("tampered"));
+        Files.write(new File(badSlotDir, "product.json").toPath(), utf("{\"id\":\"fixture\"}"));
+        JSONObject tamperedState = new JSONObject().put("activeUi", new JSONObject()
+            .put("version", "2.4.0-p1").put("nativeVersion", "2.4.0")
+            .put("minNativeVersion", "2.5.0").put("slotDir", badSlotDir.getName()).put("failures", 0));
+        Files.write(new File(dir4, "hot-update/state.json").toPath(), utf(tamperedState.toString()));
+        HotUpdateManager tamperedMgr = f4.start("2.4.0");
+        check("builtin".equals(state(tamperedMgr).getString("activeKind")), "slot with minNativeVersion > nativeVersion rejected");
+    }
+
     public static void main(String[] args) throws Exception {
         File root = Files.createTempDirectory("hot-update-tests-").toFile();
         try {
@@ -501,6 +662,7 @@ public final class HotUpdateManagerTest {
             mirrorUrlsFallbackAndValidation(new File(root, "mirrors"));
             check(HotUpdateManager.compareVersions("2.4.0", "2.2.3") > 0 && HotUpdateManager.compareVersions("2.2.3", "2.2.0") > 0, "rollout ordering");
             check(HotUpdateManager.compareVersions("2.4.0-p10", "2.4.0-p2") > 0 && HotUpdateManager.compareVersions("2.4.0-p0", "2.4.0") > 0, "patch ordering");
+            activeSelfProtection(new File(root, "active-self-protection"));
             watchdog(new File(root, "watchdog"));
             slots(new File(root, "ab"));
             archives(root);

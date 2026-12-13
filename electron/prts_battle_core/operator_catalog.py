@@ -44,6 +44,35 @@ _DEFAULT_STRATEGIST_NAMES: dict[str, str] = {
 
 _DEFAULT_POOL_COPIES: dict[str, int] = {"1": 12, "2": 14, "3": 18, "4": 16, "5": 8, "6": 5}
 
+_DEFAULT_BONDS: dict[str, dict[str, Any]] = {
+    "yanShip": {"ident": 1, "name": "炎", "kind": "core", "threshold": 3, "bench_activatable": False, "short_name": "炎"},
+    "sargonShip": {"ident": 2, "name": "萨尔贡", "kind": "core", "threshold": 3, "bench_activatable": False, "short_name": "萨尔"},
+    "victoriaShip": {"ident": 3, "name": "维多利亚", "kind": "core", "threshold": 3, "bench_activatable": False, "short_name": "维多"},
+    "kjeragShip": {"ident": 4, "name": "谢拉格", "kind": "core", "threshold": 3, "bench_activatable": False, "short_name": "谢拉"},
+    "egirShip": {"ident": 5, "name": "阿戈尔", "kind": "core", "threshold": 3, "bench_activatable": False, "short_name": "阿戈", "aliases": ["aegirShip"]},
+    "siracusaShip": {"ident": 6, "name": "叙拉古", "kind": "core", "threshold": 3, "bench_activatable": False, "short_name": "叙拉"},
+    "kazimierzShip": {"ident": 7, "name": "卡西米尔", "kind": "core", "threshold": 3, "bench_activatable": False, "short_name": "卡西"},
+    "ursusShip": {"ident": 8, "name": "乌萨斯", "kind": "core", "threshold": 3, "bench_activatable": False, "short_name": "乌萨"},
+    "iberiaShip": {"ident": 9, "name": "伊比利亚", "kind": "core", "threshold": 3, "bench_activatable": False, "short_name": "伊比"},
+    "lethaniaShip": {"ident": 10, "name": "莱塔尼亚", "kind": "core", "threshold": 3, "bench_activatable": False, "short_name": "莱塔", "aliases": ["leithanienShip"]},
+    "preciShip": {"ident": 11, "name": "精准", "kind": "sub", "threshold": 2, "bench_activatable": False, "short_name": "精准"},
+    "swiftShip": {"ident": 12, "name": "迅捷", "kind": "sub", "threshold": 2, "bench_activatable": False, "short_name": "迅捷"},
+    "skillfulShip": {"ident": 13, "name": "灵巧", "kind": "sub", "threshold": 2, "bench_activatable": False, "short_name": "灵巧"},
+    "steadShip": {"ident": 14, "name": "坚守", "kind": "sub", "threshold": 2, "bench_activatable": False, "short_name": "坚守"},
+    "deputShip": {"ident": 15, "name": "助力", "kind": "sub", "threshold": 2, "bench_activatable": False, "short_name": "助力"},
+    "visiShip": {"ident": 16, "name": "远见", "kind": "sub", "threshold": 2, "bench_activatable": True, "short_name": "远见"},
+    "miraShip": {"ident": 17, "name": "奇迹", "kind": "sub", "threshold": 2, "bench_activatable": True, "short_name": "奇迹"},
+    "investShip": {"ident": 18, "name": "投资人", "kind": "sub", "threshold": 3, "bench_activatable": True, "short_name": "投资"},
+    "raidShip": {"ident": 19, "name": "突袭", "kind": "sub", "threshold": 2, "bench_activatable": False, "short_name": "突袭"},
+    "indomShip": {"ident": 20, "name": "不屈", "kind": "sub", "threshold": 2, "bench_activatable": False, "short_name": "不屈"},
+    "maniShip": {"ident": 21, "name": "调和", "kind": "sub", "threshold": 1, "bench_activatable": False, "short_name": "调和"},
+    "emptyShip": {"ident": 22, "name": "协防干员", "kind": "sub", "threshold": 2, "bench_activatable": False, "short_name": "协防"},
+    "soloShip": {"ident": 23, "name": "独行", "kind": "sub", "threshold": 1, "bench_activatable": False, "short_name": "独行"},
+    "suntShip": {"ident": 24, "name": "绝技", "kind": "sub", "threshold": 2, "bench_activatable": False, "short_name": "绝技"},
+    "docShip": {"ident": 25, "name": "聚合", "kind": "sub", "threshold": 2, "bench_activatable": False, "short_name": "聚合"},
+    "arcaneShip": {"ident": 26, "name": "奥术", "kind": "sub", "threshold": 2, "bench_activatable": False, "short_name": "奥术"},
+}
+
 
 def _load_json_dict(path: Path) -> dict[str, Any] | None:
     try:
@@ -73,6 +102,9 @@ TRAP_BY_IDENTIFIER: dict[int, dict[str, Any]] = {}
 SHOP_EQUIPS: tuple[dict[str, Any], ...] = ()
 MODES_BY_ID: dict[str, dict[str, Any]] = {}
 POOL_COPIES_BY_TIER: dict[int, int] = {}
+BOND_IDENTIFIER_TO_ID: dict[int, str] = {}
+BOND_ID_TO_NAME: dict[str, str] = {}
+BOND_META_BY_ID: dict[str, dict[str, Any]] = {}
 ENEMY_POWER: dict[str, Any] = {}
 
 # Stable aliases pointing to the exact live dictionaries mutated in-place on hot reload
@@ -86,7 +118,7 @@ _ORIG_WAVE_POWER_CATALOG: Any = None
 def _is_valid_catalog_override(data: Any) -> bool:
     if not isinstance(data, dict) or not data:
         return False
-    dict_keys = ("operators", "strategists", "chess_by_id", "trap_by_id", "modes", "pool_copies_by_tier")
+    dict_keys = ("operators", "strategists", "chess_by_id", "trap_by_id", "modes", "pool_copies_by_tier", "bonds")
     recognized = False
     for key in dict_keys:
         if key in data:
@@ -200,6 +232,49 @@ def _apply_catalog_data(bundled: Mapping[str, Any], override: Mapping[str, Any] 
                     next_pool[int(k)] = int(v)
     POOL_COPIES_BY_TIER.clear()
     POOL_COPIES_BY_TIER.update(next_pool)
+
+    merged_bonds: dict[str, dict[str, Any]] = {k: dict(v) for k, v in _DEFAULT_BONDS.items()}
+    for src in (bundled.get("bonds"), ov.get("bonds")):
+        if isinstance(src, Mapping):
+            for bond_id, raw_meta in src.items():
+                if not isinstance(bond_id, str) or not bond_id.strip() or not isinstance(raw_meta, Mapping):
+                    continue
+                key = bond_id.strip()
+                prev_meta = dict(merged_bonds.get(key) or {})
+                for field_key, field_val in raw_meta.items():
+                    if field_key == "ident" and isinstance(field_val, int) and not isinstance(field_val, bool) and field_val > 0:
+                        prev_meta["ident"] = field_val
+                    elif field_key in ("name", "kind", "short_name") and isinstance(field_val, str) and field_val.strip():
+                        prev_meta[field_key] = field_val.strip()
+                    elif field_key == "threshold" and isinstance(field_val, int) and not isinstance(field_val, bool) and field_val > 0:
+                        prev_meta["threshold"] = field_val
+                    elif field_key == "bench_activatable" and isinstance(field_val, bool):
+                        prev_meta["bench_activatable"] = field_val
+                    elif field_key == "aliases" and isinstance(field_val, (list, tuple)):
+                        aliases = [str(a).strip() for a in field_val if isinstance(a, str) and a.strip()]
+                        if aliases:
+                            prev_meta["aliases"] = aliases
+                merged_bonds[key] = prev_meta
+
+    next_bond_ident: dict[int, str] = {}
+    next_bond_name: dict[str, str] = {}
+    for bond_id, meta in merged_bonds.items():
+        ident = meta.get("ident")
+        if isinstance(ident, int) and not isinstance(ident, bool) and ident > 0:
+            next_bond_ident[ident] = bond_id
+        name = meta.get("name")
+        if isinstance(name, str) and name.strip():
+            clean_name = name.strip()
+            next_bond_name[bond_id] = clean_name
+            for alias in meta.get("aliases") or ():
+                if isinstance(alias, str) and alias.strip():
+                    next_bond_name[alias.strip()] = clean_name
+    BOND_IDENTIFIER_TO_ID.clear()
+    BOND_IDENTIFIER_TO_ID.update(next_bond_ident)
+    BOND_ID_TO_NAME.clear()
+    BOND_ID_TO_NAME.update(next_bond_name)
+    BOND_META_BY_ID.clear()
+    BOND_META_BY_ID.update(merged_bonds)
 
 
 def _apply_enemy_power_data(bundled: Mapping[str, Any], override: Mapping[str, Any] | None = None, *, sync_wave_power: bool = False) -> None:

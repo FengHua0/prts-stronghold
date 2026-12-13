@@ -163,6 +163,10 @@ function productFlavorPlugin(product: ProductManifest, mode: string): Plugin {
       });
     },
     writeBundle() {
+      const catalogDir = path.join(outDir, 'catalog');
+      fs.mkdirSync(catalogDir, {recursive: true});
+      fs.copyFileSync(path.join(ROOT_DIR, 'electron/prts_battle_core/stronghold_catalog.json'),
+        path.join(catalogDir, 'stronghold_catalog.json'));
       if (fs.existsSync(iconSource)) {
         fs.copyFileSync(iconSource, path.join(outDir, product.faviconFile));
       }

@@ -2537,6 +2537,150 @@ html:not(.prts-hud-transparent, .prts-hud-safe-gpu) .d-guide.has-shop-bar,
   background: color-mix(in srgb, var(--st-canvas) 78%, var(--st-surface));
 }
 
+.st-cal-wizard {
+  border-left: 3px solid var(--st-accent);
+}
+
+.st-cal-steps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.st-cal-step-chip {
+  padding: 3px 8px;
+  border-radius: 2px;
+  border: 1px solid var(--st-line);
+  background: color-mix(in srgb, var(--st-surface) 88%, transparent);
+  color: var(--st-muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.st-cal-step-chip.is-current {
+  border-color: var(--st-accent);
+  background: color-mix(in srgb, var(--st-accent) 14%, var(--st-canvas));
+  color: var(--st-accent);
+}
+
+.st-cal-step-chip.is-done {
+  border-color: color-mix(in srgb, var(--st-sec, #38bdf8) 55%, var(--st-line));
+  color: var(--st-sec, #38bdf8);
+}
+
+.st-cal-quick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.st-cal-quick-row {
+  padding: 8px 10px;
+  border-radius: 2px;
+  border: 1px solid var(--st-line);
+  background: color-mix(in srgb, var(--st-surface) 82%, var(--st-canvas));
+}
+
+.st-cal-target-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 2px;
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.st-cal-target-tag.is-shop {
+  border: 1px solid color-mix(in srgb, var(--st-accent) 60%, var(--st-line));
+  background: color-mix(in srgb, var(--st-accent) 14%, var(--st-canvas));
+  color: var(--st-accent);
+}
+
+.st-cal-target-tag.is-left {
+  border: 1px solid color-mix(in srgb, var(--st-sec, #38bdf8) 60%, var(--st-line));
+  background: color-mix(in srgb, var(--st-sec, #38bdf8) 14%, var(--st-canvas));
+  color: var(--st-sec, #38bdf8);
+}
+
+.st-cal-fold {
+  border: 1px solid var(--st-line);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--st-canvas) 70%, var(--st-surface));
+}
+
+.st-cal-fold-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--st-ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  user-select: none;
+}
+
+.st-cal-fold-summary::-webkit-details-marker {
+  display: none;
+}
+
+.st-cal-fold-summary:hover {
+  background: color-mix(in srgb, var(--st-accent) 7%, transparent);
+}
+
+.st-cal-fold-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.st-cal-fold-meta em {
+  font-style: normal;
+  font-family: var(--font-mono, "MiSans", sans-serif);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--st-muted);
+}
+
+.st-cal-fold-chevron {
+  color: var(--st-muted);
+  transition: transform 140ms ease;
+}
+
+.st-cal-fold[open] .st-cal-fold-chevron {
+  transform: rotate(180deg);
+}
+
+.st-cal-fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 12px 12px;
+  border-top: 1px solid var(--st-line);
+  padding-top: 12px;
+}
+
+.st-cal-feedback[data-tone="info"] {
+  border: 1px solid var(--st-line);
+  border-left: 3px solid var(--st-accent);
+  background: color-mix(in srgb, var(--st-accent) 8%, var(--st-canvas));
+  color: var(--st-ink);
+}
+
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .st-cal-fold-summary {
+  font-size: 14px;
+}
+
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .st-cal-fold-summary {
+  font-size: 15px;
+}
+
 .st-cal-card-head {
   display: flex;
   align-items: center;

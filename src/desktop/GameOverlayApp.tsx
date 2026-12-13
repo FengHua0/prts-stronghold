@@ -52,6 +52,7 @@ export interface GameOverlayAppProps {
 type GameOverlayExtendedPush = GameOverlayPayloadPush & {
   companions?: HudCompanionOverlayPayload | null;
   viewport?: {
+    sceneGuard?: boolean; scenePaused?: boolean; exitCovered?: boolean;
     shopUiVisible?: boolean;
     companionUiVisible?: boolean;
     autoInsets?: OverlayAutoInsets | null;
@@ -60,6 +61,7 @@ type GameOverlayExtendedPush = GameOverlayPayloadPush & {
 };
 
 type GameOverlayExtendedState = GameOverlayBridgeState & {
+  sceneGuard?: boolean; scenePaused?: boolean; exitCovered?: boolean;
   shopUiVisible?: boolean;
   companionUiVisible?: boolean;
 };
@@ -176,6 +178,10 @@ function resolveInitialViewport(explicit?: { width: number; height: number }): {
   return { width: 1920, height: 1080 };
 }
 
+function sceneHint(view: { scenePaused?: boolean; exitCovered?: boolean }) {
+  return view.scenePaused ? '浮层已临时暂停' : view.exitCovered ? '请移开遮住游戏左上角的浮窗' : '';
+}
+
 export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   initialPayload,
   initialCompanions,
@@ -202,6 +208,8 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   });
   const [companions, setCompanions] = useState<HudCompanionOverlayPayload | null>(() => initialCompanions ?? null);
   const [syncedThemeId, setSyncedThemeId] = useState<string | null>(() => initialCompanions?.themeId ?? null);
+  const [sceneNotice, setSceneNotice] = useState('');
+  const [sceneGuard, setSceneGuard] = useState(false);
   const [shopUiVisible, setShopUiVisible] = useState<boolean>(initialShopUiVisible);
   const [companionUiVisible, setCompanionUiVisible] = useState<boolean>(initialCompanionUiVisible);
   const [shopEnabled, setShopEnabled] = useState<boolean>(initialShopEnabled);
@@ -298,7 +306,12 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       }
     };
 
-    const applyCompanionVisibility = (nextVisible: boolean) => {
+    const applyCompanionVisibility = (nextVisible: boolean, strict = false) => {
+      if (strict) {
+        clearCompanionHideTimer();
+        setCompanionUiVisible(nextVisible);
+        return;
+      }
       if (nextVisible) {
         clearCompanionHideTimer();
         setCompanionUiVisible(true);
@@ -356,6 +369,8 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
     const applyBridgeState = (rawState: GameOverlayBridgeState | null | undefined) => {
       const state = rawState as GameOverlayExtendedState | null | undefined;
       if (!alive || !state) return;
+      setSceneGuard(Boolean(state.sceneGuard));
+      setSceneNotice(sceneHint(state));
       syncCalibrationState(state);
       if (typeof state.calibrationPreview === 'boolean') {
         setCalibrationPreview(state.calibrationPreview);
@@ -364,10 +379,10 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
         setIsDragging(state.dragging);
       }
       if (typeof state.shopUiVisible === 'boolean') {
-        applyShopVisibility(state.shopUiVisible, state.shopInsets === null);
+        applyShopVisibility(state.shopUiVisible, Boolean(state.sceneGuard) || state.shopInsets === null);
       }
       if (typeof state.companionUiVisible === 'boolean') {
-        applyCompanionVisibility(state.companionUiVisible);
+        applyCompanionVisibility(state.companionUiVisible, state.sceneGuard);
       }
       if (typeof state.prefs?.enabled === 'boolean') {
         setShopEnabled(state.prefs.enabled);
@@ -425,11 +440,15 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       if (typeof envelope.prefs?.enabled === 'boolean') {
         setShopEnabled(envelope.prefs.enabled);
       }
+      if (envelope.viewport) {
+        setSceneGuard(Boolean(envelope.viewport.sceneGuard));
+        setSceneNotice(sceneHint(envelope.viewport));
+      }
       if (typeof envelope.viewport?.shopUiVisible === 'boolean') {
-        applyShopVisibility(envelope.viewport.shopUiVisible, envelope.shopInsets === null);
+        applyShopVisibility(envelope.viewport.shopUiVisible, Boolean(envelope.viewport.sceneGuard) || envelope.shopInsets === null);
       }
       if (typeof envelope.viewport?.companionUiVisible === 'boolean') {
-        applyCompanionVisibility(envelope.viewport.companionUiVisible);
+        applyCompanionVisibility(envelope.viewport.companionUiVisible, envelope.viewport.sceneGuard);
       }
       if (typeof envelope.calibrationPreview === 'boolean') {
         setCalibrationPreview(envelope.calibrationPreview);
@@ -481,7 +500,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   const showShopCards = shopEnabled && shopUiVisible;
   const activeMarkers = showShopCards && payload?.active ? payload.shopMarkers : [];
   const showCompanions = Boolean(
-    (calibrationPreview || companionUiVisible || companionLockVisible)
+    (companionUiVisible || (!sceneGuard && (calibrationPreview || companionLockVisible)))
     && companions
     && companions.visible
     && companions.view !== 'off'
@@ -506,7 +525,8 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   if (pickTarget && pickId !== undefined && calibrationPreview) {
     const left = pickTarget === 'left';
     return <div className="go-root" data-theme={displayTheme}>
-      <FramePointPicker key={pickId} pickId={pickId} grid={{
+      <FramePointPicker key={pickId} pickId={pickId}
+        countKnown={left ? Boolean(companions?.portraitSlots || companions?.rows?.length) : Boolean(payload?.totalSlots)} grid={{
         target: pickTarget, ...viewport, theme: overlayTheme, count: left ? calRows : calTotalSlots,
         uiScale: left ? effectiveUiScale : shopUiScale, insets: left ? autoInsets : shopInsets,
       }} />
@@ -915,7 +935,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
               '--go-comp-accent': 'var(--go-track-accent)', '--go-comp-text': 'var(--go-track-text)',
             } as React.CSSProperties}
           >
-            {Array.from({ length: calRows }, (_, slotIdx) => {
+            {companionUiVisible && Array.from({ length: calRows }, (_, slotIdx) => {
               const geom = computeCompanionSlotGeometry(
                 slotIdx,
                 viewport.width,
@@ -941,7 +961,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                 </div>
               );
             })}
-            {calSlots.map((slot, idx) => {
+            {shopUiVisible && calSlots.map((slot, idx) => {
               const rect = computeShopSlotRect(
                 slot,
                 viewport.width,
@@ -971,14 +991,14 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
               <div className="go-cal-pill-head">
                 <strong>对齐试框（8 秒自动关闭 · 不影响点击游戏）</strong>
               </div>
-              <div className="go-cal-pill-legend">
-                <span className="go-cal-swatch is-left"><i aria-hidden="true" />青框 = 左侧队友头像（核对是否套准头像）</span>
-                <span className="go-cal-swatch is-shop"><i aria-hidden="true" />金框 = 底部商店卡槽（休战期亦预显位置）</span>
-              </div>
+              {sceneNotice ? <div role="status">{sceneNotice}</div> : <div className="go-cal-pill-legend">
+                <span className="go-cal-swatch is-left"><i aria-hidden="true" />{companionUiVisible ? '青框 = 左侧队友头像' : '请回到自己的棋盘，显示队友栏'}</span>
+                <span className="go-cal-swatch is-shop"><i aria-hidden="true" />{shopUiVisible ? '金框 = 底部商店卡槽' : '请在备战时展开商店'}</span>
+              </div>}
               <div className="go-cal-pill-action">
-                套准即正常；若偏移可在「框位校准」微调 X/Y/缩放（微调自动续时）或点「两点校准」，对齐后点「锁定位置」。
+                {(shopUiVisible || companionUiVisible) && '有偏移请用「两点校准」，对齐后可「锁定位置」。'}
               </div>
-              <div className="go-cal-pill-meta">
+              {isDemo && <div className="go-cal-pill-meta">
                 双区对齐校准预览 · {Math.round(viewport.width)}×{Math.round(viewport.height)} @{dpiScalePct}% · UI {Math.round(effectiveUiScale)}%
                 {shopUiScale !== effectiveUiScale ? ` · 商店 ${shopUiScale}%` : ''}
                 {calibrationState.companionPositionLocked ? ' · 左框已锁定' : autoInsets?.locked ? ` · 自动锚点(${autoInsets.left}px)` : ''}
@@ -989,7 +1009,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                 {hasCustomShopCal && (
                   ` · 商店 X${shopCalibration.offsetX >= 0 ? `+${shopCalibration.offsetX}` : shopCalibration.offsetX} Y${shopCalibration.offsetY >= 0 ? `+${shopCalibration.offsetY}` : shopCalibration.offsetY} ${shopCalibration.scale}%`
                 )}
-              </div>
+              </div>}
             </div>
           </div>
         )}

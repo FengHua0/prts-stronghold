@@ -28,66 +28,7 @@ MAX_UPLINK_HIT_DAMAGE = 20_000_000
 HelpKill = tuple[int, bool, int] | tuple[int, bool, int, int] | tuple[int, bool, int, int, str]
 StepAction = tuple[int, tuple[int, ...]]
 
-# 官方 V3_1 act3autochess bondInfoDict 1..26 枚举号 → bondId 映射
-BOND_IDENTIFIER_TO_ID: dict[int, str] = {
-    1: "yanShip",
-    2: "sargonShip",
-    3: "victoriaShip",
-    4: "kjeragShip",
-    5: "egirShip",
-    6: "siracusaShip",
-    7: "kazimierzShip",
-    8: "ursusShip",
-    9: "iberiaShip",
-    10: "lethaniaShip",
-    11: "preciShip",
-    12: "swiftShip",
-    13: "skillfulShip",
-    14: "steadShip",
-    15: "deputShip",
-    16: "visiShip",
-    17: "miraShip",
-    18: "investShip",
-    19: "raidShip",
-    20: "indomShip",
-    21: "maniShip",
-    22: "emptyShip",
-    23: "soloShip",
-    24: "suntShip",
-    25: "docShip",
-    26: "arcaneShip",
-}
-
-BOND_ID_TO_NAME: dict[str, str] = {
-    "yanShip": "炎",
-    "sargonShip": "萨尔贡",
-    "victoriaShip": "维多利亚",
-    "kjeragShip": "谢拉格",
-    "egirShip": "阿戈尔",
-    "aegirShip": "阿戈尔",
-    "siracusaShip": "叙拉古",
-    "kazimierzShip": "卡西米尔",
-    "ursusShip": "乌萨斯",
-    "iberiaShip": "伊比利亚",
-    "lethaniaShip": "莱塔尼亚",
-    "leithanienShip": "莱塔尼亚",
-    "preciShip": "精准",
-    "swiftShip": "迅捷",
-    "skillfulShip": "灵巧",
-    "steadShip": "坚守",
-    "deputShip": "助力",
-    "visiShip": "远见",
-    "miraShip": "奇迹",
-    "investShip": "投资人",
-    "raidShip": "突袭",
-    "indomShip": "不屈",
-    "maniShip": "调和",
-    "emptyShip": "协防干员",
-    "soloShip": "独行",
-    "suntShip": "绝技",
-    "docShip": "聚合",
-    "arcaneShip": "奥术",
-}
+from .operator_catalog import BOND_IDENTIFIER_TO_ID, BOND_ID_TO_NAME
 
 
 def _has_packed_board_positions(positions: Mapping | None) -> bool:
@@ -815,6 +756,12 @@ class MatchStats:
             prev = self.seat_loadouts.get(seat)
             if 'skill_status' in shop and (prev is None or summary['round'] >= prev.get('round', 0)):
                 self.reminders[seat] = {key: shop[key] for key in ('seat', 'round', 'coin', 'free_refresh_cnt', 'skill_id', 'skill_status')}
+            # Shop-only refreshes do not report the board. Keep the last authoritative
+            # observation for this round only (including a board that explicitly cleared).
+            if prev and summary["round"] == prev.get("round") and not raw_bonds and (prev.get("raw_bonds") or prev.get("board_bonds_received")):
+                for key in ("raw_bonds", "live_bonds", "board_bonds_received"):
+                    if key in prev:
+                        summary[key] = prev[key]
             if prev is None or summary["round"] >= prev.get("round", 0):
                 self.seat_loadouts[seat] = summary
                 self.loadout_revision += 1

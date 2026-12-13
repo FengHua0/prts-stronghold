@@ -37,9 +37,9 @@ export function CalibrationGuide({ product, surface, adjusted, canPreview, onIns
       <div className="calibration-guide-copy">
         <strong>{adjusted ? '沿用你的微调' : '标准对齐'}</strong>
         <span>{error ? '暂时无法预览，请重新打开悬浮窗。' : canPreview
-          ? '点「试框 8 秒」在画面核对：青框对左头像，金框对商店槽（不挡点击），偏了再调。'
+          ? '三步速校：① 点「试框 8 秒」核对（青框=左头像，金框=商店槽，不挡点击）→ ② 偏了用两点校准 → ③ 套准锁定。'
           : adjusted ? '已保留原位置和缩放。偏了再到悬浮窗试框核对。'
-            : '按屏幕自动对齐，无需授权。偏了再到悬浮窗试框核对。'}</span>
+            : '调整位置无需授权。安卓贴框需先授权画面，再回到己方棋盘试框。'}</span>
       </div>
       <div className="calibration-guide-actions">
         <button type="button" data-testid="calibration-inspect" onClick={async () => {

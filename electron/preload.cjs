@@ -161,6 +161,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       },
     },
     gameOverlay: {
+      diagnostic: () => ipcRenderer.invoke('game-overlay-diagnostic'),
       getState: () => ipcRenderer.invoke('game-overlay-get'),
       updatePrefs: (patch) => ipcRenderer.invoke('game-overlay-prefs', patch),
       syncPayload: (payload) => ipcRenderer.invoke('game-overlay-payload', payload),

@@ -156,6 +156,9 @@ export interface GameOverlayViewportState {
   prtsFocused: boolean;
   occluded: boolean;
   prtsOccluded?: boolean;
+  sceneGuard?: boolean;
+  scenePaused?: boolean;
+  exitCovered?: boolean;
   shopUiVisible?: boolean;
   companionUiVisible?: boolean;
   dragging: boolean;
@@ -219,6 +222,9 @@ export interface GameOverlayBridgeState extends CalibrationState {
   prtsFocused?: boolean;
   occluded?: boolean;
   prtsOccluded?: boolean;
+  sceneGuard?: boolean;
+  scenePaused?: boolean;
+  exitCovered?: boolean;
   shopUiVisible?: boolean;
   shopVisualConfirmed?: boolean;
   shopVisualDegraded?: boolean;

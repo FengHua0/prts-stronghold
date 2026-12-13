@@ -49,6 +49,25 @@ const ALLOWED_SLOT_ORDER_MODES = new Set([
   'fixed',
 ]);
 
+// Only bounded numeric data crosses into the watcher; never evaluate a downloaded script.
+function withSceneRules(script, root) {
+  if (!root) return script;
+  try {
+    const file = path.join(root, 'catalog', 'pc-overlay-rules.json');
+    if (fs.statSync(file).size > 8192) return script;
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    if (cfg.schema !== 1 || typeof cfg.enabled !== 'boolean') return script;
+    const keys = ['exitRed', 'exitGlyph', 'clock', 'portraits', 'boardWest', 'boardEast', 'centerDark', 'centerPaper', 'railEdges', 'exitEdges', 'reserveEdges', 'exchangeEdges'];
+    const rows = keys.map(key => cfg.regions[key]);
+    if (!Number.isInteger(cfg.confirmFrames) || cfg.confirmFrames < 1 || cfg.confirmFrames > 5
+      || !rows.every(row => Array.isArray(row) && row.length === 6 && row.every(Number.isSafeInteger)
+        && row[0] >= 0 && row[0] < row[2] && row[2] <= 384 && row[1] >= 0 && row[1] < row[3] && row[3] <= 216
+        && row[4] > 0 && row[4] <= 255 && row[5] > 0 && row[5] <= 100)) return script;
+    return script.replace('/*scene-config*/',
+      `SceneConfirm = ${cfg.enabled ? cfg.confirmFrames : 0}; SceneRules = new int[] { ${rows.flat().join(',')} };`);
+  } catch { return script; }
+}
+
 const PS_VIEWPORT_WATCHER_SCRIPT = String.raw`
 param([int]$PrtsPid = 0)
 $ErrorActionPreference = 'Stop'
@@ -94,6 +113,7 @@ public static class PrtsGameViewportWatcher {
   const int MAX_CAPTURE_H = 2600;
 
   static volatile bool _checkShopUi = false;
+  static volatile bool _allowUnfocused;
   static volatile bool _checkCompanionUi = false;
   static volatile int _uiScale = 100;
   static volatile int _totalSlots = 5;
@@ -261,6 +281,22 @@ public static class PrtsGameViewportWatcher {
       return true;
     }
 
+    public bool Thumbnail(int x, int y, int w, int h, out byte[] pixels) {
+      pixels = null;
+      if (w < 160 || h < 90 || !EnsureBuffer(384, 216)) return false;
+      IntPtr dc = GetDC(IntPtr.Zero);
+      if (dc == IntPtr.Zero) return false;
+      try {
+        // COLORONCOLOR drops source rows instead of combining glyphs with their dark background.
+        if (SetStretchBltMode(_memDc, 3) == 0) return false;
+        if (!StretchBlt(_memDc, 0, 0, 384, 216, dc, x, y, w, h, SRCCOPY)) return false;
+        if (!GdiFlush()) return false;
+        Marshal.Copy(_bitsPtr, _buffer, 0, 384 * 216 * 4);
+        pixels = _buffer;
+        return true;
+      } finally { ReleaseDC(IntPtr.Zero, dc); }
+    }
+
     public bool Capture(int srcX, int srcY, int w, int h, out byte[] bgra) {
       bgra = null;
       if (!EnsureBuffer(w, h)) return false;
@@ -268,6 +304,7 @@ public static class PrtsGameViewportWatcher {
       if (screenDc == IntPtr.Zero) return false;
       try {
         if (!BitBlt(_memDc, 0, 0, w, h, screenDc, srcX, srcY, SRCCOPY)) return false;
+        if (!GdiFlush()) return false;
         Marshal.Copy(_bitsPtr, _buffer, 0, w * h * 4);
         bgra = _buffer;
         return true;
@@ -405,6 +442,12 @@ public static class PrtsGameViewportWatcher {
   static extern bool DeleteObject(IntPtr hObject);
 
   [DllImport("gdi32.dll")]
+  static extern int SetStretchBltMode(IntPtr dc, int mode);
+  [DllImport("gdi32.dll")]
+  static extern bool StretchBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, int sw, int sh, uint op);
+  [DllImport("gdi32.dll")]
+  static extern bool GdiFlush();
+  [DllImport("gdi32.dll")]
   static extern bool BitBlt(IntPtr hdcDest, int nXDest, int nYDest, int nWidth, int nHeight, IntPtr hdcSrc, int nXSrc, int nYSrc, uint dwRop);
 
   [DllImport("dwmapi.dll")]
@@ -505,6 +548,8 @@ public static class PrtsGameViewportWatcher {
           }
 
           bool parsedCompanionCheck;
+          bool unfocused;
+          if (TryParseJsonBool(line, "allowUnfocused", out unfocused)) _allowUnfocused = unfocused;
           if (TryParseJsonBool(line, "checkCompanionUi", out parsedCompanionCheck)) {
             _checkCompanionUi = parsedCompanionCheck;
           }
@@ -1353,6 +1398,67 @@ public static class PrtsGameViewportWatcher {
     return false;
   }
 
+  // Coordinates refer to a 384x216 thumbnail of the actual game surface, not the desktop.
+  static int SceneConfirm = 2;
+  static int[] SceneRules = {
+    6,5,28,24,48,30, 6,5,28,24,91,3, 340,2,384,32,130,4, 6,41,27,140,145,4,
+    70,50,106,138,68,36, 290,50,346,138,68,36, 115,94,269,132,50,58, 201,94,260,130,140,55,
+    6,41,27,140,55,6, 6,5,28,24,55,3, 327,162,383,198,55,10, 2,178,55,215,55,4
+  };
+  static PrtsGameViewportWatcher() { /*scene-config*/ }
+
+  static bool Region(byte[] pixels, int id) {
+    int k = id * 6, threshold = SceneRules[k+4], matches = 0, count = 0;
+    for (int y = SceneRules[k+1]; y < SceneRules[k+3]; y++) {
+      for (int x = SceneRules[k]; x < SceneRules[k+2]; x++) {
+        int i = (384*y+x)*4, b = pixels[i], g = pixels[i+1], r = pixels[i+2];
+        int light = (r+g+b)/3;
+        bool hit = id == 0 ? r >= threshold && IsCrimsonExitPixel(r,g,b)
+          : id >= 8 ? x > 0 && Math.Abs(light - (pixels[i-4]+pixels[i-3]+pixels[i-2])/3) >= threshold
+          : id == 6 ? light < threshold
+          : light >= threshold && (id != 7 || Math.Max(r,Math.Max(g,b))-Math.Min(r,Math.Min(g,b)) < 48);
+        if (hit) matches++;
+        count++;
+      }
+    }
+    return matches*100 >= count*SceneRules[k+5];
+  }
+
+  // Bit 1: native player rail. Bit 2: allow the separate shelf detector to vote.
+  public static int SceneMask(byte[] pixels, bool detail) {
+    if (SceneConfirm == 0 || detail || pixels == null || pixels.Length < 384*216*4
+      || !Region(pixels,0) || !Region(pixels,1) || !Region(pixels,9) || Region(pixels,7)) return 0;
+    bool west = Region(pixels,4), east = Region(pixels,5), portraits = Region(pixels,3) && Region(pixels,8);
+    // During clock animation require both lower controls and a sharp rail instead.
+    if (!Region(pixels,2) && !(west && east && portraits && Region(pixels,10) && Region(pixels,11))) return 0;
+    if (west && east && !Region(pixels,6)) return portraits ? 3 : 2;
+    // A full-width roster replaces both board flanks, but not the shop below it.
+    return !west && !east && portraits && Region(pixels,6) ? 2 : 0;
+  }
+
+  // Only block luminance leaves the watcher; text, colours and raw frames never cross IPC.
+  static string LightMap(byte[] pixels) {
+    StringBuilder result = new StringBuilder(288);
+    for (int y=0; y<216; y+=18) for (int x=0; x<384; x+=16) {
+      int sum=0;
+      for (int j=y; j<y+18; j++) for (int i=x; i<x+16; i++) {
+        int k=(j*384+i)*4;
+        sum+=pixels[k]+pixels[k+1]+pixels[k+2];
+      }
+      result.Append("0123456789abcdef"[sum/(16*18*3*16)]);
+    }
+    return result.ToString();
+  }
+
+  public sealed class SceneGate {
+    int leftHits, shopHits;
+    public int Observe(int mask) {
+      leftHits = (mask & 1) == 0 ? 0 : Math.Min(5, leftHits+1);
+      shopHits = (mask & 2) == 0 ? 0 : Math.Min(5, shopHits+1);
+      return SceneConfirm == 0 ? 0 : (leftHits >= SceneConfirm ? 1 : 0) | (shopHits >= SceneConfirm ? 2 : 0);
+    }
+  }
+
   public static bool EvaluateBoardHudState(
     bool exitRoiBlockedByPrts,
     double crimsonPct,
@@ -1942,6 +2048,7 @@ public static class PrtsGameViewportWatcher {
     bool lastTrimActive = false;
     int trimConfirmStreak = 0;
     long lastTrimCheckMs = -10000;
+    bool exitCovered = false, prevExitCovered = false;
     bool prevForegroundClear = false;
     long focusSettleUntilMs = -10000;
 
@@ -1979,9 +2086,14 @@ public static class PrtsGameViewportWatcher {
     int lastAutoInsetL = -1, lastAutoInsetR = -1;
     int lastBoardUi = 0, lastShelfUi = 0, lastShelfInset = -1;
 
+    SceneGate sceneGate = new SceneGate();
+    int sceneMask = 0;
+    string lightMap = "";
+    long lastMapMs = -10000;
     using (ShopStripCapture stripCapture = new ShopStripCapture())
     using (ShopStripCapture barCapture = new ShopStripCapture())
     using (ShopStripCapture cornerCapture = new ShopStripCapture())
+    using (ShopStripCapture sceneCapture = new ShopStripCapture())
     using (ShopStripCapture detailCapture = new ShopStripCapture()) {
       while (true) {
         long nowMs = sw.ElapsedMilliseconds;
@@ -2092,7 +2204,7 @@ public static class PrtsGameViewportWatcher {
 
             // Suppress sampling from the first press through the release animation,
             // not just after the slower HUD drag indicator switches on.
-            if (lbtnDown && foreground) shelfSettleUntilMs = nowMs + SHOP_CHECK_INTERVAL_MS;
+            if (lbtnDown && gameFocused) shelfSettleUntilMs = nowMs + SHOP_CHECK_INTERVAL_MS;
             bool shelfInMotion = nowMs < shelfSettleUntilMs;
 
             RECT occRect = cr;
@@ -2114,7 +2226,7 @@ public static class PrtsGameViewportWatcher {
 
             occluded = IsOccluded(current.TopHwnd, current.GamePid, current.RenderPid, prtsPid, occRect, out prtsOccluded);
 
-            bool foregroundClear = foreground && !occluded;
+            bool foregroundClear = (foreground || _allowUnfocused) && !occluded;
             if (foregroundClear && !prevForegroundClear) {
               // Give DirectX / DWM a short settle window after Alt+Tab return so unsettled black frames
               // never flash companionUiVisible false or trigger false black-bar trimming.
@@ -2159,6 +2271,7 @@ public static class PrtsGameViewportWatcher {
             height = cr.Bottom - cr.Top;
 
             if (width != anchorLastW || height != anchorLastH || lastConfiguredUi != uiScale) {
+              sceneMask = sceneGate.Observe(0);
               lastConfiguredUi = uiScale;
               shopUiVisible = false;
               shopNegStreak = shopSteadyTicks = 0;
@@ -2188,7 +2301,10 @@ public static class PrtsGameViewportWatcher {
               shelf.Freeze();
               freezeShelfFit = true;
             }
-            if (probeBoard && !occluded && !prtsOccluded) {
+            if (!probeBoard || occluded || prtsOccluded || !foregroundClear || dragging || inFocusSettle) {
+              sceneMask = sceneGate.Observe(0);
+            }
+            if (probeBoard && !occluded && !prtsOccluded && foregroundClear && !dragging && !inFocusSettle) {
               int compIntervalMs = (companionSteadyTicks >= 2 && companionHideStreak == 0 && board.Locked) ? COMPANION_STEADY_INTERVAL_MS : COMPANION_CHECK_INTERVAL_MS;
               if (!shelfInMotion && !inFocusSettle && (nowMs - lastCompanionCheckMs >= compIntervalMs)) {
                 lastCompanionCheckMs = nowMs;
@@ -2202,6 +2318,7 @@ public static class PrtsGameViewportWatcher {
                 exitRoi.Right = cr.Left + insetX + (int)Math.Round(144.0 * bScale);
                 exitRoi.Bottom = cr.Top + (int)Math.Round(120.0 * bScale);
                 bool exitBlocked = IsRoiCoveredByOwnPrtsWindow(current.TopHwnd, prtsPid, cr, exitRoi);
+                exitCovered = exitBlocked;
                 bool prevCompVisible = companionUiVisible;
                 double crimPct = 0.0;
                 bool detailBlue = false;
@@ -2215,8 +2332,17 @@ public static class PrtsGameViewportWatcher {
                 if (detailCapture.Capture(cr.Left, cr.Top + stripTop, dStripW, dStripH, out detailBuf)) {
                   detailBlue = EvaluateOperatorDetailBlueBar(detailBuf, dStripW, dStripH, width, height, stripTop, insetX);
                   if (!detailBlue && insetX > 0) detailBlue = EvaluateOperatorDetailBlueBar(detailBuf, dStripW, dStripH, width, height, stripTop, 0);
-                  freezeShelfFit = detailBlue || !foregroundClear;
-                  if (!freezeShelfFit) {
+                  byte[] thumb = null;
+                  int right = board.Locked ? board.Right : naturalInset;
+                  int mask = !exitBlocked && sceneCapture.Thumbnail(cr.Left + insetX, cr.Top, width-insetX-right, height, out thumb)
+                    ? SceneMask(thumb, detailBlue) : 0;
+                  sceneMask = sceneGate.Observe(mask);
+                  if (sceneMask != 0 && (lightMap.Length == 0 || nowMs - lastMapMs >= 1000)) {
+                    lightMap = LightMap(thumb);
+                    lastMapMs = nowMs;
+                  }
+                  freezeShelfFit = detailBlue || !foregroundClear || sceneMask == 0;
+                  if (!detailBlue && foregroundClear) {
                     if (DetectPortraitAnchor(detailBuf, dStripW, dStripH, stripTop, width, height, naturalInset, out detL, out detUi)) {
                       detR = naturalInset;
                     } else if (!exitBlocked) {
@@ -2236,6 +2362,7 @@ public static class PrtsGameViewportWatcher {
                   board.Freeze();
                   freezeShelfFit = true;
                   companionSteadyTicks = 0;
+                  sceneMask = sceneGate.Observe(0);
                   if (++companionGdiFailStreak >= 3) {
                     companionUiVisible = true;
                     companionHideStreak = 0;
@@ -2254,8 +2381,9 @@ public static class PrtsGameViewportWatcher {
               lastCompanionCheckMs = -10000;
             }
 
+            companionUiVisible = checkCompanionUi && (sceneMask & 1) != 0;
             if (!checkShopUi || shelfInMotion || freezeShelfFit) shelf.Freeze();
-            if (checkShopUi && !occluded && !prtsOccluded) {
+            if (checkShopUi && (sceneMask & 2) != 0 && !occluded && !prtsOccluded) {
               bool seqChanged = (seenCfgSeq != lastCheckedSeq);
               int shopIntervalMs = (shopSteadyTicks >= 2 && shopNegStreak == 0) ? SHOP_STEADY_INTERVAL_MS : SHOP_CHECK_INTERVAL_MS;
               if (shelfInMotion) {
@@ -2294,6 +2422,7 @@ public static class PrtsGameViewportWatcher {
                       totalSlots, minAnchorsRequired, board.Left, rightCornerBlocked, freezeShelfFit);
                     // On a cold start do not paint one frame at the configured
                     // scale while the first detected grid is still unconfirmed.
+                    if (!rawVisible) shopUiVisible = false;
                     if (rawVisible && shelf.Ready) {
                       shopUiVisible = true;
                       shopNegStreak = 0;
@@ -2316,6 +2445,7 @@ public static class PrtsGameViewportWatcher {
                     shelf.Freeze();
                     gdiFailStreak++;
                     shopSteadyTicks = 0;
+                    shopUiVisible = false;
                     if (gdiFailStreak >= 3) {
                       shopUiVisible = false;
                       shopNegStreak = 0;
@@ -2368,13 +2498,18 @@ public static class PrtsGameViewportWatcher {
           }
         }
 
+        if (sceneMask == 0) lightMap = "";
+        if (current == null || minimizedTarget || occluded || prtsOccluded || dragging) {
+          sceneMask = sceneGate.Observe(0);
+          companionUiVisible = shopUiVisible = false;
+        }
         long hwndVal = current != null ? current.TopHwnd.ToInt64() : (minimizedTarget ? minimizedHwnd.ToInt64() : 0L);
         bool minimized = (current == null && minimizedTarget);
         // The protocol timeout must not run before we can sample the first grid.
         bool shopColdPause = checkShopUi && current != null && !shelf.Ready
           && (nowMs < shelfSettleUntilMs || nowMs < focusSettleUntilMs);
 
-        bool changed = !hasEmitted
+        bool changed = !hasEmitted || exitCovered != prevExitCovered || (lightMap.Length > 0 && lastMapMs == nowMs)
           || !string.Equals(client, lastClient, StringComparison.Ordinal)
           || Math.Abs(x - lastX) >= 1
           || Math.Abs(y - lastY) >= 1
@@ -2406,6 +2541,7 @@ public static class PrtsGameViewportWatcher {
           lastPrtsFg = prtsFocused;
           lastOcc = occluded;
           lastPrtsOcc = prtsOccluded;
+          prevExitCovered = exitCovered;
           lastDrag = dragging;
           lastShopCaptureFailed = gdiFailStreak >= 3;
           lastShopUiVisible = shopUiVisible;
@@ -2419,7 +2555,7 @@ public static class PrtsGameViewportWatcher {
           try {
             Console.Out.WriteLine(string.Format(
               CultureInfo.InvariantCulture,
-              "{{\"client\":\"{0}\",\"x\":{1},\"y\":{2},\"width\":{3},\"height\":{4},\"foreground\":{5},\"prtsFocused\":{6},\"occluded\":{7},\"prtsOccluded\":{8},\"dragging\":{9},\"shopUiVisible\":{10},\"companionUiVisible\":{11},\"shopCheckSeq\":{12},\"hwnd\":{13},\"minimized\":{14},\"autoInsetLeft\":{15},\"autoInsetRight\":{16},\"autoAnchorLocked\":{17},\"boardUiScale\":{18},\"shopUiScale\":{19},\"shopInset\":{20},\"shopCaptureFailed\":{21},\"shopColdPause\":{22}}}",
+              "{{\"client\":\"{0}\",\"x\":{1},\"y\":{2},\"width\":{3},\"height\":{4},\"foreground\":{5},\"prtsFocused\":{6},\"occluded\":{7},\"prtsOccluded\":{8},\"dragging\":{9},\"shopUiVisible\":{10},\"companionUiVisible\":{11},\"shopCheckSeq\":{12},\"hwnd\":{13},\"minimized\":{14},\"autoInsetLeft\":{15},\"autoInsetRight\":{16},\"autoAnchorLocked\":{17},\"boardUiScale\":{18},\"shopUiScale\":{19},\"shopInset\":{20},\"shopCaptureFailed\":{21},\"shopColdPause\":{22},\"sceneGuard\":true,\"scenePaused\":{24},\"exitCovered\":{25},\"lightMap\":\"{23}\"}}",
               client, x, y, width, height,
               foreground ? "true" : "false",
               prtsFocused ? "true" : "false",
@@ -2433,7 +2569,7 @@ public static class PrtsGameViewportWatcher {
               minimized ? "true" : "false",
               board.Left, board.Right, board.Locked ? "true" : "false",
               board.Ui, shelf.Ui, shelf.Inset, lastShopCaptureFailed ? "true" : "false",
-              shopColdPause ? "true" : "false"
+              shopColdPause ? "true" : "false", sceneMask != 0 ? lightMap : "", SceneConfirm == 0 ? "true" : "false", exitCovered ? "true" : "false"
             ));
             Console.Out.Flush();
           } catch {
@@ -2794,11 +2930,12 @@ function computeGameOverlayShouldShow({
     || Boolean(keepVisibleWhenUnfocused && !viewport.occluded)
     || Boolean(calibrationPreview && viewport.prtsFocused);
   if (!focusedOk) return false;
+  if (viewport.sceneGuard && viewport.dragging) return false;
   if (calibrationPreview) return true;
   const resolvedShopContent = typeof hasShopContent === 'boolean' ? hasShopContent : Boolean(hasVisibleContent);
-  const effectiveShopVisible = viewport.shopUiVisible !== false || Boolean(shopProtocolPriority && shopVisualDegraded);
+  const effectiveShopVisible = viewport.shopUiVisible !== false || Boolean(!viewport.sceneGuard && shopProtocolPriority && shopVisualDegraded);
   const showShop = Boolean(enabled) && resolvedShopContent && effectiveShopVisible;
-  const showCompanions = Boolean(hasCompanionContent) && (viewport.companionUiVisible !== false || Boolean(companionLockVisible));
+  const showCompanions = Boolean(hasCompanionContent) && (viewport.companionUiVisible !== false || Boolean(!viewport.sceneGuard && companionLockVisible));
   return showShop || showCompanions;
 }
 
@@ -2820,6 +2957,7 @@ function normalizeClientSource(value) {
 }
 
 function createWin32ViewportWatcher({
+  sceneRoot,
   prtsPid = process.pid,
   onUpdate,
   onFailed,
@@ -2836,7 +2974,8 @@ function createWin32ViewportWatcher({
   const candidateDirs = [scriptDir];
   const fallbackDir = path.join(os.tmpdir(), 'prts-overlay');
   if (fallbackDir !== scriptDir) candidateDirs.push(fallbackDir);
-  const scriptContent = `\uFEFF${PS_VIEWPORT_WATCHER_SCRIPT}`;
+  const watcherScript = withSceneRules(PS_VIEWPORT_WATCHER_SCRIPT, sceneRoot);
+  const scriptContent = `\uFEFF${watcherScript}`;
   for (const dir of candidateDirs) {
     try {
       const targetPath = path.join(dir, WATCHER_SCRIPT_FILENAME);
@@ -2892,6 +3031,7 @@ function createWin32ViewportWatcher({
       preferredClient: lastShopCfg.preferredClient,
       seq: cfgSeq,
     };
+    if (lastShopCfg.allowUnfocused !== undefined) payload.allowUnfocused = lastShopCfg.allowUnfocused;
     if (hasSentCompanionCheck || lastShopCfg.checkCompanionUi) {
       hasSentCompanionCheck = true;
       payload.checkCompanionUi = Boolean(lastShopCfg.checkCompanionUi);
@@ -2935,7 +3075,7 @@ function createWin32ViewportWatcher({
     } else {
       // Chunk script across environment variables (<= 20KB each) so we never hit Windows' 32KB command-line limit
       // while keeping stdin free for live JSON configuration updates.
-      const inlineScript = PS_VIEWPORT_WATCHER_SCRIPT.replace('param([int]$PrtsPid = 0)', `$PrtsPid = ${pidArg}`);
+      const inlineScript = watcherScript.replace('param([int]$PrtsPid = 0)', `$PrtsPid = ${pidArg}`);
       const chunkSize = 20_000;
       const chunkVars = [];
       spawnEnv = { ...process.env };
@@ -3045,7 +3185,7 @@ function createWin32ViewportWatcher({
   return {
     setShopCheckConfig({
       checkShopUi = false,
-      checkCompanionUi = false,
+      checkCompanionUi = false, allowUnfocused,
       uiScale = 100,
       totalSlots = 5,
       preferredClient = 'none',
@@ -3056,7 +3196,7 @@ function createWin32ViewportWatcher({
       const overrides = normalizeDetectorOverrides(detectorOverrides);
       const nextCfg = {
         checkShopUi: Boolean(checkShopUi),
-        checkCompanionUi: Boolean(checkCompanionUi),
+        checkCompanionUi: Boolean(checkCompanionUi), allowUnfocused,
         uiScale: clampUiScale(uiScale, 100),
         totalSlots: Math.max(1, Math.min(6, Number.isFinite(Number(totalSlots)) ? Math.trunc(Number(totalSlots)) : 5)),
         preferredClient: normalizeClientSource(preferredClient),
@@ -3066,6 +3206,7 @@ function createWin32ViewportWatcher({
       const prevCheck = lastShopCfg.checkShopUi;
       const changed = nextCfg.checkShopUi !== lastShopCfg.checkShopUi
         || nextCfg.checkCompanionUi !== lastShopCfg.checkCompanionUi
+        || nextCfg.allowUnfocused !== lastShopCfg.allowUnfocused
         || nextCfg.uiScale !== lastShopCfg.uiScale
         || nextCfg.totalSlots !== lastShopCfg.totalSlots
         || nextCfg.preferredClient !== lastShopCfg.preferredClient
@@ -3130,6 +3271,7 @@ function installGameOverlay({
   product,
   safeGpu: safeGpuOverride,
   userDataDir,
+  getActiveUiDir,
   getHudWindow,
   onGameFocusRegained,
   createViewportWatcher,
@@ -3199,6 +3341,8 @@ function installGameOverlay({
   let hasCompanionContent = false;
   let hasVisibleContent = false;
   let currentViewport = null;
+  const recentScenes = [];
+  let lastMap = '', lastMapAt = 0;
   let preferredClient = 'none';
   let lastCheckShopUi = false;
   let lastMatchKey = '';
@@ -3221,7 +3365,7 @@ function installGameOverlay({
   }
 
   function canUseShopFallback() {
-    return Boolean(watcher?.setShopCheckConfig && computeCheckShopUi() && prefs.shopProtocolPriority
+    return Boolean(!currentViewport?.sceneGuard && watcher?.setShopCheckConfig && computeCheckShopUi() && prefs.shopProtocolPriority
       && !shopVisualConfirmed && !shopVisualDegraded && shopProtocolFallbackMs > 0
       && currentViewport?.dipRect && !currentViewport.occluded && !currentViewport.prtsOccluded
       && !currentViewport.dragging && !currentViewport.shopColdPause
@@ -3332,11 +3476,11 @@ function installGameOverlay({
   }
 
   function computeCheckShopUi() {
-    return Boolean(!disposed && !safeGpu && !tempHidden && prefs.enabled && hasShopContent && !calibrationPreview);
+    return Boolean(!disposed && !safeGpu && !tempHidden && ((prefs.enabled && hasShopContent && !calibrationPreview) || (calibrationPreview && currentViewport?.sceneGuard)));
   }
 
   function computeCheckCompanionUi() {
-    return Boolean(!disposed && !safeGpu && !tempHidden && hasCompanionContent && !calibrationPreview);
+    return Boolean(!disposed && !safeGpu && !tempHidden && ((hasCompanionContent && !calibrationPreview) || (calibrationPreview && currentViewport?.sceneGuard)));
   }
 
   function syncWatcherShopConfig({ forceGate = false } = {}) {
@@ -3356,6 +3500,7 @@ function installGameOverlay({
     const result = watcher.setShopCheckConfig({
       checkShopUi: nextCheckShopUi,
       checkCompanionUi: nextCheckCompanionUi,
+      allowUnfocused: Boolean(prefs.keepVisibleWhenUnfocused && !calibrationPreview),
       uiScale: prefs.uiScale,
       totalSlots: extractPayloadTotalSlots(latestPayload),
       preferredClient,
@@ -3390,7 +3535,7 @@ function installGameOverlay({
     if (!focusedOk) return 'unfocused';
     if (!prefs.enabled && !hasCompanionContent && !calibrationPreview) return 'shop-disabled';
     if (prefs.enabled && !hasShopContent && !hasCompanionContent && !calibrationPreview) return 'no-shop-targets';
-    if (prefs.enabled && hasShopContent && currentViewport.shopUiVisible === false && !(prefs.shopProtocolPriority && shopVisualDegraded) && !calibrationPreview) {
+    if (prefs.enabled && hasShopContent && currentViewport.shopUiVisible === false && !(!currentViewport.sceneGuard && prefs.shopProtocolPriority && shopVisualDegraded) && !calibrationPreview) {
       return 'shop-visual-hidden';
     }
     return 'ready';
@@ -3427,7 +3572,7 @@ function installGameOverlay({
     const reason = safeGpu ? 'safe-gpu' : (watcherFailed ? 'watcher-failed' : '');
     const effectiveShopVisible = Boolean(
       currentViewport
-      && (currentViewport.shopUiVisible !== false || (prefs.shopProtocolPriority && shopVisualDegraded)),
+      && (currentViewport.shopUiVisible !== false || (!currentViewport.sceneGuard && prefs.shopProtocolPriority && shopVisualDegraded)),
     );
     const physW = currentViewport?.physicalRect?.width || 0;
     const physH = currentViewport?.physicalRect?.height || 0;
@@ -3453,6 +3598,8 @@ function installGameOverlay({
       prtsFocused: Boolean(currentViewport?.prtsFocused),
       occluded: Boolean(currentViewport?.occluded),
       prtsOccluded: Boolean(currentViewport?.prtsOccluded),
+      sceneGuard: Boolean(currentViewport?.sceneGuard),
+      scenePaused: Boolean(currentViewport?.scenePaused), exitCovered: Boolean(currentViewport?.exitCovered),
       shopUiVisible: effectiveShopVisible,
       shopVisualConfirmed: Boolean(shopVisualConfirmed),
       shopVisualDegraded: Boolean(shopVisualDegraded),
@@ -3474,7 +3621,7 @@ function installGameOverlay({
   function buildPayloadPush() {
     const effectiveShopVisible = Boolean(
       currentViewport
-      && (currentViewport.shopUiVisible !== false || (prefs.shopProtocolPriority && shopVisualDegraded)),
+      && (currentViewport.shopUiVisible !== false || (!currentViewport.sceneGuard && prefs.shopProtocolPriority && shopVisualDegraded)),
     );
     const physW = currentViewport?.physicalRect?.width || 0;
     const dipW = currentViewport?.dipRect?.width || 0;
@@ -3498,6 +3645,8 @@ function installGameOverlay({
             prtsFocused: Boolean(currentViewport.prtsFocused),
             occluded: Boolean(currentViewport.occluded),
             prtsOccluded: Boolean(currentViewport.prtsOccluded),
+            sceneGuard: currentViewport.sceneGuard,
+            scenePaused: currentViewport.scenePaused, exitCovered: currentViewport.exitCovered,
             shopUiVisible: effectiveShopVisible,
             companionUiVisible: currentViewport.companionUiVisible !== false,
             dragging: Boolean(currentViewport.dragging),
@@ -3759,7 +3908,7 @@ function installGameOverlay({
     };
 
     try { win.setMenu?.(null); } catch {}
-    try { win.setIgnoreMouseEvents(true); } catch {}
+    if (!requirePassThrough(win)) return null;
     try { win.setAlwaysOnTop(true, 'screen-saver'); } catch {}
     try { win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true }); } catch {}
     lockOverlayZoom();
@@ -3832,6 +3981,17 @@ function installGameOverlay({
     return win;
   }
 
+  function requirePassThrough(win) {
+    try { win.setIgnoreMouseEvents(true); return true; } catch {
+      // A transparent window is still an input surface until the OS acknowledges this call.
+      overlayVisible = false;
+      if (win === overlayWindow) overlayWindow = null;
+      try { win.hide(); } catch {}
+      try { win.destroy(); } catch {}
+      return false;
+    }
+  }
+
   function raiseHudAboveOverlay() {
     try {
       const hudWin = typeof getHudWindow === 'function' ? getHudWindow() : null;
@@ -3846,7 +4006,7 @@ function installGameOverlay({
 
   function reconcileWindow({ regainedFocus = false, broadcastIfVisibilityChanged = false, suppressHudRaise = false, raiseForCalibration = false } = {}) {
     const prevVisible = overlayVisible;
-    const shouldShow = !(pick && currentViewport?.prtsOccluded) && computeGameOverlayShouldShow({
+    const shouldShow = !pick?.waiting && !(pick && currentViewport?.prtsOccluded) && computeGameOverlayShouldShow({
       disposed,
       safeGpu,
       tempHidden,
@@ -3898,7 +4058,7 @@ function installGameOverlay({
       const wasVisible = typeof win.isVisible === 'function' ? win.isVisible() : overlayVisible;
       const shouldMoveOverlayTop = !(currentViewport.prtsFocused && !calibrationPreview);
       if (!wasVisible) {
-        try { win.setIgnoreMouseEvents(true); } catch {}
+        if (!requirePassThrough(win)) return false;
         try { win.setAlwaysOnTop(true, 'screen-saver'); } catch {}
         try { win.showInactive(); } catch {}
         try {
@@ -3917,7 +4077,7 @@ function installGameOverlay({
         }
       } else if (regainedFocus || raiseForCalibration) {
         if (raiseForCalibration && !pick) {
-          try { win.setIgnoreMouseEvents(true); } catch {}
+          if (!requirePassThrough(win)) return false;
         }
         try { win.setAlwaysOnTop(true, 'screen-saver'); } catch {}
         if (shouldMoveOverlayTop) {
@@ -3983,6 +4143,7 @@ function installGameOverlay({
       ? createViewportWatcher
       : createWin32ViewportWatcher;
     watcher = watcherFactory({
+      sceneRoot: getActiveUiDir?.(),
       prtsPid: process.pid,
       onUpdate: handleViewportUpdate,
       onFailed: ({ stderr } = {}) => {
@@ -4148,6 +4309,12 @@ function installGameOverlay({
       ? latestPayload.matchKey
       : '';
     const matchChanged = Boolean(nextMatchKey && lastMatchKey && nextMatchKey !== lastMatchKey);
+    if (matchChanged && !Object.prototype.hasOwnProperty.call(latestPayload, 'companions')) {
+      latestCompanions = null;
+      lastCompanionsJson = '';
+      hasCompanionContent = false;
+      hasVisibleContent = hasShopContent;
+    }
     if (nextMatchKey) lastMatchKey = nextMatchKey;
     if (matchChanged || (!nextMatchKey && !hasShopContent)) resetVisualSession();
     const prevVisible = overlayVisible;
@@ -4236,8 +4403,12 @@ function installGameOverlay({
       || prev.dipRect[k] !== next.dipRect[k]);
   }
 
-  function canPickHere() {
+  function canPickHere(target = pick?.target) {
     const view = currentViewport;
+    if (view?.scenePaused) return false;
+    // While waiting the overlay is hidden. Once active its own pick tools obscure the sample.
+    if (view?.sceneGuard && target && !pick?.interactive && !pick?.waiting && !view.prtsOccluded
+      && !(target === 'left' ? view.companionUiVisible : view.shopUiVisible)) return false;
     return !disposed && !safeGpu && !watcherFailed && !tempHidden && view?.env
       && (view.foreground || view.prtsFocused) && !view.occluded
       // A covering settings window may initiate a pick. Wait passively for
@@ -4263,7 +4434,7 @@ function installGameOverlay({
       if (changed) schedulePersistPrefs();
       return refreshCalibration();
     }
-    if (!CALIBRATION_TARGETS.includes(patch.pickTarget) || !canPickHere() || currentViewport.dragging) return getState();
+    if (!CALIBRATION_TARGETS.includes(patch.pickTarget) || !canPickHere(patch.pickTarget) || currentViewport.dragging) return getState();
     endCalibration();
     pickId++;
     pick = {
@@ -4333,8 +4504,8 @@ function installGameOverlay({
 
     const supportsShopUiCheck = Boolean(watcher && typeof watcher.setShopCheckConfig === 'function');
     const incomingSeq = Number.isFinite(Number(raw.shopCheckSeq)) ? Math.trunc(Number(raw.shopCheckSeq)) : 0;
-    const rawShopUiVisible = typeof raw.shopUiVisible === 'boolean' ? raw.shopUiVisible : true;
-    const rawCompanionUiVisible = typeof raw.companionUiVisible === 'boolean' ? raw.companionUiVisible : true;
+    const rawShopUiVisible = typeof raw.shopUiVisible === 'boolean' ? raw.shopUiVisible : !raw.sceneGuard;
+    const rawCompanionUiVisible = typeof raw.companionUiVisible === 'boolean' ? raw.companionUiVisible : !raw.sceneGuard;
     const seqSatisfied = !supportsShopUiCheck || expectedShopSeq <= 0 || incomingSeq >= expectedShopSeq;
     const targetChanged = prevViewport && (prevViewport.client !== client || lastRawHwnd !== prevViewport.hwnd
       || prevViewport.physicalRect.width !== Number(raw.width) || prevViewport.physicalRect.height !== Number(raw.height));
@@ -4380,11 +4551,13 @@ function installGameOverlay({
           prtsFocused: Boolean(raw.prtsFocused),
           occluded: Boolean(raw.occluded),
           prtsOccluded: Boolean(raw.prtsOccluded),
+          sceneGuard: raw.sceneGuard === true,
+          scenePaused: raw.scenePaused === true, exitCovered: raw.exitCovered === true,
           shopUiVisible: resolvedShopUiVisible,
           shopColdPause: Boolean(raw.shopColdPause),
           companionUiVisible: rawCompanionUiVisible,
           shopCheckSeq: incomingSeq,
-          dragging: Boolean(raw.dragging),
+          dragging: Boolean(raw.dragging && !(pick?.interactive && raw.sceneGuard)),
           hwnd: lastRawHwnd,
         };
         if (env && !initialEnv && !raw.dragging) {
@@ -4423,11 +4596,26 @@ function installGameOverlay({
       || Boolean(prevViewport?.prtsOccluded) !== Boolean(nextViewport?.prtsOccluded)
       || Boolean(prevViewport?.shopUiVisible !== false) !== Boolean(nextViewport?.shopUiVisible !== false)
       || Boolean(prevViewport?.companionUiVisible !== false) !== Boolean(nextViewport?.companionUiVisible !== false)
+      || Boolean(prevViewport?.exitCovered) !== Boolean(nextViewport?.exitCovered)
+      || Boolean(prevViewport?.scenePaused) !== Boolean(nextViewport?.scenePaused)
       || Boolean(prevViewport?.dragging) !== Boolean(nextViewport?.dragging);
 
     currentViewport = nextViewport;
+    if (!nextViewport || targetChanged) recentScenes.length = 0;
+    lastMap = nextViewport?.foreground && !nextViewport.occluded && !nextViewport.prtsOccluded
+      && typeof raw.lightMap === 'string' && /^[0-9a-f]{288}$/.test(raw.lightMap) ? raw.lightMap : '';
+    lastMapAt = Date.now();
+    if (nextViewport && changed) {
+      recentScenes.push([+nextViewport.foreground, +nextViewport.dragging, +rawCompanionUiVisible,
+        +resolvedShopUiVisible, +hasCompanionContent, +hasShopContent]);
+      if (recentScenes.length > 16) recentScenes.shift();
+    }
+    if (calibrationPreview && nextViewport?.sceneGuard && !prevViewport?.sceneGuard) syncWatcherShopConfig();
     const cancelled = pick && (targetChanged || changedPickBounds(prevViewport, nextViewport) || !canPickHere());
-    if (pick && !currentViewport?.prtsOccluded) pick.waiting = false;
+    if (pick?.waiting && currentViewport && !currentViewport.prtsOccluded && !currentViewport.dragging
+        && (!currentViewport.sceneGuard || (pick.target === 'left' ? currentViewport.companionUiVisible : currentViewport.shopUiVisible))) {
+      pick.waiting = false;
+    }
     if (cancelled) {
       endCalibration();
       syncWatcherShopConfig();
@@ -4510,6 +4698,15 @@ function installGameOverlay({
   }
 
   const ipcHandlers = {
+    'game-overlay-diagnostic': () => {
+      const view = currentViewport;
+      return {
+        width: view?.physicalRect.width, height: view?.physicalRect.height,
+        density: getState().dpiScalePct, left: view?.autoInsets?.physicalLeft, right: view?.autoInsets?.physicalRight,
+        lightMap: view && Date.now() - lastMapAt < 1800 ? lastMap : '',
+        events: recentScenes.slice(),
+      };
+    },
     'game-overlay-get': (event) => {
       if (overlayWindow && !overlayWindow.isDestroyed() && event.sender === overlayWindow.webContents) {
         pushPayloadToOverlay();
@@ -4568,6 +4765,17 @@ function installGameOverlay({
   return {
     getState,
     getTargetWindowInfo,
+    reloadSceneRules() {
+      if (disposed || safeGpu) return;
+      endCalibration();
+      currentViewport = null;
+      hasWatcherSample = false;
+      recentScenes.length = 0;
+      lastMap = '';
+      reconcileWindow();
+      startViewportWatcher();
+      broadcastState({ force: true });
+    },
     getWindow: () => overlayWindow,
     isVisible: () => Boolean(overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible()),
     getMediaSourceId: () => (
@@ -4622,6 +4830,7 @@ function installGameOverlay({
 }
 
 module.exports = {
+  withSceneRules,
   DEFAULT_GAME_OVERLAY_SHORTCUT,
   DEFAULT_CALIBRATION_MS,
   DEFAULT_GAME_OVERLAY_PREFS,

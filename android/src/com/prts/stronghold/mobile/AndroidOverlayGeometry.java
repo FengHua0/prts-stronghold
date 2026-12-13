@@ -1009,4 +1009,54 @@ final class AndroidOverlayGeometry {
         float limit = (float) Math.max(0.0d, Math.min(cap, perLayer));
         return Math.min(desiredAlpha, limit);
     }
+
+    /**
+     * Resolves a top-docked ribbon window's physical screen rectangle across
+     * {@code "left"}, {@code "center"}, and {@code "right"} dock modes so
+     * Android 12+ overlapping opacity budgets match true on-screen coordinates.
+     */
+    static RectInt computeDockedRibbonBounds(
+        String dock, int marginX, int y, int width, int height,
+        int fullW, int cutoutLeft, int cutoutRight
+    ) {
+        if (width <= 0 || height <= 0 || fullW <= 0) return null;
+        int safeL = Math.max(0, cutoutLeft);
+        int safeR = Math.max(0, cutoutRight);
+        int usableW = Math.max(width, fullW - safeL - safeR);
+        int screenX;
+        if ("right".equals(dock)) {
+            screenX = Math.max(safeL, fullW - safeR - marginX - width);
+        } else if ("left".equals(dock)) {
+            screenX = Math.min(Math.max(safeL, fullW - safeR - width), safeL + Math.max(0, marginX));
+        } else {
+            screenX = safeL + Math.max(0, (usableW - width) / 2);
+        }
+        return new RectInt(screenX, Math.max(0, y), width, height);
+    }
+
+    /**
+     * Verifies Android 12+ pass-through overlay safety invariants:
+     * window must carry NOT_TOUCHABLE | NOT_FOCUSABLE | NOT_TOUCH_MODAL,
+     * and the combined opacity of {@code overlapDepth} co-located layers must not
+     * exceed {@code maxObscuringOpacity}.
+     */
+    static boolean isPassThroughWindowSafe(
+        int flags,
+        int notTouchableFlag,
+        int notFocusableFlag,
+        int notTouchModalFlag,
+        float appliedAlpha,
+        float maxObscuringOpacity,
+        int overlapDepth
+    ) {
+        if ((flags & notTouchableFlag) == 0 || (flags & notFocusableFlag) == 0 || (flags & notTouchModalFlag) == 0) {
+            return false;
+        }
+        if (maxObscuringOpacity <= 0f || appliedAlpha < 0f || appliedAlpha > 1f) {
+            return false;
+        }
+        int n = Math.max(1, overlapDepth);
+        double combined = 1.0d - Math.pow(Math.max(0.0d, 1.0d - appliedAlpha), n);
+        return combined <= maxObscuringOpacity + 1e-5d;
+    }
 }

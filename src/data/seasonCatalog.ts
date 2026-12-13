@@ -47,15 +47,37 @@ export interface SeasonMapEntry {
 }
 export interface SeasonDataPatch {
   seasonId?: string; seasonLabel?: string; bondIdToCovenant?: Record<string, string>; charIdToOperator?: Record<string, string>;
-  covenantThresholds?: Record<string, number>; operators?: Record<string, Partial<SeasonOperatorEntry>>;
+  covenantThresholds?: Record<string, number>;
+  overrideTelemetryBonds?: boolean;
+  coreCovenants?: string[]; subCovenants?: string[];
+  benchActivatableCovenants?: string[]; shortCovenantLabels?: Record<string, string>;
+  operators?: Record<string, Partial<SeasonOperatorEntry>>;
   retiredOperators?: string[]; equips?: SeasonEquipEntry[]; strategists?: SeasonStrategistEntry[];
 }
 export interface SeasonCatalog {
+  overrideTelemetryBonds: boolean;
   seasonId: string; seasonLabel: string; coreCovenants: readonly string[]; subCovenants: readonly string[];
+  benchActivatableCovenants: readonly string[]; shortCovenantLabels: Record<string, string>;
   bondIdToCovenant: Record<string, string>; charIdToOperator: Record<string, string>; covenantThresholds: Record<string, number>;
   operators: SeasonOperatorEntry[]; operatorByName: ReadonlyMap<string, SeasonOperatorEntry>;
   equips: SeasonEquipEntry[]; strategists: SeasonStrategistEntry[]; maps: SeasonMapEntry[];
 }
+
+export const DEFAULT_BENCH_ACTIVATABLE_COVENANTS: readonly string[] = ['远见', '奇迹', '投资人'];
+
+export const DEFAULT_SHORT_COVENANT_LABELS: Readonly<Record<string, string>> = {
+  萨尔贡: '萨尔',
+  阿戈尔: '阿戈',
+  叙拉古: '叙拉',
+  卡西米尔: '卡西',
+  维多利亚: '维多',
+  谢拉格: '谢拉',
+  乌萨斯: '乌萨',
+  伊比利亚: '伊比',
+  莱塔尼亚: '莱塔',
+  投资人: '投资',
+  协防干员: '协防',
+};
 
 export const romanTiers = ['I', 'II', 'III', 'IV', 'V', 'VI'] as const;
 
@@ -109,7 +131,11 @@ export function buildSeasonCatalog(patch: SeasonDataPatch | null = {}): SeasonCa
   }));
   return {
     seasonId: p.seasonId ?? CURRENT_SEASON_ID, seasonLabel: p.seasonLabel ?? SEQUENCE_OPTIONS[0].seasonLabel,
-    coreCovenants: [...ALL_CORE_COVENANT_NAMES], subCovenants: [...ALL_SUB_COVENANT_NAMES],
+    overrideTelemetryBonds: p.overrideTelemetryBonds === true,
+    coreCovenants: p.coreCovenants?.length ? [...new Set(p.coreCovenants)] : [...ALL_CORE_COVENANT_NAMES],
+    subCovenants: p.subCovenants?.length ? [...new Set(p.subCovenants)] : [...ALL_SUB_COVENANT_NAMES],
+    benchActivatableCovenants: p.benchActivatableCovenants ? [...new Set(p.benchActivatableCovenants)] : [...DEFAULT_BENCH_ACTIVATABLE_COVENANTS],
+    shortCovenantLabels: { ...DEFAULT_SHORT_COVENANT_LABELS, ...p.shortCovenantLabels },
     bondIdToCovenant: {...Object.fromEntries(PACT_COVENANTS.map(c => [c.id, c.name])), ...p.bondIdToCovenant},
     charIdToOperator: {...Object.fromEntries(operators.filter(op => op.charId).map(op => [op.charId, op.name])), ...p.charIdToOperator},
     covenantThresholds: {...Object.fromEntries(PACT_COVENANTS.map(c => [c.name, c.activeCount])), ...p.covenantThresholds},
@@ -154,10 +180,12 @@ function validPatch(v: unknown): v is SeasonDataPatch {
     && integer(e.price) && tier(e.tier) && (e.category === '转职装备' || e.category === '核心装备')
     && optional(e,'covenant',string) && optional(e,'recipeText',string);
   const strategist = (s: unknown) => object(s) && ['id','name','title','bandType','effect','image'].every(k => string(s[k])) && strings(s.relateBonds);
-  return ['seasonId','seasonLabel'].every(k => optional(v,k,string))
-    && ['bondIdToCovenant','charIdToOperator'].every(k => optional(v,k,d => dictionary(d,string)))
+  return optional(v,'overrideTelemetryBonds',flag => typeof flag === 'boolean')
+    && ['seasonId','seasonLabel'].every(k => optional(v,k,string))
+    && ['bondIdToCovenant','charIdToOperator','shortCovenantLabels'].every(k => optional(v,k,d => dictionary(d,string)))
+    && ['coreCovenants','subCovenants','benchActivatableCovenants','retiredOperators'].every(k => optional(v,k,strings))
     && optional(v,'covenantThresholds',d => dictionary(d,integer)) && optional(v,'operators',d => dictionary(d,operator))
-    && optional(v,'retiredOperators',strings) && optional(v,'equips',a => Array.isArray(a) && a.every(equip))
+    && optional(v,'equips',a => Array.isArray(a) && a.every(equip))
     && optional(v,'strategists',a => Array.isArray(a) && a.every(strategist));
 }
 export function getActiveSeasonCatalog() { return active ??= buildSeasonCatalog(); }

@@ -10,10 +10,88 @@
   color: var(--hud2-accent-fg);
 }
 .d-hud-v2-card .d-hud-v2-cal-bar {
-  padding: 7px 9px;
+  padding: 8px 10px;
   border-left: 3px solid var(--hud2-accent);
+  gap: 7px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.d-hud-v2-cal-wizard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 6px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.d-hud-v2-cal-steps {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.d-hud-v2-cal-step-pill {
+  padding: 2px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--hud2-line);
+  background: var(--hud2-card-bg);
+  color: var(--hud2-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.d-hud-v2-cal-step-pill.is-current {
+  border-color: var(--hud2-accent);
+  background: color-mix(in srgb, var(--hud2-accent) 14%, var(--hud2-card-bg));
+  color: var(--hud2-accent);
+}
+.d-hud-v2-cal-step-pill.is-done {
+  border-color: color-mix(in srgb, var(--hud2-sec) 65%, var(--hud2-line));
+  color: var(--hud2-sec);
+}
+.d-hud-v2-cal-done-btn {
+  margin-left: auto;
+}
+.d-hud-v2-cal-adv {
+  border: 1px solid var(--hud2-line);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--hud2-card-bg) 88%, var(--hud2-track-bg));
+}
+.d-hud-v2-cal-adv-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--hud2-text-sec);
+  font-size: 11px;
+  font-weight: 700;
+  user-select: none;
+}
+.d-hud-v2-cal-adv-summary::-webkit-details-marker { display: none; }
+.d-hud-v2-cal-adv-summary:hover { color: var(--hud2-text); }
+.d-hud-v2-cal-adv-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+.d-hud-v2-cal-adv-meta em {
+  font-style: normal;
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+  color: var(--hud2-accent);
+}
+.d-hud-v2-cal-adv .cal-adv-chevron { transition: transform 140ms ease; }
+.d-hud-v2-cal-adv[open] .cal-adv-chevron { transform: rotate(180deg); }
+.d-hud-v2-cal-adv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px 8px;
+  border-top: 1px solid var(--hud2-line);
 }
 .frame-tools, .frame-targets, .frame-lock, .frame-tools button,
 .d-hud-v2-cal-bar .d-hud-v2-cal-btn, .d-hud-v2-cal-bar .d-hud-v2-cal-step {
@@ -45,7 +123,13 @@
 .frame-row-main .frame-fit-status, .frame-row-tools .d-hud-v2-cal-presets { margin-right: auto; }
 .d-hud-v2-cal-bar .frame-fit-status, .d-hud-v2-cal-bar .frame-tools { font-size: 11px; color: var(--hud2-text-sec); font-weight: 700; }
 .frame-tools { flex-wrap: wrap; }
-.d-hud-v2-cal-bar .frame-tools { margin-left: auto; }
+.d-hud-v2-cal-bar .frame-row-tools .frame-tools { margin-left: auto; }
+.d-hud-v2-cal-bar .frame-row-main .frame-tools { margin-left: 0; }
+.d-hud-v2-cal-bar .d-hud-v2-cal-btn.is-pick-primary {
+  border-color: color-mix(in srgb, var(--hud2-accent) 72%, var(--hud2-line));
+  background: color-mix(in srgb, var(--hud2-accent) 12%, var(--hud2-card-bg));
+  color: var(--hud2-accent);
+}
 .d-hud-v2-cal-bar .frame-preset[aria-pressed=true] {
   box-shadow: inset 0 -2px var(--hud2-accent);
   border-color: var(--hud2-accent);
@@ -84,6 +168,11 @@
   border-left-color: var(--hud2-warn, var(--hud2-accent));
   background: color-mix(in srgb, var(--hud2-warn, var(--hud2-accent)) 11%, var(--hud2-track-bg));
 }
+.d-hud-v2-cal-status-strip[data-tone="info"] {
+  border-color: var(--hud2-line);
+  border-left-color: var(--hud2-accent);
+  background: color-mix(in srgb, var(--hud2-accent) 7%, var(--hud2-track-bg));
+}
 .d-hud-v2-cal-status-strip span { flex: 1 1 auto; min-width: 0; }
 .d-hud-v2-cal-status-strip button { flex: none; }
 .st-cal-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -101,6 +190,11 @@
 }
 .st-cal-body .frame-actions .frame-tools { color: var(--st-ink); font-size: 12px; }
 .st-cal-body .frame-lock.is-active { background: var(--st-accent); color: var(--st-accent-fg); }
+.st-cal-body .is-pick-primary {
+  border-color: color-mix(in srgb, var(--st-accent) 72%, var(--st-line));
+  background: color-mix(in srgb, var(--st-accent) 12%, var(--st-canvas));
+  color: var(--st-accent);
+}
 .st-cal-body .frame-fields .st-cal-preset-btn.is-active { box-shadow: inset 0 -2px var(--st-accent); }
 .st-cal-body .frame-fields:disabled, .st-cal-body .frame-actions button:disabled { opacity: .6; }
 .st-cal-body .frame-fields:disabled :is(button,input), .st-cal-body .frame-actions button:disabled { cursor: not-allowed; }

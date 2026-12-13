@@ -810,7 +810,82 @@ html[data-font-scale="xl"] .m-shop-cutout-block { --ms-cal-size: 14px; }
 .m-shop-cutout-block button:focus-visible { outline: 2px solid var(--ms-sec); outline-offset: 1px; }
 .m-shop-cutout-block button:active:not(:disabled) { border-color: var(--ms-accent); }
 
-.m-shop-cal-drawer { padding: 0 10px 9px; }
+.m-shop-cal-drawer { padding: 0 10px 10px; }
+.m-shop-cal-steps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 7px;
+}
+.m-shop-cal-step-chip {
+  padding: 2px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--ms-line);
+  background: var(--ms-canvas);
+  color: var(--ms-muted);
+  font-size: calc(var(--ms-cal-size) - 1px);
+  font-weight: 700;
+}
+.m-shop-cal-step-chip.is-current {
+  border-color: var(--ms-accent);
+  background: color-mix(in srgb, var(--ms-accent) 14%, var(--ms-canvas));
+  color: var(--ms-accent);
+}
+.m-shop-cal-step-chip.is-done {
+  border-color: color-mix(in srgb, var(--ms-sec) 65%, var(--ms-line));
+  color: var(--ms-sec);
+}
+.m-shop-cutout-btn.is-pick-primary {
+  border-color: var(--ms-accent);
+  background: color-mix(in srgb, var(--ms-accent) 16%, var(--ms-canvas));
+  color: var(--ms-accent);
+}
+.m-shop-cal-adv {
+  border: 1px solid var(--ms-line);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--ms-elev) 75%, var(--ms-canvas));
+}
+.m-shop-cal-adv-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--ms-ink);
+  font-weight: 700;
+  user-select: none;
+}
+.m-shop-cal-adv-summary::-webkit-details-marker { display: none; }
+.m-shop-cal-adv-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+.m-shop-cal-adv-meta em {
+  font-style: normal;
+  font-size: calc(var(--ms-cal-size) - 1px);
+  color: var(--ms-accent);
+}
+.m-shop-cal-adv-chevron {
+  color: var(--ms-muted);
+  transition: transform 140ms ease;
+}
+.m-shop-cal-adv[open] .m-shop-cal-adv-chevron { transform: rotate(180deg); }
+.m-shop-cal-adv-body {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--ms-line);
+}
+.m-shop-body-wrap.is-adjusting .m-shop-cutout-block {
+  border-bottom: 0;
+}
 .m-shop-cal-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;

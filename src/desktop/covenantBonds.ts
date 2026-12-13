@@ -119,6 +119,8 @@ function knownCovenant(name: string): boolean {
 
 export function mapBondIdToCovenant(raw: string): string {
   if (!raw) return '';
+  const override = getActiveSeasonCatalog().bondIdToCovenant;
+  if (getActiveSeasonCatalog().overrideTelemetryBonds && Object.hasOwn(override, raw)) return override[raw];
   if (Object.hasOwn(BOND_ID_TO_COVENANT, raw)) return BOND_ID_TO_COVENANT[raw];
   if (Object.hasOwn(BOND_ID_ALIASES, raw)) return BOND_ID_ALIASES[raw];
   if (VALID_COVENANTS.has(raw)) return raw;
@@ -142,13 +144,14 @@ export function mapBannedBondsToCovenants(raw: unknown): string[] {
 }
 
 export function covenantThreshold(name: string): number {
-  if (Object.hasOwn(COVENANT_THRESHOLDS, name)) return COVENANT_THRESHOLDS[name];
-  const thresholds = getActiveSeasonCatalog().covenantThresholds;
-  return Object.hasOwn(thresholds, name) ? thresholds[name] : 2;
+  const catalog = getActiveSeasonCatalog();
+  if (!catalog.overrideTelemetryBonds && Object.hasOwn(COVENANT_THRESHOLDS, name)) return COVENANT_THRESHOLDS[name];
+  const thresholds = catalog.covenantThresholds;
+  return Object.hasOwn(thresholds, name) ? thresholds[name] : Object.hasOwn(COVENANT_THRESHOLDS, name) ? COVENANT_THRESHOLDS[name] : 2;
 }
 
 export function shortCovenantName(name: string): string {
-  return SHORT_COVENANT_LABELS[name] ?? (name.length > 2 ? name.slice(0, 2) : name);
+  return getActiveSeasonCatalog().shortCovenantLabels[name] ?? SHORT_COVENANT_LABELS[name] ?? (name.length > 2 ? name.slice(0, 2) : name);
 }
 
 function sortSeatCovenants(list: SeatCovenantStatus[]): SeatCovenantStatus[] {
@@ -317,14 +320,14 @@ export function computeSeatCovenants(
   for (const unit of benchUnits) {
     const benchCovs: string[] = [];
     for (const cov of resolveUnitNativeCovenants(unit)) {
-      if (BENCH_ACTIVATABLE_COVENANTS.has(cov) && knownCovenant(cov)) {
+      if (getActiveSeasonCatalog().benchActivatableCovenants.includes(cov) && knownCovenant(cov)) {
         benchCovs.push(cov);
       }
     }
     if (hasExplicitEquipIds && unit.equipIds) {
       for (const eqInstId of unit.equipIds) {
         const cov = equipBondByInstId.get(eqInstId);
-        if (cov && BENCH_ACTIVATABLE_COVENANTS.has(cov) && knownCovenant(cov)) {
+        if (cov && getActiveSeasonCatalog().benchActivatableCovenants.includes(cov) && knownCovenant(cov)) {
           benchCovs.push(cov);
         }
       }
@@ -354,7 +357,7 @@ export function computeSeatCovenants(
 
   // 【调和】激活时使在场已有 >=1 人的 10 项核心盟约人数 +1
   if ((counts.get('调和') ?? 0) >= 1) {
-    for (const core of CORE_COVENANTS) {
+    for (const core of getActiveSeasonCatalog().coreCovenants) {
       const cur = counts.get(core) ?? 0;
       if (cur >= 1) counts.set(core, cur + 1);
     }

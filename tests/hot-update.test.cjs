@@ -460,6 +460,11 @@ test('rollbackToPrevious restores previousUi first and falls back to builtin whe
   let manager = start();
   const handlers = new Map();
   manager.installHotUpdateIpc({ handle: (name, handle) => handlers.set(name, handle) }, (event) => event.trusted);
+  assert.equal(manager.getPublicState().previousUiVersion, '2.1.0-p2');
+  handlers.get('hot-update-rollback')({ trusted: true });
+  assert.equal(restarts, 0);
+  assert.equal(manager.getUiRoot(), active.slotDir);
+  assert.equal(fixture.getSaved().pendingUi, undefined);
   assert.equal(manager.getPublicState().previousUiVersion, '2.1.0-p1');
 
   // IPC hot-update-rollback invokes rollbackToPrevious: promotes p1 instead of jumping to builtin.
@@ -815,6 +820,9 @@ test('stallTimeoutMs triggers Range resume from exact byte offset and passes SHA
   assert.deepEqual(requestHeaders, [null, `bytes=${splitOffset}-`]);
   const slotDir = fixture.getSaved().pendingUi.slotDir;
   assert.equal(fs.readFileSync(path.join(slotDir, 'index.html'), 'utf8'), '<p>range-resumed</p>');
+  assert.match(fixture.getSaved().pendingUi.treeSha256, /^[a-f0-9]{64}$/);
+  fs.writeFileSync(path.join(slotDir, 'assets/chunk.js'), 'damaged');
+  assert.equal(resolveActiveUiRoot({ ...fixture, productId, nativeVersion }).activeKind, 'builtin');
 });
 
 test('buildHotPatch --mirror-url-base attaches unsigned mirrorUrls cleanly and upload-oss-patch validates keys and signs PUT', async (t) => {
@@ -1100,4 +1108,212 @@ test('builtinMinUiByNative prevents newly rebuilt same-version base shell from d
   const restarted = resolveActiveUiRoot({ ...fixture, productId, nativeVersion });
   assert.equal(restarted.activeKind, 'pending');
   assert.equal(restarted.uiVersion, '2.1.0-p18');
+});
+
+test('active stable UI rolls back to previousUi after 3 consecutive unconfirmed startups, then cascades to builtin', (t) => {
+  const fixture = workspace(t);
+  const select = () => resolveActiveUiRoot({ ...fixture, productId, nativeVersion });
+  const prev = fixture.makeSlot('2.1.0-p1');
+  const active = fixture.makeSlot('2.1.0-p2');
+  fixture.writeSaved({ activeUi: { ...active, status: 'stable', failures: 0 }, previousUi: { ...prev, status: 'stable', failures: 0 } });
+
+  // 3 consecutive unconfirmed boots stay on activeUi (1, 2, 3)
+  for (const expectedFailures of [1, 2, 3]) {
+    const boot = select();
+    assert.equal(boot.activeKind, 'stable');
+    assert.equal(boot.uiRoot, active.slotDir);
+    assert.equal(boot.uiVersion, '2.1.0-p2');
+    assert.equal(boot.rolledBack, false);
+    assert.equal(fixture.getSaved().activeUi.failures, expectedFailures);
+  }
+
+  // 4th boot rolls back activeUi to previousUi (p1), starting p1's boot count at 1
+  const rolledToPrev = select();
+  assert.equal(rolledToPrev.activeKind, 'stable');
+  assert.equal(rolledToPrev.uiRoot, prev.slotDir);
+  assert.equal(rolledToPrev.uiVersion, '2.1.0-p1');
+  assert.equal(rolledToPrev.rolledBack, true);
+  assert.equal(fixture.getSaved().previousUi, undefined);
+  assert.equal(fixture.getSaved().activeUi.version, '2.1.0-p1');
+  assert.equal(fixture.getSaved().activeUi.failures, 1);
+  assert.equal(fixture.getSaved().lastRollbackReason, 'active-startup-failure-limit');
+
+  // If restored p1 ALSO fails 3 consecutive startups (failures 1 -> 2 -> 3 -> rollback), cascades to builtin
+  assert.equal(select().uiRoot, prev.slotDir);
+  assert.equal(fixture.getSaved().activeUi.failures, 2);
+  assert.equal(select().uiRoot, prev.slotDir);
+  assert.equal(fixture.getSaved().activeUi.failures, 3);
+  const rolledToBuiltin = select();
+  assert.deepEqual(rolledToBuiltin, {
+    uiRoot: fixture.builtinDistDir,
+    activeKind: 'builtin',
+    uiVersion: nativeVersion,
+    rolledBack: true,
+  });
+  assert.equal(fixture.getSaved().activeUi, undefined);
+  assert.equal(fixture.getSaved().lastRollbackReason, 'active-startup-failure-limit');
+});
+
+test('active stable UI avoids false rollback across 2-step GPU relaunch and resets failures on confirmHealthy', (t) => {
+  const fixture = workspace(t);
+  const prev = fixture.makeSlot('2.1.0-p1');
+  const active = fixture.makeSlot('2.1.0-p2');
+  fixture.writeSaved({ activeUi: { ...active, status: 'stable', failures: 0 }, previousUi: { ...prev, status: 'stable', failures: 0 } });
+  const reloads = [];
+  const boot = () => {
+    const manager = createHotUpdateManager({
+      ...fixture,
+      product: { id: productId },
+      nativeVersion,
+      publicKeyPem,
+      getMainWindow: () => ({ loadURL: (url) => reloads.push(url) }),
+    });
+    t.after(() => manager.dispose());
+    return manager;
+  };
+
+  // Boot 1 & Boot 2: renderer crashes before confirmHealthy (e.g. normal -> --no-sandbox -> --safe-gpu) must NOT false-rollback
+  const m1 = boot();
+  assert.equal(fixture.getSaved().activeUi.failures, 1);
+  assert.equal(m1.handleRendererGone(), false);
+  m1.dispose();
+
+  const m2 = boot();
+  assert.equal(fixture.getSaved().activeUi.failures, 2);
+  assert.equal(m2.handleRendererGone(), false);
+  m2.dispose();
+
+  // Boot 3 succeeds and confirms healthy -> failures resets to 0; subsequent runtime crash must NOT roll back
+  const m3 = boot();
+  assert.equal(fixture.getSaved().activeUi.failures, 3);
+  const confirmed = m3.confirmHealthy();
+  assert.equal(confirmed.activeKind, 'stable');
+  assert.equal(confirmed.uiVersion, '2.1.0-p2');
+  assert.equal(fixture.getSaved().activeUi.failures, 0);
+  assert.equal(m3.handleRendererGone(), false);
+  assert.deepEqual(reloads, []);
+  m3.dispose();
+
+  // Next cold start begins fresh at failures = 1 (no rollback)
+  const m4 = boot();
+  assert.equal(m4.getUiRoot(), active.slotDir);
+  assert.equal(fixture.getSaved().activeUi.failures, 1);
+});
+
+test('unconfirmed active UI rolls back immediately on 3rd-attempt renderer crash and corrupt slot falls back to previousUi', (t) => {
+  const fixture = workspace(t);
+  const prev = fixture.makeSlot('2.1.0-p1');
+  const active = fixture.makeSlot('2.1.0-p2');
+  fixture.writeSaved({ activeUi: { ...active, status: 'stable', failures: 2 }, previousUi: { ...prev, status: 'stable', failures: 0 } });
+  const reloads = [];
+  const manager = createHotUpdateManager({
+    ...fixture,
+    product: { id: productId },
+    nativeVersion,
+    publicKeyPem,
+    getMainWindow: () => ({ loadURL: (url) => reloads.push(url) }),
+  });
+  t.after(() => manager.dispose());
+  assert.equal(fixture.getSaved().activeUi.failures, 3);
+  assert.equal(manager.handleRendererGone(), true);
+  assert.equal(manager.getUiRoot(), prev.slotDir);
+  assert.equal(manager.getPublicState().activeKind, 'stable');
+  assert.equal(manager.getPublicState().uiVersion, '2.1.0-p1');
+  assert.equal(manager.getPublicState().lastRollbackReason, 'active-renderer-gone');
+  assert.deepEqual(reloads, ['prts://app/']);
+  manager.dispose();
+
+  // If no previousUi exists, 3rd-attempt renderer crash rolls back to builtin
+  fixture.writeSaved({ activeUi: { ...prev, status: 'stable', failures: 2 } });
+  const manager2 = createHotUpdateManager({
+    ...fixture,
+    product: { id: productId },
+    nativeVersion,
+    publicKeyPem,
+    getMainWindow: () => ({ loadURL: (url) => reloads.push(url) }),
+  });
+  t.after(() => manager2.dispose());
+  assert.equal(manager2.handleRendererGone(), true);
+  assert.equal(manager2.getUiRoot(), fixture.builtinDistDir);
+  assert.equal(manager2.getPublicState().activeKind, 'builtin');
+  assert.equal(manager2.getPublicState().lastRollbackReason, 'active-renderer-gone');
+  manager2.dispose();
+
+  // Corrupt activeUi (missing index.html) falls back cleanly to valid previousUi
+  const goodPrev = fixture.makeSlot('2.1.0-p3');
+  const brokenActive = fixture.makeSlot('2.1.0-p4');
+  fs.unlinkSync(path.join(brokenActive.slotDir, 'index.html'));
+  fixture.writeSaved({ activeUi: brokenActive, previousUi: goodPrev });
+  const recovered = resolveActiveUiRoot({ ...fixture, productId, nativeVersion });
+  assert.equal(recovered.uiRoot, goodPrev.slotDir);
+  assert.equal(recovered.activeKind, 'stable');
+  assert.equal(recovered.rolledBack, true);
+  assert.equal(fixture.getSaved().lastRollbackReason, 'active-slot-invalid');
+});
+
+test('unsigned config, non-Ed25519 keys, and incompatible min/maxNativeVersion slots are strictly rejected', async (t) => {
+  const fixture = workspace(t);
+  const zip = createZipBuffer([
+    { name: 'index.html', data: '<p>ok</p>' },
+    { name: 'product.json', data: JSON.stringify({ id: productId }) },
+  ]);
+  const signedUi = signEntry('ui', '2.1.0-p9', zip);
+  const { signature: _omitted, ...unsignedUi } = signedUi;
+  const rsa = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const rsaPem = rsa.publicKey.export({ type: 'spki', format: 'pem' });
+
+  for (const [label, pem, uiEntry] of [
+    ['missing-signature', publicKeyPem, unsignedUi],
+    ['missing-pubkey', '', signedUi],
+    ['non-ed25519-pubkey', rsaPem, signedUi],
+  ]) {
+    const f = workspace(t);
+    const manager = createHotUpdateManager({
+      ...f,
+      product: { id: productId },
+      nativeVersion,
+      publicKeyPem: pem,
+      fetchImpl: async () => Response.json({ schemaVersion: 1, product: productId, ui: uiEntry }),
+    });
+    t.after(() => manager.dispose());
+    const state = await manager.checkForUpdates();
+    assert.equal(state.availableUi, null, label);
+  }
+
+  // Slot with tampered minNativeVersion > nativeVersion or maxNativeVersion < nativeVersion is discarded
+  const badMinSlot = { ...fixture.makeSlot('2.1.0-p5'), minNativeVersion: '2.2.0' };
+  const badMaxSlot = { ...fixture.makeSlot('2.1.0-p6'), maxNativeVersion: '2.0.0' };
+  fixture.writeSaved({ activeUi: badMinSlot, previousUi: badMaxSlot });
+  const selected = resolveActiveUiRoot({ ...fixture, productId, nativeVersion });
+  assert.equal(selected.activeKind, 'builtin');
+  assert.equal(selected.uiRoot, fixture.builtinDistDir);
+  assert.deepEqual(fixture.getSaved(), {});
+
+  // activeData with maxNativeVersion < nativeVersion is not loaded
+  fs.mkdirSync(path.join(fixture.root, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(fixture.root, 'data', '1.0.0.json'), JSON.stringify({ announcement: 'stale' }));
+  fixture.writeSaved({
+    activeData: { product: productId, version: '1.0.0', minNativeVersion: '2.0.0', maxNativeVersion: '2.0.9' },
+  });
+  const dataMgr = createHotUpdateManager({ ...fixture, product: { id: productId }, nativeVersion, publicKeyPem });
+  t.after(() => dataMgr.dispose());
+  assert.equal(dataMgr.getPublicState().activeData, null);
+});
+
+
+test('same-process stable launch crashes restore previous UI and refresh native rules only once', t => {
+  const f = workspace(t);
+  const prev = f.makeSlot('2.1.0-p1');
+  const active = f.makeSlot('2.1.0-p2');
+  f.writeSaved({ activeUi: active, previousUi: prev });
+  let loads = 0, refreshes = 0;
+  const manager = createHotUpdateManager({ ...f, product: { id: productId }, nativeVersion, publicKeyPem,
+    getMainWindow: () => ({ loadURL: () => ++loads }), onUiRootChanged: () => ++refreshes });
+  t.after(() => manager.dispose());
+  for (let i = 0; i < 3; i++) assert.equal(manager.handleRendererGone({ reloadInProcess: true }), true);
+  assert.equal(manager.getUiRoot(), prev.slotDir);
+  assert.equal(loads, 3);
+  assert.equal(refreshes, 1);
+  manager.confirmHealthy();
+  assert.equal(manager.handleRendererGone({ reloadInProcess: true }), false);
 });

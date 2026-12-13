@@ -3519,7 +3519,7 @@ test('computeCompanionSlotGeometry centers 16:10 vertically, insets 21:9 ultrawi
       companionCalibration: { offsetX: -24, offsetY: 6, scale: 96 },
     },
     initialCompanions: null,
-    initialCalibrationPreview: true,
+    demoMode: true, initialCalibrationPreview: true,
     initialViewport: { width: 1920, height: 1080 },
   }));
   assert.match(calHtml, /data-testid="overlay-cal-comp-0"/);

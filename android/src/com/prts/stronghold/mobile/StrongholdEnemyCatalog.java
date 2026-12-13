@@ -19,11 +19,11 @@ import java.util.Set;
 
 /** 卫戍协议离线敌人词表与 26 项盟约 ID 映射（从打包的 assets/enemy_power.json 等加载）。 */
 final class StrongholdEnemyCatalog {
-    static final List<String> CORE_COVENANTS = Collections.unmodifiableList(Arrays.asList(
+    static volatile List<String> CORE_COVENANTS = Collections.unmodifiableList(Arrays.asList(
         "炎", "萨尔贡", "阿戈尔", "叙拉古", "卡西米尔",
         "维多利亚", "谢拉格", "乌萨斯", "伊比利亚", "莱塔尼亚"
     ));
-    private static final Set<String> BENCH_ACTIVATABLE_COVENANTS = Collections.unmodifiableSet(
+    private static volatile Set<String> BENCH_ACTIVATABLE_COVENANTS = Collections.unmodifiableSet(
         new LinkedHashSet<>(Arrays.asList("远见", "奇迹", "投资人"))
     );
 
@@ -89,7 +89,50 @@ final class StrongholdEnemyCatalog {
         COVENANT_THRESHOLDS.put("莱塔尼亚", 3);
     }
 
+    private static final Map<String, String> BUILTIN_NAMES = new HashMap<>(BOND_TO_COVENANT);
+    private static final Map<String, Integer> BUILTIN_THRESHOLDS = new HashMap<>(COVENANT_THRESHOLDS);
+    private static final List<String> BUILTIN_CORE = CORE_COVENANTS;
+    private static final Set<String> BUILTIN_BENCH = BENCH_ACTIVATABLE_COVENANTS;
+    private static java.io.File catalogSlot;
+
     private StrongholdEnemyCatalog() {}
+
+    // Publish only a complete, unambiguous dictionary. A broken update cannot mix seasons.
+    static synchronized boolean installBonds(JSONObject entries) {
+        if (entries == null || entries.length() < 26 || entries.length() > 255) return false;
+        String[] ids = new String[entries.length()+1];
+        Map<String,String> names = new HashMap<>();
+        Map<String,Integer> thresholds = new HashMap<>();
+        List<String> core = new java.util.ArrayList<>();
+        Set<String> bench = new LinkedHashSet<>();
+        Iterator<String> keys = entries.keys();
+        while (keys.hasNext()) {
+            String id = keys.next();
+            JSONObject row = entries.optJSONObject(id);
+            if (row == null || id.trim().isEmpty()) return false;
+            int index = row.optInt("ident", 0), threshold = row.optInt("threshold", 0);
+            String name = row.optString("name", "").trim();
+            if (index <= 0 || index >= ids.length || ids[index] != null || name.isEmpty()
+                    || threshold < 1 || threshold > 99 || thresholds.containsKey(name)) return false;
+            ids[index] = id;
+            names.put(id, name);
+            thresholds.put(name, threshold);
+            if ("core".equals(row.optString("kind"))) core.add(name);
+            if (row.optBoolean("bench_activatable", false)) bench.add(name);
+        }
+        if (core.isEmpty()) return false;
+        BOND_TO_COVENANT.clear(); BOND_TO_COVENANT.putAll(names);
+        COVENANT_THRESHOLDS.clear(); COVENANT_THRESHOLDS.putAll(thresholds);
+        CORE_COVENANTS = Collections.unmodifiableList(core);
+        BENCH_ACTIVATABLE_COVENANTS = Collections.unmodifiableSet(bench);
+        StrongholdWireDecoder.setBondIds(ids);
+        return true;
+    }
+
+    private static InputStream openCatalog(Context context, HotUpdateManager manager) throws java.io.IOException {
+        try { return manager.openUiAsset(context, "catalog/stronghold_catalog.json"); }
+        catch (java.io.IOException missing) { return context.getAssets().open("stronghold_catalog.json"); }
+    }
 
     static synchronized void ensureLoaded(Context context) {
         if (context == null) return;
@@ -104,8 +147,19 @@ final class StrongholdEnemyCatalog {
                 // 无资产时安全降级为原始 enemyId
             }
         }
-        if (!catalogLoaded) {
-            try (InputStream in = context.getAssets().open("stronghold_catalog.json")) {
+        HotUpdateManager manager = HotUpdateManager.getInstance(context);
+        java.io.File slot = manager.currentSlot();
+        if (!catalogLoaded || !java.util.Objects.equals(catalogSlot, slot)) {
+            catalogLoaded = false;
+            catalogSlot = slot;
+            BOND_TO_COVENANT.clear(); BOND_TO_COVENANT.putAll(BUILTIN_NAMES);
+            COVENANT_THRESHOLDS.clear(); COVENANT_THRESHOLDS.putAll(BUILTIN_THRESHOLDS);
+            CORE_COVENANTS = BUILTIN_CORE;
+            BENCH_ACTIVATABLE_COVENANTS = BUILTIN_BENCH;
+            StrongholdWireDecoder.setBondIds(null);
+            CHESS_IDENT_TO_CHESS_ID.clear(); CHESS_IDENT_TO_CHAR_ID.clear(); CHESS_IDENT_TO_NAME.clear();
+            TRAP_IDENT_TO_BOND.clear(); TRAP_IDENT_TO_TRAP_ID.clear(); TRAP_IDENT_TO_ITEM_TYPE.clear();
+            try (InputStream in = openCatalog(context, manager)) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[8192];
                 int n;
@@ -158,6 +212,7 @@ final class StrongholdEnemyCatalog {
         if (rawJson == null || rawJson.isEmpty()) return;
         try {
             JSONObject root = new JSONObject(rawJson);
+            installBonds(root.optJSONObject("bonds"));
             JSONObject chessMap = root.optJSONObject("chess_by_id");
             if (chessMap != null) {
                 Iterator<String> keys = chessMap.keys();
@@ -314,7 +369,7 @@ final class StrongholdEnemyCatalog {
         return s != null ? s : "";
     }
 
-    static int covenantThreshold(String covenantName) {
+    static synchronized int covenantThreshold(String covenantName) {
         if (covenantName == null) return 2;
         Integer t = COVENANT_THRESHOLDS.get(covenantName);
         return t != null ? t : 2;
@@ -402,7 +457,7 @@ final class StrongholdEnemyCatalog {
         return id != null ? id : "";
     }
 
-    static String covenantName(String bondId) {
+    static synchronized String covenantName(String bondId) {
         if (bondId == null) return null;
         String clean = bondId.trim();
         String direct = BOND_TO_COVENANT.get(clean);

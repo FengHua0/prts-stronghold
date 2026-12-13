@@ -1,4 +1,5 @@
 // 青逝痕 Tenkinoko 制作
+import { OverlayDiagnosticButton } from '../shared/OverlayDiagnosticButton';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -860,6 +861,15 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
     setCalFeedback(null);
   }, [open, liveBridgeState?.clientSource, isInspecting]);
 
+  const showCalActionFeedback = useCallback((fb: { tone: 'ok' | 'warn'; text: string }) => {
+    setCalFeedback(fb);
+    if (calTimerRef.current) clearTimeout(calTimerRef.current);
+    calTimerRef.current = setTimeout(() => {
+      calTimerRef.current = null;
+      setCalFeedback(null);
+    }, 5000);
+  }, []);
+
   const handleTriggerCalibration = useCallback(async (cancel = false) => {
     // 试框是临时图层，不更改玩家是否启用描框的选择。
     let state: GameOverlayBridgeState | null = null;
@@ -876,6 +886,8 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
     }
     if (!state || Boolean(state.calibrationPreview) === cancel) {
       setCalFeedback({ tone: 'warn', text: state?.safeGpu ? '请先恢复硬件加速。' : '未能启动试框，请重新打开悬浮窗。' });
+    } else if (cancel) {
+      setCalFeedback({ tone: 'ok', text: '已关闭对齐试框。' });
     } else {
       setCalFeedback(null);
     }
@@ -1607,29 +1619,21 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                 </div>
               );
             })()}
-            <section className="st-cal-card">
+            <section className="st-cal-card st-cal-wizard" data-testid="modal-cal-wizard">
               <header className="st-cal-card-head">
-                <h3>商店框与左框位置校准</h3>
-                <span className="st-cal-scale-val">{Math.round(effectivePrefs.uiScale)}%</span>
+                <h3>框位校准向导</h3>
+                <span className="st-cal-scale-val">基准 {Math.round(effectivePrefs.uiScale)}%</span>
               </header>
-              <p className="st-cal-desc">
-                100% 自动匹配，调低则两框共用手动缩放。青框对头像，金框对卡槽。锁定基准后仍可微调。
-              </p>
-
-              <div className="st-slider-row">
-                <span className="st-slider-label">游戏内界面缩放</span>
-                <span className="st-slider-bound">90%</span>
-                <input
-                  type="range"
-                  min={90}
-                  max={100}
-                  step={1}
-                  value={clampUiScalePercent(effectivePrefs.uiScale)}
-                  aria-label="游戏内界面缩放"
-                  disabled={safeGpu || Boolean(liveBridgeState?.safeGpu || liveBridgeState?.pickTarget)}
-                  onChange={e => applyPrefPatch({ uiScale: Number(e.target.value) })}
-                />
-                <span className="st-slider-bound">100%</span>
+              <div className="st-cal-steps" aria-label="校准三步流程">
+                <span className={`st-cal-step-chip${!liveBridgeState?.pickTarget && !(liveBridgeState?.shopPositionLocked && liveBridgeState?.companionPositionLocked) ? ' is-current' : ' is-done'}`}>
+                  ① 试框核对（青=左头像 · 金=商店槽）
+                </span>
+                <span className={`st-cal-step-chip${liveBridgeState?.pickTarget ? ' is-current' : (liveBridgeState?.shopPositionLocked || liveBridgeState?.companionPositionLocked) ? ' is-done' : ''}`}>
+                  ② 偏了用两点校准
+                </span>
+                <span className={`st-cal-step-chip${liveBridgeState?.shopPositionLocked && liveBridgeState?.companionPositionLocked ? ' is-done' : ''}`}>
+                  ③ 套准锁定位置
+                </span>
               </div>
 
               <div className="st-cal-actions">
@@ -1676,7 +1680,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                           : '正在准备试框图层，显示在游戏画面后才开始 8 秒计时（不影响点击游戏）。')
                         : liveBridgeState?.prtsOccluded
                           ? '试框已在画面上显示（8 秒自动关闭 · 不影响点击游戏）：青框对左侧头像，金框对底部商店槽；移开或最小化主窗即可查看全图，微调会自动续时。'
-                          : '试框已显示（8 秒自动关闭 · 不影响点击游戏）：青框对准左侧头像，金框对准底部商店卡槽；若偏移可在下方微调（自动续时）或点「两点校准」，套准后点「锁定位置」。';
+                          : '试框已显示（8 秒自动关闭 · 不影响点击游戏）：青框对准左侧头像，金框对准底部商店卡槽；若偏移可点下方「两点校准」或展开高级微调，套准后点「锁定位置」。';
                 const tone = (reason === 'watcher-failed' || reason === 'minimized' || noGame || (isPending && liveBridgeState?.occluded)) ? 'warn' : 'ok';
                 return (
                   <div className="st-cal-feedback" data-tone={tone} data-testid="modal-cal-preview-status" role="status">
@@ -1685,366 +1689,438 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                 );
               })()}
               {calFeedback && (
-                <div className="st-cal-feedback" data-tone={calFeedback.tone} role="status">
+                <div className="st-cal-feedback" data-tone={calFeedback.tone} data-testid="modal-cal-action-feedback" role="status">
                   {calFeedback.text}
                 </div>
               )}
-            </section>
-
-            <section className="st-cal-card" data-testid="shop-calibration-card">
-              <header className="st-cal-card-head">
-                <h3>商店描框独立微调</h3>
-                <button type="button" className="st-cal-reset-btn" title="仅重置本组微调并解除位置锁"
-                  disabled={frameEdit.disabled || (!liveBridgeState?.shopPositionLocked
-                    && clampShopOffset(effectivePrefs.shopOffsetX) === 0
-                    && clampShopOffset(effectivePrefs.shopOffsetY) === 0
-                    && clampShopScalePercent(effectivePrefs.shopScale) === 100)}
-                  onClick={() => frameEdit.reset('shop')}>
-                  <RotateCcw size={12} />重置商店
-                </button>
-              </header>
-              <div className="st-cal-preset-row frame-actions">
-                <FrameStatus state={liveBridgeState} target="shop" />
-                <ShopPositionLock state={liveBridgeState} target="shop" locked={liveBridgeState?.shopPositionLocked} />
-                <FrameTools state={liveBridgeState} target="shop" />
-              </div>
-              {frameEdit.error('shop') && <div role="status" className="st-cal-feedback" data-tone="warn">{frameEdit.error('shop')}</div>}
-              <fieldset disabled={frameEdit.disabled} className="frame-fields" aria-label="商店卡槽微调">
-                <div className="st-slider-row">
-                  <span className="st-slider-label">商店左右 X</span>
-                  <button
-                    type="button"
-                    className="st-cal-step-btn"
-                    aria-label="商店框左移2"
-                    onClick={() => applyPrefPatch({
-                      shopOffsetX: clampShopOffset(effectivePrefs.shopOffsetX - 2),
-                    })}
-                  >
-                    -2
-                  </button>
-                  <input
-                    type="range"
-                    min={-120}
-                    max={120}
-                    step={1}
-                    value={clampShopOffset(effectivePrefs.shopOffsetX)}
-                    aria-label="商店框左右偏移"
-                    onChange={e => applyPrefPatch({ shopOffsetX: clampShopOffset(Number(e.target.value)) })}
-                  />
-                  <button
-                    type="button"
-                    className="st-cal-step-btn"
-                    aria-label="商店框右移2"
-                    onClick={() => applyPrefPatch({
-                      shopOffsetX: clampShopOffset(effectivePrefs.shopOffsetX + 2),
-                    })}
-                  >
-                    +2
-                  </button>
-                  <span className="st-cal-num-val" data-testid="shop-offset-x-val">
-                    {clampShopOffset(effectivePrefs.shopOffsetX) > 0
-                      ? `+${clampShopOffset(effectivePrefs.shopOffsetX)}`
-                      : `${clampShopOffset(effectivePrefs.shopOffsetX)}`}
-                  </span>
+              {!isInspecting && !calFeedback && liveBridgeState?.blockingReason !== 'watcher-failed' && !safeGpu && !liveBridgeState?.safeGpu && (
+                <div className="st-cal-feedback" data-tone="info" role="status">
+                  {liveBridgeState?.pickTarget
+                    ? `正在进行${liveBridgeState.pickTarget === 'left' ? '左框' : '商店框'}两点校准：请切回游戏画面依次点选两端中心（右键可取消）。`
+                    : liveBridgeState?.shopPositionLocked && liveBridgeState?.companionPositionLocked
+                      ? '商店框与左框均已锁定基准，随时可点上方按钮试框复查或解锁。'
+                      : '点上方按钮在游戏内核对试框（不挡点击）；若偏移，直接点下方「两点校准」，套准后锁定即可。'}
                 </div>
+              )}
 
-                <div className="st-slider-row">
-                  <span className="st-slider-label">商店上下 Y</span>
-                  <button
-                    type="button"
-                    className="st-cal-step-btn"
-                    aria-label="商店框上移2"
-                    onClick={() => applyPrefPatch({
-                      shopOffsetY: clampShopOffset(effectivePrefs.shopOffsetY - 2),
-                    })}
-                  >
-                    -2
-                  </button>
-                  <input
-                    type="range"
-                    min={-120}
-                    max={120}
-                    step={1}
-                    value={clampShopOffset(effectivePrefs.shopOffsetY)}
-                    aria-label="商店框上下偏移"
-                    onChange={e => applyPrefPatch({ shopOffsetY: clampShopOffset(Number(e.target.value)) })}
-                  />
-                  <button
-                    type="button"
-                    className="st-cal-step-btn"
-                    aria-label="商店框下移2"
-                    onClick={() => applyPrefPatch({
-                      shopOffsetY: clampShopOffset(effectivePrefs.shopOffsetY + 2),
-                    })}
-                  >
-                    +2
-                  </button>
-                  <span className="st-cal-num-val" data-testid="shop-offset-y-val">
-                    {clampShopOffset(effectivePrefs.shopOffsetY) > 0
-                      ? `+${clampShopOffset(effectivePrefs.shopOffsetY)}`
-                      : `${clampShopOffset(effectivePrefs.shopOffsetY)}`}
-                  </span>
+              <div className="st-cal-quick-list">
+                <div className="st-cal-preset-row frame-actions st-cal-quick-row" data-testid="modal-cal-quick-shop">
+                  <span className="st-cal-target-tag is-shop">商店框 · 金框</span>
+                  <FrameStatus state={liveBridgeState} target="shop" />
+                  <ShopPositionLock state={liveBridgeState} target="shop" locked={liveBridgeState?.shopPositionLocked} onFeedback={showCalActionFeedback} />
+                  <FrameTools state={liveBridgeState} target="shop" primaryPick onFeedback={showCalActionFeedback} />
                 </div>
-
-                <div className="st-slider-row">
-                  <span className="st-slider-label">商店独立缩放</span>
-                  <span className="st-slider-bound">85%</span>
-                  <input
-                    type="range"
-                    min={85}
-                    max={115}
-                    step={1}
-                    value={clampShopScalePercent(effectivePrefs.shopScale)}
-                    aria-label="商店独立缩放"
-                    onChange={e => applyPrefPatch({ shopScale: clampShopScalePercent(Number(e.target.value)) })}
-                  />
-                  <span className="st-slider-bound">115%</span>
-                  <span className="st-cal-num-val" data-testid="shop-scale-val">
-                    {clampShopScalePercent(effectivePrefs.shopScale)}%
-                  </span>
-                </div>
-              </fieldset>
-            </section>
-
-            <section className="st-cal-card" data-testid="companion-calibration-card">
-              <header className="st-cal-card-head">
-                <h3>左侧队友伴生框微调</h3>
-                <button type="button" className="st-cal-reset-btn" title="仅重置本组微调并解除位置锁"
-                  disabled={frameEdit.disabled || (!liveBridgeState?.companionPositionLocked
-                    && clampCompanionOffset(effectivePrefs.companionOffsetX) === 0
-                    && clampCompanionOffset(effectivePrefs.companionOffsetY) === 0
-                    && clampCompanionScalePercent(effectivePrefs.companionScale) === 100)}
-                  onClick={() => frameEdit.reset('left')}>
-                  <RotateCcw size={12} />重置左框
-                </button>
-              </header>
-              <div className="st-cal-preset-row frame-actions">
-                <FrameStatus state={liveBridgeState} target="left" />
-                <ShopPositionLock state={liveBridgeState} target="left" locked={liveBridgeState?.companionPositionLocked} />
-                <FrameTools state={liveBridgeState} target="left" />
-              </div>
-              {frameEdit.error('left') && <div role="status" className="st-cal-feedback" data-tone="warn">{frameEdit.error('left')}</div>}
-              <fieldset disabled={frameEdit.disabled} className="frame-fields" aria-label="左侧头像微调">
-                <div className="st-cal-preset-row" role="group" aria-label="常见窗口左框一键纠偏">
-                  <span className="st-cal-preset-label">快捷纠偏</span>
-                  {COMPANION_CALIBRATION_PRESETS.map((preset) => {
-                    const isActive = clampCompanionOffset(effectivePrefs.companionOffsetX) === preset.calibration.offsetX
-                      && clampCompanionOffset(effectivePrefs.companionOffsetY) === preset.calibration.offsetY
-                      && clampCompanionScalePercent(effectivePrefs.companionScale) === preset.calibration.scale;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        className={`st-cal-preset-btn${isActive ? ' is-active' : ''}`}
-                        aria-pressed={isActive}
-                        title={preset.description}
-                        data-testid={`companion-cal-preset-${preset.id}`}
-                        onClick={() => applyPrefPatch({
-                          companionOffsetX: preset.calibration.offsetX,
-                          companionOffsetY: preset.calibration.offsetY,
-                          companionScale: preset.calibration.scale,
-                        })}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="st-slider-row">
-                  <span className="st-slider-label">左右偏移 X</span>
-                  <button
-                    type="button"
-                    className="st-cal-step-btn"
-                    aria-label="左框左移2"
-                    onClick={() => applyPrefPatch({
-                      companionOffsetX: clampCompanionOffset(effectivePrefs.companionOffsetX - 2),
-                    })}
-                  >
-                    -2
-                  </button>
-                  <input
-                    type="range"
-                    min={-120}
-                    max={120}
-                    step={1}
-                    value={clampCompanionOffset(effectivePrefs.companionOffsetX)}
-                    aria-label="左框左右偏移"
-                    onChange={e => applyPrefPatch({ companionOffsetX: clampCompanionOffset(Number(e.target.value)) })}
-                  />
-                  <button
-                    type="button"
-                    className="st-cal-step-btn"
-                    aria-label="左框右移2"
-                    onClick={() => applyPrefPatch({
-                      companionOffsetX: clampCompanionOffset(effectivePrefs.companionOffsetX + 2),
-                    })}
-                  >
-                    +2
-                  </button>
-                  <span className="st-cal-num-val" data-testid="companion-offset-x-val">
-                    {clampCompanionOffset(effectivePrefs.companionOffsetX) > 0
-                      ? `+${clampCompanionOffset(effectivePrefs.companionOffsetX)}`
-                      : `${clampCompanionOffset(effectivePrefs.companionOffsetX)}`}
-                  </span>
-                </div>
-
-                <div className="st-slider-row">
-                  <span className="st-slider-label">上下偏移 Y</span>
-                  <button
-                    type="button"
-                    className="st-cal-step-btn"
-                    aria-label="左框上移2"
-                    onClick={() => applyPrefPatch({
-                      companionOffsetY: clampCompanionOffset(effectivePrefs.companionOffsetY - 2),
-                    })}
-                  >
-                    -2
-                  </button>
-                  <input
-                    type="range"
-                    min={-120}
-                    max={120}
-                    step={1}
-                    value={clampCompanionOffset(effectivePrefs.companionOffsetY)}
-                    aria-label="左框上下偏移"
-                    onChange={e => applyPrefPatch({ companionOffsetY: clampCompanionOffset(Number(e.target.value)) })}
-                  />
-                  <button
-                    type="button"
-                    className="st-cal-step-btn"
-                    aria-label="左框下移2"
-                    onClick={() => applyPrefPatch({
-                      companionOffsetY: clampCompanionOffset(effectivePrefs.companionOffsetY + 2),
-                    })}
-                  >
-                    +2
-                  </button>
-                  <span className="st-cal-num-val" data-testid="companion-offset-y-val">
-                    {clampCompanionOffset(effectivePrefs.companionOffsetY) > 0
-                      ? `+${clampCompanionOffset(effectivePrefs.companionOffsetY)}`
-                      : `${clampCompanionOffset(effectivePrefs.companionOffsetY)}`}
-                  </span>
-                </div>
-
-                <div className="st-slider-row">
-                  <span className="st-slider-label">左框独立缩放</span>
-                  <span className="st-slider-bound">85%</span>
-                  <input
-                    type="range"
-                    min={85}
-                    max={115}
-                    step={1}
-                    value={clampCompanionScalePercent(effectivePrefs.companionScale)}
-                    aria-label="左框独立缩放"
-                    onChange={e => applyPrefPatch({ companionScale: clampCompanionScalePercent(Number(e.target.value)) })}
-                  />
-                  <span className="st-slider-bound">115%</span>
-                  <span className="st-cal-num-val" data-testid="companion-scale-val">
-                    {clampCompanionScalePercent(effectivePrefs.companionScale)}%
-                  </span>
-                </div>
-
-              </fieldset>
-              <label className="st-check-item st-cal-antiflicker" data-testid="companion-lock-visible-toggle">
-                <input
-                  type="checkbox"
-                  checked={Boolean(effectivePrefs.companionLockVisible)}
-                  onChange={e => applyPrefPatch({ companionLockVisible: e.target.checked })}
-                />
-                <span>左框防闪（忽略短暂暗场，不锁定位置）</span>
-              </label>
-            </section>
-
-            <section className="st-cal-card">
-              <header className="st-cal-card-head">
-                <h3>描框规则与槽位排列</h3>
-              </header>
-
-              <div className="st-check-list">
-                <label className="st-check-item" data-testid="shop-protocol-priority-toggle">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(effectivePrefs.shopProtocolPriority)}
-                    onChange={e => applyPrefPatch({ shopProtocolPriority: e.target.checked })}
-                  />
-                  <span>商店识别失败时按对局数据描框（适用于 HDR 或色彩滤镜，收起商店后也可能显示）</span>
-                </label>
-
-                <label className="st-check-item" data-testid="keep-visible-unfocused-toggle">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(effectivePrefs.keepVisibleWhenUnfocused)}
-                    onChange={e => applyPrefPatch({ keepVisibleWhenUnfocused: e.target.checked })}
-                  />
-                  <span>双屏点击副屏保持显示（游戏未被其他窗口遮挡时，切去副屏聊天/查攻略不隐藏覆层）</span>
-                </label>
-
-                {!isFullMode && (
-                  <label className="st-check-item" data-testid="lite-auto-triple-any-toggle">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(effectivePrefs.liteAutoTripleAnyPair)}
-                      onChange={e => applyPrefPatch({ liteAutoTripleAnyPair: e.target.checked })}
-                    />
-                    <span>无预选目标时自动高亮场上已有 2 张的干员（差1精锐）</span>
-                  </label>
+                {(frameEdit.error('shop') || frameEdit.notice('shop')) && (
+                  <div role="status" className="st-cal-feedback" data-tone={frameEdit.error('shop') ? 'warn' : 'ok'}>
+                    {frameEdit.error('shop') || frameEdit.notice('shop')}
+                  </div>
                 )}
 
-                <label className="st-check-item">
-                  <input
-                    type="checkbox"
-                    checked={effectivePrefs.autoTriple}
-                    onChange={e => applyPrefPatch({ autoTriple: e.target.checked })}
-                  />
-                  <span>目标干员场上已有 2 张普通卡时自动升格金框「差1精锐」</span>
-                </label>
-
-                <label className="st-check-item">
-                  <input
-                    type="checkbox"
-                    checked={effectivePrefs.stopOnGold}
-                    onChange={e => applyPrefPatch({ stopOnGold: e.target.checked })}
-                  />
-                  <span>已精锐干员自动停标</span>
-                </label>
-
-                <label className="st-check-item">
-                  <input
-                    type="checkbox"
-                    checked={effectivePrefs.showSubtag}
-                    onChange={e => applyPrefPatch({ showSubtag: e.target.checked })}
-                  />
-                  <span>显示右下角持有数与牌池余量</span>
-                </label>
-
-                <label className="st-check-item">
-                  <input
-                    type="checkbox"
-                    checked={effectivePrefs.showSubtagProb}
-                    disabled={!effectivePrefs.showSubtag}
-                    onChange={e => applyPrefPatch({ showSubtagProb: e.target.checked })}
-                  />
-                  <span>副标显示单刷概率</span>
-                </label>
-              </div>
-
-              <div className="st-slot-order-row">
-                <span className="st-slot-order-label">卡槽排列</span>
-                <div className="st-seg-group" role="group" aria-label="卡槽排列方式">
-                  {SLOT_ORDER_OPTIONS.map(opt => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      aria-pressed={effectivePrefs.slotOrderMode === opt.value}
-                      onClick={() => applyPrefPatch({ slotOrderMode: opt.value })}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                <div className="st-cal-preset-row frame-actions st-cal-quick-row" data-testid="modal-cal-quick-left">
+                  <span className="st-cal-target-tag is-left">左框 · 青框</span>
+                  <FrameStatus state={liveBridgeState} target="left" />
+                  <ShopPositionLock state={liveBridgeState} target="left" locked={liveBridgeState?.companionPositionLocked} onFeedback={showCalActionFeedback} />
+                  <FrameTools state={liveBridgeState} target="left" primaryPick onFeedback={showCalActionFeedback} />
                 </div>
+                {(frameEdit.error('left') || frameEdit.notice('left')) && (
+                  <div role="status" className="st-cal-feedback" data-tone={frameEdit.error('left') ? 'warn' : 'ok'}>
+                    {frameEdit.error('left') || frameEdit.notice('left')}
+                  </div>
+                )}
               </div>
             </section>
+
+            <details className="st-cal-fold" data-testid="modal-cal-advanced-fold">
+              <summary className="st-cal-fold-summary">
+                <span>高级微调参数（界面缩放 · 商店/左框 X/Y/缩放 · 预设与防闪）</span>
+                <span className="st-cal-fold-meta">
+                  <em>{hasDesktopAdjustment(effectivePrefs) ? `已微调 · ${Math.round(effectivePrefs.uiScale)}%` : `标准默认 · ${Math.round(effectivePrefs.uiScale)}%`}</em>
+                  <ChevronDown size={14} className="st-cal-fold-chevron" aria-hidden="true" />
+                </span>
+              </summary>
+              <div className="st-cal-fold-body">
+                <div><OverlayDiagnosticButton className="st-cal-preset-btn" /></div>
+                <section className="st-cal-card">
+                  <header className="st-cal-card-head">
+                    <h3>全局游戏内界面缩放</h3>
+                    <span className="st-cal-scale-val">{Math.round(effectivePrefs.uiScale)}%</span>
+                  </header>
+                  <p className="st-cal-desc">
+                    100% 自动匹配，调低则两框共用手动缩放。锁定基准后仍可单独微调偏移与缩放。
+                  </p>
+                  <div className="st-slider-row">
+                    <span className="st-slider-label">游戏内界面缩放</span>
+                    <span className="st-slider-bound">90%</span>
+                    <input
+                      type="range"
+                      min={90}
+                      max={100}
+                      step={1}
+                      value={clampUiScalePercent(effectivePrefs.uiScale)}
+                      aria-label="游戏内界面缩放"
+                      disabled={safeGpu || Boolean(liveBridgeState?.safeGpu || liveBridgeState?.pickTarget)}
+                      onChange={e => applyPrefPatch({ uiScale: Number(e.target.value) })}
+                    />
+                    <span className="st-slider-bound">100%</span>
+                  </div>
+                </section>
+
+                <section className="st-cal-card" data-testid="shop-calibration-card">
+                  <header className="st-cal-card-head">
+                    <h3>商店描框独立微调</h3>
+                    <button type="button" className="st-cal-reset-btn" title="仅重置本组微调并解除位置锁"
+                      disabled={frameEdit.disabled || (!liveBridgeState?.shopPositionLocked
+                        && clampShopOffset(effectivePrefs.shopOffsetX) === 0
+                        && clampShopOffset(effectivePrefs.shopOffsetY) === 0
+                        && clampShopScalePercent(effectivePrefs.shopScale) === 100)}
+                      onClick={() => frameEdit.reset('shop')}>
+                      <RotateCcw size={12} />重置商店
+                    </button>
+                  </header>
+                  <fieldset disabled={frameEdit.disabled} className="frame-fields" aria-label="商店卡槽微调">
+                    <div className="st-slider-row">
+                      <span className="st-slider-label">商店左右 X</span>
+                      <button
+                        type="button"
+                        className="st-cal-step-btn"
+                        aria-label="商店框左移2"
+                        onClick={() => applyPrefPatch({
+                          shopOffsetX: clampShopOffset(effectivePrefs.shopOffsetX - 2),
+                        })}
+                      >
+                        -2
+                      </button>
+                      <input
+                        type="range"
+                        min={-120}
+                        max={120}
+                        step={1}
+                        value={clampShopOffset(effectivePrefs.shopOffsetX)}
+                        aria-label="商店框左右偏移"
+                        onChange={e => applyPrefPatch({ shopOffsetX: clampShopOffset(Number(e.target.value)) })}
+                      />
+                      <button
+                        type="button"
+                        className="st-cal-step-btn"
+                        aria-label="商店框右移2"
+                        onClick={() => applyPrefPatch({
+                          shopOffsetX: clampShopOffset(effectivePrefs.shopOffsetX + 2),
+                        })}
+                      >
+                        +2
+                      </button>
+                      <span className="st-cal-num-val" data-testid="shop-offset-x-val">
+                        {clampShopOffset(effectivePrefs.shopOffsetX) > 0
+                          ? `+${clampShopOffset(effectivePrefs.shopOffsetX)}`
+                          : `${clampShopOffset(effectivePrefs.shopOffsetX)}`}
+                      </span>
+                    </div>
+
+                    <div className="st-slider-row">
+                      <span className="st-slider-label">商店上下 Y</span>
+                      <button
+                        type="button"
+                        className="st-cal-step-btn"
+                        aria-label="商店框上移2"
+                        onClick={() => applyPrefPatch({
+                          shopOffsetY: clampShopOffset(effectivePrefs.shopOffsetY - 2),
+                        })}
+                      >
+                        -2
+                      </button>
+                      <input
+                        type="range"
+                        min={-120}
+                        max={120}
+                        step={1}
+                        value={clampShopOffset(effectivePrefs.shopOffsetY)}
+                        aria-label="商店框上下偏移"
+                        onChange={e => applyPrefPatch({ shopOffsetY: clampShopOffset(Number(e.target.value)) })}
+                      />
+                      <button
+                        type="button"
+                        className="st-cal-step-btn"
+                        aria-label="商店框下移2"
+                        onClick={() => applyPrefPatch({
+                          shopOffsetY: clampShopOffset(effectivePrefs.shopOffsetY + 2),
+                        })}
+                      >
+                        +2
+                      </button>
+                      <span className="st-cal-num-val" data-testid="shop-offset-y-val">
+                        {clampShopOffset(effectivePrefs.shopOffsetY) > 0
+                          ? `+${clampShopOffset(effectivePrefs.shopOffsetY)}`
+                          : `${clampShopOffset(effectivePrefs.shopOffsetY)}`}
+                      </span>
+                    </div>
+
+                    <div className="st-slider-row">
+                      <span className="st-slider-label">商店独立缩放</span>
+                      <span className="st-slider-bound">85%</span>
+                      <input
+                        type="range"
+                        min={85}
+                        max={115}
+                        step={1}
+                        value={clampShopScalePercent(effectivePrefs.shopScale)}
+                        aria-label="商店独立缩放"
+                        onChange={e => applyPrefPatch({ shopScale: clampShopScalePercent(Number(e.target.value)) })}
+                      />
+                      <span className="st-slider-bound">115%</span>
+                      <span className="st-cal-num-val" data-testid="shop-scale-val">
+                        {clampShopScalePercent(effectivePrefs.shopScale)}%
+                      </span>
+                    </div>
+                  </fieldset>
+                </section>
+
+                <section className="st-cal-card" data-testid="companion-calibration-card">
+                  <header className="st-cal-card-head">
+                    <h3>左侧队友伴生框微调</h3>
+                    <button type="button" className="st-cal-reset-btn" title="仅重置本组微调并解除位置锁"
+                      disabled={frameEdit.disabled || (!liveBridgeState?.companionPositionLocked
+                        && clampCompanionOffset(effectivePrefs.companionOffsetX) === 0
+                        && clampCompanionOffset(effectivePrefs.companionOffsetY) === 0
+                        && clampCompanionScalePercent(effectivePrefs.companionScale) === 100)}
+                      onClick={() => frameEdit.reset('left')}>
+                      <RotateCcw size={12} />重置左框
+                    </button>
+                  </header>
+                  <fieldset disabled={frameEdit.disabled} className="frame-fields" aria-label="左侧头像微调">
+                    <div className="st-cal-preset-row" role="group" aria-label="常见窗口左框一键纠偏">
+                      <span className="st-cal-preset-label">快捷纠偏</span>
+                      {COMPANION_CALIBRATION_PRESETS.map((preset) => {
+                        const isActive = clampCompanionOffset(effectivePrefs.companionOffsetX) === preset.calibration.offsetX
+                          && clampCompanionOffset(effectivePrefs.companionOffsetY) === preset.calibration.offsetY
+                          && clampCompanionScalePercent(effectivePrefs.companionScale) === preset.calibration.scale;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            className={`st-cal-preset-btn${isActive ? ' is-active' : ''}`}
+                            aria-pressed={isActive}
+                            title={preset.description}
+                            data-testid={`companion-cal-preset-${preset.id}`}
+                            onClick={() => applyPrefPatch({
+                              companionOffsetX: preset.calibration.offsetX,
+                              companionOffsetY: preset.calibration.offsetY,
+                              companionScale: preset.calibration.scale,
+                            })}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="st-slider-row">
+                      <span className="st-slider-label">左右偏移 X</span>
+                      <button
+                        type="button"
+                        className="st-cal-step-btn"
+                        aria-label="左框左移2"
+                        onClick={() => applyPrefPatch({
+                          companionOffsetX: clampCompanionOffset(effectivePrefs.companionOffsetX - 2),
+                        })}
+                      >
+                        -2
+                      </button>
+                      <input
+                        type="range"
+                        min={-120}
+                        max={120}
+                        step={1}
+                        value={clampCompanionOffset(effectivePrefs.companionOffsetX)}
+                        aria-label="左框左右偏移"
+                        onChange={e => applyPrefPatch({ companionOffsetX: clampCompanionOffset(Number(e.target.value)) })}
+                      />
+                      <button
+                        type="button"
+                        className="st-cal-step-btn"
+                        aria-label="左框右移2"
+                        onClick={() => applyPrefPatch({
+                          companionOffsetX: clampCompanionOffset(effectivePrefs.companionOffsetX + 2),
+                        })}
+                      >
+                        +2
+                      </button>
+                      <span className="st-cal-num-val" data-testid="companion-offset-x-val">
+                        {clampCompanionOffset(effectivePrefs.companionOffsetX) > 0
+                          ? `+${clampCompanionOffset(effectivePrefs.companionOffsetX)}`
+                          : `${clampCompanionOffset(effectivePrefs.companionOffsetX)}`}
+                      </span>
+                    </div>
+
+                    <div className="st-slider-row">
+                      <span className="st-slider-label">上下偏移 Y</span>
+                      <button
+                        type="button"
+                        className="st-cal-step-btn"
+                        aria-label="左框上移2"
+                        onClick={() => applyPrefPatch({
+                          companionOffsetY: clampCompanionOffset(effectivePrefs.companionOffsetY - 2),
+                        })}
+                      >
+                        -2
+                      </button>
+                      <input
+                        type="range"
+                        min={-120}
+                        max={120}
+                        step={1}
+                        value={clampCompanionOffset(effectivePrefs.companionOffsetY)}
+                        aria-label="左框上下偏移"
+                        onChange={e => applyPrefPatch({ companionOffsetY: clampCompanionOffset(Number(e.target.value)) })}
+                      />
+                      <button
+                        type="button"
+                        className="st-cal-step-btn"
+                        aria-label="左框下移2"
+                        onClick={() => applyPrefPatch({
+                          companionOffsetY: clampCompanionOffset(effectivePrefs.companionOffsetY + 2),
+                        })}
+                      >
+                        +2
+                      </button>
+                      <span className="st-cal-num-val" data-testid="companion-offset-y-val">
+                        {clampCompanionOffset(effectivePrefs.companionOffsetY) > 0
+                          ? `+${clampCompanionOffset(effectivePrefs.companionOffsetY)}`
+                          : `${clampCompanionOffset(effectivePrefs.companionOffsetY)}`}
+                      </span>
+                    </div>
+
+                    <div className="st-slider-row">
+                      <span className="st-slider-label">左框独立缩放</span>
+                      <span className="st-slider-bound">85%</span>
+                      <input
+                        type="range"
+                        min={85}
+                        max={115}
+                        step={1}
+                        value={clampCompanionScalePercent(effectivePrefs.companionScale)}
+                        aria-label="左框独立缩放"
+                        onChange={e => applyPrefPatch({ companionScale: clampCompanionScalePercent(Number(e.target.value)) })}
+                      />
+                      <span className="st-slider-bound">115%</span>
+                      <span className="st-cal-num-val" data-testid="companion-scale-val">
+                        {clampCompanionScalePercent(effectivePrefs.companionScale)}%
+                      </span>
+                    </div>
+                  </fieldset>
+                  <label className="st-check-item st-cal-antiflicker" data-testid="companion-lock-visible-toggle">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(effectivePrefs.companionLockVisible)}
+                      onChange={e => applyPrefPatch({ companionLockVisible: e.target.checked })}
+                    />
+                    <span>左框防闪（忽略短暂暗场，不锁定位置）</span>
+                  </label>
+                </section>
+              </div>
+            </details>
+
+            <details className="st-cal-fold" data-testid="modal-cal-rules-fold">
+              <summary className="st-cal-fold-summary">
+                <span>高级描框规则与槽位排列</span>
+                <span className="st-cal-fold-meta">
+                  <em>
+                    {effectivePrefs.autoTriple ? '差1追金' : '关闭追金'} · {SLOT_ORDER_OPTIONS.find(opt => opt.value === effectivePrefs.slotOrderMode)?.label ?? '自动'}
+                  </em>
+                  <ChevronDown size={14} className="st-cal-fold-chevron" aria-hidden="true" />
+                </span>
+              </summary>
+              <div className="st-cal-fold-body">
+                <section className="st-cal-card">
+                  <header className="st-cal-card-head">
+                    <h3>描框规则与槽位排列</h3>
+                  </header>
+
+                  <div className="st-check-list">
+                    <label className="st-check-item" data-testid="shop-protocol-priority-toggle">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(effectivePrefs.shopProtocolPriority)}
+                        onChange={e => applyPrefPatch({ shopProtocolPriority: e.target.checked })}
+                      />
+                      <span>商店识别失败时按对局数据描框（适用于 HDR 或色彩滤镜，收起商店后也可能显示）</span>
+                    </label>
+
+                    <label className="st-check-item" data-testid="keep-visible-unfocused-toggle">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(effectivePrefs.keepVisibleWhenUnfocused)}
+                        onChange={e => applyPrefPatch({ keepVisibleWhenUnfocused: e.target.checked })}
+                      />
+                      <span>双屏点击副屏保持显示（游戏未被其他窗口遮挡时，切去副屏聊天/查攻略不隐藏覆层）</span>
+                    </label>
+
+                    {!isFullMode && (
+                      <label className="st-check-item" data-testid="lite-auto-triple-any-toggle">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(effectivePrefs.liteAutoTripleAnyPair)}
+                          onChange={e => applyPrefPatch({ liteAutoTripleAnyPair: e.target.checked })}
+                        />
+                        <span>无预选目标时自动高亮场上已有 2 张的干员（差1精锐）</span>
+                      </label>
+                    )}
+
+                    <label className="st-check-item">
+                      <input
+                        type="checkbox"
+                        checked={effectivePrefs.autoTriple}
+                        onChange={e => applyPrefPatch({ autoTriple: e.target.checked })}
+                      />
+                      <span>目标干员场上已有 2 张普通卡时自动升格金框「差1精锐」</span>
+                    </label>
+
+                    <label className="st-check-item">
+                      <input
+                        type="checkbox"
+                        checked={effectivePrefs.stopOnGold}
+                        onChange={e => applyPrefPatch({ stopOnGold: e.target.checked })}
+                      />
+                      <span>已精锐干员自动停标</span>
+                    </label>
+
+                    <label className="st-check-item">
+                      <input
+                        type="checkbox"
+                        checked={effectivePrefs.showSubtag}
+                        onChange={e => applyPrefPatch({ showSubtag: e.target.checked })}
+                      />
+                      <span>显示右下角持有数与牌池余量</span>
+                    </label>
+
+                    <label className="st-check-item">
+                      <input
+                        type="checkbox"
+                        checked={effectivePrefs.showSubtagProb}
+                        disabled={!effectivePrefs.showSubtag}
+                        onChange={e => applyPrefPatch({ showSubtagProb: e.target.checked })}
+                      />
+                      <span>副标显示单刷概率</span>
+                    </label>
+                  </div>
+
+                  <div className="st-slot-order-row">
+                    <span className="st-slot-order-label">卡槽排列</span>
+                    <div className="st-seg-group" role="group" aria-label="卡槽排列方式">
+                      {SLOT_ORDER_OPTIONS.map(opt => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={effectivePrefs.slotOrderMode === opt.value}
+                          onClick={() => applyPrefPatch({ slotOrderMode: opt.value })}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </details>
           </div>
         )}
       </section>

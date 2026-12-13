@@ -92,11 +92,17 @@ public class CovenantScanService extends Service {
     static void stopAlignment() {
         cancelAlignment(alignmentRequest);
         CovenantScanService s = active;
-        if (s != null && s.alignmentOnly && "standby".equals(s.activeMode)) stopActive();
+        if (s != null && s.alignmentOnly && "standby".equals(s.activeMode)) {
+            s.stopByUser = true;
+            stopActive();
+        }
     }
     private VirtualDisplay display;
     private volatile ImageReader reader;
     private volatile boolean captureVisible = true;
+    private volatile boolean stopByUser;
+    private volatile boolean stopAuthLost;
+    private final java.util.concurrent.atomic.AtomicBoolean notifiedProjectionStop = new java.util.concurrent.atomic.AtomicBoolean(false);
     private TextRecognizer recognizer;
 
     private volatile boolean busy;
@@ -148,7 +154,10 @@ public class CovenantScanService extends Service {
 
     static void stopActive() {
         CovenantScanService s = active;
-        if (s != null) s.shutdown("屏幕共享已停止", false);
+        if (s != null) {
+            s.stopByUser = true;
+            s.shutdown("屏幕共享已停止", false, false);
+        }
     }
 
     static void stopRoundKeepProjection() {
@@ -182,7 +191,8 @@ public class CovenantScanService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && "STOP".equals(intent.getAction())) {
-            shutdown("已停止屏幕共享", false);
+            stopByUser = true;
+            shutdown("已停止屏幕共享", false, false);
             return START_NOT_STICKY;
         }
         String reqScanId = intent == null ? null : intent.getStringExtra("scanId");
@@ -217,7 +227,7 @@ public class CovenantScanService extends Service {
             if (data == null) throw new IllegalArgumentException("Missing capture consent");
             projection = getSystemService(MediaProjectionManager.class).getMediaProjection(intent.getIntExtra("resultCode", 0), data);
             projection.registerCallback(new MediaProjection.Callback() {
-                @Override public void onStop() { shutdown("系统已结束屏幕共享；可重新识别", false); }
+                @Override public void onStop() { shutdown("系统已结束屏幕共享；可重新识别", false, true); }
                 @Override public void onCapturedContentVisibilityChanged(boolean visible) {
                     if (finished || captureVisible == visible) return;
                     captureVisible = visible;
@@ -226,7 +236,7 @@ public class CovenantScanService extends Service {
                 @Override public void onCapturedContentResize(int width, int height) {
                     if (display != null && !finished) {
                         try { resize(width, height); }
-                        catch (RuntimeException error) { shutdown("屏幕尺寸已改变，请重新识别", true); }
+                        catch (RuntimeException error) { shutdown("屏幕尺寸已改变，请重新识别", true, true); }
                     }
                 }
             }, mainHandler);
@@ -240,6 +250,11 @@ public class CovenantScanService extends Service {
             );
 
             if (display == null) throw new IllegalStateException("Capture display unavailable");
+            captureVisible = true;
+            stopByUser = false;
+            stopAuthLost = false;
+            notifiedProjectionStop.set(false);
+            OverlayService.onVisualProjectionStarted(SystemClock.elapsedRealtime());
             if (alignment) {
                 alignmentRequest = "";
                 activeMode = "standby";
@@ -251,7 +266,7 @@ public class CovenantScanService extends Service {
         } catch (RuntimeException error) {
             if (alignment) cancelAlignment(reqScanId);
             else failMode(reqMode, "识别未能启动，请重新授权屏幕共享");
-            shutdown("识别未能启动", true);
+            shutdown("识别未能启动", true, true);
         }
         return START_NOT_STICKY;
     }
@@ -383,10 +398,19 @@ public class CovenantScanService extends Service {
         ImageReader old = reader;
         if (old == null) return;
         reader = null;
-        // A resize while the shared app is hidden is not a visibility gain.
-        if (finished) OverlayService.onSharedContentVisibility(true);
-        else OverlayService.onVisualCaptureLost();
+        // Transient resize interrupts sampling; terminal stop/auth-loss is
+        // dispatched once via notifyProjectionStopped() and never restores
+        // visibility while the shared app is hidden.
+        if (!finished) {
+            OverlayService.onVisualCaptureLost();
+        }
         old.close();
+    }
+
+    private void notifyProjectionStopped() {
+        if (!notifiedProjectionStop.compareAndSet(false, true)) return;
+        boolean authLost = stopAuthLost || !stopByUser;
+        OverlayService.onVisualProjectionStopped(stopByUser && !authLost, authLost);
     }
 
     private void resize(int width, int height) {
@@ -450,17 +474,16 @@ public class CovenantScanService extends Service {
             boardHudProbe.reset();
             lastDetailProbeGeneration = detailGen;
         }
-        boolean monitorDetail = OverlayService.shouldMonitorDetailAutoHide();
+        boolean monitorVisibility = OverlayService.shouldMonitorVisualVisibility();
         boolean monitorInset = OverlayService.shouldAutoDetectHorizontalInsets();
-        // A manual margin/lock disables learning, not open/closed evidence.
         boolean monitorShelf = OverlayService.shouldProbeShelf();
         if (!monitorInset) insetStabilizer.reset();
-        if (!monitorDetail && !monitorInset && !monitorShelf) {
+        if (!monitorVisibility && !monitorInset && !monitorShelf) {
             boardHudProbe.reset();
-            OverlayService.setDetailAutoHidden(generation, false);
             return;
         }
-        if (now - lastDetailProbeMs < 220L) return;
+        OverlayVisibilityRules rules = OverlayVisibilityRules.loadActive(this);
+        if (now - lastDetailProbeMs < rules.probeIntervalMs) return;
         lastDetailProbeMs = now;
         try {
             int w = frame.getWidth();
@@ -479,44 +502,50 @@ public class CovenantScanService extends Service {
                 // Projection resize can trail the display rotation. Never commit that frame.
                 insetStabilizer.reset();
                 boardHudProbe.reset();
-                OverlayService.setDetailAutoHidden(generation, false);
                 OverlayService.onUnmappableProjection(generation);
                 return;
             }
             int insetX = OverlayService.currentGameLeftInset(w, h);
-            boolean exitBlocked = OverlayService.isRibbonDockedLeft();
-            boolean blueBar = AndroidOverlayGeometry.detectDetailBlueBar(buf, limit, w, h, rowStride, pixelStride, insetX)
-                    || (insetX > 0 && AndroidOverlayGeometry.detectDetailBlueBar(buf, limit, w, h, rowStride, pixelStride, 0));
-            // Test the drawer BEFORE changing either crop. Its red artwork must not
-            // become the next board origin, even when the left rows are disabled.
+            int rightInsetX = OverlayService.currentGameRightInset(w, h);
+            int cutLeft = OverlayService.captureCutout(w, false);
             int cutRight = OverlayService.captureCutout(w, true);
-            AndroidOverlayGeometry.HorizontalInsets board = null;
-            if (!blueBar && (monitorInset || monitorShelf)) {
-                board = AndroidOverlayGeometry.detectHorizontalUiInsets(buf, limit, w, h, rowStride, pixelStride,
-                        OverlayService.captureCutout(w, false), cutRight, exitBlocked);
+            boolean exitBlocked = OverlayService.isRibbonDockedLeft();
+            boolean rightClockBlocked = OverlayService.isRibbonDockedRight();
+            int expectedUiScale = OverlayService.currentExpectedUiScalePct();
+
+            OverlayFrameVisibility.FrameVerdict verdict = OverlayFrameVisibility.evaluateRgbaFrame(
+                buf, limit, w, h, rowStride, pixelStride,
+                insetX, rightInsetX, cutLeft, cutRight,
+                exitBlocked, rightClockBlocked, expectedUiScale, rules
+            );
+            if (monitorVisibility) {
+                SceneDiagnostics.sample(generation, now, buf, w, h, rowStride, pixelStride,
+                    !verdict.globalVeto && (verdict.leftAllowed || verdict.shopAllowed));
+                OverlayService.applyFrameVisibilityVerdict(generation, w, h, verdict, now);
             }
-            if (blueBar || !monitorInset || (exitBlocked && board == null)) insetStabilizer.freeze();
-            else OverlayService.applyBoardFit(generation, w, h, insetStabilizer.update(w, h, board), now);
-            if (monitorShelf) {
-                AndroidOverlayGeometry.ShopProbe probe = blueBar ? null : AndroidOverlayGeometry.probeShop(
-                        buf, w, h, rowStride, pixelStride, board, cutRight);
-                OverlayService.applyShopProbe(generation, w, h, probe, board != null, blueBar, now);
-            }
-            if (!monitorDetail) {
-                boardHudProbe.reset();
-                OverlayService.setDetailAutoHidden(generation, false);
+
+            // Never mutate learned geometry during modal/blur vetoes or active calibration overlays.
+            if (verdict.globalVeto || OverlayService.isCalibrationActive()) {
+                insetStabilizer.freeze();
                 return;
             }
-            float crimPct = 0f;
-            if (!exitBlocked) {
-                crimPct = sampleCrimsonExitDoorPct(buf, limit, w, h, rowStride, pixelStride, insetX);
-                if (insetX > 0 && crimPct < 0.22f) {
-                    float crimZero = sampleCrimsonExitDoorPct(buf, limit, w, h, rowStride, pixelStride, 0);
-                    if (crimZero > crimPct) crimPct = crimZero;
-                }
+            AndroidOverlayGeometry.HorizontalInsets board = verdict.boardAnchor;
+            if (board == null && verdict.leftAllowed && (monitorInset || monitorShelf)) {
+                board = AndroidOverlayGeometry.detectHorizontalUiInsets(
+                    buf, limit, w, h, rowStride, pixelStride, cutLeft, cutRight, exitBlocked
+                );
             }
-            if (generation == OverlayService.currentFitGeneration()) {
-                OverlayService.recordDetailAutoHidden(generation, boardHudProbe.update(exitBlocked, crimPct, blueBar), now);
+            if (!verdict.leftAllowed || !monitorInset || (exitBlocked && board == null)) {
+                insetStabilizer.freeze();
+            } else {
+                OverlayService.applyBoardFit(generation, w, h, insetStabilizer.update(w, h, board), now);
+            }
+            if (monitorShelf) {
+                AndroidOverlayGeometry.ShopProbe probe = new AndroidOverlayGeometry.ShopProbe();
+                probe.controls = verdict.shopControlsPresent && verdict.shopAllowed;
+                probe.alignedPrices = verdict.shopAlignedPrices;
+                probe.anchor = verdict.shopAnchor;
+                OverlayService.applyShopProbe(generation, w, h, probe, verdict.leftAllowed, !verdict.shopAllowed && !verdict.leftAllowed, now);
             }
         } catch (RuntimeException ignored) {
             insetStabilizer.freeze();
@@ -1033,9 +1062,10 @@ public class CovenantScanService extends Service {
         }
     }
 
-    private void shutdown(String message, boolean error) {
+    private void shutdown(String message, boolean error, boolean authLost) {
         if (finished) return;
         finished = true;
+        if (authLost) stopAuthLost = true;
         String mode = activeMode;
         if ("round".equals(mode) && RoundScanState.matches(scanId)) RoundScanState.stop(message);
         else if ("covenant".equals(mode) && CovenantScanState.matches(scanId)) {
@@ -1044,6 +1074,7 @@ public class CovenantScanService extends Service {
         }
         if (!alignmentOnly) mainHandler.post(OverlayService::showAfterScan);
         release();
+        notifyProjectionStopped();
         stopSelf();
     }
 
@@ -1055,7 +1086,7 @@ public class CovenantScanService extends Service {
             getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(metrics);
             resize(metrics.widthPixels, metrics.heightPixels);
         } catch (RuntimeException error) {
-            shutdown("屏幕方向已改变，请重新识别", true);
+            shutdown("屏幕方向已改变，请重新识别", true, true);
         }
     }
 
@@ -1078,6 +1109,7 @@ public class CovenantScanService extends Service {
             else if ("covenant".equals(activeMode) && CovenantScanState.matches(scanId)) CovenantScanState.finish("识别已停止，可重新扫描");
         }
         release();
+        notifyProjectionStopped();
         if (workerThread != null) {
             workerThread.quitSafely();
             workerThread = null;

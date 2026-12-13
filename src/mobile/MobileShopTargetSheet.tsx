@@ -364,6 +364,12 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   useOverlayInputFocus(open && overlay);
   useEscapeLayer(open, ESCAPE_PRIORITY.MODAL, onClose);
 
+  useEffect(() => {
+    if (initialCalibrationOpen && calibrationProps.onUpdateCalibration) {
+      setCalDrawerOpen(true);
+    }
+  }, [initialCalibrationOpen, calibrationProps.onUpdateCalibration]);
+
   useEffect(() => subscribeShopTargets(() => {
     setUserState(readShopTargetUserState());
     setLocalPrefs(readLocalShopOverlayPrefs());
@@ -601,6 +607,8 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
           <MobileCalibrationPanel {...calibrationProps} product={productMode} overlay={overlay}
             expanded={calDrawerOpen} setExpanded={setCalDrawerOpen} />
         )}
+        {!calDrawerOpen && (
+        <>
         <div className="m-shop-meta-bar">
           <span className="m-shop-mode-copy">
             {activeComp
@@ -972,6 +980,8 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
             </div>
           )}
         </div>
+        </>
+        )}
         </div>
       </section>
     </div>

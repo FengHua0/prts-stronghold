@@ -1272,7 +1272,10 @@ test('GameOverlayApp renders board+shop layers, all 5 marker tiers, upgrade box,
       ...hide, initialPayload: buildDemoOverlayPayload(95), initialCalibrationPreview: true,
       initialViewport: { width: 1440, height: 900 },
     }));
-    assert.match(preview, /卡槽 5/);
+    if (hide.initialShopUiVisible === false) {
+      assert.doesNotMatch(preview, /卡槽 [1-6]/);
+      assert.match(preview, /请在备战时展开商店/);
+    } else assert.match(preview, /卡槽 5/);
     assert.doesNotMatch(preview, /go-callout|go-corner /);
   }
 
@@ -2863,7 +2866,7 @@ test('v3.2.6 PC overlay calibration: 21:9 shop inset, independent shopCalibratio
         companionCalibration: { offsetX: -25, offsetY: 4, scale: 95 },
         shopCalibration: { offsetX: 10, offsetY: -6, scale: 98 },
       },
-      initialCalibrationPreview: true,
+      demoMode: true, initialCalibrationPreview: true,
       initialViewport: { width: 2048, height: 1152 },
     }),
   );
@@ -3063,6 +3066,7 @@ test('试框预览卡片与主窗校准面板展示清晰的青框/金框含义�
     initialCalibrationPreview: true,
     initialViewport: { width: 1920, height: 1080 },
   }));
+  assert.doesNotMatch(previewHtml, /双区对齐校准预览|左框 X|商店 X/);
   assert.match(previewHtml, /data-testid="overlay-cal-guide"/);
   assert.match(previewHtml, /对齐试框（8 秒自动关闭 · 不影响点击游戏）/);
   assert.match(previewHtml, /青框 = 左侧队友头像/);
@@ -3219,4 +3223,18 @@ test('试框预览卡片与主窗校准面板展示清晰的青框/金框含义�
     assert.match(safeGpuModalHtml, /可点上方「恢复标准模式并重启」尝试恢复/);
     assert.match(safeGpuModalHtml, /aria-label="游戏内界面缩放"[^>]*disabled=""/);
   });
+});
+
+
+test('脱敏诊断只保留边界内的数值、亮度块与最近 16 条状态', async () => {
+  const { diagnosticDocument } = await import('../shared/OverlayDiagnosticButton');
+  const attack = '<script>private-id</script>';
+  const doc = diagnosticDocument({ width: 2670, height: 1200, density: 384, left: -1, right: attack,
+    player: attack, lightMap: 'a'.repeat(288), events: Array(21).fill([1, 0, 0, 1, 0, 1]) }, true);
+  assert.match(doc, /2670 × 1200 · DPI 384/);
+  assert.equal(doc.match(/<i style/g)?.length, 288);
+  assert.equal(doc.match(/1  0  0  1  0  1/g)?.length, 16);
+  assert.doesNotMatch(doc, /private-id|-1 /);
+  const invalid = diagnosticDocument({ width: 999999, events: [[1, 1, 1, 1, 1, attack]], lightMap: attack }, false);
+  assert.doesNotMatch(invalid, /private-id|999999|<i style/);
 });

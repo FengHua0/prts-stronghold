@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "enabled": true,
+  "description": "Android native overlay per-region positive-anchor visibility, global modal/blur veto, calibration guard, and safe-degradation rules",
+  "timing": {
+    "probeIntervalMs": 220,
+    "watchdogActiveIntervalMs": 450,
+    "frameStallMs": 2600,
+    "calibrationVerifyTimeoutMs": 1400
+  },
+  "hysteresis": {
+    "leftShowFrames": 2,
+    "leftHideFrames": 1,
+    "shopShowFrames": 2,
+    "shopHideFrames": 1,
+    "modalHideFrames": 1
+  },
+  "safety": {
+    "safeDegradeOnBackground": true,
+    "safeDegradeOnFrameStall": true,
+    "safeDegradeOnAuthLost": true,
+    "calibrationRequireVisualAnchor": true,
+    "requireVisualAnchorWhenIdle": true
+  },
+  "globalVeto": {
+    "paperRatio": 0.55, "paperMin": 140, "paperSat": 48,
+    "minCenterNonBlackRatio": 0.30,
+    "nonBlackChannelMin": 12,
+    "blurEdgeGradThreshold": 34,
+    "blurTopEdgeMax": 0.075,
+    "blurBottomEdgeMax": 0.045,
+    "blurMaxBandEdgeMax": 0.050,
+    "scrimDarkLumMax": 55,
+    "scrimCenterDarkMin": 0.45,
+    "scrimExitBlockedCenterDarkMin": 0.58,
+    "scrimExitBlockedLowerDarkMin": 0.52,
+    "foreignOccludeCenterDarkMin": 0.80,
+    "foreignOccludeLowerDarkMin": 0.76,
+    "exitCrimsonMin": 0.45
+  },
+  "leftAnchor": {
+    "minMatchedPortraits": 2,
+    "hpDarkLumMax": 78,
+    "hpDarkRatioMin": 0.30,
+    "hpWhiteLumMin": 165,
+    "hpWhiteSatMax": 55,
+    "hpWhiteRatioMin": 0.04,
+    "hpBlueMin": 115,
+    "hpBlueDiffMin": 30,
+    "hpBlueGreenMin": 75,
+    "hpBlueRatioMin": 0.01,
+    "rimBrightMin": 130,
+    "rimContrastMin": 40,
+    "boardCenterDarkMax": 0.55,
+    "boardLowerDarkMax": 0.50,
+    "combatEdgeMin": 0.045,
+    "modalDarkMax": 0.58,
+    "requireActiveClock": true,
+    "clockSkyCyanMax": 0.08,
+    "clockWhiteMin": 0.35,
+    "clockDigitBlueMin": 0.10,
+    "clockAmberMin": 0.25
+  },
+  "shopAnchor": {
+    "minSlots": 3,
+    "walletGoldMin": 2,
+    "walletDarkMin": 36,
+    "collapseGreyMin": 88,
+    "collapseBrightMin": 4,
+    "collapseBrightMax": 104,
+    "cardTierDarkMin": 9,
+    "cardMidInteriorMin": 14,
+    "emptySlotNavyMin": 20,
+    "allowDuringTeammateOverview": true
+  },
+  "rois": {
+    "centerNonBlack": [576, 378, 1344, 702],
+    "blurTop": [180, 16, 1620, 140],
+    "blurBottom": [180, 820, 1620, 1040],
+    "exitDoor": [42, 34, 144, 120],
+    "boardCenter": [420, 260, 1500, 740],
+    "boardLower": [420, 460, 1500, 740],
+    "exchange": [10, 890, 275, 1075],
+    "reserve": [1635, 810, 1915, 990],
+    "paper": [1005, 470, 1300, 650],
+    "modal": [575, 470, 1345, 660],
+    "clockFromRight": [200, 38, 90, 112]
+  }
+}

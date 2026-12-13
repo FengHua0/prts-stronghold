@@ -485,6 +485,7 @@ final class GuideWebView {
         @JavascriptInterface public void setShopHighlightEnabled(boolean enabled) { OverlayService.setShopHighlightEnabled(appContext, enabled); }
         @JavascriptInterface public void setCutoutMarginPct(int pct) { OverlayService.setCutoutMarginPct(appContext, pct); refreshMainPrefs(); }
         @JavascriptInterface public void setOverlayCalibration(String json) { OverlayService.setOverlayCalibrationFromBridge(appContext, json, overlay); refreshMainPrefs(); }
+        @JavascriptInterface public String diagnostic() { return SceneDiagnostics.export(appContext); }
         @JavascriptInterface public String getAlignmentStatus() { return CovenantScanService.alignmentStatus(); }
         @JavascriptInterface public void requestAlignment() {
             new Handler(Looper.getMainLooper()).post(() -> CovenantScanService.requestAlignment(appContext));

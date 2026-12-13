@@ -3038,6 +3038,23 @@ public static class OverlayRegression {
     Require(PrtsGameViewportWatcher.EvaluateShopUi(b,w,h-top,w,h,top,100,4,3,0,0,true),"blocked corner fallback");
   }
   public static void Run() {
+    byte[] scene=new byte[384*216*4];
+    var gate=new PrtsGameViewportWatcher.SceneGate();
+    Require(PrtsGameViewportWatcher.SceneMask(scene,false)==0,"black frame");
+    Fill(scene,384,0,0,384,216,120,120,120);
+    Fill(scene,384,6,5,22,19,100,24,24);
+    Fill(scene,384,10,10,5,7,180,180,180);
+    Fill(scene,384,340,2,42,28,225,225,225);
+    Require(PrtsGameViewportWatcher.SceneMask(scene,false)==2,"no player rail");
+    for(int column=7;column<22;column+=2) Fill(scene,384,column,45,1,60,190,190,190);
+    Require(PrtsGameViewportWatcher.SceneMask(scene,false)==3,"board and rail");
+    Require(PrtsGameViewportWatcher.SceneMask(scene,true)==0,"detail veto");
+    Require(gate.Observe(3)==0 && gate.Observe(3)==3 && gate.Observe(2)==2 && gate.Observe(0)==0,"confirm show but hide immediately");
+    Fill(scene,384,0,39,384,104,24,24,24);
+    for(int column=7;column<22;column+=2) Fill(scene,384,column,45,1,60,190,190,190);
+    Require(PrtsGameViewportWatcher.SceneMask(scene,false)==2,"roster permits separate shelf probe");
+    Fill(scene,384,6,5,22,19,56,20,20);
+    Require(PrtsGameViewportWatcher.SceneMask(scene,false)==0,"dim glyph veto");
     foreach(int pct in new int[]{90,95,100,91,92,93,94,96,97,98,99}) {
       for(int n=2;n<=4;n++) {
         Portrait(1280,720,n,pct); Portrait(1920,1080,n,pct); Portrait(1920,1200,n,pct);
@@ -3196,5 +3213,55 @@ test('R6 P2-01/03: 试框中途被挡暂停计时不静默过期，且最小化�
     assert.equal(f.overlay.getState().blockingReason, 'minimized');
     assert.ok(f.mainSent.length > sentBeforeMin, 'no-game-window -> minimized must broadcast to renderer');
     assert.equal(f.mainSent.at(-1).payload.blockingReason, 'minimized');
+  } finally { f.cleanup(); }
+});
+
+test('scene guard: locks and protocol timeout cannot override a rejected area', () => {
+  const viewport = { sceneGuard: true, client: 'pc', foreground: true, dipRect: { width: 1920, height: 1080 },
+    shopUiVisible: false, companionUiVisible: false };
+  const request = { viewport, enabled: true, hasShopContent: true, hasCompanionContent: true,
+    companionLockVisible: true, shopProtocolPriority: true, shopVisualDegraded: true };
+  assert.equal(computeGameOverlayShouldShow(request), false);
+  viewport.shopUiVisible = true;
+  assert.equal(computeGameOverlayShouldShow(request), true);
+  viewport.dragging = true;
+  assert.equal(computeGameOverlayShouldShow(request), false);
+});
+
+test('scene guard: hot config accepts bounded numeric rows only', () => {
+  const { withSceneRules } = require('../electron/game-overlay.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'scene-rules-'));
+  try {
+    fs.mkdirSync(path.join(root, 'catalog'));
+    const file = path.join(root, 'catalog', 'pc-overlay-rules.json');
+    const config = require('../public/catalog/pc-overlay-rules.json');
+    fs.writeFileSync(file, JSON.stringify({ ...config, enabled: false }));
+    assert.match(withSceneRules(PS_VIEWPORT_WATCHER_SCRIPT, root), /SceneConfirm = 0; SceneRules/);
+    const bad = { ...config, regions: { ...config.regions, clock: [1, 1, 999, 22, 3, 1] } };
+    fs.writeFileSync(file, JSON.stringify(bad));
+    assert.equal(withSceneRules(PS_VIEWPORT_WATCHER_SCRIPT, root), PS_VIEWPORT_WATCHER_SCRIPT);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+
+test('guarded two-point pick waits through focus settle, tolerates its own click and releases on blur', () => {
+  const f = createFixture({ autoReady: false });
+  try {
+    const frame = { ...gameFrame, sceneGuard: true, companionUiVisible: false, shopUiVisible: false };
+    f.emitViewport(frame);
+    assert.equal(f.overlay.updatePrefs({ pickTarget: 'left' }).pickTarget, null);
+    f.emitViewport({ ...frame, prtsFocused: true, prtsOccluded: true });
+    assert.equal(f.overlay.updatePrefs({ pickTarget: 'left' }).pickTarget, 'left');
+    f.emitViewport(frame);
+    assert.equal(f.overlay.getState().visible, false);
+    f.emitViewport({ ...frame, companionUiVisible: true });
+    const win = f.instances[0];
+    win.webContents.emit('did-finish-load');
+    assert.equal(ignoresMouse(win), false);
+    f.emitViewport({ ...frame, dragging: true });
+    assert.equal(f.overlay.getState().pickTarget, 'left');
+    f.emitViewport({ ...frame, foreground: false });
+    assert.equal(f.overlay.getState().pickTarget, null);
+    assert.equal(ignoresMouse(win), true);
   } finally { f.cleanup(); }
 });

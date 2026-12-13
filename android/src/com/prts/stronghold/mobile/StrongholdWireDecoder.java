@@ -126,7 +126,8 @@ final class StrongholdWireDecoder {
     }
 
     static String bondId(int identifier) {
-        return identifier > 0 && identifier < BOND_IDENT_TO_ID.length ? BOND_IDENT_TO_ID[identifier] : null;
+        String[] ids = bondIds;
+        return identifier > 0 && identifier < ids.length ? ids[identifier] : null;
     }
 
     private static final String[] BOND_IDENT_TO_ID = {
@@ -138,9 +139,13 @@ final class StrongholdWireDecoder {
         "maniShip", "emptyShip", "soloShip", "suntShip", "docShip", "arcaneShip"
     };
 
+    private static volatile String[] bondIds = BOND_IDENT_TO_ID;
+    static void setBondIds(String[] ids) { bondIds = ids == null ? BOND_IDENT_TO_ID : ids.clone(); }
+
     static int bondIdent(String bondId) {
-        for (int i = 1; i < BOND_IDENT_TO_ID.length; i++)
-            if (BOND_IDENT_TO_ID[i].equals(bondId)) return i;
+        String[] ids = bondIds;
+        for (int i = 1; i < ids.length; i++)
+            if (ids[i].equals(bondId)) return i;
         return 0;
     }
 
@@ -1113,8 +1118,8 @@ final class StrongholdWireDecoder {
                 // 保留前导零，固定输出 7 字节原始记录。
                 raw.add(Long.toHexString((1L << 56) | bits).substring(1));
             }
-            if (id >= 1 && id < BOND_IDENT_TO_ID.length) {
-                String bondId = BOND_IDENT_TO_ID[id];
+            String bondId = bondId(id);
+            if (bondId != null) {
                 for (int j = bonds.size() - 1; j >= 0; j--) {
                     if (bondId.equals(bonds.get(j).bondId)) { bonds.remove(j); break; }
                 }

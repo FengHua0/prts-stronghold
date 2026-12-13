@@ -2340,6 +2340,24 @@ class MumuCaptureDetectionTests(unittest.TestCase):
         self.assertNotIn('SecretDoctorName', diag_text)
         self.assertNotIn('192.0.2', diag_text)
 
+    def test_multiseat_stack_and_extra_covenant_corrections(self):
+        from electron.prts_battle_core.stats import MatchStats, _loadout_bonds
+        state = MatchStats()
+        state.set_scene_bonds(6, {1: ['01000000000b02'], 3: ['01000000001802'],
+            4: ['01000f000f0603', '01000000000b02', '01000000001701']})
+        def active(seat):
+            return {b['name']: b['stacks'] or b['count'] for b in _loadout_bonds(state.seat_loadouts[seat]) if b['active']}
+        self.assertEqual(active(4), {'叙拉古': 30, '精准': 2, '独行': 1})
+        state.set_shops([{'seat': 4, 'round': 6, 'shop_level': 4}])
+        self.assertEqual(active(4), {'叙拉古': 30, '精准': 2, '独行': 1})
+        self.assertEqual(active(1), {'精准': 2})
+        self.assertEqual(active(3), {'绝技': 2})
+        state.update_board_status(6, 4, {}, {}, ['01000f00000603'])
+        state.set_scene_bonds(5, {4: ['01000f000f0603']})
+        self.assertEqual(active(4), {'叙拉古': 15})
+        state.update_board_status(7, 4, {}, {}, [])
+        self.assertEqual(active(4), {})
+
     def test_decode_raw_bonds_extracts_server_stacks_and_active_state(self):
         from electron.prts_battle_core.stats import decode_raw_bonds
 

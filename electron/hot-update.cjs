@@ -11,6 +11,8 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com',
 ]);
 const MAX_PATCH_BYTES = 30 * 1024 * 1024;
+const PENDING_STARTUP_FAILURE_LIMIT = 2;
+const ACTIVE_STARTUP_FAILURE_LIMIT = 3;
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-p(0|[1-9]\d*))?$/;
 
 function compareVersions(a, b) {
@@ -260,18 +262,45 @@ function readBuiltinMeta(builtinDistDir, nativeVersion) {
   return { builtinBuildId, builtinMinUiVersion };
 }
 
+function safeFailureCount(entry) {
+  return Number.isSafeInteger(entry?.failures) && entry.failures > 0 ? entry.failures : 0;
+}
+
+// Detect disk corruption after signature verification/extraction, including missing lazy chunks.
+function slotDigest(root) {
+  const hash = crypto.createHash('sha256');
+  let bytes = 0, count = 0;
+  function visit(dir, depth) {
+    if (depth > 64) throw new Error('Invalid UI depth');
+    for (const name of fs.readdirSync(dir).sort()) {
+      const file = path.join(dir, name);
+      const stat = fs.lstatSync(file);
+      if (stat.isDirectory()) { visit(file, depth + 1); continue; }
+      if (!stat.isFile() || ++count > 500 || (bytes += stat.size) > MAX_PATCH_BYTES) throw new Error('Invalid UI tree');
+      hash.update(path.relative(root, file)).update('\0').update(String(stat.size)).update('\0').update(fs.readFileSync(file));
+    }
+  }
+  visit(root, 0);
+  return hash.digest('hex');
+}
+
 function validSlot(entry, slotsDir, productId, nativeVersion, builtinBuildId = null, builtinMinUiVersion = null) {
   if (!entry || entry.nativeVersion !== nativeVersion) return null;
   if (builtinBuildId && entry.builtinBuildId !== builtinBuildId) return null;
   try {
     compareVersions(entry.version, entry.version);
     if (builtinMinUiVersion && compareVersions(entry.version, builtinMinUiVersion) <= 0) return null;
+    if (entry.minNativeVersion !== undefined && entry.minNativeVersion !== null && entry.minNativeVersion !== ''
+      && compareVersions(nativeVersion, entry.minNativeVersion) < 0) return null;
+    if (entry.maxNativeVersion !== undefined && entry.maxNativeVersion !== null && entry.maxNativeVersion !== ''
+      && compareVersions(nativeVersion, entry.maxNativeVersion) > 0) return null;
     const candidate = path.resolve(slotsDir, entry.slotDir);
     const relative = path.relative(slotsDir, candidate);
     if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
     if (!fs.lstatSync(slotsDir).isDirectory()) return null;
     const real = fs.realpathSync(candidate);
     if (real !== path.join(fs.realpathSync(slotsDir), relative) || !isUiForProduct(real, productId)) return null;
+    if (entry.treeSha256 !== undefined && entry.treeSha256 !== slotDigest(candidate)) return null;
     return candidate;
   } catch {
     return null;
@@ -287,19 +316,17 @@ function resolveActiveUiRoot({ userDataDir, builtinDistDir, productId, nativeVer
   let rolledBack = false;
   const pendingRoot = validSlot(state.pendingUi, slotsDir, productId, nativeVersion, builtinBuildId, builtinMinUiVersion);
   const stableRoot = validSlot(state.activeUi, slotsDir, productId, nativeVersion, builtinBuildId, builtinMinUiVersion);
-  for (const [key, root] of [['pendingUi', pendingRoot], ['activeUi', stableRoot]]) {
+  const previousRoot = validSlot(state.previousUi, slotsDir, productId, nativeVersion, builtinBuildId, builtinMinUiVersion);
+  const hadInvalidActive = Boolean(state.activeUi && !stableRoot);
+  for (const [key, root] of [['pendingUi', pendingRoot], ['activeUi', stableRoot], ['previousUi', previousRoot]]) {
     if (state[key] && !root) {
       delete state[key];
       changed = true;
     }
   }
-  if (state.previousUi && !validSlot(state.previousUi, slotsDir, productId, nativeVersion, builtinBuildId, builtinMinUiVersion)) {
-    delete state.previousUi;
-    changed = true;
-  }
   if (pendingRoot) {
-    const failures = Number.isSafeInteger(state.pendingUi.failures) && state.pendingUi.failures > 0 ? state.pendingUi.failures : 0;
-    if (failures < 2) {
+    const failures = safeFailureCount(state.pendingUi);
+    if (failures < PENDING_STARTUP_FAILURE_LIMIT) {
       state.pendingUi.failures = failures + 1;
       writeJson(stateFile, state);
       return { uiRoot: pendingRoot, activeKind: 'pending', uiVersion: state.pendingUi.version, rolledBack: false };
@@ -308,8 +335,34 @@ function resolveActiveUiRoot({ userDataDir, builtinDistDir, productId, nativeVer
     state.lastRollbackReason = 'startup-failure-limit';
     changed = rolledBack = true;
   }
+  if (stableRoot) {
+    const activeFailures = safeFailureCount(state.activeUi);
+    if (activeFailures >= ACTIVE_STARTUP_FAILURE_LIMIT) {
+      delete state.activeUi;
+      state.lastRollbackReason = 'active-startup-failure-limit';
+      changed = rolledBack = true;
+      if (previousRoot) {
+        state.activeUi = { ...state.previousUi, status: 'stable', failures: 1 };
+        delete state.previousUi;
+        writeJson(stateFile, state);
+        return { uiRoot: previousRoot, activeKind: 'stable', uiVersion: state.activeUi.version, rolledBack: true };
+      }
+      delete state.previousUi;
+      writeJson(stateFile, state);
+      return { uiRoot: builtinDistDir, activeKind: 'builtin', uiVersion: nativeVersion, rolledBack: true };
+    }
+    state.activeUi.failures = activeFailures + 1;
+    writeJson(stateFile, state);
+    return { uiRoot: stableRoot, activeKind: 'stable', uiVersion: state.activeUi.version, rolledBack };
+  }
+  if (hadInvalidActive && previousRoot) {
+    state.activeUi = { ...state.previousUi, status: 'stable', failures: 1 };
+    delete state.previousUi;
+    state.lastRollbackReason = 'active-slot-invalid';
+    writeJson(stateFile, state);
+    return { uiRoot: previousRoot, activeKind: 'stable', uiVersion: state.activeUi.version, rolledBack: true };
+  }
   if (changed) writeJson(stateFile, state);
-  if (stableRoot) return { uiRoot: stableRoot, activeKind: 'stable', uiVersion: state.activeUi.version, rolledBack: false };
   return { uiRoot: builtinDistDir, activeKind: 'builtin', uiVersion: nativeVersion, rolledBack };
 }
 
@@ -384,7 +437,7 @@ function createHotUpdateManager({
   product, userDataDir, builtinDistDir, nativeVersion, publicKeyPem,
   manifestUrl = DEFAULT_MANIFEST_URL, ossManifestBaseUrl, fetchImpl = globalThis.fetch, directFetchImpl = null,
   retryDelayMs = 800, stallTimeoutMs = 15_000, openExternal,
-  getMainWindow = () => null, relaunchApp, logStartup = () => {}, watchdogMs = 15000, allowLocalhost = false,
+  getMainWindow = () => null, onUiRootChanged = () => {}, relaunchApp, logStartup = () => {}, watchdogMs = 15000, allowLocalhost = false,
 }) {
   const { createMirrorChyan, mergeNative } = require('./mirrorchyan.cjs');
   const root = path.join(userDataDir, 'hot-update');
@@ -395,13 +448,22 @@ function createHotUpdateManager({
   const { builtinBuildId, builtinMinUiVersion } = readBuiltinMeta(builtinDistDir, nativeVersion);
   let current = resolveActiveUiRoot(selection);
   let state = readJsonObject(stateFile) || {};
+  let stableConfirmed = false;
+  if (current.rolledBack) {
+    logStartup('hot-update-startup-rollback', {
+      reason: state.lastRollbackReason ?? null,
+      activeKind: current.activeKind,
+      uiVersion: current.uiVersion,
+    });
+  }
   const lifetime = new AbortController();
   let watchdog;
   let inFlight;
   let activeData = null;
   if (state.activeData?.product === product.id && VERSION.test(state.activeData.version)) {
     try {
-      if (compareVersions(nativeVersion, state.activeData.minNativeVersion) >= 0) {
+      if (compareVersions(nativeVersion, state.activeData.minNativeVersion) >= 0
+        && (!state.activeData.maxNativeVersion || compareVersions(nativeVersion, state.activeData.maxNativeVersion) <= 0)) {
         const data = readJsonObject(path.join(dataDir, `${state.activeData.version}.json`));
         if (data) activeData = { ...data, version: state.activeData.version };
       }
@@ -450,7 +512,7 @@ function createHotUpdateManager({
       mirrorchyan: mirrorChyan.snapshot(),
       lastRollbackReason: state.lastRollbackReason ?? null,
       stagedUiVersion: state.pendingUi?.version ?? null,
-      previousUiVersion: hasPrev ? state.previousUi.version : null,
+      previousUiVersion: current.activeKind === 'pending' && state.activeUi ? state.activeUi.version : hasPrev ? state.previousUi.version : null,
       activeData, announcement: activeData?.announcement ?? null,
     };
   }
@@ -746,7 +808,8 @@ function createHotUpdateManager({
         || !Number.isSafeInteger(entry.size) || entry.size <= 0 || entry.size > MAX_PATCH_BYTES
         || typeof entry.url !== 'string' || !allowed(entry.url)
         || compareVersions(nativeVersion, entry.minNativeVersion) < 0
-        || (entry.maxNativeVersion && compareVersions(nativeVersion, entry.maxNativeVersion) > 0)) return false;
+        || (entry.maxNativeVersion !== undefined && entry.maxNativeVersion !== null && entry.maxNativeVersion !== ''
+          && compareVersions(nativeVersion, entry.maxNativeVersion) > 0)) return false;
       if (entry.mirrorUrls !== undefined && entry.mirrorUrls !== null) {
         if (!Array.isArray(entry.mirrorUrls) || entry.mirrorUrls.length === 0 || entry.mirrorUrls.length > 4
           || !entry.mirrorUrls.every((u) => typeof u === 'string' && allowed(u))) {
@@ -852,7 +915,15 @@ function createHotUpdateManager({
         const payload = JSON.parse((await downloadPatch(data, 'data')).toString('utf8'));
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Invalid hot update data');
         writeJson(path.join(dataDir, `${data.version}.json`), payload);
-        save({ ...state, activeData: { product: product.id, version: data.version, minNativeVersion: data.minNativeVersion } });
+        save({
+          ...state,
+          activeData: {
+            product: product.id,
+            version: data.version,
+            minNativeVersion: data.minNativeVersion,
+            ...(data.maxNativeVersion ? { maxNativeVersion: data.maxNativeVersion } : {}),
+          },
+        });
         activeData = { ...payload, version: data.version };
       }
       if (mirrorChyan.snapshot().configured) {
@@ -905,9 +976,12 @@ function createHotUpdateManager({
           ...state,
           pendingUi: {
             slotDir,
+            treeSha256: slotDigest(slotDir),
             nativeVersion,
             ...(builtinBuildId ? { builtinBuildId } : {}),
             version: entry.version,
+            minNativeVersion: entry.minNativeVersion,
+            ...(entry.maxNativeVersion ? { maxNativeVersion: entry.maxNativeVersion } : {}),
             failures: 0,
           },
         });
@@ -926,8 +1000,38 @@ function createHotUpdateManager({
     const { pendingUi, ...rest } = state;
     save({ ...rest, lastRollbackReason: reason });
     current = resolveActiveUiRoot(selection);
+    state = readJsonObject(stateFile) || {};
+    cachedPreviousUiKey = null;
+    stableConfirmed = false;
     update.status = update.availableUi || update.nativeUpdate ? 'available' : 'idle';
+    try { onUiRootChanged(); } catch (error) { logStartup('hot-update-watcher-error', error); }
     logStartup('hot-update-rollback', { reason, version: pendingUi.version });
+    const window = getMainWindow();
+    if (window && !window.isDestroyed?.()) {
+      Promise.resolve(window.loadURL('prts://app/')).catch((error) => logStartup('hot-update-reload-failed', error));
+    }
+    publish();
+    return true;
+  }
+
+  function rollbackActive(reason) {
+    if (current.activeKind !== 'stable' || stableConfirmed || !state.activeUi) return false;
+    if (safeFailureCount(state.activeUi) < ACTIVE_STARTUP_FAILURE_LIMIT) return false;
+    const failedVersion = state.activeUi.version;
+    const previousRoot = validSlot(state.previousUi, slotsDir, product.id, nativeVersion, builtinBuildId, builtinMinUiVersion);
+    const { activeUi, previousUi, ...rest } = state;
+    if (previousRoot) {
+      const restored = { ...previousUi, status: 'stable', failures: 1 };
+      save({ ...rest, activeUi: restored, lastRollbackReason: reason });
+      current = { uiRoot: previousRoot, activeKind: 'stable', uiVersion: restored.version, rolledBack: true };
+    } else {
+      save({ ...rest, lastRollbackReason: reason });
+      current = { uiRoot: builtinDistDir, activeKind: 'builtin', uiVersion: nativeVersion, rolledBack: true };
+    }
+    stableConfirmed = false;
+    update.status = state.pendingUi ? 'ready-to-restart' : (update.availableUi || update.nativeUpdate ? 'available' : 'idle');
+    try { onUiRootChanged(); } catch (error) { logStartup('hot-update-watcher-error', error); }
+    logStartup('hot-update-rollback', { reason, version: failedVersion, target: current.activeKind });
     const window = getMainWindow();
     if (window && !window.isDestroyed?.()) {
       Promise.resolve(window.loadURL('prts://app/')).catch((error) => logStartup('hot-update-reload-failed', error));
@@ -942,24 +1046,34 @@ function createHotUpdateManager({
   }
 
   function confirmHealthy() {
-    if (current.activeKind !== 'pending' || !state.pendingUi) return getPublicState();
-    const { pendingUi, activeUi, previousUi, ...rest } = state;
-    const next = { ...rest, activeUi: { ...pendingUi, status: 'stable', failures: 0 } };
-    if (activeUi) next.previousUi = activeUi;
-    save(next);
-    clearTimeout(watchdog);
-    current = { ...current, activeKind: 'stable' };
-    const keep = new Set([pendingUi, activeUi].filter(Boolean)
-      .map(({ slotDir }) => path.relative(slotsDir, path.resolve(slotsDir, slotDir)).split(path.sep)[0]));
-    try {
-      for (const entry of fs.readdirSync(slotsDir, { withFileTypes: true })) {
-        const dir = path.join(slotsDir, entry.name);
-        if (entry.isDirectory() && entry.name.startsWith('ui-') && !keep.has(entry.name)) fs.rmSync(dir, { recursive: true, force: true });
+    if (current.activeKind === 'pending' && state.pendingUi) {
+      const { pendingUi, activeUi, previousUi, ...rest } = state;
+      const next = { ...rest, activeUi: { ...pendingUi, status: 'stable', failures: 0 } };
+      if (activeUi) next.previousUi = { ...activeUi, status: 'stable', failures: 0 };
+      save(next);
+      clearTimeout(watchdog);
+      current = { ...current, activeKind: 'stable' };
+      stableConfirmed = true;
+      const keep = new Set([pendingUi, activeUi].filter(Boolean)
+        .map(({ slotDir }) => path.relative(slotsDir, path.resolve(slotsDir, slotDir)).split(path.sep)[0]));
+      try {
+        for (const entry of fs.readdirSync(slotsDir, { withFileTypes: true })) {
+          const dir = path.join(slotsDir, entry.name);
+          if (entry.isDirectory() && entry.name.startsWith('ui-') && !keep.has(entry.name)) fs.rmSync(dir, { recursive: true, force: true });
+        }
+      } catch (error) {
+        logStartup('hot-update-cleanup-failed', error);
       }
-    } catch (error) {
-      logStartup('hot-update-cleanup-failed', error);
+      return publish();
     }
-    return publish();
+    if (current.activeKind === 'stable' && state.activeUi) {
+      stableConfirmed = true;
+      if (safeFailureCount(state.activeUi) !== 0 || state.activeUi.status !== 'stable') {
+        save({ ...state, activeUi: { ...state.activeUi, status: 'stable', failures: 0 } });
+        return publish();
+      }
+    }
+    return getPublicState();
   }
 
   function applyAndRestart() {
@@ -967,6 +1081,7 @@ function createHotUpdateManager({
   }
 
   function rollbackToPrevious() {
+    if (current.activeKind === 'pending') return rollbackPending('manual-rollback-previous');
     const previousRoot = validSlot(state.previousUi, slotsDir, product.id, nativeVersion, builtinBuildId, builtinMinUiVersion);
     if (!previousRoot) return rollbackToBuiltin();
     const { pendingUi, activeUi, previousUi, ...rest } = state;
@@ -974,6 +1089,7 @@ function createHotUpdateManager({
     save({ ...rest, activeUi: restored, lastRollbackReason: 'manual-rollback-previous' });
     clearTimeout(watchdog);
     lifetime.abort();
+    stableConfirmed = false;
     current = { uiRoot: previousRoot, activeKind: 'stable', uiVersion: restored.version };
     update.status = update.availableUi || update.nativeUpdate ? 'available' : 'idle';
     publish();
@@ -985,6 +1101,7 @@ function createHotUpdateManager({
     save({ ...rest, lastRollbackReason: 'manual-rollback' });
     clearTimeout(watchdog);
     lifetime.abort();
+    stableConfirmed = false;
     current = { uiRoot: builtinDistDir, activeKind: 'builtin', uiVersion: nativeVersion };
     update.status = update.availableUi || update.nativeUpdate ? 'available' : 'idle';
     publish();
@@ -998,7 +1115,16 @@ function createHotUpdateManager({
 
   let registeredIpcMain = null;
   let registeredIpcChannels = [];
-  const handleRendererGone = () => rollbackPending('renderer-gone');
+  function handleRendererGone({ reloadInProcess = false } = {}) {
+    if (rollbackPending('renderer-gone') || rollbackActive('active-renderer-gone')) return true;
+    if (!reloadInProcess || current.activeKind !== 'stable' || stableConfirmed || !state.activeUi) return false;
+    const win = getMainWindow();
+    if (!win || win.isDestroyed?.()) return false;
+    // Reloading in the same process skips resolveActiveUiRoot. Charge exactly one new attempt.
+    save({ ...state, activeUi: { ...state.activeUi, failures: safeFailureCount(state.activeUi) + 1 } });
+    Promise.resolve(win.loadURL('prts://app/')).catch(error => logStartup('hot-update-reload-failed', error));
+    return true;
+  }
   function installHotUpdateIpc(ipcMain, isTrustedMainSender) {
     const handlers = {
       'hot-update-get': getPublicState,
@@ -1064,6 +1190,7 @@ function createHotUpdateManager({
 }
 
 module.exports = {
-  DEFAULT_MANIFEST_URL, ALLOWED_DOWNLOAD_HOSTS, compareVersions, buildCanonicalSignPayload,
-  verifyEd25519Payload, isAllowedUpdateUrl, crc32, readZipEntries, extractSafeZip, resolveActiveUiRoot, createHotUpdateManager,
+  DEFAULT_MANIFEST_URL, ALLOWED_DOWNLOAD_HOSTS, PENDING_STARTUP_FAILURE_LIMIT, ACTIVE_STARTUP_FAILURE_LIMIT,
+  compareVersions, buildCanonicalSignPayload, verifyEd25519Payload, isAllowedUpdateUrl, crc32, readZipEntries,
+  extractSafeZip, resolveActiveUiRoot, createHotUpdateManager,
 };

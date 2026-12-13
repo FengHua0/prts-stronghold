@@ -72,6 +72,20 @@ public final class OverlayRoundContinuityTest {
         BattleCaptureState.accept(correction);
         BattleCaptureState.accept(echo);
         check(BattleCaptureState.getSeatBonds(1).get(0).stacks == 3, "replayed event must not undo a lower correction");
+        StrongholdWireDecoder.Event fourth = new StrongholdWireDecoder.Event("board_position");
+        fourth.seat = 4; fourth.round = 4;
+        fourth.wireBondsBySeat.put(4, Arrays.asList(
+            new StrongholdWireDecoder.WireBond("siracusaShip", 15, 15, 30, 3, true),
+            new StrongholdWireDecoder.WireBond("preciShip", 0, 2, true),
+            new StrongholdWireDecoder.WireBond("soloShip", 0, 1, true)));
+        BattleCaptureState.accept(fourth);
+        StrongholdWireDecoder.Event refresh = new StrongholdWireDecoder.Event("preparation");
+        refresh.seat = 4; refresh.round = 4;
+        refresh.deployedChessBySeat.put(4, Collections.emptyList());
+        BattleCaptureState.accept(refresh);
+        List<BattleCaptureState.BondStatus> seatFour = BattleCaptureState.getLiveSeatBonds(4);
+        check(seatFour.size() == 3 && seatFour.get(0).stacks == 30 && seatFour.get(1).opCount == 2
+            && "精准".equals(seatFour.get(1).name) && "独行".equals(seatFour.get(2).name), "shop refresh keeps active secondary bonds and exact stacks");
         StrongholdWireDecoder.Event next = new StrongholdWireDecoder.Event("preparation");
         next.round = 5; next.seat = 1;
         BattleCaptureState.accept(next);

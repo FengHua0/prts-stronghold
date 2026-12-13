@@ -2223,6 +2223,7 @@ final class BattleCaptureState {
         for (int s = 1; s <= 4; s++) {
             List<StrongholdWireDecoder.WireBond> wireBonds = ev.wireBondsBySeat.get(s);
             if (wireBonds != null) {
+                if (ev.round > 0 && ev.round < bondRoundBySeat[s]) continue;
                 Map<String, BondStatus> merged = new LinkedHashMap<>();
                 for (StrongholdWireDecoder.WireBond wb : wireBonds) {
                     if (wb == null) continue;
@@ -2244,6 +2245,10 @@ final class BattleCaptureState {
                 if (!bondListsEqual(prevList, list)) changed = true;
                 continue;
             }
+            // A shop-only delta is not an authoritative empty board. Do not replace
+            // confirmed stacks and extra covenants with inventory-derived counts.
+            int incomingRound = ev.round > 0 ? ev.round : currentRound;
+            if (bondRoundBySeat[s] > 0 && bondRoundBySeat[s] >= incomingRound) continue;
             boolean hasStructured = ev.deployedPiecesBySeat.containsKey(s) || ev.benchPiecesBySeat.containsKey(s);
             List<StrongholdWireDecoder.SeatPiece> deployedPieces = ev.deployedPiecesBySeat.get(s);
             List<StrongholdWireDecoder.SeatPiece> benchPieces = ev.benchPiecesBySeat.get(s);

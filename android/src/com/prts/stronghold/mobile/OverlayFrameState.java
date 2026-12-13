@@ -74,14 +74,23 @@ final class OverlayFrameState {
         return live(snap) && retainedGoods == null && snap.stateVersion >= firstShopVersion;
     }
 
-    synchronized int slots(BattleCaptureState.TelemetrySnapshot snap) {
-        if (!live(snap)) return 5;
+    synchronized boolean knownSlots(BattleCaptureState.TelemetrySnapshot snap) {
+        return live(snap) && (shopLevel(snap) > 0 || widestSlot == 6);
+    }
+
+    private int shopLevel(BattleCaptureState.TelemetrySnapshot snap) {
         int level = 0;
         if (snap.cumulativeLeak != null && snap.cumulativeLeak.seats != null) {
             for (BattleCaptureState.SeatLeakRow seat : snap.cumulativeLeak.seats) {
                 if (seat != null && (seat.isSelf || seat.seat == snap.selfSeat)) { level = seat.shopLevel; break; }
             }
         }
+        return level;
+    }
+
+    synchronized int slots(BattleCaptureState.TelemetrySnapshot snap) {
+        if (!live(snap)) return 5;
+        int level = shopLevel(snap);
         boolean funny = "mode_multi_funny".equals(snap.modeId) || "mode_single_funny".equals(snap.modeId);
         int count = level <= 0 ? (widestSlot >= 4 ? widestSlot : 5)
                 : level == 1 ? 4 : level <= 3 || (funny && level <= 5) ? 5 : 6;

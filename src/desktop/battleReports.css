@@ -1645,7 +1645,7 @@ html.prts-hud-safe-gpu #root {
   --hud2-ok: #34d399;
 }
 
-.d-hud-v2-root[data-brand="lite"] {
+.d-hud-v2-root[data-brand="lite"]:not([data-theme="endfield"]) {
   --hud2-accent: #22d3ee;
   --hud2-accent-fg: #061318;
 }

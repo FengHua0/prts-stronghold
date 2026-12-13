@@ -22,6 +22,8 @@ final class HotUpdateManager {
     static final String KEY_ID = "prts-hot-2026-v2";
     static final String PUBLIC_KEY_PEM = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAitlQijKZkVH6SkXF7dcoIluxBMcbRNVvsr+9bnH5px0=\n-----END PUBLIC KEY-----";
     private static final String MANIFEST = "https://api.prts325.top/v1/manifest.json";
+    static final int PENDING_STARTUP_FAILURE_LIMIT = 2;
+    static final int ACTIVE_STARTUP_FAILURE_LIMIT = 3;
     private static final Pattern VERSION = Pattern.compile("(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-p(0|[1-9][0-9]*))?");
     private static HotUpdateManager instance;
     interface Fetch { byte[] get(String url, int limit, HotUpdateFiles.Progress progress) throws IOException; }
@@ -39,11 +41,14 @@ final class HotUpdateManager {
         Thread t = new Thread(r, "ui-health"); t.setDaemon(true); return t;
     });
     private ScheduledFuture<?> watchdog;
+    private boolean pendingOnFirstDocument;
     private JSONObject saved, data, availableUi, nativeUpdate;
     private String kind = "builtin", status = "idle", error, lastChecked;
     private File uiRoot;
     private volatile int progress;
     private boolean busy;
+    private boolean stableConfirmed;
+    private boolean stableBootAttempted;
     private int generation;
     private MirrorChyanClient mirror;
     private void configureMirror(Context app) {
@@ -166,17 +171,27 @@ final class HotUpdateManager {
         if (saved == null) saved = new JSONObject();
         try {
             JSONObject next = copySaved();
+            boolean hadInvalidActive = next.has("activeUi");
             for (String name : Arrays.asList("pendingUi", "activeUi", "previousUi")) {
-                if (next.has(name) && slot(next.optJSONObject(name)) == null) next.remove(name);
+                if (next.has(name) && !intact(next.optJSONObject(name))) next.remove(name);
             }
             JSONObject pending = next.optJSONObject("pendingUi");
-            if (pending != null && pending.optInt("failures") >= 2) {
+            if (pending != null && pending.optInt("failures") >= PENDING_STARTUP_FAILURE_LIMIT) {
                 next.remove("pendingUi");
                 next.put("lastRollbackReason", "startup-failure-limit");
             }
+            if (!next.has("pendingUi")) {
+                JSONObject active = next.optJSONObject("activeUi");
+                if (active != null && active.optInt("failures") >= ACTIVE_STARTUP_FAILURE_LIMIT) {
+                    rollbackActiveSlot(next, "active-startup-failure-limit");
+                } else if (active == null && hadInvalidActive && slot(next.optJSONObject("previousUi")) != null) {
+                    rollbackActiveSlot(next, "active-slot-invalid");
+                }
+            }
             if (!next.toString().equals(saved.toString())) save(next);
             selectStable();
-            if (saved.has("pendingUi")) activatePending();
+            // The native home and overlay can read configuration long before a WebView exists.
+            pendingOnFirstDocument = saved.has("pendingUi");
             cleanSlots();
             JSONObject entry = saved.optJSONObject("activeData");
             if (entry != null && product.equals(entry.optString("product")) && compatible(entry)
@@ -219,16 +234,57 @@ final class HotUpdateManager {
         JSONObject metadata = read(new File(root, "product.json"));
         return new File(root, "index.html").isFile() && metadata != null && product.equals(metadata.opt("id"));
     }
+    // Recheck extracted files once on cold start, never on the status polling path.
+    private boolean intact(JSONObject entry) {
+        File dir = slot(entry);
+        if (dir == null) return false;
+        try { return !entry.has("treeSha256") || treeDigest(dir).equals(entry.getString("treeSha256")); }
+        catch (Exception invalid) { return false; }
+    }
+    private static String treeDigest(File dir) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        digestDir(dir, digest, new int[]{500, HotUpdateFiles.LIMIT}, new byte[16384], 0);
+        return String.format(Locale.ROOT, "%064x", new BigInteger(1, digest.digest()));
+    }
+    private static void digestDir(File dir, MessageDigest digest, int[] remaining, byte[] buf, int depth) throws IOException {
+        File[] children = dir.listFiles();
+        if (children == null || depth > 64) throw new IOException("Invalid UI tree");
+        Arrays.sort(children);
+        for (File child : children) {
+            if (Files.isSymbolicLink(child.toPath())) throw new IOException("Invalid UI link");
+            digest.update(child.getName().getBytes(StandardCharsets.UTF_8));
+            digest.update((byte)0);
+            if (child.isDirectory()) {
+                digestDir(child, digest, remaining, buf, depth+1);
+                digest.update((byte)0);
+                continue;
+            }
+            if (!child.isFile() || --remaining[0] < 0) throw new IOException("Invalid UI file");
+            digest.update(Long.toString(child.length()).getBytes(StandardCharsets.UTF_8));
+            digest.update((byte)0);
+            try (InputStream in = new FileInputStream(child)) {
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    if ((remaining[1] -= n) < 0) throw new IOException("Oversized UI tree");
+                    digest.update(buf, 0, n);
+                }
+            }
+        }
+    }
     private File slot(JSONObject entry) {
         if (entry == null || Files.isSymbolicLink(slots.toPath()) || !nativeVersion.equals(entry.optString("nativeVersion"))) return null;
         String version = entry.optString("version"), name = entry.optString("slotDir");
         if (!VERSION.matcher(version).matches() || !name.startsWith("ui-" + version + "-") || name.contains("/")) return null;
         if ((builtinBuildId != null && !builtinBuildId.equals(entry.optString("builtinBuildId")))
             || (builtinFloor != null && compareVersions(version, builtinFloor) <= 0)) return null;
+        String minNative = optStr(entry, "minNativeVersion", "");
+        String maxNative = optStr(entry, "maxNativeVersion", "");
         try {
+            if (!minNative.isEmpty() && compareVersions(nativeVersion, minNative) < 0) return null;
+            if (!maxNative.isEmpty() && compareVersions(nativeVersion, maxNative) > 0) return null;
             File file = HotUpdateFiles.child(slots, name);
             return matchesProduct(file) ? file : null;
-        } catch (IOException ignored) { return null; }
+        } catch (Exception ignored) { return null; }
     }
     void extractSafeZip(byte[] bytes, File dest) throws IOException {
         HotUpdateFiles.extract(bytes, dest);
@@ -260,34 +316,145 @@ final class HotUpdateManager {
         if (root == null) throw new IOException("暂存补丁已失效");
         entry.put("failures", entry.optInt("failures") + 1);
         save(next);
+        pendingOnFirstDocument = false;
         kind = "pending"; uiRoot = root; status = "idle";
+        stableConfirmed = false;
+        stableBootAttempted = false;
         watchdog = timer.schedule(() -> rollbackPending("watchdog-timeout"), 15, TimeUnit.SECONDS);
+    }
+    private boolean rollbackActiveSlot(JSONObject next, String reason) throws JSONException {
+        next.remove("activeUi");
+        JSONObject prev = next.optJSONObject("previousUi");
+        next.remove("previousUi");
+        next.put("lastRollbackReason", reason);
+        if (intact(prev)) {
+            next.put("activeUi", new JSONObject(prev.toString()).put("failures", 0).put("status", "stable"));
+            return true;
+        }
+        return false;
+    }
+    private void recordStableBootAttempt() {
+        if (stableConfirmed || stableBootAttempted || !"stable".equals(kind)) return;
+        try {
+            JSONObject active = saved.optJSONObject("activeUi");
+            if (active == null || slot(active) == null) {
+                JSONObject next = copySaved();
+                rollbackActiveSlot(next, "active-slot-invalid");
+                save(next);
+                selectStable();
+                cleanSlots();
+                if ("stable".equals(kind) && uiRoot != null) {
+                    JSONObject restored = copySaved();
+                    JSONObject restoredActive = restored.optJSONObject("activeUi");
+                    if (restoredActive != null) {
+                        restoredActive.put("failures", 1);
+                        save(restored);
+                        stableBootAttempted = true;
+                    }
+                }
+                return;
+            }
+            int failures = Math.max(0, active.optInt("failures"));
+            if (failures >= ACTIVE_STARTUP_FAILURE_LIMIT) {
+                JSONObject next = copySaved();
+                rollbackActiveSlot(next, "active-startup-failure-limit");
+                save(next);
+                selectStable();
+                cleanSlots();
+                if ("stable".equals(kind) && uiRoot != null) {
+                    JSONObject restored = copySaved();
+                    JSONObject restoredActive = restored.optJSONObject("activeUi");
+                    if (restoredActive != null) {
+                        restoredActive.put("failures", 1);
+                        save(restored);
+                        stableBootAttempted = true;
+                    }
+                }
+                return;
+            }
+            JSONObject next = copySaved();
+            next.getJSONObject("activeUi").put("failures", failures + 1);
+            save(next);
+            stableBootAttempted = true;
+        } catch (Exception ignored) {
+            // 避免 state.json 短暂 IO 异常阻断主界面加载
+        }
     }
     synchronized void applyPendingAndReload() {
         if (busy || "pending".equals(kind) || !saved.has("pendingUi")) return;
         try { activatePending(); reload.run(); } catch (Exception e) { fail(e); }
     }
     synchronized void confirmHealthy() {
-        if (!"pending".equals(kind)) return;
-        try {
-            JSONObject next = copySaved(), entry = next.getJSONObject("pendingUi");
-            next.put("previousUi", next.optJSONObject("activeUi"));
-            next.put("activeUi", entry.put("failures", 0).put("status", "stable"));
-            next.remove("pendingUi");
-            save(next); watchdog.cancel(false); kind = "stable"; cleanSlots();
-        } catch (Exception e) { fail(e); }
+        if ("pending".equals(kind)) {
+            try {
+                JSONObject next = copySaved(), entry = next.getJSONObject("pendingUi");
+                JSONObject prev = next.optJSONObject("activeUi");
+                if (prev != null) {
+                    next.put("previousUi", new JSONObject(prev.toString()).put("failures", 0).put("status", "stable"));
+                } else {
+                    next.remove("previousUi");
+                }
+                next.put("activeUi", entry.put("failures", 0).put("status", "stable"));
+                next.remove("pendingUi");
+                save(next);
+                if (watchdog != null) watchdog.cancel(false);
+                kind = "stable";
+                stableConfirmed = true;
+                stableBootAttempted = false;
+                cleanSlots();
+            } catch (Exception e) { fail(e); }
+            return;
+        }
+        if ("stable".equals(kind)) {
+            stableConfirmed = true;
+            stableBootAttempted = false;
+            try {
+                JSONObject active = saved.optJSONObject("activeUi");
+                if (active != null && (active.optInt("failures", -1) != 0 || !"stable".equals(active.optString("status")))) {
+                    JSONObject next = copySaved();
+                    next.getJSONObject("activeUi").put("failures", 0).put("status", "stable");
+                    save(next);
+                }
+            } catch (Exception e) { fail(e); }
+        }
     }
     synchronized File currentSlot() { return uiRoot; }
     synchronized void confirmHealthy(File documentSlot) {
         if (uiRoot != null && uiRoot.equals(documentSlot)) confirmHealthy();
     }
-    synchronized void handleRendererCrash() { rollbackPending("renderer-gone"); }
+    synchronized void handleRendererCrash() {
+        if ("pending".equals(kind)) {
+            rollbackPending("renderer-gone");
+            return;
+        }
+        if (!"stable".equals(kind) || stableConfirmed || !stableBootAttempted) return;
+        JSONObject active = saved.optJSONObject("activeUi");
+        int failures = active == null ? 0 : Math.max(0, active.optInt("failures"));
+        if (failures >= ACTIVE_STARTUP_FAILURE_LIMIT) {
+            rollbackActive("active-renderer-gone");
+            return;
+        }
+        stableBootAttempted = false;
+    }
     private synchronized void rollbackPending(String reason) {
         if ("pending".equals(kind)) rollback(reason, false);
     }
+    private void rollbackActive(String reason) {
+        try {
+            JSONObject next = copySaved();
+            rollbackActiveSlot(next, reason);
+            save(next);
+            generation++;
+            if (watchdog != null) watchdog.cancel(false);
+            stableConfirmed = false;
+            stableBootAttempted = false;
+            selectStable(); status = "idle"; error = null; cleanSlots(); reload.run();
+        } catch (Exception e) { fail(e); }
+    }
     synchronized void rollbackToPrevious() {
+        if ("pending".equals(kind)) { rollbackPending("manual-rollback-previous"); return; }
         JSONObject prev = saved.optJSONObject("previousUi");
-        if (slot(prev) == null) {
+        if (!intact(prev)) {
             rollbackToBuiltin();
             return;
         }
@@ -300,6 +467,8 @@ final class HotUpdateManager {
             save(next.put("lastRollbackReason", "manual-rollback-previous"));
             generation++;
             if (watchdog != null) watchdog.cancel(false);
+            stableConfirmed = false;
+            stableBootAttempted = false;
             selectStable(); status = "idle"; error = null; cleanSlots(); reload.run();
         } catch (Exception e) { fail(e); }
     }
@@ -308,10 +477,21 @@ final class HotUpdateManager {
         try {
             JSONObject next = copySaved();
             next.remove("pendingUi");
-            if (builtin) { next.remove("activeUi"); next.remove("previousUi"); }
-            save(next.put("lastRollbackReason", reason));
+            if (builtin) {
+                next.remove("activeUi");
+                next.remove("previousUi");
+                next.put("lastRollbackReason", reason);
+            } else {
+                next.put("lastRollbackReason", reason);
+                JSONObject active = next.optJSONObject("activeUi");
+                if ((active != null || next.has("previousUi")) && !intact(active)) rollbackActiveSlot(next, "active-slot-invalid");
+                else if (active != null && active.optInt("failures") >= ACTIVE_STARTUP_FAILURE_LIMIT) rollbackActiveSlot(next, "active-startup-failure-limit");
+            }
+            save(next);
             generation++;
             if (watchdog != null) watchdog.cancel(false);
+            stableConfirmed = false;
+            stableBootAttempted = false;
             selectStable(); status = "idle"; error = null; cleanSlots(); reload.run();
         } catch (Exception e) { fail(e); }
     }
@@ -320,6 +500,15 @@ final class HotUpdateManager {
         return openUiAsset(name, ctx.getAssets()::open);
     }
     synchronized InputStream openUiAsset(String name, Assets builtin) throws IOException {
+        if ("index.html".equals(name) && pendingOnFirstDocument) {
+            pendingOnFirstDocument = false;
+            if (saved.has("pendingUi")) {
+                try { activatePending(); } catch (Exception invalid) { fail(invalid); }
+            }
+        }
+        if ("index.html".equals(name) && "stable".equals(kind) && uiRoot != null) {
+            recordStableBootAttempt();
+        }
         if (uiRoot == null) return builtin.open(name);
         File file = HotUpdateFiles.child(uiRoot, name);
         if (file.isFile()) return new FileInputStream(file);
@@ -338,6 +527,7 @@ final class HotUpdateManager {
             JSONObject pending = saved.optJSONObject("pendingUi");
             nullable(o, "stagedUiVersion", pending == null ? null : pending.opt("version"));
             JSONObject prev = saved.optJSONObject("previousUi");
+            if ("pending".equals(kind) && saved.has("activeUi")) prev = saved.optJSONObject("activeUi");
             nullable(o, "previousUiVersion", slot(prev) == null ? null : prev.opt("version"));
             nullable(o, "activeData", data); nullable(o, "announcement", data == null ? null : data.opt("announcement"));
             return o.toString();
@@ -512,6 +702,7 @@ final class HotUpdateManager {
         final JSONObject entry = availableUi;
         if (entry == null || "pending".equals(kind)) return;
         start("downloading", ticket -> {
+            if (!valid(entry, "ui")) throw new IOException("补丁签名或元数据无效");
             if (Files.isSymbolicLink(slots.toPath())) throw new IOException("非法补丁目录");
             Files.createDirectories(slots.toPath());
             String version = entry.getString("version");
@@ -533,10 +724,14 @@ final class HotUpdateManager {
                     }
                 }
                 if (!restored) extractSafeZip(downloadUi(entry), dir);
+                String treeSha256 = treeDigest(dir);
                 synchronized (this) {
                     if (generation != ticket) return;
                     JSONObject pending = new JSONObject().put("version", version).put("nativeVersion", nativeVersion)
-                        .put("slotDir", dir.getName()).put("failures", 0);
+                        .put("minNativeVersion", entry.getString("minNativeVersion"))
+                        .put("slotDir", dir.getName()).put("treeSha256", treeSha256).put("failures", 0);
+                    String maxNative = optStr(entry, "maxNativeVersion", "");
+                    if (!maxNative.isEmpty()) pending.put("maxNativeVersion", maxNative);
                     if (builtinBuildId != null) pending.put("builtinBuildId", builtinBuildId);
                     save(copySaved().put("pendingUi", pending)); kept = true;
                     availableUi = null; status = "ready-to-restart"; cleanSlots();

@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
+import { OverlayDiagnosticButton } from '../shared/OverlayDiagnosticButton';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Crosshair, Lock, PanelRightOpen, RotateCcw, Skull, Unlock, X, Zap } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Lock, PanelRightOpen, RotateCcw, Skull, Unlock, X, Zap } from 'lucide-react';
 import { DerivedText } from '../components/DerivedText';
 import { CovenantEmblemSvg, TransferEquipmentSvg } from '../components/StrongholdSvgIcons';
 import { PRODUCT_BRAND } from '../brand/productBrand';
@@ -556,7 +557,7 @@ function resolveHudThemeTokens(themeId: DesktopThemeId, isLiteBrand: boolean): H
       safeBg: '#080a20',
     };
   }
-  const accent = isLiteBrand ? '#22d3ee' : '#ffe600';
+  const accent = '#ffe600';
   return {
     surfaceLocked: 'rgba(11, 14, 20, 0.84)',
     surfaceSolid: 'rgba(12, 16, 23, 0.96)',
@@ -655,6 +656,8 @@ export default function HudStripApp({
   ribbonV2,
   initialExpanded = false,
   initialRibbonTab,
+  initialCalibrationOpen = false,
+  initialGameOverlayState = null,
 }: {
   previewState?: HudOverlayState;
   initialPage?: HudNormalPage;
@@ -662,6 +665,8 @@ export default function HudStripApp({
   ribbonV2?: boolean;
   initialExpanded?: boolean;
   initialRibbonTab?: HudRibbonTab;
+  initialCalibrationOpen?: boolean;
+  initialGameOverlayState?: GameOverlayBridgeState | null;
 }) {
   const isLiteBrand = PRODUCT_BRAND.mode === 'telemetry';
   const [themeId, setThemeId] = useState<DesktopThemeId>(readDesktopTheme);
@@ -680,7 +685,7 @@ export default function HudStripApp({
     || (!previewState && typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('hud-v2') === '1'),
   );
   const gameOverlayApi = typeof window !== 'undefined' ? window.electronAPI?.gameOverlay : undefined;
-  const [gameOverlayState, setGameOverlayState] = useState<GameOverlayBridgeState | null>(null);
+  const [gameOverlayState, setGameOverlayState] = useState<GameOverlayBridgeState | null>(initialGameOverlayState);
   const [state, setState] = useState<HudOverlayState>(() =>
     normalizeHudState(previewState, previewScale),
   );
@@ -703,8 +708,9 @@ export default function HudStripApp({
   const [showAllWaves, setShowAllWaves] = useState<boolean>(() => savedHudV2?.showAllWaves ?? false);
   const [paceTipExpanded, setPaceTipExpanded] = useState(false);
   const [expandedBondSeat, setExpandedBondSeat] = useState<number | null>(null);
-  const [companionCalOpen, setCompanionCalOpen] = useState(false);
+  const [companionCalOpen, setCompanionCalOpen] = useState(initialCalibrationOpen);
   const [calNotice, setCalNotice] = useState('');
+  const [calActionFeedback, setCalActionFeedback] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
   const [calTarget, setCalTarget] = useState<'left' | 'shop'>('left');
   const [storageTick, setStorageTick] = useState(0);
   const [localCollapsed, setLocalCollapsed] = useState<boolean>(() =>
@@ -1860,6 +1866,7 @@ export default function HudStripApp({
   }, [effectiveRibbonRound, initialRibbonTab, isLiteBrand, isLiveBossCombat, isLiveBossRibbon, isRibbonV2, parsed?.match]);
 
   const handleSelectRibbonTab = (nextTab: HudRibbonTab) => {
+    setCompanionCalOpen(false);
     setRibbonTab(nextTab);
   };
 
@@ -2302,6 +2309,10 @@ export default function HudStripApp({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        if (companionCalOpen) {
+          setCompanionCalOpen(false);
+          return;
+        }
         setRibbonExpandedAnimated(false);
       }
     };
@@ -2309,7 +2320,7 @@ export default function HudStripApp({
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isRibbonV2, ribbonExpanded]);
+  }, [companionCalOpen, isRibbonV2, ribbonExpanded]);
 
   // HUD 2.0 unified-width tight window sizing (identical width collapsed & expanded so buttons never shift;
   // click-through is enabled ONLY during in-game operator ghost-drag or explicit manual lock)
@@ -2445,18 +2456,26 @@ export default function HudStripApp({
     || liveCompanionOverlayPrefs.shopOffsetY !== 0 || liveCompanionOverlayPrefs.shopScale !== 100;
   const hasCustomCompanionCal = hasDesktopAdjustment(liveCompanionOverlayPrefs)
     || Boolean(gameOverlayState?.shopPositionLocked || gameOverlayState?.companionPositionLocked);
-  useEffect(() => { setCalNotice(''); }, [gameOverlayState?.clientSource, gameOverlayState?.occluded, calTarget]);
+  useEffect(() => { setCalNotice(''); setCalActionFeedback(null); }, [gameOverlayState?.clientSource, gameOverlayState?.occluded, calTarget, companionCalOpen]);
+  useEffect(() => {
+    if (!calActionFeedback) return;
+    const timer = window.setTimeout(() => setCalActionFeedback(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [calActionFeedback]);
   const isInspectingPreview = Boolean(gameOverlayState?.calibrationPreview && !gameOverlayState.pickTarget);
   const watcherFailed = gameOverlayState?.blockingReason === 'watcher-failed';
   const pendingPreview = Boolean(isInspectingPreview && gameOverlayState?.calibrationPending);
   const inspectPosition = async (cancel = false) => {
     setCompanionCalOpen(true);
     setCalNotice('');
+    setCalActionFeedback(null);
     try {
       const next = await gameOverlayApi?.triggerCalibration(cancel ? 0 : 8000);
       if (next) setGameOverlayState(next);
       if (!next || next.calibrationPreview === cancel) {
         setCalNotice(next?.safeGpu ? '安全图形模式已停用覆层，请先在主窗恢复硬件加速' : '试框未启动，请重新打开悬浮窗');
+      } else if (cancel) {
+        setCalActionFeedback({ tone: 'ok', text: '已关闭对齐试框' });
       }
     } catch { setCalNotice('试框未启动，请重新打开悬浮窗'); }
   };
@@ -2470,27 +2489,49 @@ export default function HudStripApp({
         canClose: false,
       };
     }
-    if (!isInspectingPreview && !watcherFailed) return null;
     if (watcherFailed) {
       return { tone: 'warn' as const, text: '窗口探测服务已停止（可能被杀软拦截）：点「重试探测」重新拉起，若仍失败请重启软件', canClose: false };
     }
-    if (pendingPreview || !gameOverlayState?.visible) {
-      const reason = gameOverlayState?.blockingReason;
-      if (reason === 'minimized') {
-        return { tone: 'warn' as const, text: '游戏窗口已最小化：还原游戏窗口后即刻显示试框并开始 8 秒计时', canClose: false };
+    if (isInspectingPreview) {
+      if (pendingPreview || !gameOverlayState?.visible) {
+        const reason = gameOverlayState?.blockingReason;
+        if (reason === 'minimized') {
+          return { tone: 'warn' as const, text: '游戏窗口已最小化：还原游戏窗口后即刻显示试框并开始 8 秒计时', canClose: false };
+        }
+        if (reason === 'no-game-window' || !gameOverlayState?.clientSource || gameOverlayState.clientSource === 'none') {
+          return { tone: 'warn' as const, text: '未检测到游戏画面：请先打开明日方舟/模拟器（无边框或窗口化），切入画面后自动显示试框', canClose: false };
+        }
+        if (reason === 'occluded') {
+          return { tone: 'warn' as const, text: '游戏画面被其他窗口遮挡：切回游戏窗口后立即显示试框并开始 8 秒计时', canClose: false };
+        }
+        return { tone: 'ok' as const, text: '正在准备试框图层：画面显示后才开始 8 秒计时，不影响点击游戏…', canClose: false };
       }
-      if (reason === 'no-game-window' || !gameOverlayState?.clientSource || gameOverlayState.clientSource === 'none') {
-        return { tone: 'warn' as const, text: '未检测到游戏画面：请先打开明日方舟/模拟器（无边框或窗口化），切入画面后自动显示试框', canClose: false };
-      }
-      if (reason === 'occluded') {
-        return { tone: 'warn' as const, text: '游戏画面被其他窗口遮挡：切回游戏窗口后立即显示试框并开始 8 秒计时', canClose: false };
-      }
-      return { tone: 'ok' as const, text: '正在准备试框图层：画面显示后才开始 8 秒计时，不影响点击游戏…', canClose: false };
+      return {
+        tone: 'ok' as const,
+        text: '试框已显示（8秒自动关闭·不挡点击）：青框对左头像，金框对商店槽；偏了点「两点校准」或展开下方微调，套准点「锁定位置」',
+        canClose: true,
+      };
+    }
+    if (calActionFeedback) {
+      return { tone: calActionFeedback.tone, text: calActionFeedback.text, canClose: false };
+    }
+    const saved = frameEdit.notice(calTarget);
+    if (saved) {
+      return { tone: 'ok' as const, text: saved, canClose: false };
+    }
+    if (gameOverlayState?.blockingReason === 'minimized') {
+      return { tone: 'warn' as const, text: '游戏窗口已最小化，恢复游戏窗口后即可试框与两点校准', canClose: false };
+    }
+    if (gameOverlayState && (!gameOverlayState.clientSource || gameOverlayState.clientSource === 'none')) {
+      return { tone: 'warn' as const, text: '等待游戏窗口：先启动明日方舟或模拟器（无边框/窗口化）后即可试框校准', canClose: false };
+    }
+    if (frameLocked) {
+      return { tone: 'ok' as const, text: `${leftFrame ? '左框' : '商店框'}已锁定基准；需要复查可点「试框 8 秒」，或解锁恢复自动对齐`, canClose: false };
     }
     return {
-      tone: 'ok' as const,
-      text: '试框已显示（8秒自动关闭·不挡点击）：青框对左头像，金框对商店槽；偏了可上方微调（自动续时）或点「两点校准」，套准点「锁定位置」',
-      canClose: true,
+      tone: 'info' as const,
+      text: '点「试框 8 秒」核对：青框对左头像，金框对商店槽；偏了点「两点校准」，套准后点「锁定位置」',
+      canClose: false,
     };
   })();
 
@@ -3977,7 +4018,7 @@ export default function HudStripApp({
               data-testid="hud-v2-card"
               data-dock={dock}
             >
-              {deckPoolAlerts.length > 0 && (
+              {deckPoolAlerts.length > 0 && !(companionCalOpen && !isOverlaySafeGpu) && (
                 <div
                   className={`d-hud-v2-pool-alert-bar is-${deckPoolAlerts[0].severity}`}
                   data-severity={deckPoolAlerts[0].severity}
@@ -4005,18 +4046,21 @@ export default function HudStripApp({
               {/* Unified Single-Row Sub-Navigation: Direct Tabs on Left + Terminal Micro-Controls on Right */}
               <div className="d-hud-v2-subbar">
                 <div className="d-hud-v2-tabs" role="tablist">
-                  {(isLiteBrand ? HUD_V2_TABS_LITE : HUD_V2_TABS_FULL).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      role="tab"
-                      aria-selected={effectiveTabV2 === key}
-                      className={`d-hud-v2-tab${effectiveTabV2 === key ? ' is-active' : ''}`}
-                      onClick={() => handleSelectRibbonTab(key)}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                  {(isLiteBrand ? HUD_V2_TABS_LITE : HUD_V2_TABS_FULL).map(([key, label]) => {
+                    const isTabActive = !(companionCalOpen && !isOverlaySafeGpu) && effectiveTabV2 === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        role="tab"
+                        aria-selected={isTabActive}
+                        className={`d-hud-v2-tab${isTabActive ? ' is-active' : ''}`}
+                        onClick={() => handleSelectRibbonTab(key)}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <div className="d-hud-v2-tools">
@@ -4067,8 +4111,34 @@ export default function HudStripApp({
                   onInspect={inspectPosition}
                 />
               )}
-              {companionCalOpen && !isOverlaySafeGpu && (
+              {companionCalOpen && !isOverlaySafeGpu && (() => {
+                const curX = leftFrame ? liveCompanionOverlayPrefs.companionOffsetX : liveCompanionOverlayPrefs.shopOffsetX;
+                const curY = leftFrame ? liveCompanionOverlayPrefs.companionOffsetY : liveCompanionOverlayPrefs.shopOffsetY;
+                const curScale = leftFrame ? liveCompanionOverlayPrefs.companionScale : liveCompanionOverlayPrefs.shopScale;
+                const curAdjusted = leftFrame ? hasLeftAdjustment : hasShopAdjustment;
+                const advSummaryBadge = curAdjusted
+                  ? `X${curX > 0 ? `+${curX}` : curX} Y${curY > 0 ? `+${curY}` : curY} ${curScale}%`
+                  : leftFrame && liveCompanionOverlayPrefs.companionLockVisible
+                    ? '防闪已开'
+                    : '标准默认';
+                const calWizardStep = gameOverlayState?.pickTarget ? 1 : frameLocked ? 2 : isInspectingPreview ? 0 : 0;
+                return (
                 <div className="d-hud-v2-cal-bar" data-testid="hud-v2-companion-cal-bar" role="region" aria-label="局内覆层实时微调">
+                  <div className="d-hud-v2-cal-wizard-head" data-testid="hud-v2-cal-wizard">
+                    <div className="d-hud-v2-cal-steps" aria-label="校准三步向导">
+                      <span className={`d-hud-v2-cal-step-pill${calWizardStep === 0 ? ' is-current' : ' is-done'}`}>① 试框核对</span>
+                      <span className={`d-hud-v2-cal-step-pill${calWizardStep === 1 ? ' is-current' : frameLocked ? ' is-done' : ''}`}>② 两点校准</span>
+                      <span className={`d-hud-v2-cal-step-pill${frameLocked ? ' is-done' : ''}`}>③ 套准锁定</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="d-hud-v2-cal-btn d-hud-v2-cal-done-btn"
+                      data-testid="hud-v2-cal-close-btn"
+                      onClick={() => setCompanionCalOpen(false)}
+                    >
+                      完成
+                    </button>
+                  </div>
                   <div className="d-hud-v2-cal-row frame-row-main">
                     <div className="frame-targets" role="group" aria-label="校准对象">
                       {(['left', 'shop'] as const).map(target => (
@@ -4082,7 +4152,6 @@ export default function HudStripApp({
                       ))}
                     </div>
                     <FrameStatus state={gameOverlayState} target={calTarget} />
-                    <ShopPositionLock state={gameOverlayState} target={calTarget} locked={frameLocked} compact />
                     {gameOverlayApi?.triggerCalibration && (
                       <button type="button" className="d-hud-v2-cal-btn is-accent" data-testid="hud-v2-cal-preview-btn"
                         title="在游戏画面显示 8 秒虚线试框（青框对左侧头像，金框对底部商店卡槽；不影响点击游戏，不改变描框开关）"
@@ -4093,67 +4162,8 @@ export default function HudStripApp({
                             ? pendingPreview ? '取消等待' : '续时 8 秒' : '试框 8 秒'}
                       </button>
                     )}
-                  </div>
-                  <div className="d-hud-v2-cal-row frame-row-tools">
-                    {leftFrame && <>
-                      <div className="d-hud-v2-cal-presets" role="group" aria-label="左框预设">
-                        <span className="d-hud-v2-cal-label">预设</span>
-                        {COMPANION_CALIBRATION_PRESETS.map(preset => {
-                          const { offsetX, offsetY, scale } = preset.calibration;
-                          const active = liveCompanionOverlayPrefs.companionOffsetX === offsetX
-                            && liveCompanionOverlayPrefs.companionOffsetY === offsetY
-                            && liveCompanionOverlayPrefs.companionScale === scale;
-                          return <button key={preset.id} type="button" className="d-hud-v2-cal-btn frame-preset"
-                            aria-pressed={active} title={preset.description} disabled={frameEdit.disabled}
-                            data-testid={`hud-v2-cal-preset-${preset.id}`}
-                            onClick={() => patchHudCompanionPrefs({ companionOffsetX: offsetX, companionOffsetY: offsetY, companionScale: scale })}>
-                            {preset.shortLabel}
-                          </button>;
-                        })}
-                      </div>
-                      <button type="button" className="d-hud-v2-cal-btn frame-flicker"
-                        aria-pressed={liveCompanionOverlayPrefs.companionLockVisible} data-testid="hud-v2-cal-lock-btn"
-                        title="忽略对局内短暂暗场的隐藏信号，不会锁定位置"
-                        onClick={() => patchHudCompanionPrefs({ companionLockVisible: !liveCompanionOverlayPrefs.companionLockVisible })}>
-                        防闪 · {liveCompanionOverlayPrefs.companionLockVisible ? '开' : '关'}
-                      </button>
-                    </>}
-                    {!leftFrame && <span className="d-hud-v2-cal-label">点最左、最右卡槽中心，空槽也算</span>}
-                    <FrameTools state={gameOverlayState} target={calTarget} compact />
-                  </div>
-                  <div className="d-hud-v2-cal-row frame-row-steps">
-                    {(['x', 'y', 'scale'] as const).map(axis => {
-                      const scale = axis === 'scale';
-                      const key = leftFrame
-                        ? scale ? 'companionScale' : axis === 'x' ? 'companionOffsetX' : 'companionOffsetY'
-                        : scale ? 'shopScale' : axis === 'x' ? 'shopOffsetX' : 'shopOffsetY';
-                      const current = liveCompanionOverlayPrefs[key];
-                      const clamp = leftFrame ? scale ? clampCompanionScalePercent : clampCompanionOffset
-                        : scale ? clampShopScalePercent : clampShopOffset;
-                      const step = (direction: number) => {
-                        const next = clamp(current + direction * (scale ? 1 : 2));
-                        const action = direction < 0 ? scale ? '缩小1%' : axis === 'x' ? '左移2' : '上移2'
-                          : scale ? '放大1%' : axis === 'x' ? '右移2' : '下移2';
-                        return <button type="button" className="d-hud-v2-cal-step" disabled={frameEdit.disabled || current === next}
-                          aria-label={(leftFrame ? '左框' : '商店框') + action}
-                          onClick={() => patchHudCompanionPrefs({ [key]: next })}>
-                          {direction < 0 ? '−' : '+'}{scale ? '' : '2'}
-                        </button>;
-                      };
-                      return <div className="d-hud-v2-cal-step-group" key={axis}>
-                        <span className="d-hud-v2-cal-label">{scale ? '缩放' : axis.toUpperCase()}</span>
-                        {step(-1)}
-                        <span className="d-hud-v2-cal-val" data-testid={`hud-v2-cal-${leftFrame ? '' : 'shop-'}${axis}`}>
-                          {scale ? current + '%' : current > 0 ? '+' + current : current}
-                        </span>
-                        {step(1)}
-                      </div>;
-                    })}
-                    <button type="button" className="d-hud-v2-cal-btn" title="仅重置这一组的微调并解除位置锁"
-                      disabled={frameEdit.disabled || (!frameLocked && !(leftFrame ? hasLeftAdjustment : hasShopAdjustment))}
-                      onClick={() => frameEdit.reset(calTarget)}>
-                      {leftFrame ? '重置左框' : '重置商店'}
-                    </button>
+                    <FrameTools state={gameOverlayState} target={calTarget} compact showUndo={false} primaryPick onFeedback={setCalActionFeedback} />
+                    <ShopPositionLock state={gameOverlayState} target={calTarget} locked={frameLocked} compact onFeedback={setCalActionFeedback} />
                   </div>
                   {calGuideStatus && (
                     <div className="d-hud-v2-cal-status-strip" data-tone={calGuideStatus.tone} data-testid="hud-v2-cal-status-strip" role="status">
@@ -4166,10 +4176,89 @@ export default function HudStripApp({
                       )}
                     </div>
                   )}
+                  <details className="d-hud-v2-cal-adv" data-testid="hud-v2-cal-advanced">
+                    <summary className="d-hud-v2-cal-adv-summary">
+                      <span>高级微调（X/Y/缩放 · {leftFrame ? '预设/防闪 · ' : ''}撤销重置）</span>
+                      <span className="d-hud-v2-cal-adv-meta">
+                        <em>{advSummaryBadge}</em>
+                        <ChevronDown size={12} className="cal-adv-chevron" aria-hidden />
+                      </span>
+                    </summary>
+                    <div className="d-hud-v2-cal-adv-body">
+                      <div><OverlayDiagnosticButton className="d-hud-v2-cal-btn" /></div>
+                      <div className="d-hud-v2-cal-row frame-row-tools">
+                        {leftFrame && <>
+                          <div className="d-hud-v2-cal-presets" role="group" aria-label="左框预设">
+                            <span className="d-hud-v2-cal-label">预设</span>
+                            {COMPANION_CALIBRATION_PRESETS.map(preset => {
+                              const { offsetX, offsetY, scale } = preset.calibration;
+                              const active = liveCompanionOverlayPrefs.companionOffsetX === offsetX
+                                && liveCompanionOverlayPrefs.companionOffsetY === offsetY
+                                && liveCompanionOverlayPrefs.companionScale === scale;
+                              return <button key={preset.id} type="button" className="d-hud-v2-cal-btn frame-preset"
+                                aria-pressed={active} title={preset.description} disabled={frameEdit.disabled}
+                                data-testid={`hud-v2-cal-preset-${preset.id}`}
+                                onClick={() => patchHudCompanionPrefs({ companionOffsetX: offsetX, companionOffsetY: offsetY, companionScale: scale })}>
+                                {preset.shortLabel}
+                              </button>;
+                            })}
+                          </div>
+                          <button type="button" className="d-hud-v2-cal-btn frame-flicker"
+                            aria-pressed={liveCompanionOverlayPrefs.companionLockVisible} data-testid="hud-v2-cal-lock-btn"
+                            title="忽略对局内短暂暗场的隐藏信号，不会锁定位置"
+                            onClick={() => {
+                              const next = !liveCompanionOverlayPrefs.companionLockVisible;
+                              patchHudCompanionPrefs({ companionLockVisible: next });
+                              setCalActionFeedback({ tone: 'ok', text: next ? '已开启左框防闪（忽略短暂暗场）' : '已关闭左框防闪' });
+                            }}>
+                            防闪 · {liveCompanionOverlayPrefs.companionLockVisible ? '开' : '关'}
+                          </button>
+                        </>}
+                        {!leftFrame && <span className="d-hud-v2-cal-label">点最左、最右卡槽中心，空槽也算</span>}
+                        <FrameTools state={gameOverlayState} target={calTarget} compact showPick={false} onFeedback={setCalActionFeedback} />
+                      </div>
+                      <div className="d-hud-v2-cal-row frame-row-steps">
+                        {(['x', 'y', 'scale'] as const).map(axis => {
+                          const scale = axis === 'scale';
+                          const key = leftFrame
+                            ? scale ? 'companionScale' : axis === 'x' ? 'companionOffsetX' : 'companionOffsetY'
+                            : scale ? 'shopScale' : axis === 'x' ? 'shopOffsetX' : 'shopOffsetY';
+                          const current = liveCompanionOverlayPrefs[key];
+                          const clamp = leftFrame ? scale ? clampCompanionScalePercent : clampCompanionOffset
+                            : scale ? clampShopScalePercent : clampShopOffset;
+                          const step = (direction: number) => {
+                            const next = clamp(current + direction * (scale ? 1 : 2));
+                            const action = direction < 0 ? scale ? '缩小1%' : axis === 'x' ? '左移2' : '上移2'
+                              : scale ? '放大1%' : axis === 'x' ? '右移2' : '下移2';
+                            return <button type="button" className="d-hud-v2-cal-step" disabled={frameEdit.disabled || current === next}
+                              aria-label={(leftFrame ? '左框' : '商店框') + action}
+                              onClick={() => patchHudCompanionPrefs({ [key]: next })}>
+                              {direction < 0 ? '−' : '+'}{scale ? '' : '2'}
+                            </button>;
+                          };
+                          return <div className="d-hud-v2-cal-step-group" key={axis}>
+                            <span className="d-hud-v2-cal-label">{scale ? '缩放' : axis.toUpperCase()}</span>
+                            {step(-1)}
+                            <span className="d-hud-v2-cal-val" data-testid={`hud-v2-cal-${leftFrame ? '' : 'shop-'}${axis}`}>
+                              {scale ? current + '%' : current > 0 ? '+' + current : current}
+                            </span>
+                            {step(1)}
+                          </div>;
+                        })}
+                        <button type="button" className="d-hud-v2-cal-btn" title="仅重置这一组的微调并解除位置锁"
+                          disabled={frameEdit.disabled || (!frameLocked && !(leftFrame ? hasLeftAdjustment : hasShopAdjustment))}
+                          onClick={() => frameEdit.reset(calTarget)}>
+                          {leftFrame ? '重置左框' : '重置商店'}
+                        </button>
+                      </div>
+                    </div>
+                  </details>
                 </div>
-              )}
+                );
+              })()}
 
-              {/* Full-Width PRTS Tactical Tab Body */}
+              {/* Full-Width PRTS Tactical Tab Body (hidden while calibrating so card pool / deck pool never stack) */}
+              {(!companionCalOpen || isOverlaySafeGpu) && (
               <div
                 key={effectiveTabV2}
                 className={`d-hud-v2-body${isGuideLockedBody ? ' is-guide-locked' : ''}`}
@@ -4543,6 +4632,7 @@ export default function HudStripApp({
 
                 {effectiveTabV2 === 'stacks' && renderStacksSection()}
               </div>
+              )}
             </section>
           )}
         </div>
