@@ -717,3 +717,63 @@ test('NSIS portable startup script captures CreateProcessW error code, retries t
   assert.match(startupNsh, /\$prtsLaunchErr\s+==\s+225\r?\n\s*\$\{OrIf\}\s+\$prtsLaunchErr\s+==\s+226[\s\S]+?实时防护[\s\S]+?保护历史记录[\s\S]+?\$prtsLaunchErr/);
   assert.match(startupNsh, /\$\{Else\}\r?\n\s*MessageBox\s+MB_OK\|MB_ICONSTOP\s+"无法启动主程序（Windows 错误码：\$prtsLaunchErr）[\s\S]+?\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}/);
 });
+
+test('NSIS old-version switch verifies Win32 process exit (never aborts on transient AV/kernel file lock) and suppresses old safe-GPU relaunch', () => {
+  const root = path.resolve(__dirname, '..');
+  const startupNsh = fs.readFileSync(path.join(root, 'scripts', 'windows-startup.nsh'), 'utf8');
+  const pkgWinSource = fs.readFileSync(path.join(root, 'scripts', 'package-windows.cjs'), 'utf8');
+  const nsis = require('app-builder-lib/out/targets/nsis/nsisUtil.js');
+  const stock = fs.readFileSync(path.join(nsis.nsisTemplatesDir, 'portable.nsi'), 'utf8');
+  const patched = patchPortableNsiTemplate(stock);
+
+  // 1. Initializes $prtsSwitchEvent in .onInit and passes PRTS_WORKER_FILENAME per product
+  assert.ok(patched.includes('StrCpy $prtsSwitchEvent 0'), '.onInit must initialize $prtsSwitchEvent');
+  assert.ok(pkgWinSource.includes('!define PRTS_WORKER_FILENAME'), 'package-windows.cjs must define PRTS_WORKER_FILENAME');
+  assert.ok(startupNsh.includes('Var prtsSwitchEvent'));
+  assert.ok(startupNsh.includes('!define PRTS_WORKER_FILENAME ""'));
+
+  // 2. Uses 32-bit PROCESSENTRY32W (556 bytes) Toolhelp snapshot for process detection & direct termination fallback
+  const procCheckMatch = startupNsh.match(/Function\s+PrtsIsProcessRunning[\s\S]+?FunctionEnd/);
+  assert.ok(procCheckMatch, 'missing PrtsIsProcessRunning');
+  assert.ok(procCheckMatch[0].includes('CreateToolhelp32Snapshot(i 2,i 0)'));
+  assert.ok(procCheckMatch[0].includes('*(i 556,i 0,i 0,p 0,i 0,i 0,i 0,i 0,i 0,&w260 "")p.r1'));
+  assert.ok(procCheckMatch[0].includes('Process32FirstW(p r0,p r1)'));
+  assert.ok(procCheckMatch[0].includes('Process32NextW(p r0,p r1)'));
+  assert.ok(procCheckMatch[0].includes('System::Free $1'));
+  assert.doesNotMatch(procCheckMatch[0], /System::Free\s+\$r1/i);
+
+  const termMatch = startupNsh.match(/Function\s+PrtsTerminateProcessByName[\s\S]+?FunctionEnd/);
+  assert.ok(termMatch, 'missing PrtsTerminateProcessByName');
+  assert.ok(termMatch[0].includes('GetCurrentProcessId'));
+  assert.ok(termMatch[0].includes('OpenProcess(i 1,i 0,i r6)'));
+  assert.ok(termMatch[0].includes('TerminateProcess(p r7,i 1)'));
+  assert.ok(termMatch[0].includes('System::Free $1'));
+
+  // 3. Old-version detection gates on actual running process AND confirms $INSTDIR binary is not already running (preserving same-version second-instance)
+  assert.match(
+    startupNsh,
+    /Call\s+PrtsPruneOldCache\r?\n\s*StrCpy\s+\$3\s+"\$\{APP_EXECUTABLE_FILENAME\}"\r?\n\s*Call\s+PrtsIsProcessRunning[\s\S]+?StrCpy\s+\$3\s+"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}"\r?\n\s*Call\s+PrtsIsFileLocked[\s\S]+?StrCpy\s+\$prtsOldRunning\s+"1"[\s\S]+?StrCpy\s+\$prtsOldRunning\s+"0"/,
+  );
+
+  // 4. Switch sequence polls PrtsWaitProcessExit (NOT file-lock) before error-abort; PrtsWaitSiblingUnlocked only runs AFTER the failure guard (best-effort)
+  const switchBlock = startupNsh.match(/prts_switch_new_ver:[\s\S]+?Call\s+PrtsShowSplash/);
+  assert.ok(switchBlock, 'missing prts_switch_new_ver block');
+  const body = switchBlock[0];
+  const abortIdx = body.indexOf('无法自动关闭正在运行的旧版程序');
+  const waitSiblingIdx = body.indexOf('Call PrtsWaitSiblingUnlocked');
+  assert.ok(abortIdx > 0, 'missing abort dialog');
+  assert.ok(waitSiblingIdx > abortIdx, 'PrtsWaitSiblingUnlocked must only run AFTER the process-exit failure guard so transient AV/kernel locks never trigger false abort');
+  assert.ok(body.slice(0, abortIdx).includes('Call PrtsSetSwitchEvent'));
+  assert.ok(body.slice(0, abortIdx).includes('Call PrtsWaitProcessExit'));
+  assert.ok(body.slice(0, abortIdx).includes('Call PrtsTerminateProcessByName'));
+  assert.ok(body.slice(0, abortIdx).includes('Call PrtsTaskkillElevated'));
+  assert.ok(body.slice(abortIdx).includes('${PRTS_WORKER_FILENAME}'), 'cleans up lingering sidecar worker after old app closes');
+  assert.ok(body.slice(abortIdx).includes('Call PrtsClearSwitchEvent'));
+
+  // 5. PrtsRunApp checks PrtsIsSwitchingNow before safe-GPU auto-retry so a killed old build never relaunches in safe-GPU mode
+  const runAppMatch = startupNsh.match(/Function\s+PrtsRunApp[\s\S]+?FunctionEnd/);
+  assert.ok(runAppMatch, 'missing PrtsRunApp');
+  const switchCheckIdx = runAppMatch[0].indexOf('Call PrtsIsSwitchingNow');
+  const safeRetryIdx = runAppMatch[0].indexOf('StrCpy $prtsRetriedSafe "1"');
+  assert.ok(switchCheckIdx > 0 && switchCheckIdx < safeRetryIdx, 'PrtsRunApp must check PrtsIsSwitchingNow before safe-GPU auto-retry');
+});

@@ -43,6 +43,7 @@ Function .onInit
   StrCpy $prtsCleanupInstDir "0"
   StrCpy $prtsSawWindow "0"
   StrCpy $prtsRetriedSafe "0"
+  StrCpy $prtsSwitchEvent 0
   IfSilent prts_silent
     Call PrtsShowSplash
   prts_silent:
@@ -240,7 +241,13 @@ async function packageWindows(arg1, arg2) {
     fs.cpSync(oldTemplates, templates, { recursive: true });
     const productKey = product.id === 'telemetry' ? 'telemetry' : 'stronghold';
     const pointerIniName = productKey === 'telemetry' ? 'storage-root-telemetry.ini' : 'storage-root.ini';
-    const startupNshHeader = `!define PRTS_PRODUCT_KEY "${productKey}"\r\n!define PRTS_POINTER_INI_NAME "${pointerIniName}"\r\n`;
+    const workerFilename = desktop.workerName ? `${desktop.workerName}.exe` : '';
+    const startupNshHeader = [
+      `!define PRTS_PRODUCT_KEY "${productKey}"`,
+      `!define PRTS_POINTER_INI_NAME "${pointerIniName}"`,
+      ...(workerFilename ? [`!define PRTS_WORKER_FILENAME "${workerFilename}"`] : []),
+      '',
+    ].join('\r\n');
     const startupNshBody = fs.readFileSync(path.join(__dirname, 'windows-startup.nsh'), 'utf8');
     fs.writeFileSync(path.join(templates, 'prts-startup.nsh'), `${startupNshHeader}${startupNshBody}`, 'utf8');
     fs.writeFileSync(path.join(templates, 'portable.nsi'), template);

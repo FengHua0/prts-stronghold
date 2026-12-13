@@ -14,12 +14,16 @@ Var prtsLaunchArgs
 Var prtsLaunchTry
 Var prtsOldRunning
 Var prtsOldRunningDir
+Var prtsSwitchEvent
 
 !ifndef PRTS_PRODUCT_KEY
   !define PRTS_PRODUCT_KEY "stronghold"
 !endif
 !ifndef PRTS_POINTER_INI_NAME
   !define PRTS_POINTER_INI_NAME "storage-root.ini"
+!endif
+!ifndef PRTS_WORKER_FILENAME
+  !define PRTS_WORKER_FILENAME ""
 !endif
 
 ; The portable NSIS stub is 32-bit. $R1 is the quoted command line, $R5 and $R7 are the child handle and PID.
@@ -259,9 +263,151 @@ Function PrtsTaskkillElevated
   Pop $0
 FunctionEnd
 
-; Wait up to 2s for $prtsOldRunningDir's main executable and app.asar locks to clear. Output: $4 = "0" unlocked / "1" still locked.
+; Input: $3 = executable image filename (e.g. "${APP_EXECUTABLE_FILENAME}").
+; Output: $4 = "1" if any running process matches $3 (case-insensitive), "0" otherwise.
+Function PrtsIsProcessRunning
+  Push $0
+  Push $1
+  Push $2
+  Push $5
+  StrCpy $4 "0"
+  StrCmp $3 "" prts_proc_done
+  ; TH32CS_SNAPPROCESS = 0x00000002
+  System::Call 'kernel32::CreateToolhelp32Snapshot(i 2,i 0)i.r0'
+  ${If} $0 == -1
+  ${OrIf} $0 == 0
+    Goto prts_proc_done
+  ${EndIf}
+  ; 32-bit PROCESSENTRY32W: 9 x 4-byte fields (36 bytes) + WCHAR szExeFile[260] (520 bytes) = 556 bytes
+  System::Call '*(i 556,i 0,i 0,p 0,i 0,i 0,i 0,i 0,i 0,&w260 "")p.r1'
+  ${If} $1 != 0
+    System::Call 'kernel32::Process32FirstW(p r0,p r1)i.r2'
+    ${DoWhile} $2 != 0
+      System::Call '*$1(i,i,i,p,i,i,i,i,i,&w260 .r5)'
+      ${If} $5 == $3
+        StrCpy $4 "1"
+        ${ExitDo}
+      ${EndIf}
+      System::Call 'kernel32::Process32NextW(p r0,p r1)i.r2'
+    ${Loop}
+    System::Free $1
+  ${EndIf}
+  System::Call 'kernel32::CloseHandle(p r0)'
+prts_proc_done:
+  Pop $5
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; Input: $3 = executable image filename. Best-effort direct Win32 termination fallback (no external taskkill dependency).
+Function PrtsTerminateProcessByName
+  Push $0
+  Push $1
+  Push $2
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  StrCmp $3 "" prts_term_done
+  System::Call 'kernel32::GetCurrentProcessId()i.r8'
+  System::Call 'kernel32::CreateToolhelp32Snapshot(i 2,i 0)i.r0'
+  ${If} $0 == -1
+  ${OrIf} $0 == 0
+    Goto prts_term_done
+  ${EndIf}
+  System::Call '*(i 556,i 0,i 0,p 0,i 0,i 0,i 0,i 0,i 0,&w260 "")p.r1'
+  ${If} $1 != 0
+    System::Call 'kernel32::Process32FirstW(p r0,p r1)i.r2'
+    ${DoWhile} $2 != 0
+      System::Call '*$1(i,i,i .r6,p,i,i,i,i,i,&w260 .r5)'
+      ${If} $5 == $3
+      ${AndIf} $6 != $8
+        ; PROCESS_TERMINATE = 0x0001
+        System::Call 'kernel32::OpenProcess(i 1,i 0,i r6)p.r7'
+        ${If} $7 != 0
+          System::Call 'kernel32::TerminateProcess(p r7,i 1)'
+          System::Call 'kernel32::CloseHandle(p r7)'
+        ${EndIf}
+      ${EndIf}
+      System::Call 'kernel32::Process32NextW(p r0,p r1)i.r2'
+    ${Loop}
+    System::Free $1
+  ${EndIf}
+  System::Call 'kernel32::CloseHandle(p r0)'
+prts_term_done:
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; Input: $3 = executable image filename, $5 = max poll iterations (200ms each). Output: $4 = "0" exited / "1" still running.
+Function PrtsWaitProcessExit
+  Push $6
+  StrCpy $6 "0"
+prts_wait_proc_loop:
+  Call PrtsIsProcessRunning
+  ${If} $4 == "0"
+    Goto prts_wait_proc_done
+  ${EndIf}
+  IntOp $6 $6 + 1
+  ${If} $6 >= $5
+    Goto prts_wait_proc_done
+  ${EndIf}
+  Sleep 200
+  Goto prts_wait_proc_loop
+prts_wait_proc_done:
+  Pop $6
+FunctionEnd
+
+Function PrtsSetSwitchEvent
+  Push $0
+  ${If} $prtsSwitchEvent == 0
+    System::Call 'kernel32::CreateEventW(p 0,i 1,i 1,w "Local\PRTS.${PRTS_PRODUCT_KEY}.Switching")p.r0'
+    StrCpy $prtsSwitchEvent $0
+  ${EndIf}
+  ${If} $prtsSwitchEvent != 0
+    System::Call 'kernel32::SetEvent(p $prtsSwitchEvent)'
+  ${EndIf}
+  Pop $0
+FunctionEnd
+
+Function PrtsClearSwitchEvent
+  ${If} $prtsSwitchEvent != 0
+    System::Call 'kernel32::ResetEvent(p $prtsSwitchEvent)'
+    System::Call 'kernel32::CloseHandle(p $prtsSwitchEvent)'
+    StrCpy $prtsSwitchEvent 0
+  ${EndIf}
+FunctionEnd
+
+; Output: $1 = "1" if a newer instance of this product signaled a version switch, "0" otherwise.
+Function PrtsIsSwitchingNow
+  Push $2
+  Push $3
+  StrCpy $1 "0"
+  ; SYNCHRONIZE = 0x00100000
+  System::Call 'kernel32::OpenEventW(i 0x00100000,i 0,w "Local\PRTS.${PRTS_PRODUCT_KEY}.Switching")p.r2'
+  ${If} $2 != 0
+    System::Call 'kernel32::WaitForSingleObject(p r2,i 0)i.r3'
+    System::Call 'kernel32::CloseHandle(p r2)'
+    ${If} $3 == 0
+      StrCpy $1 "1"
+    ${EndIf}
+  ${EndIf}
+  Pop $3
+  Pop $2
+FunctionEnd
+
+; Best-effort wait up to 1s for $prtsOldRunningDir's main executable and app.asar locks to clear so stale cache can be pruned.
+; Output: $4 = "0" unlocked / "1" still transiently locked (never fatal once process has exited).
 Function PrtsWaitSiblingUnlocked
   Push $6
+  StrCpy $4 "0"
+  StrCmp $prtsOldRunningDir "" prts_wait_unlock_done
   StrCpy $6 "0"
 prts_wait_unlock_loop:
   StrCpy $3 "$prtsOldRunningDir\${APP_EXECUTABLE_FILENAME}"
@@ -274,7 +420,7 @@ prts_wait_unlock_loop:
     Goto prts_wait_unlock_done
   ${EndIf}
   IntOp $6 $6 + 1
-  ${If} $6 >= 8
+  ${If} $6 >= 4
     Goto prts_wait_unlock_done
   ${EndIf}
   Sleep 250
@@ -463,8 +609,24 @@ prts_check_auto_placement:
     StrCpy $prtsCleanupInstDir "1"
   ${EndIf}
 
-  ; Prune unlocked stale caches and detect if a DIFFERENT cached build is still running (never delete files out from under it).
+  ; Prune unlocked stale caches and verify via Win32 process snapshot whether a DIFFERENT build is actually running.
+  ; Never treat transient AV/kernel image-section file locks on an already-exited cache folder as a running process.
   Call PrtsPruneOldCache
+  StrCpy $3 "${APP_EXECUTABLE_FILENAME}"
+  Call PrtsIsProcessRunning
+  ${If} $4 == "1"
+    StrCpy $3 "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    Call PrtsIsFileLocked
+    ${If} $4 == "0"
+      StrCpy $prtsOldRunning "1"
+    ${Else}
+      ; Current $INSTDIR binary is already running -> same version; let Electron second-instance focus it.
+      StrCpy $prtsOldRunning "0"
+    ${EndIf}
+  ${Else}
+    StrCpy $prtsOldRunning "0"
+  ${EndIf}
+
   ${If} $prtsOldRunning == "1"
     Call PrtsCloseSplash
     SetSilent normal
@@ -472,24 +634,59 @@ prts_check_auto_placement:
     SetErrorLevel 0
     Quit
 prts_switch_new_ver:
+    Call PrtsSetSwitchEvent
+    ; Stage 1: graceful close (succeeds fast when user's closeBehavior is "quit").
     StrCpy $R1 '"$SYSDIR\taskkill.exe" /IM "${APP_EXECUTABLE_FILENAME}"'
     Call PrtsRunHiddenWait
-    Call PrtsWaitSiblingUnlocked
+    StrCpy $3 "${APP_EXECUTABLE_FILENAME}"
+    StrCpy $5 8
+    Call PrtsWaitProcessExit
+    ; Stage 2: force-kill process tree (handles closeBehavior "ask"/"minimize", tray-only, or unresponsive windows).
     ${If} $4 == "1"
       StrCpy $R1 '"$SYSDIR\taskkill.exe" /F /T /IM "${APP_EXECUTABLE_FILENAME}"'
       Call PrtsRunHiddenWait
-      Call PrtsWaitSiblingUnlocked
+      StrCpy $3 "${APP_EXECUTABLE_FILENAME}"
+      StrCpy $5 15
+      Call PrtsWaitProcessExit
     ${EndIf}
+    ; Stage 2b: direct Win32 TerminateProcess fallback in case taskkill.exe is slow/blocked.
+    ${If} $4 == "1"
+      StrCpy $3 "${APP_EXECUTABLE_FILENAME}"
+      Call PrtsTerminateProcessByName
+      StrCpy $5 10
+      Call PrtsWaitProcessExit
+    ${EndIf}
+    ; Stage 3: elevated taskkill fallback when an older build was launched with higher privileges.
     ${If} $4 == "1"
       Call PrtsTaskkillElevated
-      Call PrtsWaitSiblingUnlocked
+      StrCpy $3 "${APP_EXECUTABLE_FILENAME}"
+      StrCpy $5 15
+      Call PrtsWaitProcessExit
     ${EndIf}
+    ; Only abort if the old app process itself is genuinely still running after all termination attempts.
     ${If} $4 == "1"
+      Call PrtsClearSwitchEvent
       MessageBox MB_OK|MB_ICONEXCLAMATION "无法自动关闭正在运行的旧版程序（可能正以管理员权限运行）。$\r$\n$\r$\n请先手动关闭旧版「${PRODUCT_FILENAME}」窗口或托盘图标，再重新双击当前新版本。"
       SetErrorLevel 1
       Quit
     ${EndIf}
+    ; Clean up any lingering sidecar worker from the closed old build (best-effort, non-blocking).
+    StrCpy $3 "${PRTS_WORKER_FILENAME}"
+    ${If} $3 != ""
+      StrCpy $5 3
+      Call PrtsWaitProcessExit
+      ${If} $4 == "1"
+        StrCpy $R1 '"$SYSDIR\taskkill.exe" /F /T /IM "${PRTS_WORKER_FILENAME}"'
+        Call PrtsRunHiddenWait
+        StrCpy $3 "${PRTS_WORKER_FILENAME}"
+        Call PrtsTerminateProcessByName
+      ${EndIf}
+    ${EndIf}
+    ; Give kernel/AV a brief window to release the old sibling binary so PrtsPruneOldCache can reclaim disk space now.
+    ; Even if a transient read-lock lingers on the old sibling folder, NEVER abort — new version uses its own $INSTDIR.
+    Call PrtsWaitSiblingUnlocked
     Call PrtsPruneOldCache
+    Call PrtsClearSwitchEvent
     Call PrtsShowSplash
   ${EndIf}
 
@@ -683,6 +880,16 @@ prts_process_exited:
   StrCmp $1 0 0 +2
     StrCpy $0 1
 
+  ; If a newer version intentionally terminated this build to switch versions, exit cleanly without safe-GPU retry or crash alert.
+  ${If} $0 != 0
+    Call PrtsIsSwitchingNow
+    ${If} $1 == "1"
+      Call PrtsCloseSplash
+      SetErrorLevel 0
+      Return
+    ${EndIf}
+  ${EndIf}
+
   ; Auto-retry once in safe GPU/no-sandbox mode if Electron crashed before showing any window.
   ${If} $0 != 0
   ${AndIf} $prtsSawWindow == "0"
@@ -716,5 +923,6 @@ prts_process_exited:
 FunctionEnd
 
 Function .onInstFailed
+  Call PrtsClearSwitchEvent
   Call PrtsCloseSplash
 FunctionEnd
