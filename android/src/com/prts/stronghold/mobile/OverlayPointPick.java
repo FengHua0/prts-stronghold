@@ -1,12 +1,15 @@
 package com.prts.stronghold.mobile;
 
-/** A draft owns no preferences. Only an explicit confirmation commits it. */
+import android.view.MotionEvent;
+import android.view.WindowManager;
+
+/** One explicit manual session. Taps only change a draft, never live HUD preferences. */
 final class OverlayPointPick {
     final boolean left;
     final AndroidOverlayGeometry.ScreenLayout layout;
     final AndroidOverlayGeometry.HorizontalInsets base;
     final long revision;
-    private final AndroidOverlayGeometry.OverlayCalibration original;
+    final AndroidOverlayGeometry.OverlayCalibration original;
     private int count;
     private float x1, y1;
     private boolean first;
@@ -24,12 +27,15 @@ final class OverlayPointPick {
     }
 
     int count() { return count; }
+    boolean hasFirst() { return first; }
+    float firstX() { return x1; }
+    float firstY() { return y1; }
     AndroidOverlayGeometry.OverlayCalibration preview() { return preview; }
     String prompt() {
         if (!error.isEmpty()) return error;
-        if (preview != null) return "已出预览框：套准点「确认」，偏了点「重来」";
-        return left ? (first ? "第 2/2 步：点最下方头像中心" : "第 1/2 步：点最上方头像中心")
-                : (first ? "第 2/2 步：点最右槽中心" : "第 1/2 步：点最左槽中心");
+        if (preview != null) return (left ? "左框" : count + " 格商店") + "已套准，正在返回";
+        return left ? (first ? "2/2 · 点最下方头像中心" : "1/2 · 点最上方头像中心")
+                : (first ? "2/2 · 点卡槽" + count + "右下角" : "1/2 · 点卡槽1左上角");
     }
     void retry() { first = false; preview = null; error = ""; }
     void cycleCount() {
@@ -41,51 +47,67 @@ final class OverlayPointPick {
         return left ? AndroidOverlayGeometry.leftCompanionAvatarRect(layout, last ? count - 1 : 0, count, cal)
                 : AndroidOverlayGeometry.computeShopSlotRect(layout, last ? 5 : 6 - count, cal);
     }
-    private static float cx(AndroidOverlayGeometry.RectInt r) { return r.x + r.width * 0.5f; }
-    private static float cy(AndroidOverlayGeometry.RectInt r) { return r.y + r.height * 0.5f; }
-
-    // Only this bounded target is touchable. The rest of the game, including
-    // the entire grid during confirmation, never acquires a touch interceptor.
-    AndroidOverlayGeometry.RectInt target() {
-        if (preview != null) return null;
-        AndroidOverlayGeometry.RectInt small = rect(first, original.withGroup(left, 0, 0, 85));
-        AndroidOverlayGeometry.RectInt large = rect(first, original.withGroup(left, 0, 0, 115));
-        float pad = 134 * layout.scale;
-        int x = Math.max(0, Math.round(Math.min(cx(small), cx(large)) - pad));
-        int y = Math.max(0, Math.round(Math.min(cy(small), cy(large)) - pad));
-        int endX = Math.min(layout.fullW, Math.round(Math.max(cx(small), cx(large)) + pad));
-        int endY = Math.min(layout.fullH, Math.round(Math.max(cy(small), cy(large)) + pad));
-        return new AndroidOverlayGeometry.RectInt(x, y, endX - x, endY - y);
-    }
+    private float anchorX(AndroidOverlayGeometry.RectInt r, boolean last) { return r.x + (left ? r.width * .5f : last ? r.width : 0); }
+    private float anchorY(AndroidOverlayGeometry.RectInt r, boolean last) { return r.y + (left ? r.height * .5f : last ? r.height : 0); }
+    float hintX() { return anchorX(rect(first, original), first); }
+    float hintY() { return anchorY(rect(first, original), first); }
 
     private void reject(String reason) { retry(); error = reason + "，请重来"; }
 
     void tap(float x, float y) {
         if (preview != null) return;
-        AndroidOverlayGeometry.RectInt area = target();
-        if (!(x >= area.x && y >= area.y && x < area.x + area.width && y < area.y + area.height)) {
-            reject("点位超出范围"); return;
+        if (!(x >= 0 && y >= 0 && x < layout.fullW && y < layout.fullH)) {
+            reject("点位超出屏幕"); return;
         }
         if (!first) { x1 = x; y1 = y; first = true; error = ""; return; }
         float span = left ? y - y1 : x - x1;
-        float drift = left ? x - x1 : y - y1;
-        if (span <= 0 || Math.abs(drift) > 26 * layout.scale) { reject("两点未对齐"); return; }
-        float pitch = layout.scale * original.uiScalePct * (left ? 126.2f / 100f : 220f / 90f);
-        float scale = span * 100 / ((count - 1) * pitch);
+        if (span <= 0 || (left ? Math.abs(x - x1) > 26 * layout.scale : y <= y1)) {
+            reject(left ? "两点未对齐" : "请从左上点到右下"); return;
+        }
+        // Invert the very same rectangles we draw. A shelf spans all card widths
+        // AND the gaps, not just the separation of the two outer card centres.
+        AndroidOverlayGeometry.OverlayCalibration standard = original.withGroup(left, 0, 0, 100);
+        AndroidOverlayGeometry.RectInt a = rect(false, standard), b = rect(true, standard);
+        float reference = left ? anchorY(b, true) - anchorY(a, false) : anchorX(b, true) - anchorX(a, false);
+        float scale = span * 100 / reference;
         if (!(scale >= 84 && scale <= 116)) { reject("间距不符，检查数量"); return; }
         int pct = Math.max(85, Math.min(115, Math.round(scale)));
         AndroidOverlayGeometry.OverlayCalibration sized = original.withGroup(left, 0, 0, pct);
-        AndroidOverlayGeometry.RectInt a = rect(false, sized), b = rect(true, sized);
-        int dx = Math.round((x1 + x - cx(a) - cx(b)) / (2 * layout.scale));
-        int dy = Math.round((y1 + y - cy(a) - cy(b)) / (2 * layout.scale));
+        a = rect(false, sized); b = rect(true, sized);
+        int dx = Math.round((x1 + x - anchorX(a, false) - anchorX(b, true)) / (2 * layout.scale));
+        int dy = Math.round((y1 + y - anchorY(a, false) - anchorY(b, true)) / (2 * layout.scale));
         if (Math.abs(dx) > 120 || Math.abs(dy) > 120) { reject("偏移过大，检查边距"); return; }
         AndroidOverlayGeometry.OverlayCalibration draft = sized.withGroup(left, dx, dy, pct);
         a = rect(false, draft); b = rect(true, draft);
         float maxError = 15 * layout.scale + 1;
-        if (Math.abs(cx(a) - x1) > maxError || Math.abs(cx(b) - x) > maxError
-                || Math.abs(cy(a) - y1) > maxError || Math.abs(cy(b) - y) > maxError) {
-            reject("超出可调范围"); return;
+        if (Math.abs(anchorX(a, false) - x1) > maxError || Math.abs(anchorX(b, true) - x) > maxError
+                || Math.abs(anchorY(a, false) - y1) > maxError || Math.abs(anchorY(b, true) - y) > maxError) {
+            reject(left ? "超出可调范围" : "卡槽高度不符"); return;
         }
         preview = draft;
+    }
+
+    static boolean coversScreen(int screenW, int screenH, int x, int y, int w, int h, int flags) {
+        return screenW > 0 && screenH > 0 && x == 0 && y == 0 && w == screenW && h == screenH
+                && (flags & (WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0;
+    }
+
+    /** Only a complete single-finger tap counts. A cancelled gesture never dismisses the layer. */
+    static final class Gesture {
+        private final int slop;
+        private float downX, downY;
+        private boolean tracking;
+        Gesture(int slop) { this.slop = slop; }
+        boolean accept(int action, int pointers, float x, float y) {
+            if (action == MotionEvent.ACTION_DOWN) {
+                downX = x; downY = y; tracking = true;
+            }
+            if (pointers != 1 || action == MotionEvent.ACTION_CANCEL
+                    || Math.abs(x - downX) > slop || Math.abs(y - downY) > slop) tracking = false;
+            if (!tracking || action != MotionEvent.ACTION_UP) return false;
+            tracking = false;
+            return true;
+        }
     }
 }

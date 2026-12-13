@@ -9,7 +9,7 @@ package com.prts.stronghold.mobile;
  * - Immediate global veto when a modal dark scrim or Gaussian blur is detected.
  * - Teammate overview hides left while allowing shop independently.
  * - Safe fail-closed degradation on backgrounding, frame stall, and projection auth loss.
- * - Only a non-interactive, explicit guide may bypass visual verification.
+ * - Explicit user calibration is independent of capture; it never enables live overlays.
  */
 final class OverlayVisibilityController {
     // Main-thread watchdog. Never renew a token or recreate the VirtualDisplay.
@@ -44,34 +44,6 @@ final class OverlayVisibilityController {
             this.globalVeto = globalVeto;
             this.leftVisible = leftVisible;
             this.shopVisible = shopVisible;
-        }
-    }
-
-    static final class CalibrationPlan {
-        final boolean canStart;
-        final boolean waitForFreshFrame;
-        final boolean drawLeft;
-        final boolean drawShop;
-        final String blockNotice;
-
-        private CalibrationPlan(boolean canStart, boolean waitForFreshFrame, boolean drawLeft, boolean drawShop, String blockNotice) {
-            this.canStart = canStart;
-            this.waitForFreshFrame = waitForFreshFrame;
-            this.drawLeft = drawLeft;
-            this.drawShop = drawShop;
-            this.blockNotice = blockNotice == null ? "" : blockNotice;
-        }
-
-        static CalibrationPlan allow(boolean drawLeft, boolean drawShop) {
-            return new CalibrationPlan(drawLeft || drawShop, false, drawLeft, drawShop, "");
-        }
-
-        static CalibrationPlan waiting() {
-            return new CalibrationPlan(false, true, false, false, "");
-        }
-
-        static CalibrationPlan blocked(String notice) {
-            return new CalibrationPlan(false, false, false, false, notice);
         }
     }
 
@@ -378,76 +350,15 @@ final class OverlayVisibilityController {
         }
     }
 
-    synchronized CalibrationPlan guidePlan(boolean usable) {
-        return usable && state != CaptureState.BACKGROUNDED ? CalibrationPlan.allow(true, true)
-                : CalibrationPlan.blocked("请返回横屏游戏画面");
+    // Manual guides and point picking never read pixels and cannot approve a live
+    // region. A visible drawer must own the interactive session. In particular,
+    // there is no pending state that removes the drawer while waiting for a frame.
+    synchronized boolean canShowGuide(boolean ready) {
+        return ready && state != CaptureState.BACKGROUNDED;
     }
 
-    synchronized CalibrationPlan evaluateCalibrationPlan(
-        Boolean requestedLeft,
-        boolean hasLiveMatch,
-        boolean hasMultiSeat,
-        boolean leftModeEnabled,
-        boolean shopPhaseLive,
-        long nowMs,
-        OverlayVisibilityRules rules
-    ) {
-        OverlayVisibilityRules cfg = rules != null ? rules : OverlayVisibilityRules.defaults();
-        checkStall(nowMs, cfg);
-        if (!cfg.enabled) return CalibrationPlan.blocked("贴框已临时暂停，请稍后再试");
-        if (state == CaptureState.BACKGROUNDED) {
-            return CalibrationPlan.blocked("应用或游戏已切后台，请恢复游戏画面再校准");
-        }
-        if (state == CaptureState.AUTH_LOST) {
-            return CalibrationPlan.blocked("屏幕共享授权已失效，请重新授权后再校准");
-        }
-        if (state == CaptureState.STALLED) {
-            return CalibrationPlan.blocked("画面采集中断或停帧，请恢复游戏画面再校准");
-        }
-        if (state == CaptureState.IDLE) {
-            if (cfg.requireVisualAnchorWhenIdle || cfg.calibrationRequireVisualAnchor) {
-                return CalibrationPlan.blocked("请先开启「授权画面校准」，确认游戏画面后再试框或取点");
-            }
-            boolean lOk = hasLiveMatch && hasMultiSeat && leftModeEnabled;
-            boolean sOk = hasLiveMatch && shopPhaseLive;
-            if (requestedLeft != null) {
-                if (requestedLeft) {
-                    return lOk ? CalibrationPlan.allow(true, false)
-                        : CalibrationPlan.blocked("当前不在多人对局画面，禁止空地盲画左框");
-                }
-                return sOk ? CalibrationPlan.allow(false, true)
-                    : CalibrationPlan.blocked("当前不在商店备战阶段，禁止空地盲画商店");
-            }
-            if (!lOk && !sOk) {
-                return CalibrationPlan.blocked("当前不在有效对局画面，请恢复游戏画面再校准");
-            }
-            return CalibrationPlan.allow(lOk, sOk);
-        }
-
-        // ACTIVE visual capture: require a fresh unobstructed frame after cleanFrameFloorMs
-        boolean hasFreshCleanFrame = lastVerdict != null
-            && lastEvaluatedAtMs >= cleanFrameFloorMs
-            && (nowMs - lastEvaluatedAtMs) <= cfg.frameStallMs;
-        if (!hasFreshCleanFrame) {
-            return CalibrationPlan.waiting();
-        }
-        if (lastVerdict.globalVeto) {
-            return CalibrationPlan.blocked("请回到己方棋盘，展开商店或露出队友头像");
-        }
-        boolean lOk = hasLiveMatch && hasMultiSeat && lastVerdict.leftAllowed;
-        boolean sOk = hasLiveMatch && shopPhaseLive && lastVerdict.shopAllowed;
-        if (requestedLeft != null) {
-            if (requestedLeft) {
-                return lOk ? CalibrationPlan.allow(true, false)
-                    : CalibrationPlan.blocked("当前画面未检测到左侧队友头像，请回到对局画面再校准");
-            }
-            return sOk ? CalibrationPlan.allow(false, true)
-                : CalibrationPlan.blocked("当前画面未检测到底部商店，请先展开商店再校准");
-        }
-        if (!lOk && !sOk) {
-            return CalibrationPlan.blocked("当前画面未检测到左框或商店，请回到对局画面再试框");
-        }
-        return CalibrationPlan.allow(lOk, sOk);
+    synchronized boolean canPick(boolean ready, boolean visibleDrawer, OverlayVisibilityRules rules) {
+        return visibleDrawer && rules.enabled && canShowGuide(ready);
     }
 
     private void resetStreaks() {

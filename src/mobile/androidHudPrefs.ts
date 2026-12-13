@@ -46,6 +46,8 @@ export interface AndroidOverlayDiagnostics {
   leftFitScale?: number;
   shopFitScale?: number;
   calibrationReady?: boolean;
+  manualPointPick?: boolean;
+  calibrationPick?: CalibrationTarget | '';
   calibrationNotice?: string;
   screenWidth?: number;
   screenHeight?: number;
@@ -100,7 +102,7 @@ export function parseHudPrefsJson(
     calibration: { ...DEFAULT_ANDROID_OVERLAY_CALIBRATION },
     diagnostics: {
       canUndoLeft: false, canUndoShop: false, leftFitScale: 0, shopFitScale: 0,
-      calibrationReady: false, calibrationNotice: '',
+      calibrationReady: false, manualPointPick: false, calibrationPick: '', calibrationNotice: '',
     },
   };
   let obj: Record<string, unknown> | null = null;
@@ -165,6 +167,9 @@ export function parseHudPrefsJson(
     leftFitScale: fitScale(obj.leftFitScale, prior.leftFitScale),
     shopFitScale: fitScale(obj.shopFitScale, prior.shopFitScale),
     calibrationReady: typeof obj.calibrationReady === 'boolean' ? obj.calibrationReady : prior.calibrationReady ?? false,
+    manualPointPick: typeof obj.manualPointPick === 'boolean' ? obj.manualPointPick : prior.manualPointPick ?? false,
+    calibrationPick: obj.calibrationPick === 'left' || obj.calibrationPick === 'shop' || obj.calibrationPick === ''
+      ? obj.calibrationPick : prior.calibrationPick ?? '',
     calibrationNotice: typeof obj.calibrationNotice === 'string' ? obj.calibrationNotice.trim() : prior.calibrationNotice ?? '',
     screenWidth: typeof obj.screenWidth === 'number' && obj.screenWidth > 0 ? Math.trunc(obj.screenWidth) : defaults.diagnostics.screenWidth,
     screenHeight: typeof obj.screenHeight === 'number' && obj.screenHeight > 0 ? Math.trunc(obj.screenHeight) : defaults.diagnostics.screenHeight,
@@ -264,7 +269,7 @@ export function sendCalibrationPatch(
     // 从显示到点击之间游戏可能已切到后台，不能沿用过期 ready 或给新识别结果套用旧确认。
     const current = parseHudPrefsJson(bridge.getHudPrefsJson?.());
     if (dual !== current.supportsLeftPositionLock || expectedScreen !== current.diagnostics.calibrationScreen) return false;
-    if ('pickTarget' in patch && !current.diagnostics.calibrationReady) return false;
+    if ('pickTarget' in patch && (!current.diagnostics.calibrationReady || current.diagnostics.calibrationPick)) return false;
     if ('undoCalibration' in patch && !calibrationFrame(current, patch.undoCalibration, overlay).canUndo) return false;
     if (lockTarget) {
       const frame = calibrationFrame(current, lockTarget, overlay);

@@ -12,7 +12,7 @@ import java.nio.file.Files;
  * - Per-region positive strong-anchor visibility (left & shop independent)
  * - Global modal dark scrim & Gaussian blur veto
  * - Teammate overview allowing independent shop
- * - Calibration empty-ground blind-draw prevention
+ * - Manual calibration and live HUD isolation
  * - Background / frame-stall / authorization-loss safe fail-closed degradation
  * - Android 12+ click-through & docked ribbon overlap bounds invariants
  */
@@ -30,7 +30,7 @@ public final class OverlayVisibilityRulesTest {
         testHotReadRulesAndClamping();
         testFramePositiveAnchorsAndVetoes();
         testHysteresisAndSafeDegradation();
-        testCalibrationNoBlindDraw();
+        testManualCalibrationIsolation();
         testOverlayServiceAuthLossTransition();
         testClickThroughAndDockedRibbonBounds();
         System.out.println("OverlayVisibilityRules: " + checks + " checks passed");
@@ -49,7 +49,7 @@ public final class OverlayVisibilityRulesTest {
         check(!health.needsRebind(150000, 100005, 4000, false), "no recovery offscreen");
         OverlayVisibilityController c = new OverlayVisibilityController();
         OverlayVisibilityRules rules = OverlayVisibilityRules.defaults();
-        check("未授权".equals(c.leftStatus()) && c.guidePlan(true).drawLeft && c.guidePlan(true).drawShop,
+        check("未授权".equals(c.leftStatus()) && c.canShowGuide(true),
                 "explicit guide draws both without capture while business overlay stays off");
         c.onProjectionStarted(1, 1000);
         check("识别中".equals(c.leftStatus()), "first frame not reported as avoidance");
@@ -58,15 +58,15 @@ public final class OverlayVisibilityRulesTest {
         check(c.observeVerdict(1, verdict(false, false, false, "no_board_chrome"), 1300, rules).leftVisible,
                 "one uncertain sample cannot blink the strip");
         check(!c.observeVerdict(1, verdict(false, false, true, "modal_texture"), 1400, rules).leftVisible
-                && c.guidePlan(true).drawLeft && c.guidePlan(true).drawShop, "modal veto immediate, guide independent");
-        check(c.checkStall(5000, rules) && "恢复中".equals(c.leftStatus()) && c.guidePlan(true).canStart, "stall is not a modal");
-        check(c.stalled(5001, rules), "pick still observes an existing stall");
+                && c.canShowGuide(true), "modal veto immediate, guide independent");
+        check(c.checkStall(5000, rules) && "恢复中".equals(c.leftStatus()) && c.canShowGuide(true), "stall is not a modal");
+        check(c.stalled(5001, rules), "an existing stall remains observable");
         c.markCleanFrameRequiredFrom(5010);
-        check(c.evaluateCalibrationPlan(true, true, true, true, true, 5011, rules).waitForFreshFrame,
-                "drawer pause cannot reject a pick or approve a stale frame");
+        check(c.canPick(true, true, rules) && !c.isLeftAllowed(5011, rules) && !c.isShopAllowed(5011, rules),
+                "drawer pause cannot reject a manual pick or approve an old frame");
         c.onProjectionAuthLost(2, 5100);
         c.markCleanFrameRequiredFrom(5110);
-        check("重新授权".equals(c.leftStatus()) && c.guidePlan(true).canStart && !c.guidePlan(false).canStart,
+        check("重新授权".equals(c.leftStatus()) && c.canShowGuide(true) && !c.canShowGuide(false),
                 "revoked token never required for a safe guide");
         AndroidOverlayGeometry.ScreenLayout layout = AndroidOverlayGeometry.computeScreenLayout(2750,1260,126,0,-1,2.4f,-1,-1,1);
         check(layout.gameLeft == 126 && layout.gameW == 2624, "asymmetric notch is not doubled");
@@ -456,8 +456,8 @@ public final class OverlayVisibilityRulesTest {
 
         OverlayVisibilityRules paused = OverlayVisibilityRules.fromJson("{\"schemaVersion\":1,\"enabled\":false}");
         check(!ctrl.isLeftAllowed(1441L, paused) && !ctrl.isShopAllowed(1441L, paused)
-            && !ctrl.evaluateCalibrationPlan(null, true, true, true, true, 1441L, paused).canStart, "signed pause closes both regions and calibration");
-        check(!ctrl.evaluateCalibrationPlan(null, false, false, true, false, 1441L, rules).canStart, "no match despite similar screen");
+            && !ctrl.canPick(true, true, paused), "signed pause closes both regions and calibration");
+        check(!ctrl.canPick(true, false, rules), "screen evidence alone cannot arm a picker");
         ctrl.observeVerdict(gen, verdict(false, false, true, "old"), 1100L, rules);
         check(ctrl.isLeftAllowed(1442L, rules), "out of order frame ignored");
         // Stale generation frame ignored
@@ -496,7 +496,7 @@ public final class OverlayVisibilityRulesTest {
         check(!ctrl.checkStall(stalledAt + 1L, rules) && ctrl.consumeStallRefresh(stalledAt + 2L, rules),
             "ordinary watchdog still withdraws both windows after a ribbon query");
         check(!ctrl.consumeStallRefresh(stalledAt + 3L, rules) && ctrl.stalled(stalledAt + 4L, rules),
-            "refresh once per stall without masking the picker timeout");
+            "refresh once per stall even across repeated queries");
 
         // Fresh frames resume -> automatically recovers from STALLED
         ctrl.observeVerdict(gen, verdict(true, false, false, ""), stalledAt + 200L, rules);
@@ -531,77 +531,35 @@ public final class OverlayVisibilityRulesTest {
             "AUTH_LOST ignores stray verdicts until fresh authorization");
     }
 
-    private static void testCalibrationNoBlindDraw() {
-        OverlayVisibilityRules rules = OverlayVisibilityRules.defaults();
+    private static void testManualCalibrationIsolation() {
         OverlayVisibilityController ctrl = new OverlayVisibilityController();
-
-        // 1. IDLE with default calibrationRequireVisualAnchor=true -> NEVER blind-draws
-        OverlayVisibilityController.CalibrationPlan pIdle = ctrl.evaluateCalibrationPlan(
-            null, true, true, true, true, 1000L, rules);
-        check(!pIdle.canStart && !pIdle.waitForFreshFrame && !pIdle.drawLeft && !pIdle.drawShop && !pIdle.blockNotice.isEmpty(),
-            "IDLE refuses empty-ground calibration when visual anchor required");
-
-        // 2. IDLE with config calibrationRequireVisualAnchor=false -> still strictly forbids empty ground!
-        OverlayVisibilityRules noVisualReq = OverlayVisibilityRules.fromJson(
-            "{\"schemaVersion\":1,\"safety\":{\"calibrationRequireVisualAnchor\":false}}");
-        OverlayVisibilityController.CalibrationPlan pNoMatch = ctrl.evaluateCalibrationPlan(
-            null, false, false, true, false, 1000L, noVisualReq);
-        check(!pNoMatch.canStart, "no-match lobby refuses wireframe even without visual requirement");
-        OverlayVisibilityController.CalibrationPlan pCombatShop = ctrl.evaluateCalibrationPlan(
-            Boolean.FALSE, true, true, true, false, 1000L, noVisualReq);
-        check(!pCombatShop.canStart, "combat phase refuses shop pick even without visual requirement");
-        OverlayVisibilityController.CalibrationPlan pCombatWire = ctrl.evaluateCalibrationPlan(
-            null, true, true, true, false, 1000L, noVisualReq);
-        check(!pCombatWire.canStart && !pCombatWire.drawLeft && !pCombatWire.drawShop,
-            "unverified combat never draws either region");
-
-        // 3. ACTIVE just after drawer collapse -> waits for clean unobstructed frame (zero blind draw while waiting!)
-        long gen = 1L;
-        ctrl.onProjectionStarted(gen, 2000L);
-        ctrl.markCleanFrameRequiredFrom(2100L);
-        OverlayVisibilityController.CalibrationPlan pWait = ctrl.evaluateCalibrationPlan(
-            null, true, true, true, true, 2100L, rules);
-        check(!pWait.canStart && pWait.waitForFreshFrame && !pWait.drawLeft && !pWait.drawShop,
-            "waits for fresh unobstructed frame after drawer collapse");
-
-        // 4. Fresh combat frame (L=1, S=0) -> wireframe draws left only; shop pick refused; left pick allowed
-        ctrl.observeVerdict(gen, verdict(true, false, false, ""), 2320L, rules);
-        OverlayVisibilityController.CalibrationPlan pActCombat = ctrl.evaluateCalibrationPlan(
-            null, true, true, true, false, 2350L, rules);
-        check(pActCombat.canStart && pActCombat.drawLeft && !pActCombat.drawShop,
-            "verified combat frame draws left wireframe only, zero shop empty-ground boxes");
-        check(!ctrl.evaluateCalibrationPlan(Boolean.FALSE, true, true, true, false, 2350L, rules).canStart,
-            "verified combat frame refuses shop two-point pick");
-        check(ctrl.evaluateCalibrationPlan(Boolean.TRUE, true, true, true, false, 2350L, rules).canStart,
-            "verified combat frame allows left two-point pick");
-
-        // 5. Fresh teammate overview frame (L=0, S=1) -> wireframe draws shop only; left pick refused; shop pick allowed
-        ctrl.observeVerdict(gen, verdict(false, true, false, "overview"), 2540L, rules);
-        OverlayVisibilityController.CalibrationPlan pOverview = ctrl.evaluateCalibrationPlan(
-            null, true, true, true, true, 2560L, rules);
-        check(pOverview.canStart && !pOverview.drawLeft && pOverview.drawShop,
-            "teammate overview draws shop wireframe only");
-        check(!ctrl.evaluateCalibrationPlan(Boolean.TRUE, true, true, true, true, 2560L, rules).canStart,
-            "teammate overview refuses left pick");
-        check(ctrl.evaluateCalibrationPlan(Boolean.FALSE, true, true, true, true, 2560L, rules).canStart,
-            "teammate overview allows shop pick");
-
-        // 6. Global modal / blur veto -> ALL calibration blocked
-        ctrl.observeVerdict(gen, verdict(false, false, true, "modal_dark_scrim"), 2760L, rules);
-        check(!ctrl.evaluateCalibrationPlan(null, true, true, true, true, 2780L, rules).canStart,
-            "modal dark scrim blocks calibration wireframe");
-
-        // 7. Frame stall / background / auth loss -> ALL calibration blocked
-        ctrl.observeVerdict(gen, verdict(true, true, false, ""), 3000L, rules);
-        check(ctrl.evaluateCalibrationPlan(null, true, true, true, true, 3050L, rules).canStart, "fresh prep allows both");
-        check(!ctrl.evaluateCalibrationPlan(null, true, true, true, true, 3000L + rules.frameStallMs + 100L, rules).canStart,
-            "stalled frame blocks calibration");
-        ctrl.onBackgrounded(++gen, 7000L);
-        check(!ctrl.evaluateCalibrationPlan(null, true, true, true, true, 7050L, rules).canStart,
-            "backgrounded capture blocks calibration");
-        ctrl.onProjectionAuthLost(++gen, 7200L);
-        check(!ctrl.evaluateCalibrationPlan(null, true, true, true, true, 7250L, rules).canStart,
-            "auth loss blocks calibration");
+        OverlayVisibilityRules rules = OverlayVisibilityRules.defaults();
+        check(!ctrl.canPick(false, true, rules), "unusable display cannot intercept touches");
+        check(!ctrl.canPick(true, false, rules), "no touch layer from main app or hidden drawer");
+        check(ctrl.canPick(true, true, rules), "manual pick starts without projection or match");
+        check(!ctrl.isLeftAllowed(1000, rules) && !ctrl.isShopAllowed(1000, rules), "idle HUD remains closed");
+        ctrl.onProjectionStarted(1, 2000);
+        ctrl.markCleanFrameRequiredFrom(2100);
+        check(ctrl.canPick(true, true, rules), "manual pick never waits on a clean frame");
+        ctrl.observeVerdict(1, verdict(true, true, false, ""), 2099, rules);
+        check(!ctrl.isLeftAllowed(2100, rules) && !ctrl.isShopAllowed(2100, rules), "pre-drawer frame cannot revive HUD");
+        ctrl.observeVerdict(1, verdict(true, false, false, ""), 2200, rules);
+        ctrl.observeVerdict(1, verdict(true, false, false, ""), 2400, rules);
+        check(ctrl.isLeftAllowed(2400, rules) && !ctrl.isShopAllowed(2400, rules), "ordinary combat hides closed shop");
+        check(ctrl.canPick(true, true, rules), "combat does not need to expose the shop for manual geometry");
+        ctrl.observeVerdict(1, verdict(false, true, false, "overview"), 2600, rules);
+        ctrl.observeVerdict(1, verdict(false, true, false, "overview"), 2800, rules);
+        check(!ctrl.isLeftAllowed(2800, rules) && ctrl.isShopAllowed(2800, rules), "overview permits only ordinary shop");
+        ctrl.observeVerdict(1, verdict(false, false, true, "modal_dark_scrim"), 3000, rules);
+        check(!ctrl.isLeftAllowed(3000, rules) && !ctrl.isShopAllowed(3000, rules), "modal still vetoes both business regions");
+        check(ctrl.canShowGuide(true) && ctrl.canPick(true, true, rules), "modal cannot abort a manual session");
+        check(ctrl.checkStall(3100 + rules.frameStallMs, rules) && ctrl.canPick(true, true, rules),
+                "stalled capture cannot drop the touch layer");
+        ctrl.onBackgrounded(2, 7000);
+        check(!ctrl.canShowGuide(true) && !ctrl.canPick(true, true, rules), "background never draws or intercepts");
+        ctrl.onProjectionAuthLost(3, 7200);
+        check(ctrl.canPick(true, true, rules) && !ctrl.isLeftAllowed(7250, rules) && !ctrl.isShopAllowed(7250, rules),
+                "revoked consent allows manual alignment only, not automatic data");
     }
 
     private static void testOverlayServiceAuthLossTransition() {
@@ -620,7 +578,7 @@ public final class OverlayVisibilityRulesTest {
                 && !ctrl.isLeftAllowed(1500L, rules) && !ctrl.isShopAllowed(1500L, rules),
             "system revocation after background degrades to AUTH_LOST without falsely restoring visibility");
 
-        check("revoked".equals(CovenantScanService.alignmentStatus()) && ctrl.guidePlan(true).drawShop,
+        check("revoked".equals(CovenantScanService.alignmentStatus()) && ctrl.canShowGuide(true),
             "the calibration panel reports lost consent without disabling manual guides");
 
         // Explicit user stop resets to IDLE

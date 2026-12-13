@@ -178,6 +178,10 @@ function CalibrationDrawer({ overlay, adjusted, settings, onUpdate, children }: 
   const left = target === 'left';
   const label = TARGETS[target];
   const point = left ? '头像中心' : '卡槽中心';
+  // Older shells still use card centres and a separate confirm button.
+  const pickHint = diag.manualPointPick
+    ? `${left ? '点最上、最下的头像中心' : '点卡槽1左上角，再点末槽右下角'}。第二点后自动锁定并返回，可微调或撤销。`
+    : `依次点选${left ? '最上、最下的' : '最左、最右的'}${point}，确认后锁定。`;
   const x = left ? 'leftOffsetXRef' : 'shopOffsetXRef';
   const y = left ? 'leftOffsetYRef' : 'shopOffsetYRef';
   const scale = left ? 'leftScalePct' : 'shopScalePct';
@@ -255,10 +259,10 @@ function CalibrationDrawer({ overlay, adjusted, settings, onUpdate, children }: 
           {dual && (
             <div className="m-shop-cal-actions">
               {overlay && (
-                <button type="button" className="m-shop-cutout-btn is-pick-primary" disabled={!frame.ready} data-testid="mobile-cal-pick"
+                <button type="button" className="m-shop-cutout-btn is-pick-primary" disabled={!frame.ready || !!diag.calibrationPick} data-testid="mobile-cal-pick"
                   aria-describedby={`${id}-hint`}
-                  onClick={() => update({ pickTarget: target }, `已请求启动${label}两点校准，请切回游戏画面依次点选两端中心`)}>
-                  两点校准
+                  onClick={() => update({ pickTarget: target })}>
+                  {diag.calibrationPick ? '正在选点' : '两点校准'}
                 </button>
               )}
               <button type="button" className="m-shop-cutout-btn" disabled={!frame.canUndo} data-testid="mobile-cal-undo"
@@ -269,7 +273,8 @@ function CalibrationDrawer({ overlay, adjusted, settings, onUpdate, children }: 
             <p role="status" className="m-shop-cal-notice" data-testid="mobile-cal-action-hint">{actionHint}</p>
           )}
           <p className="m-shop-cutout-hint" id={`${id}-hint`}>
-            {dual && frame.locked ? '已锁定基准，仍可微调。解锁后恢复自动对齐。' : dual ? (overlay ? `依次点选${left ? '最上、最下的' : '最左、最右的'}${point}，确认后锁定。` : `在悬浮窗试框，或点选${point}做两点校准。`)
+            {dual ? (overlay ? pickHint : frame.locked ? '已锁定基准，仍可微调。解锁后恢复自动对齐。'
+              : '在游戏悬浮窗中点「两点校准」，按提示取点。')
               : left ? '只调整左框位置。' : '只锁商店位置，不强制常显，仍可手调。'}
           </p>
         </div>
@@ -429,7 +434,7 @@ export function MobileCalibrationPanel({
         </div>
         {previewHintNonce > 0 && !notice && (
           <p role="status" className="m-shop-cal-notice" data-testid="mobile-cal-preview-hint">
-            已请求开启 8 秒对齐试框（不影响点击游戏）：青框对左侧头像，金框对底部商店槽；偏了可在下方微调或点「两点校准」，套准后点「锁定位置」。
+            已请求开启 8 秒对齐试框（不影响点击游戏）：青框对左侧头像，金框对底部商店槽；偏了可在下方微调或点「两点校准」。
           </p>
         )}
         {notice && <p role="status" className="m-shop-cal-notice">{notice}</p>}

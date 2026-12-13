@@ -48,6 +48,7 @@ final class OverlayVisibilityRules {
     final boolean safeDegradeOnBackground;
     final boolean safeDegradeOnFrameStall;
     final boolean safeDegradeOnAuthLost;
+    // Retain the v1 rule for older shells. Explicit manual input is not a visual probe.
     final boolean calibrationRequireVisualAnchor;
     final boolean requireVisualAnchorWhenIdle;
 

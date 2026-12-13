@@ -997,6 +997,21 @@ test('安卓旧桥按布尔能力降级：不提交左框缩放、锁、命令�
   assert.deepEqual(sent, [{ shopPositionLocked: true }]);
 });
 
+test('手动两点校准：活动取点不重发，晚到的回执不能复活旧会话', () => {
+  const ready = { ...hudSnapshot, manualPointPick: true, calibrationPick: '' };
+  const current = { ...ready, calibrationPick: 'shop' };
+  const before = parseHudPrefsJson(ready);
+  const busy = mergeHudReceipt(before, ready, current);
+  assert.equal(busy.diagnostics.calibrationPick, 'shop');
+  assert.equal(sendCalibrationPatch({ getHudPrefsJson: () => JSON.stringify(current),
+    setOverlayCalibration() { assert.fail('不得重复开启取点'); } }, before, true, { pickTarget: 'left' }), false);
+  const done = mergeHudReceipt(busy, current, { ...ready, shopPositionLocked: true, canUndoShop: true, calShopX: -4 });
+  assert.equal(done.diagnostics.calibrationPick, '');
+  assert.equal(done.calibration.shopOffsetXRef, -4);
+  assert.equal(done.calibration.shopPositionLocked, true);
+  assert.equal(done.diagnostics.canUndoShop, true);
+});
+
 test('安卓两版描框库：首屏保留框位入口，分段页签、读屏状态和取点权限使用真实回执', async () => {
   const { MobileShopTargetSheet } = await import('./MobileShopTargetSheet');
   const { OverlayCutoutControls } = await import('./MobileCalibrationPanel');
@@ -1026,6 +1041,10 @@ test('安卓两版描框库：首屏保留框位入口，分段页签、读屏�
     assert.match(active, /增大左框缩放/);
     assert.match(active, /mobile-cal-pick/);
     assert.match(active, /头像中心/);
+    assert.doesNotMatch(active, /第二点后自动锁定/);
+    const manual = render({ ...hudSnapshot, manualPointPick: true, calibrationPick: 'left' }, true);
+    assert.match(manual, /第二点后自动锁定并返回/);
+    assert.match(manual, /disabled="" data-testid="mobile-cal-pick"[^>]*>正在选点/);
     assert.match(active, /仅重置左框/);
     assert.doesNotMatch(active, /增大商店框缩放|确认全部重置/);
     const main = render({ ...hudSnapshot, calibrationReady: false }, false);
