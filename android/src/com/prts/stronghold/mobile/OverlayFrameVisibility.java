@@ -193,6 +193,10 @@ final class OverlayFrameVisibility {
             return veto("all_black", 0f, 0f, 1f, 1f, 0f, 0f);
         }
 
+        if (cfg.textures.veto(buf, w, h, rowStride, pixelStride, effLeft, effW)) {
+            return veto("modal_texture", 0f, 0f, 0f, 0f, 0f, 0f);
+        }
+
         // 3. Global Gaussian-blur modal veto (sharp gradient density in top & bottom perimeter bands)
         int edgeStep = Math.max(1, Math.round(2f * baseScale));
         float topEdge = sampleEdgeDensity(

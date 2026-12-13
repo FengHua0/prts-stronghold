@@ -1278,10 +1278,10 @@ export default function MobileApp(props: MobileAppProps) {
     else bridge?.enterStrip?.(false);
   };
   const handleOverlayPickComp = (id: string) => {
-    dispatch({ type: 'choose', id });
+    if (id !== session.compId) dispatch({ type: 'choose', id });
     setOvPickerOpen(false);
     setOvPickerQuery('');
-    if (ovTab === 'telem') setOvTab('round');
+    setOvTab('round');
   };
 
   const renderOverlayTelemBody = () => {
@@ -1445,7 +1445,7 @@ export default function MobileApp(props: MobileAppProps) {
             onClick={() => setOvPickerOpen(v => !v)}
           >
             <span className="m-ov-comp-title">{comp ? comp.title : '选择本局阵容'}</span>
-            <span className="m-ov-comp-swap">⇄ 换阵</span>
+            <span className="m-ov-comp-swap">{ovPickerOpen ? '返回跟打' : '⇄ 换阵'}</span>
           </button>
 
           <div className="m-ov-tools">
@@ -1550,7 +1550,7 @@ export default function MobileApp(props: MobileAppProps) {
           );
         })()}
 
-        {ovPickerOpen && (
+        {ovPickerOpen ? (
           <section className="m-ov-picker-sheet" aria-label="内联换阵面板">
             <div className="m-ov-picker-search-row">
               <div className="m-ov-picker-input-wrap">
@@ -1635,8 +1635,7 @@ export default function MobileApp(props: MobileAppProps) {
               )}
             </div>
           </section>
-        )}
-
+        ) : <>
         <nav className="m-ov-tabs" role="tablist" aria-label="悬浮抽屉五页签">
           {OVERLAY_TABS.map(tabItem => (
             <button
@@ -1722,6 +1721,7 @@ export default function MobileApp(props: MobileAppProps) {
             </div>
           )}
         </main>
+        </>}
       </>
     ) : (
       <>

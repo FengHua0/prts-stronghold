@@ -26,6 +26,7 @@ final class OverlayVisibilityRules {
     private static String cachedSourceKey = null;
     private static OverlayVisibilityRules cachedRules = DEFAULTS;
 
+    OverlayTextures textures = OverlayTextures.EMPTY;
     final boolean enabled;
     final int schemaVersion;
     final String source;
@@ -305,6 +306,16 @@ final class OverlayVisibilityRules {
             OverlayVisibilityRules loaded = DEFAULTS;
             try (InputStream in = manager.openUiAsset(context, ASSET_PATH)) {
                 loaded = loadFromStream(in, slot != null ? ("hot:" + slot.getName()) : "asset:" + ASSET_PATH);
+                if (loaded != DEFAULTS) {
+                    try (InputStream data = manager.openUiAsset(context, OverlayTextures.PATH)) {
+                        loaded.textures = OverlayTextures.read(data);
+                    } catch (IOException | IllegalArgumentException invalid) {
+                        // A legacy slot can omit textures. Fall back to the packaged bank.
+                        try (InputStream data = context.getAssets().open(OverlayTextures.PATH)) {
+                            loaded.textures = OverlayTextures.read(data);
+                        } catch (IOException | IllegalArgumentException ignored) {}
+                    }
+                }
             } catch (IOException ignored) {
                 // Keep defaults when running against a legacy asset bundle
             }
@@ -377,7 +388,12 @@ final class OverlayVisibilityRules {
     static OverlayVisibilityRules loadFromFile(File file) throws IOException {
         if (file == null || !file.isFile()) return DEFAULTS;
         try (InputStream in = new FileInputStream(file)) {
-            return loadFromStream(in, "file:" + file.getName());
+            OverlayVisibilityRules rules = loadFromStream(in, "file:" + file.getName());
+            File bank = new File(file.getParentFile(), "overlay-textures.json");
+            if (rules != DEFAULTS && bank.isFile()) {
+                try (InputStream data = new FileInputStream(bank)) { rules.textures = OverlayTextures.read(data); }
+            }
+            return rules;
         }
     }
 

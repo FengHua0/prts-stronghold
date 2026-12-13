@@ -1677,6 +1677,23 @@ public class OverlayService extends Service {
     static int getCurrentRound() { return pendingRound; }
     static void hideForRound() { mainHandler().post(() -> { if (active != null) active.hideAllHudForCapture(); }); }
 
+    private long finishHiddenUntil;
+    static void notifyRoundFinish() {
+        OverlayService service = active;
+        if (service == null) return;
+        mainHandler().post(() -> {
+            if (active != service) return;
+            service.finishHiddenUntil = SystemClock.elapsedRealtime() + 1250;
+            service.detachLeftCompanion();
+            service.detachShopOverlay();
+            mainHandler().postDelayed(() -> {
+                if (active != service) return;
+                service.refreshLeftCompanion();
+                service.refreshShopOverlay();
+            }, 1250);
+        });
+    }
+
     static void notifyObservedRound(final int round) {
         mainHandler().post(() -> {
             if (round >= 1 && round <= 15) {
@@ -3017,7 +3034,7 @@ public class OverlayService extends Service {
         OverlayVisibilityRules rules = currentRules(this);
         if (!calibrationReady() || calibrationPreviewActive || calibrationPendingVerify
                 || !frames.live(liveTelemetry)
-                || !visibility.isLeftAllowed(now, rules)
+                || now < finishHiddenUntil || !visibility.isLeftAllowed(now, rules)
                 || shouldHideLeftCompanionForDetail(detailAutoHidden, detailQuickHidden)
                 || maxObscuringOpacityForTouch() <= 0f) {
             detachLeftCompanion();
@@ -4028,7 +4045,7 @@ public class OverlayService extends Service {
         shopHiddenByProbe = shopVisibility.hidden(now);
         if (!calibrationReady() || calibrationPreviewActive || calibrationPendingVerify
                 || !frames.shopLive(liveTelemetry) || !shopHighlight || expanded
-                || !visibility.isShopAllowed(now, rules)
+                || now < finishHiddenUntil || !visibility.isShopAllowed(now, rules)
                 || (!visibility.hasActiveCapture() && shopHiddenByProbe)
                 || maxObscuringOpacityForTouch() <= 0f) {
             detachShopOverlay();
@@ -4612,44 +4629,156 @@ public class OverlayService extends Service {
         }
     }
 
+    // A live renderer can still be stuck before React mounts. Scope probes to the
+    // visible drawer, not the capture service or other WebViews sharing this slot.
+    private FrameLayout drawerHost;
+    private LinearLayout drawerNotice;
+    private int drawerEpoch, blankRetries;
+    private boolean drawerFailed;
+    private final Runnable drawerTimeout = () -> {
+        if (!expanded || panel == null || drawerFailed) return;
+        if (++blankRetries <= 1) attachFreshWebView();
+        else showDrawerNotice(true);
+    };
+    private final Runnable drawerProbe = this::probeDrawer;
+
+    private void cancelDrawerCheck() {
+        drawerEpoch++;
+        mainHandler().removeCallbacks(drawerTimeout);
+        mainHandler().removeCallbacks(drawerProbe);
+    }
+
+    private void releaseDrawerWeb() {
+        cancelDrawerCheck();
+        WebView old = web;
+        web = null;
+        if (old != null) {
+            if (drawerHost != null) drawerHost.removeView(old);
+            try { old.destroy(); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    private void showDrawerNotice(boolean failed) {
+        cancelDrawerCheck();
+        drawerFailed = failed;
+        if (drawerNotice != null) drawerHost.removeView(drawerNotice);
+        drawerNotice = new LinearLayout(this);
+        drawerNotice.setOrientation(LinearLayout.VERTICAL);
+        drawerNotice.setGravity(Gravity.CENTER);
+        drawerNotice.setClickable(true);
+        HudThemePalette palette = currentPalette();
+        drawerNotice.setBackgroundColor(palette.solidBg);
+        TextView label = new TextView(this);
+        label.setText(failed ? "面板未能加载，对局记录服务未重启" : "正在加载面板…");
+        label.setTextColor(palette.accent);
+        label.setGravity(Gravity.CENTER);
+        drawerNotice.addView(label);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.CENTER);
+        drawerNotice.addView(actions);
+        if (failed) {
+            toolbarChip(actions, "重新加载", "重新加载面板", palette.accent, v -> {
+                blankRetries = webViewRecoverCount = 0;
+                attachFreshWebView();
+            });
+            toolbarChip(actions, "分享诊断", "分享脱敏诊断", palette.accent, v -> {
+                try {
+                    Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_TEXT, SceneDiagnostics.export(this));
+                    startActivity(Intent.createChooser(send, "分享脱敏诊断").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (RuntimeException error) {
+                    Toast.makeText(this, "暂时无法打开分享面板", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+        toolbarChip(actions, "收起", "收起面板", palette.accent, v -> collapseDrawer());
+        for (int i=0; i<actions.getChildCount(); i++) {
+            actions.getChildAt(i).getLayoutParams().height = dp(36);
+        }
+        drawerHost.addView(drawerNotice, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    // Fire only after the React controls and compositor have acknowledged this
+    // instance. An event at loadUrl/onResume can precede listener registration.
+    private void syncReadyDrawer() {
+        boolean hasComp = !pendingHeadline.isEmpty() && !isBrandPlaceholderHeadline(pendingHeadline);
+        String tab = (liveTelemetry != null && liveTelemetry.currentRound >= 14) ? "dps" : "guide";
+        dispatchJsEvent("prts-overlay-expanded", "{\"round\":" + effectiveCurrentRound()
+            + ",\"manualStepped\":" + stripManualStepped + ",\"stripTab\":\"" + tab
+            + "\",\"hasComp\":" + hasComp + "}");
+        notifyWebHudPrefsChanged();
+    }
+
+    private void startDrawerCheck() {
+        cancelDrawerCheck();
+        if (!expanded || drawerFailed || web == null) return;
+        web.invalidate();
+        mainHandler().postDelayed(drawerTimeout, 10000);
+        mainHandler().postDelayed(drawerProbe, 120);
+    }
+
+    private void probeDrawer() {
+        final WebView target = web;
+        final int epoch = drawerEpoch;
+        if (!expanded || target == null || drawerFailed) return;
+        try {
+            target.evaluateJavascript("(function(){var r=document.getElementById('root');"
+                + "return !!(r && r.innerText.trim() && Array.from(r.querySelectorAll('button,[role=button],main')).some(function(e){"
+                + "var b=e.getBoundingClientRect();return b.width>0&&b.height>0&&b.bottom>0&&b.top<innerHeight&&getComputedStyle(e).visibility!='hidden'}))})()", value -> {
+                if (epoch != drawerEpoch || target != web || !expanded) return;
+                if (!"true".equals(value)) {
+                    target.invalidate();
+                    mainHandler().postDelayed(drawerProbe, 500);
+                    return;
+                }
+                try {
+                    target.postVisualStateCallback(epoch, new WebView.VisualStateCallback() {
+                        @Override public void onComplete(long requestId) {
+                            if (epoch != drawerEpoch || target != web || !expanded) return;
+                            cancelDrawerCheck();
+                            blankRetries = 0;
+                            if (drawerNotice != null) drawerHost.removeView(drawerNotice);
+                            drawerNotice = null;
+                            syncReadyDrawer();
+                        }
+                    });
+                } catch (RuntimeException ignored) { /* timeout handles a wedged compositor */ }
+            });
+        } catch (RuntimeException ignored) { /* timeout remains armed */ }
+    }
+
+    private int drawerGeneration;
     private void attachFreshWebView() {
         if (panel == null) return;
-        if (web != null) {
-            try { panel.removeView(web); } catch (RuntimeException ignored) {}
-            try { web.destroy(); } catch (RuntimeException ignored) {}
-            web = null;
+        releaseDrawerWeb();
+        if (drawerHost == null || drawerHost.getParent() != panel) {
+            drawerHost = new FrameLayout(this);
+            panel.addView(drawerHost, new LinearLayout.LayoutParams(-1, 0, 1));
         }
-        web = GuideWebView.create(this, true, this::handleOverlayWebViewGone);
-        panel.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+        final int generation = ++drawerGeneration;
+        try {
+            web = GuideWebView.create(this, true, () -> {
+                if (generation == drawerGeneration && web != null) handleOverlayWebViewGone();
+            });
+            drawerHost.addView(web, 0, new FrameLayout.LayoutParams(-1, -1));
+        } catch (RuntimeException unavailable) {
+            releaseDrawerWeb();
+            showDrawerNotice(true);
+            return;
+        }
+        showDrawerNotice(false);
+        startDrawerCheck();
     }
 
     private void handleOverlayWebViewGone() {
         if (panel == null) return;
-        long now = System.currentTimeMillis();
-        if (now - lastWebViewCrashMs > 60_000L) webViewRecoverCount = 0;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastWebViewCrashMs > 60000L) webViewRecoverCount = 0;
         lastWebViewCrashMs = now;
-        if (webViewRecoverCount < 3) {
-            webViewRecoverCount++;
-            attachFreshWebView();
-            if (expanded) {
-                Toast.makeText(this, "系统内存紧张，悬浮跟打页已自动恢复", Toast.LENGTH_SHORT).show();
-            }
-        } else {
-            collapseDrawer();
-            // 彻底销毁死亡 WebView 并置空 panel，下次点展开时按需重建活实例，杜绝永久黑屏
-            if (web != null) {
-                try { panel.removeView(web); } catch (Throwable ignored) {}
-                try { web.destroy(); } catch (Throwable ignored) {}
-                web = null;
-            }
-            safeRemoveView(panel);
-            panel = null;
-            panelTopBar = null;
-            panelGripPill = null;
-            panelLiteBadge = null;
-            sizeButton = null;
-            alphaButton = null;
-            Toast.makeText(this, "系统可用内存不足，已收起回顶边丝带；再次展开将自动重建页面", Toast.LENGTH_LONG).show();
+        if (++webViewRecoverCount <= 3) attachFreshWebView();
+        else {
+            releaseDrawerWeb();
+            showDrawerNotice(true);
         }
     }
 
@@ -4780,12 +4909,13 @@ public class OverlayService extends Service {
     }
 
     private void dispatchJsEvent(String eventName, String detailJsonOrPrimitive) {
-        if (web == null) return;
+        final WebView target = web;
+        if (target == null) return;
         String detailExpr = (detailJsonOrPrimitive == null || detailJsonOrPrimitive.isEmpty()) ? "null" : detailJsonOrPrimitive;
         String js = "window.dispatchEvent(new CustomEvent('" + eventName + "',{detail:" + detailExpr + "}));";
         mainHandler().post(() -> {
-            if (web != null) {
-                try { web.evaluateJavascript(js, null); } catch (RuntimeException ignored) {}
+            if (web == target) {
+                try { target.evaluateJavascript(js, null); } catch (RuntimeException ignored) {}
             }
         });
     }
@@ -4901,17 +5031,13 @@ public class OverlayService extends Service {
             updateForegroundNotification();
             if (web != null) {
                 web.onResume();
-                boolean hasComp = !pendingHeadline.isEmpty() && !isBrandPlaceholderHeadline(pendingHeadline);
-                String tab = (liveTelemetry != null && liveTelemetry.currentRound >= 14) ? "dps" : "guide";
-                dispatchJsEvent("prts-overlay-expanded", "{\"round\":" + effectiveCurrentRound()
-                    + ",\"manualStepped\":" + stripManualStepped + ",\"stripTab\":\"" + tab
-                    + "\",\"hasComp\":" + hasComp + "}");
-                notifyWebHudPrefsChanged();
+                startDrawerCheck();
             }
         } catch (RuntimeException error) { fail(); }
     }
 
     private void collapseDrawer() {
+        cancelDrawerCheck();
         dismissLeftModeMenu();
         setPanelFocusable(false);
         try {
@@ -5042,11 +5168,9 @@ public class OverlayService extends Service {
             safeRemoveView(view);
         }
         OVERLAY_WINDOWS.sweepAll(windowHost, true);
-        if (web != null) {
-            try { if (panel != null) panel.removeView(web); } catch (Throwable ignored) {}
-            try { web.destroy(); } catch (Throwable ignored) {}
-            web = null;
-        }
+        releaseDrawerWeb();
+        drawerHost = null;
+        drawerNotice = null;
         leftMenuView = null; leftCompanionView = null; calibrationPreviewView = null; edgeHandle = null; edgeHandleBar = null;
         ribbonView = null; ribbonBrandView = null; ribbonRoundBox = null;
         ribbonRoundText = null; ribbonCompTitle = null; ribbonOpChips = null;

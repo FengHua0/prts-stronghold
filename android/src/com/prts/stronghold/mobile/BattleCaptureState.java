@@ -1368,6 +1368,9 @@ final class BattleCaptureState {
                     if (ev.round > currentRound) currentRound = ev.round;
                     RoundLeakRecord rec = leakRecord(ev.round);
                     if (ev.selfEscapedCount >= 0) {
+                        if (rec.selfLeaksRaw < 0 && ev.round == currentRound) {
+                            OverlayService.notifyRoundFinish();
+                        }
                         rec.selfLeaksRaw = ev.selfEscapedCount;
                         rec.selfLeakKeys.clear();
                         for (int id : ev.selfEscapedIds) rec.selfLeakKeys.add(id + ":false");

@@ -3265,3 +3265,44 @@ test('guarded two-point pick waits through focus settle, tolerates its own click
     assert.equal(ignoresMouse(win), true);
   } finally { f.cleanup(); }
 });
+
+
+test('texture bank accepts numeric bounds only and falls back for malformed patches', () => {
+  const { withSceneRules } = require('../electron/game-overlay.cjs');
+  const builtin = path.resolve(__dirname, '../public');
+  const injected = withSceneRules(PS_VIEWPORT_WATCHER_SCRIPT, builtin);
+  assert.match(injected, /Textures=new Texture\[\]\{new Texture/);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-tex-'));
+  const catalog = path.join(tmp, 'catalog');
+  try {
+    fs.mkdirSync(catalog);
+    fs.copyFileSync(path.join(builtin, 'catalog/pc-overlay-rules.json'), path.join(catalog, 'pc-overlay-rules.json'));
+    const bank = JSON.parse(fs.readFileSync(path.join(builtin, 'catalog/overlay-textures.json'), 'utf8'));
+    for (const [index, value] of [[0,2],[3,4096],[6,-1],[8,0],[9,'not-a-patch']]) {
+      const bad = structuredClone(bank);
+      bad.templates[0][index] = value;
+      fs.writeFileSync(path.join(catalog,'overlay-textures.json'), JSON.stringify(bad));
+      assert.doesNotMatch(withSceneRules(PS_VIEWPORT_WATCHER_SCRIPT, tmp), /Textures=new Texture/);
+    }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('round finish pulse suppresses the visible overlay once and never overrides a later modal', async () => {
+  const f = createFixture();
+  try {
+    const view = { client:'pc', x:0,y:0,width:1920,height:1080,foreground:true,occluded:false,dragging:false };
+    f.emitViewport(view);
+    f.invoke('game-overlay-payload', { shop: { slots: [{ slotIndex: 0 }] } });
+    f.overlay.observeRoundFinish({ match:1, round:9, finishedRound:8 });
+    assert.equal(f.overlay.isVisible(), true);
+    const end = { match:1, round:9, finishedRound:9 };
+    f.overlay.observeRoundFinish(end);
+    assert.equal(f.overlay.isVisible(), false);
+    f.emitViewport({...view, occluded:true});
+    await new Promise(resolve => setTimeout(resolve, 1300));
+    assert.equal(f.overlay.isVisible(), false);
+    f.emitViewport(view);
+    f.overlay.observeRoundFinish(end);
+    assert.equal(f.overlay.isVisible(), true);
+  } finally { f.cleanup(); }
+});

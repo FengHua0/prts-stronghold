@@ -49,6 +49,29 @@ const ALLOWED_SLOT_ORDER_MODES = new Set([
   'fixed',
 ]);
 
+// Shared with Android. Only bounded integers and canonical grayscale bytes enter C#.
+function textureConfig(root) {
+  try {
+    const file = path.join(root, 'catalog', 'overlay-textures.json');
+    if (fs.statSync(file).size > 32768) return '';
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const bound = (v, lo, hi) => Number.isInteger(v) && lo <= v && v <= hi;
+    if (cfg.schema !== 1 || cfg.enabled !== true || !Array.isArray(cfg.templates)
+      || !bound(cfg.templates.length, 1, 8) || !bound(cfg.fastMs, 80, 200)
+      || !bound(cfg.steadyMs, 200, 500) || !bound(cfg.burstMs, 200, 1200)) return '';
+    const rows = [];
+    for (const row of cfg.templates) {
+      const [mode,x,y,w,h,step,rx,ry,score,bytes] = row;
+      if (!Array.isArray(row) || row.length !== 10 || !bound(mode,0,1) || !bound(x,0,1200)
+        || !bound(y,-330,330) || !bound(w,4,48) || !bound(h,4,16) || !bound(step,1,4)
+        || !bound(rx,0,8) || !bound(ry,0,12) || !bound(score,35,99) || typeof bytes !== 'string'
+        || Buffer.from(bytes,'base64').length !== w*h || Buffer.from(bytes,'base64').toString('base64') !== bytes) return '';
+      rows.push(`new Texture(${row.slice(0,9).join(',')},"${bytes}")`);
+    }
+    return `FastMs=${cfg.fastMs}; SteadyMs=${cfg.steadyMs}; BurstMs=${cfg.burstMs}; Textures=new Texture[]{${rows.join(',')}};`;
+  } catch { return ''; }
+}
+
 // Only bounded numeric data crosses into the watcher; never evaluate a downloaded script.
 function withSceneRules(script, root) {
   if (!root) return script;
@@ -64,7 +87,7 @@ function withSceneRules(script, root) {
         && row[0] >= 0 && row[0] < row[2] && row[2] <= 384 && row[1] >= 0 && row[1] < row[3] && row[3] <= 216
         && row[4] > 0 && row[4] <= 255 && row[5] > 0 && row[5] <= 100)) return script;
     return script.replace('/*scene-config*/',
-      `SceneConfirm = ${cfg.enabled ? cfg.confirmFrames : 0}; SceneRules = new int[] { ${rows.flat().join(',')} };`);
+      `SceneConfirm = ${cfg.enabled ? cfg.confirmFrames : 0}; SceneRules = new int[] { ${rows.flat().join(',')} }; ${textureConfig(root)}`);
   } catch { return script; }
 }
 
@@ -1399,6 +1422,59 @@ public static class PrtsGameViewportWatcher {
   }
 
   // Coordinates refer to a 384x216 thumbnail of the actual game surface, not the desktop.
+  // Zero-mean normalized correlation: sample each small ROI once, then slide
+  // over cached luma. Detail labels are left/midline relative; banners use the thumbnail.
+  static int FastMs = 100, SteadyMs = COMPANION_STEADY_INTERVAL_MS, BurstMs = 700;
+  static Texture[] Textures = new Texture[0];
+  sealed class Texture {
+    public readonly int mode;
+    readonly int x,y,w,h,step,rx,ry,pitch;
+    readonly double threshold;
+    readonly byte[] reference, gray;
+    readonly long sum, variance;
+    public Texture(int mode,int x,int y,int w,int h,int step,int rx,int ry,int score,string data) {
+      this.mode=mode; this.x=x; this.y=y; this.w=w; this.h=h; this.step=step; this.rx=rx; this.ry=ry;
+      reference=Convert.FromBase64String(data); threshold=score*score/10000.0;
+      pitch=w*step+2*rx; gray=new byte[pitch*(h*step+2*ry)];
+      long sq=0;
+      foreach(byte v in reference){sum+=v; sq+=v*v;}
+      variance=reference.Length*sq-sum*sum;
+    }
+    public bool Match(byte[] pixels,int width,int height,double ox,double oy,double sx,double sy) {
+      if (variance<=0 || pixels==null || pixels.Length < (long)width*height*4) return false;
+      double left=ox+(x-rx)*sx, top=oy+(y-ry)*sy;
+      if(left<0 || top<0 || left+(pitch-1)*sx+0.5>=width || top+(gray.Length/pitch-1)*sy+0.5>=height) return false;
+      for(int k=0;k<gray.Length;k++) {
+        int off=4*((int)(top+(k/pitch)*sy+0.5)*width+(int)(left+(k%pitch)*sx+0.5));
+        gray[k]=(byte)((pixels[off]+2*pixels[off+1]+pixels[off+2])/4);
+      }
+      int n=reference.Length;
+      for(int j=0;j<=2*ry;j++) for(int i=0;i<=2*rx;i++) {
+        int total=0,sq=0,dot=0,t=0;
+        for(int a=0;a<h;a++) {
+          int start=(j+a*step)*pitch+i;
+          for(int b=0;b<w;b++) {
+            int v=gray[start+b*step]; total+=v; sq+=v*v; dot+=v*reference[t++];
+          }
+        }
+        long vv=(long)n*sq-(long)total*total, cross=(long)n*dot-total*sum;
+        if(vv>16L*n*n && cross>0 && (double)cross*cross>=threshold*vv*variance) return true;
+      }
+      return false;
+    }
+  }
+  public static bool TextureVeto(byte[] strip,int w,int h,int fullW,int fullH,int top,int inset,byte[] thumb) {
+    double scale=Math.Min((fullW-2*inset)/1200.0,fullH/675.0);
+    if(scale<=0) return false;
+    bool primary=false, first=true;
+    foreach(Texture t in Textures) {
+      if(t.mode==1) { if(t.Match(thumb,384,216,0,0,1,1)) return true; }
+      else if(first) { first=false; primary=t.Match(strip,w,h,inset,fullH*0.5-top,scale,scale); }
+      else if(primary && t.Match(strip,w,h,inset,fullH*0.5-top,scale,scale)) return true;
+    }
+    return false;
+  }
+
   static int SceneConfirm = 2;
   static int[] SceneRules = {
     6,5,28,24,48,30, 6,5,28,24,91,3, 340,2,384,32,130,4, 6,41,27,140,145,4,
@@ -2066,6 +2142,7 @@ public static class PrtsGameViewportWatcher {
     int companionHideStreak = 0;
     int companionSteadyTicks = 0;
     int companionGdiFailStreak = 0;
+    long burstUntil = -1;
     long lastCompanionCheckMs = -10000;
 
     int anchorLastW = -1, anchorLastH = -1;
@@ -2204,7 +2281,10 @@ public static class PrtsGameViewportWatcher {
 
             // Suppress sampling from the first press through the release animation,
             // not just after the slower HUD drag indicator switches on.
-            if (lbtnDown && gameFocused) shelfSettleUntilMs = nowMs + SHOP_CHECK_INTERVAL_MS;
+            if (lbtnDown && gameFocused) {
+              shelfSettleUntilMs = nowMs + SHOP_CHECK_INTERVAL_MS;
+              burstUntil = nowMs + BurstMs;
+            }
             bool shelfInMotion = nowMs < shelfSettleUntilMs;
 
             RECT occRect = cr;
@@ -2305,8 +2385,8 @@ public static class PrtsGameViewportWatcher {
               sceneMask = sceneGate.Observe(0);
             }
             if (probeBoard && !occluded && !prtsOccluded && foregroundClear && !dragging && !inFocusSettle) {
-              int compIntervalMs = (companionSteadyTicks >= 2 && companionHideStreak == 0 && board.Locked) ? COMPANION_STEADY_INTERVAL_MS : COMPANION_CHECK_INTERVAL_MS;
-              if (!shelfInMotion && !inFocusSettle && (nowMs - lastCompanionCheckMs >= compIntervalMs)) {
+              int compIntervalMs = nowMs < burstUntil ? FastMs : (companionSteadyTicks >= 2 && companionHideStreak == 0 && board.Locked) ? SteadyMs : COMPANION_CHECK_INTERVAL_MS;
+              if (!inFocusSettle && (nowMs - lastCompanionCheckMs >= compIntervalMs)) {
                 lastCompanionCheckMs = nowMs;
                 int insetX = board.Locked ? board.Left : naturalInset;
                 double bScale = Math.Min(width / 1920.0, height / 1080.0);
@@ -2336,13 +2416,17 @@ public static class PrtsGameViewportWatcher {
                   int right = board.Locked ? board.Right : naturalInset;
                   int mask = !exitBlocked && sceneCapture.Thumbnail(cr.Left + insetX, cr.Top, width-insetX-right, height, out thumb)
                     ? SceneMask(thumb, detailBlue) : 0;
+                  if (mask != 0 && TextureVeto(detailBuf,dStripW,dStripH,width,height,stripTop,insetX,thumb)) {
+                    mask = 0;
+                    detailBlue = true;
+                  }
                   sceneMask = sceneGate.Observe(mask);
                   if (sceneMask != 0 && (lightMap.Length == 0 || nowMs - lastMapMs >= 1000)) {
                     lightMap = LightMap(thumb);
                     lastMapMs = nowMs;
                   }
                   freezeShelfFit = detailBlue || !foregroundClear || sceneMask == 0;
-                  if (!detailBlue && foregroundClear) {
+                  if (!detailBlue && foregroundClear && !shelfInMotion) {
                     if (DetectPortraitAnchor(detailBuf, dStripW, dStripH, stripTop, width, height, naturalInset, out detL, out detUi)) {
                       detR = naturalInset;
                     } else if (!exitBlocked) {
@@ -2353,7 +2437,7 @@ public static class PrtsGameViewportWatcher {
                       }
                     }
                   }
-                  board.Observe(width, naturalInset, detL, detR, detUi, detailBlue || !foregroundClear || (exitBlocked && detUi == 0));
+                  board.Observe(width, naturalInset, detL, detR, detUi, detailBlue || shelfInMotion || !foregroundClear || (exitBlocked && detUi == 0));
                   companionGdiFailStreak = 0;
                   EvaluateBoardHudState(exitBlocked, crimPct, detailBlue, ref boardAnchorSeenOnce, ref companionHideStreak, ref companionUiVisible);
                   companionSteadyTicks = (companionUiVisible == prevCompVisible && companionHideStreak == 0)
@@ -3322,6 +3406,25 @@ function installGameOverlay({
   let persistChain = Promise.resolve();
   let calibrationPreview = false;
   let tempHidden = false;
+  let finishTimer = null;
+  let finishedKey = '';
+  // A finish event can only suppress rendering, never authorize it. Keep sampling
+  // throughout so the banner template takes over even when the animation runs late.
+  function observeRoundFinish(capture) {
+    if (disposed || !capture) return;
+    const round = capture.finishedRound;
+    if (!Number.isInteger(round) || round < 1 || round > 15 || round !== capture.round) return;
+    const key = `${capture.continuity || capture.match}:${round}`;
+    if (key === finishedKey) return;
+    finishedKey = key;
+    if (finishTimer) clearTimeout(finishTimer);
+    if (pick) triggerCalibration(0);
+    finishTimer = setTimeout(() => {
+      finishTimer = null;
+      if (!disposed) reconcileWindow();
+    }, 1250);
+    reconcileWindow();
+  }
   let disposed = false;
   let shortcutAvailable = false;
   let registeredShortcut = null;
@@ -4009,7 +4112,7 @@ function installGameOverlay({
     const shouldShow = !pick?.waiting && !(pick && currentViewport?.prtsOccluded) && computeGameOverlayShouldShow({
       disposed,
       safeGpu,
-      tempHidden,
+      tempHidden: tempHidden || Boolean(finishTimer),
       enabled: prefs.enabled,
       viewport: currentViewport,
       hasVisibleContent,
@@ -4789,11 +4892,13 @@ function installGameOverlay({
     triggerCalibration,
     setPreferredClient,
     handleViewportUpdate,
+    observeRoundFinish,
     setTemporarilyHidden,
     flushPersistedPrefs,
     dispose() {
       if (disposed) return;
       disposed = true;
+      if (finishTimer) clearTimeout(finishTimer);
       endCalibration();
       flushPersistedPrefs();
       clearReadyShowTimer();

@@ -218,6 +218,8 @@ def collect_reports(results, stopped: Event, status, *, inspector: PcBattleInspe
                 for key in ("match", "round", "phase", "state", "self", "self_basis")
                 if key in capture
             }
+            if active and active.self_finish_seen:
+                report["capture"]["finishedRound"] = model.current_round
             if conn.match_key and conn.match_key[1]:
                 # Opaque local identity survives worker restart and spectator seat changes.
                 # Do not send roster identifiers, seed, socket or generation to the UI.

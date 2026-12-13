@@ -826,7 +826,8 @@ test('悬浮抽屉移除扫盟约入口、禁选红标激活、分档评分胶�
   const pickerHtml = withOverlayEnv(makeCaptureBridge(false), bannedSession, () =>
     renderToStaticMarkup(createElement(MobileApp, { initialOvPickerOpen: true, initialOvPickerPool: 's0' })),
   );
-  assert.doesNotMatch(pickerHtml, /扫盟约/);
+  assert.match(pickerHtml, /返回跟打/);
+  assert.doesNotMatch(pickerHtml, /扫盟约|m-ov-tabs|m-ov-body|本回合跟打/);
   assert.match(pickerHtml, /class="m-ov-picker-chip is-ban-active"[^>]*>.*禁选\(1\)/);
   assert.match(pickerHtml, /m-score-badge is-tier-(?:s|a|b|c)/);
   assert.match(pickerHtml, /class="m-ov-capture-banner"/);
@@ -841,7 +842,12 @@ test('悬浮抽屉移除扫盟约入口、禁选红标激活、分档评分胶�
   assert.match(runningHtml, /class="m-ov-picker-chip"[^>]*>禁选\(0\)/);
   assert.doesNotMatch(runningHtml, /m-ov-picker-chip is-ban-active/);
   assert.doesNotMatch(runningHtml, /m-ov-capture-banner/);
-  assert.match(runningHtml, /自定义描框库/);
+  assert.doesNotMatch(runningHtml, /m-ov-tabs|m-ov-body|自定义描框库/);
+  const guideHtml = withOverlayEnv(makeCaptureBridge(true), emptySession(), () =>
+    renderToStaticMarkup(createElement(MobileApp, {})),
+  );
+  assert.match(guideHtml, /自定义描框库/);
+  assert.doesNotMatch(guideHtml, /m-ov-picker-sheet/);
   assert.match(runningHtml, /打开商店描框目标库/);
 });
 

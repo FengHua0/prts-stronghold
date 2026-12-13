@@ -122,6 +122,8 @@ public class CovenantScanService extends Service {
     private final AndroidOverlayGeometry.HorizontalInsetStabilizer insetStabilizer = new AndroidOverlayGeometry.HorizontalInsetStabilizer();
     private long lastFitGeneration = -1;
     private long lastDetailProbeGeneration = -1L;
+    private int previousMask = -1;
+    private long fastUntil;
     private long lastDetailProbeMs = 0L;
 
     private final Runnable covenantTimeout = () -> {
@@ -467,6 +469,7 @@ public class CovenantScanService extends Service {
         if (lastFitGeneration != generation) {
             boardHudProbe.reset();
             insetStabilizer.setGeneration(generation);
+            previousMask = -1;
             lastFitGeneration = generation;
         }
         long detailGen = OverlayService.currentDetailProbeGeneration();
@@ -483,7 +486,10 @@ public class CovenantScanService extends Service {
             return;
         }
         OverlayVisibilityRules rules = OverlayVisibilityRules.loadActive(this);
-        if (now - lastDetailProbeMs < rules.probeIntervalMs) return;
+        OverlayTextures textures = rules.textures;
+        long interval = textures == OverlayTextures.EMPTY ? rules.probeIntervalMs
+                : now < fastUntil ? textures.fastMs : textures.steadyMs;
+        if (now - lastDetailProbeMs < interval) return;
         lastDetailProbeMs = now;
         try {
             int w = frame.getWidth();
@@ -518,6 +524,9 @@ public class CovenantScanService extends Service {
                 insetX, rightInsetX, cutLeft, cutRight,
                 exitBlocked, rightClockBlocked, expectedUiScale, rules
             );
+            int mask = (verdict.leftAllowed ? 1 : 0) | (verdict.shopAllowed ? 2 : 0) | (verdict.globalVeto ? 4 : 0);
+            if (mask != previousMask) fastUntil = now + textures.burstMs;
+            previousMask = mask;
             if (monitorVisibility) {
                 SceneDiagnostics.sample(generation, now, buf, w, h, rowStride, pixelStride,
                     !verdict.globalVeto && (verdict.leftAllowed || verdict.shopAllowed));

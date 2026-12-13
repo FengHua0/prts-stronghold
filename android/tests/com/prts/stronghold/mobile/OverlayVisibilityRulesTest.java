@@ -25,6 +25,7 @@ public final class OverlayVisibilityRulesTest {
     }
 
     public static void main(String[] args) throws Exception {
+        testTextureBank();
         testHotReadRulesAndClamping();
         testFramePositiveAnchorsAndVetoes();
         testHysteresisAndSafeDegradation();
@@ -32,6 +33,39 @@ public final class OverlayVisibilityRulesTest {
         testOverlayServiceAuthLossTransition();
         testClickThroughAndDockedRibbonBounds();
         System.out.println("OverlayVisibilityRules: " + checks + " checks passed");
+    }
+
+    private static void testTextureBank() throws Exception {
+        byte[] bytes = Files.readAllBytes(new File("public/" + OverlayTextures.PATH).toPath());
+        OverlayTextures textures = OverlayTextures.read(new ByteArrayInputStream(bytes));
+        org.json.JSONObject cfg = new org.json.JSONObject(new String(bytes, StandardCharsets.UTF_8));
+        org.json.JSONArray rows = cfg.getJSONArray("templates");
+        int pitch = 1200 * 4 + 32;
+        ByteBuffer rgba = ByteBuffer.allocate(pitch * 688);
+        check(!textures.veto(rgba,1200,688,pitch,4,0,1200), "constant pixels are not a match");
+        for (int i=0; i<2; i++) {
+            org.json.JSONArray row = rows.getJSONArray(i);
+            byte[] gray = java.util.Base64.getDecoder().decode(row.getString(9));
+            for (int k=0; k<gray.length; k++) {
+                int x = row.getInt(1)+k%row.getInt(3)*row.getInt(5)+2;
+                int y = 344+row.getInt(2)+k/row.getInt(3)*row.getInt(5)-3;
+                for (int c=0; c<3; c++) rgba.put(y*pitch+x*4+c, gray[k]);
+            }
+            check(textures.veto(rgba,1200,688,pitch,4,0,1200) == (i==1), "two shifted labels required");
+        }
+        org.json.JSONArray banner = rows.getJSONArray(rows.length()-1);
+        byte[] image = java.util.Base64.getDecoder().decode(banner.getString(9));
+        ByteBuffer center = ByteBuffer.allocate(384*216*4);
+        for (int k=0; k<image.length; k++) {
+            int pos = (banner.getInt(2)+k/banner.getInt(3))*384+banner.getInt(1)+k%banner.getInt(3);
+            for (int c=0; c<3; c++) center.put(pos*4+c, image[k]);
+        }
+        check(textures.veto(center,384,216,384*4,4,0,384), "independent center banner");
+        rows.getJSONArray(0).put(3,9999);
+        try {
+            OverlayTextures.read(new ByteArrayInputStream(cfg.toString().getBytes(StandardCharsets.UTF_8)));
+            throw new AssertionError("oversize template accepted");
+        } catch (java.io.IOException expected) { checks++; }
     }
 
     private static void testHotReadRulesAndClamping() throws Exception {

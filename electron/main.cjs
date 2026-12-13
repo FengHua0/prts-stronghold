@@ -906,6 +906,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
 
           hudOverlay?.updateBattleFeed(feed);
           gameOverlay?.setPreferredClient?.(latestClientSource);
+          gameOverlay?.observeRoundFinish?.(feed?.report?.capture);
           if (!feed?.report) {
             gameOverlay?.syncCompanions?.(null);
           }
