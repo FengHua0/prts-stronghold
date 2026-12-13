@@ -27,9 +27,9 @@ final class OverlayPointPick {
     AndroidOverlayGeometry.OverlayCalibration preview() { return preview; }
     String prompt() {
         if (!error.isEmpty()) return error;
-        if (preview != null) return "检查线框，确认后保存并锁定";
-        return left ? (first ? "点最下方头像中心" : "点最上方头像中心")
-                : (first ? "点最右槽中心" : "点最左槽中心");
+        if (preview != null) return "已出预览框：套准点「确认」，偏了点「重来」";
+        return left ? (first ? "第 2/2 步：点最下方头像中心" : "第 1/2 步：点最上方头像中心")
+                : (first ? "第 2/2 步：点最右槽中心" : "第 1/2 步：点最左槽中心");
     }
     void retry() { first = false; preview = null; error = ""; }
     void cycleCount() {

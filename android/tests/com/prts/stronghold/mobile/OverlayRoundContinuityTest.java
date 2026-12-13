@@ -562,6 +562,21 @@ public final class OverlayRoundContinuityTest {
                 boolean detail = AndroidOverlayGeometry.detectDetailBlueBar(pixels, pixels.limit(), w, h, stride, 4, 0);
                 check(detail == (segment[0] == 120), "only a connected bar hides left frames; never rim + blue goal");
             }
+            // Thick detail bar anchored at left edge (x=0..175) + right segment (x=468..678) across 11 ref-px
+            // MUST still trigger when PRTS's 3rd companion bar covers the middle segment (x=175..468).
+            java.nio.ByteBuffer occluded = java.nio.ByteBuffer.allocate(h * stride);
+            for (int y = 554 / divisor; y < 565 / divisor; y++) {
+                for (int x = 0; x < 175 / divisor; x++) {
+                    int off = y * stride + x * 4;
+                    occluded.put(off + 1, (byte)159).put(off + 2, (byte)255);
+                }
+                for (int x = 468 / divisor; x < 678 / divisor; x++) {
+                    int off = y * stride + x * 4;
+                    occluded.put(off + 1, (byte)159).put(off + 2, (byte)255);
+                }
+            }
+            check(AndroidOverlayGeometry.detectDetailBlueBar(occluded, occluded.limit(), w, h, stride, 4, 0),
+                    "companion-occluded thick detail bar must still hide left frames");
         }
 
         // Operator detail pixel predicates & hysteresis state machine
@@ -599,6 +614,67 @@ public final class OverlayRoundContinuityTest {
         check(OverlayService.shouldHideLeftCompanionForDetail(true, false), "Auto-hide suppresses left companion");
         check(OverlayService.shouldHideLeftCompanionForDetail(false, true), "Quick-hide toggle suppresses left companion");
         check(!OverlayService.shouldHideLeftCompanionForDetail(false, false), "Both false keeps left companion visible");
+
+        // ===== R6 P1-01: Android 12+ overlapping FLAG_NOT_TOUCHABLE opacity budget =====
+        {
+            AndroidOverlayGeometry.ScreenLayout fhdOpacity = AndroidOverlayGeometry.computeScreenLayout(1920, 1080, 0, 0, -1, 2.0f);
+            // Default calibration: 4-player left companion & shop strip do NOT overlap -> keep crisp 0.79 alpha
+            int defLeftX = AndroidOverlayGeometry.leftCompanionX(fhdOpacity, AndroidOverlayGeometry.OverlayCalibration.DEFAULT);
+            int defLeftY = AndroidOverlayGeometry.leftCompanionSlotY(fhdOpacity, 0, 4, AndroidOverlayGeometry.OverlayCalibration.DEFAULT);
+            int defPitch = AndroidOverlayGeometry.leftCompanionSlotPitch(fhdOpacity, AndroidOverlayGeometry.OverlayCalibration.DEFAULT);
+            AndroidOverlayGeometry.RectInt defLeft = new AndroidOverlayGeometry.RectInt(defLeftX, defLeftY, 420, 4 * defPitch);
+            AndroidOverlayGeometry.RectInt defShop = AndroidOverlayGeometry.computeShopStripBounds(fhdOpacity, AndroidOverlayGeometry.OverlayCalibration.DEFAULT);
+            check(!AndroidOverlayGeometry.rectsOverlap(defLeft, defShop), "Default 1080p left & shop bounds are disjoint");
+            int defDepth = AndroidOverlayGeometry.maxOverlapDepthForIndex(new AndroidOverlayGeometry.RectInt[]{ defLeft, defShop }, 0);
+            check(defDepth == 1, "Disjoint windows have overlap depth 1");
+            float defAlpha = AndroidOverlayGeometry.passThroughOverlayAlpha(0.79f, 0.8f, defDepth);
+            check(Math.abs(defAlpha - 0.79f) < 0.002f, "Non-overlapping window keeps full 0.79 alpha");
+
+            // Extreme legal calibration (Track 1 P1-01 exact reproduction): left Y=+120, shop Y=-120, shop scale=110%
+            AndroidOverlayGeometry.OverlayCalibration extreme = new AndroidOverlayGeometry.OverlayCalibration(100, 0, 120, 100, 0, -120, 110, -1);
+            int extLeftX = AndroidOverlayGeometry.leftCompanionX(fhdOpacity, extreme);
+            int extLeftY = AndroidOverlayGeometry.leftCompanionSlotY(fhdOpacity, 0, 4, extreme);
+            int extPitch = AndroidOverlayGeometry.leftCompanionSlotPitch(fhdOpacity, extreme);
+            AndroidOverlayGeometry.RectInt extLeft = new AndroidOverlayGeometry.RectInt(extLeftX, extLeftY, 420, 4 * extPitch);
+            AndroidOverlayGeometry.RectInt extShop = AndroidOverlayGeometry.computeShopStripBounds(fhdOpacity, extreme);
+            check(AndroidOverlayGeometry.rectsOverlap(extLeft, extShop), "Extreme offset left & shop bounds overlap");
+            AndroidOverlayGeometry.RectInt[] pair = new AndroidOverlayGeometry.RectInt[]{ extLeft, extShop };
+            check(AndroidOverlayGeometry.maxOverlapDepthForIndex(pair, 0) == 2
+                    && AndroidOverlayGeometry.maxOverlapDepthForIndex(pair, 1) == 2,
+                "Overlapping pair reports depth 2 for both windows");
+            float pairAlpha = AndroidOverlayGeometry.passThroughOverlayAlpha(0.79f, 0.8f, 2);
+            double combinedPair = 1.0d - Math.pow(1.0d - pairAlpha, 2);
+            check(pairAlpha > 0.45f && combinedPair <= 0.80d,
+                "Overlapping 2-window combined opacity stays strictly <= 0.80 (" + combinedPair + ")");
+
+            // Triple overlap + tight custom system limits (0.8, 0.5, 0.03, 0.0)
+            AndroidOverlayGeometry.RectInt ribbon = new AndroidOverlayGeometry.RectInt(120, 620, 400, 60);
+            AndroidOverlayGeometry.RectInt[] triple = new AndroidOverlayGeometry.RectInt[]{ extLeft, extShop, ribbon };
+            check(AndroidOverlayGeometry.maxOverlapDepthForIndex(triple, 0) == 3, "Triple common overlap reports depth 3");
+            for (float cap : new float[]{ 0.8f, 0.5f, 0.03f }) {
+                float a3 = AndroidOverlayGeometry.passThroughOverlayAlpha(0.79f, cap, 3);
+                double comb3 = 1.0d - Math.pow(1.0d - a3, 3);
+                check(a3 > 0f && comb3 <= cap + 1e-6d, "Triple overlap combined opacity <= cap " + cap);
+            }
+            check(AndroidOverlayGeometry.passThroughOverlayAlpha(0.79f, 0f, 1) == 0f, "Zero max obscuring opacity yields 0 alpha");
+        }
+
+        // ===== R6 P2-05: Stale detail-drawer auto-hide recovery without wiping manual quick-hide =====
+        {
+            OverlayService.resetVisualFits();
+            long gen = OverlayService.currentFitGeneration();
+            long detailGen0 = OverlayService.currentDetailProbeGeneration();
+            OverlayService.recordDetailAutoHidden(gen, true, 1000L);
+            // Renewing with same true value keeps lease alive
+            OverlayService.recordDetailAutoHidden(gen, true, 3000L);
+            check(!OverlayService.expireStaleDetailAutoHidden(4500L), "Fresh detail frames keep auto-hide active");
+            // Stalled MediaProjection past DETAIL_SAMPLE_STALE_MS automatically recovers & bumps detailProbeGeneration
+            check(OverlayService.expireStaleDetailAutoHidden(3000L + AndroidOverlayGeometry.DETAIL_SAMPLE_STALE_MS + 50L),
+                "Stale detail auto-hide expires after frame stall");
+            check(OverlayService.currentDetailProbeGeneration() != detailGen0,
+                "Expiring stale detail auto-hide bumps detailProbeGeneration to reset consecutive hit streak");
+            check(!OverlayService.expireStaleDetailAutoHidden(10000L), "Second expire check is a no-op once recovered");
+        }
 
         // Top ribbon tap recognition (normal ACTION_UP + HyperOS pilferPointers stationary ACTION_CANCEL)
         check(OverlayService.shouldTriggerRibbonTap(android.view.MotionEvent.ACTION_UP, false, 80L, false),

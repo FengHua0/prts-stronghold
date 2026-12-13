@@ -115,6 +115,7 @@ public class CovenantScanService extends Service {
     private final AndroidOverlayGeometry.BoardHudProbeState boardHudProbe = new AndroidOverlayGeometry.BoardHudProbeState();
     private final AndroidOverlayGeometry.HorizontalInsetStabilizer insetStabilizer = new AndroidOverlayGeometry.HorizontalInsetStabilizer();
     private long lastFitGeneration = -1;
+    private long lastDetailProbeGeneration = -1L;
     private long lastDetailProbeMs = 0L;
 
     private final Runnable covenantTimeout = () -> {
@@ -444,6 +445,11 @@ public class CovenantScanService extends Service {
             insetStabilizer.setGeneration(generation);
             lastFitGeneration = generation;
         }
+        long detailGen = OverlayService.currentDetailProbeGeneration();
+        if (detailGen != lastDetailProbeGeneration) {
+            boardHudProbe.reset();
+            lastDetailProbeGeneration = detailGen;
+        }
         boolean monitorDetail = OverlayService.shouldMonitorDetailAutoHide();
         boolean monitorInset = OverlayService.shouldAutoDetectHorizontalInsets();
         // A manual margin/lock disables learning, not open/closed evidence.
@@ -510,7 +516,7 @@ public class CovenantScanService extends Service {
                 }
             }
             if (generation == OverlayService.currentFitGeneration()) {
-                OverlayService.setDetailAutoHidden(generation, boardHudProbe.update(exitBlocked, crimPct, blueBar));
+                OverlayService.recordDetailAutoHidden(generation, boardHudProbe.update(exitBlocked, crimPct, blueBar), now);
             }
         } catch (RuntimeException ignored) {
             insetStabilizer.freeze();

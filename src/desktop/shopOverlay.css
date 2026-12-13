@@ -1026,6 +1026,7 @@ html.prts-game-overlay #root {
 .go-cal-layer {
   position: absolute;
   inset: 0;
+  z-index: 30;
   pointer-events: none;
 }
 
@@ -1075,17 +1076,94 @@ html.prts-game-overlay #root {
 
 .go-cal-pill {
   position: absolute;
-  top: 16px;
-  right: 18px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: rgba(8, 12, 18, 0.92);
-  border: 1.5px solid var(--go-cal-accent);
+  left: 50%;
+  bottom: 36%;
+  transform: translateX(-50%);
+  width: min(560px, calc(100% - 260px));
+  min-width: min(320px, calc(100% - 36px));
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 14px;
+  border-radius: 2px;
+  background: var(--go-comp-glass, rgba(8, 12, 18, 0.94));
+  border: 1px solid color-mix(in srgb, var(--go-cal-accent) 62%, var(--go-comp-line, rgba(51, 65, 85, 0.7)));
+  border-left: 3px solid var(--go-comp-accent, #00e5ff);
+  color: var(--go-comp-text-sec, #e2e8f0);
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.72);
+}
+
+.go-cal-pill-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.go-cal-pill-head strong {
   color: var(--go-cal-ink);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.go-cal-pill-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
   font-size: 12px;
   font-weight: 700;
-  letter-spacing: 0.02em;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+}
+
+.go-cal-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.go-cal-swatch i {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  box-sizing: border-box;
+  border-radius: 1px;
+  flex: none;
+}
+
+.go-cal-swatch.is-left {
+  color: var(--go-comp-text);
+}
+
+.go-cal-swatch.is-left i {
+  border: 2px dashed var(--go-comp-accent);
+  background: color-mix(in srgb, var(--go-comp-accent) 18%, transparent);
+}
+
+.go-cal-swatch.is-shop {
+  color: var(--go-cal-ink);
+}
+
+.go-cal-swatch.is-shop i {
+  border: 2px dashed var(--go-cal-accent);
+  background: color-mix(in srgb, var(--go-cal-accent) 18%, transparent);
+}
+
+.go-cal-pill-action {
+  color: var(--go-comp-text-sec, #cbd5e1);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.go-cal-pill-meta {
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--go-comp-line, rgba(148, 163, 184, 0.3)) 75%, transparent);
+  color: var(--go-comp-muted, #94a3b8);
+  font-family: var(--font-mono, "MiSans", monospace);
+  font-size: 10.5px;
+  font-weight: 600;
 }
 
 /* Demo-only interactive bar (?overlay-demo=1) */

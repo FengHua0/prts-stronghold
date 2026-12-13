@@ -1015,6 +1015,7 @@ test('安卓两版描框库：首屏保留框位入口，分段页签、读屏�
     assert.match(active, /mobile-cal-target-shop" aria-selected="false"/);
     assert.match(active, /自动对齐 · 95%/);
     assert.match(active, />试框 8 秒<\/button>/);
+    assert.doesNotMatch(active, /data-testid="calibration-guide"/);
     assert.match(render({ ...hudSnapshot, calUiScale: 93, leftFitScale: 90 }, true), /手动缩放 · 93%/);
     assert.match(active, /增大左框缩放/);
     assert.match(active, /mobile-cal-pick/);

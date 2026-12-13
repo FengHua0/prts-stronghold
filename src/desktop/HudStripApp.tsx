@@ -2446,15 +2446,53 @@ export default function HudStripApp({
   const hasCustomCompanionCal = hasDesktopAdjustment(liveCompanionOverlayPrefs)
     || Boolean(gameOverlayState?.shopPositionLocked || gameOverlayState?.companionPositionLocked);
   useEffect(() => { setCalNotice(''); }, [gameOverlayState?.clientSource, gameOverlayState?.occluded, calTarget]);
-  const pendingPreview = gameOverlayState?.calibrationPreview && gameOverlayState.calibrationPending && !gameOverlayState.pickTarget;
+  const isInspectingPreview = Boolean(gameOverlayState?.calibrationPreview && !gameOverlayState.pickTarget);
+  const watcherFailed = gameOverlayState?.blockingReason === 'watcher-failed';
+  const pendingPreview = Boolean(isInspectingPreview && gameOverlayState?.calibrationPending);
   const inspectPosition = async (cancel = false) => {
     setCompanionCalOpen(true);
     setCalNotice('');
     try {
       const next = await gameOverlayApi?.triggerCalibration(cancel ? 0 : 8000);
-      if (!next || next.calibrationPreview === cancel) setCalNotice('试框未启动，请重新打开悬浮窗');
+      if (next) setGameOverlayState(next);
+      if (!next || next.calibrationPreview === cancel) {
+        setCalNotice(next?.safeGpu ? '安全图形模式已停用覆层，请先在主窗恢复硬件加速' : '试框未启动，请重新打开悬浮窗');
+      }
     } catch { setCalNotice('试框未启动，请重新打开悬浮窗'); }
   };
+  const calGuideStatus = (() => {
+    const err = calNotice || frameEdit.error(calTarget);
+    if (err) return { tone: 'warn' as const, text: err, canClose: false };
+    if (gameOverlayState?.pickTarget) {
+      return {
+        tone: 'ok' as const,
+        text: `正在进行${gameOverlayState.pickTarget === 'left' ? '左框' : '商店框'}两点校准：请在游戏画面依次点选两端中心（右键或点「取消点选」退出）`,
+        canClose: false,
+      };
+    }
+    if (!isInspectingPreview && !watcherFailed) return null;
+    if (watcherFailed) {
+      return { tone: 'warn' as const, text: '窗口探测服务已停止（可能被杀软拦截）：点「重试探测」重新拉起，若仍失败请重启软件', canClose: false };
+    }
+    if (pendingPreview || !gameOverlayState?.visible) {
+      const reason = gameOverlayState?.blockingReason;
+      if (reason === 'minimized') {
+        return { tone: 'warn' as const, text: '游戏窗口已最小化：还原游戏窗口后即刻显示试框并开始 8 秒计时', canClose: false };
+      }
+      if (reason === 'no-game-window' || !gameOverlayState?.clientSource || gameOverlayState.clientSource === 'none') {
+        return { tone: 'warn' as const, text: '未检测到游戏画面：请先打开明日方舟/模拟器（无边框或窗口化），切入画面后自动显示试框', canClose: false };
+      }
+      if (reason === 'occluded') {
+        return { tone: 'warn' as const, text: '游戏画面被其他窗口遮挡：切回游戏窗口后立即显示试框并开始 8 秒计时', canClose: false };
+      }
+      return { tone: 'ok' as const, text: '正在准备试框图层：画面显示后才开始 8 秒计时，不影响点击游戏…', canClose: false };
+    }
+    return {
+      tone: 'ok' as const,
+      text: '试框已显示（8秒自动关闭·不挡点击）：青框对左头像，金框对商店槽；偏了可上方微调（自动续时）或点「两点校准」，套准点「锁定位置」',
+      canClose: true,
+    };
+  })();
 
   const handleSelectDock = (nextDock: HudDockPosition) => {
     setLocalDock(nextDock);
@@ -4020,7 +4058,7 @@ export default function HudStripApp({
                 </div>
               </div>
 
-              {!isOverlaySafeGpu && gameOverlayApi?.triggerCalibration && (
+              {!isOverlaySafeGpu && gameOverlayApi?.triggerCalibration && !companionCalOpen && (
                 <CalibrationGuide
                   product={PRODUCT_BRAND.mode}
                   surface="hud"
@@ -4047,10 +4085,12 @@ export default function HudStripApp({
                     <ShopPositionLock state={gameOverlayState} target={calTarget} locked={frameLocked} compact />
                     {gameOverlayApi?.triggerCalibration && (
                       <button type="button" className="d-hud-v2-cal-btn is-accent" data-testid="hud-v2-cal-preview-btn"
-                        disabled={Boolean(gameOverlayState?.pickTarget)} title="青框对头像，金框对卡槽；试框不改变描框开关"
-                        onClick={() => void inspectPosition(Boolean(pendingPreview))}>
-                        <Crosshair size={12} aria-hidden />{gameOverlayState?.calibrationPreview && !gameOverlayState.pickTarget
-                          ? pendingPreview ? '取消等待' : '续时 8 秒' : '试框 8 秒'}
+                        title="在游戏画面显示 8 秒虚线试框（青框对左侧头像，金框对底部商店卡槽；不影响点击游戏，不改变描框开关）"
+                        onClick={() => void inspectPosition(Boolean(pendingPreview && !watcherFailed))}>
+                        <Crosshair size={12} aria-hidden />{watcherFailed
+                          ? '重试探测'
+                          : isInspectingPreview
+                            ? pendingPreview ? '取消等待' : '续时 8 秒' : '试框 8 秒'}
                       </button>
                     )}
                   </div>
@@ -4115,7 +4155,17 @@ export default function HudStripApp({
                       {leftFrame ? '重置左框' : '重置商店'}
                     </button>
                   </div>
-                  {(calNotice || frameEdit.error(calTarget)) && <span className="d-hud-v2-cal-tag" role="status">{calNotice || frameEdit.error(calTarget)}</span>}
+                  {calGuideStatus && (
+                    <div className="d-hud-v2-cal-status-strip" data-tone={calGuideStatus.tone} data-testid="hud-v2-cal-status-strip" role="status">
+                      <span>{calGuideStatus.text}</span>
+                      {calGuideStatus.canClose && (
+                        <button type="button" className="d-hud-v2-cal-btn" data-testid="hud-v2-cal-preview-stop"
+                          onClick={() => void inspectPosition(true)}>
+                          关闭试框
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 

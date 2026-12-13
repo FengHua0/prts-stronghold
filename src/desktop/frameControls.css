@@ -64,6 +64,29 @@
 .d-hud-v2-cal-bar button:hover:not(:disabled) { outline: 1px solid var(--hud2-sec); outline-offset: 1px; }
 .d-hud-v2-cal-bar button:disabled { opacity: .58; cursor: not-allowed; }
 .d-hud-v2-cal-bar .frame-row-steps { justify-content: space-between; gap: 5px; }
+.d-hud-v2-cal-status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 2px;
+  border: 1px solid color-mix(in srgb, var(--hud2-sec) 42%, var(--hud2-line));
+  border-left: 3px solid var(--hud2-sec);
+  background: color-mix(in srgb, var(--hud2-sec) 10%, var(--hud2-track-bg));
+  color: var(--hud2-text);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.d-hud-v2-cal-status-strip[data-tone="warn"] {
+  border-color: color-mix(in srgb, var(--hud2-warn, var(--hud2-accent)) 52%, var(--hud2-line));
+  border-left-color: var(--hud2-warn, var(--hud2-accent));
+  background: color-mix(in srgb, var(--hud2-warn, var(--hud2-accent)) 11%, var(--hud2-track-bg));
+}
+.d-hud-v2-cal-status-strip span { flex: 1 1 auto; min-width: 0; }
+.d-hud-v2-cal-status-strip button { flex: none; }
+.st-cal-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .st-cal-body .frame-actions { border-left: 3px solid var(--st-accent); padding-left: 8px; gap: 8px; }
 .st-cal-body .frame-fit-status { color: var(--st-ink); font-size: 12px; font-weight: 700; margin-right: auto; }
 .st-cal-body .st-cal-preset-btn { font-family: inherit; min-height: 27px; }

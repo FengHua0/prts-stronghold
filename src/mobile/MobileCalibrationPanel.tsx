@@ -69,7 +69,7 @@ export function OverlayCutoutControls(props: MobileCalibrationProps & { onOpenCa
       <span>屏距微调</span>
       <CutoutControls {...props} />
       {props.onTriggerCalibrationPreview && (
-        <button type="button" title="在屏幕上显示左框与商店框"
+        <button type="button" title="在游戏画面显示 8 秒对齐试框（青框对左侧头像，金框对底部商店槽，不影响点击）"
           onClick={() => props.onTriggerCalibrationPreview?.(8000)}>试框 8 秒</button>
       )}
       {props.onOpenCalibration && props.onUpdateCalibration && (
@@ -283,15 +283,25 @@ export function MobileCalibrationPanel({
         alignmentStatus === 'pending' ? '等待授权' : alignmentStatus === 'cancelled' ? '重新授权校准' : '可选：授权画面校准'}
     </button>
   );
+  const [previewHintNonce, setPreviewHintNonce] = useState(0);
+  useEffect(() => {
+    if (!previewHintNonce) return;
+    const timer = window.setTimeout(() => setPreviewHintNonce(0), 8500);
+    return () => window.clearTimeout(timer);
+  }, [previewHintNonce]);
   const notice = calibrationError || diagnostics.calibrationNotice;
   const canPreview = Boolean(overlay && onTriggerCalibrationPreview);
+  const triggerPreview = () => {
+    setPreviewHintNonce(n => n + 1);
+    onTriggerCalibrationPreview?.(8000);
+  };
   return (
     <>
-      {onUpdateCalibration && (
+      {onUpdateCalibration && !expanded && (
         <CalibrationGuide product={product} surface="android" adjusted={adjusted} canPreview={canPreview}
           onInspect={() => {
             setExpanded(true);
-            if (canPreview) onTriggerCalibrationPreview?.(8000);
+            if (canPreview) triggerPreview();
           }} />
       )}
       <div className="m-shop-cutout-block" data-testid="mobile-shop-cutout-row" aria-label="框位校准与屏距">
@@ -309,11 +319,16 @@ export function MobileCalibrationPanel({
             </>
           )}
           {canPreview && (
-            <button type="button" className="m-shop-cutout-btn is-wireframe" onClick={() => onTriggerCalibrationPreview?.(8000)}
-              title="在屏幕上显示左框与商店框">试框 8 秒</button>
+            <button type="button" className="m-shop-cutout-btn is-wireframe" onClick={triggerPreview}
+              title="在游戏画面显示 8 秒对齐试框（青框对左侧头像，金框对底部商店槽，不影响点击）">试框 8 秒</button>
           )}
           {!expanded && sharing}
         </div>
+        {previewHintNonce > 0 && !notice && (
+          <p role="status" className="m-shop-cal-notice" data-testid="mobile-cal-preview-hint">
+            已请求开启 8 秒对齐试框（不影响点击游戏）：青框对左侧头像，金框对底部商店槽；偏了可在下方微调或点「两点校准」，套准后点「锁定位置」。
+          </p>
+        )}
         {notice && <p role="status" className="m-shop-cal-notice">{notice}</p>}
         {expanded && onUpdateCalibration && (
           <CalibrationDrawer settings={settings} overlay={overlay} adjusted={adjusted} onUpdate={onUpdateCalibration}>

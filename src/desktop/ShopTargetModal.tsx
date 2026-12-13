@@ -456,6 +456,7 @@ export interface ShopTargetModalProps {
   onRelaunchNormalGpu?: () => void | Promise<unknown>;
   productMode?: 'full' | 'telemetry';
   initialView?: 'pick' | 'calibrate';
+  initialBridgeState?: GameOverlayBridgeState | null;
 }
 
 export const ShopTargetModal: React.FC<ShopTargetModalProps> = (props) => {
@@ -482,6 +483,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   onRelaunchNormalGpu,
   productMode,
   initialView = 'pick',
+  initialBridgeState = null,
 }) => {
   const effectiveMode = productMode ?? PRODUCT_BRAND.mode;
   const isFullMode = effectiveMode === 'full';
@@ -520,7 +522,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
   const [calFeedback, setCalFeedback] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
-  const [liveBridgeState, setLiveBridgeState] = useState<GameOverlayBridgeState | null>(null);
+  const [liveBridgeState, setLiveBridgeState] = useState<GameOverlayBridgeState | null>(initialBridgeState);
   const calTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const presetInputRef = useRef<HTMLInputElement>(null);
 
@@ -867,6 +869,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
         : await getGameOverlayBridge()?.triggerCalibration(cancel ? 0 : 8000);
       if (raw && typeof raw === 'object' && 'visible' in raw) {
         state = raw as GameOverlayBridgeState;
+        setLiveBridgeState(state);
       }
     } catch {
       state = null;
@@ -1096,7 +1099,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
           </div>
         )}
 
-        {!safeGpu && (onTriggerCalibration || getGameOverlayBridge()?.triggerCalibration) && (
+        {!safeGpu && view !== 'calibrate' && (onTriggerCalibration || getGameOverlayBridge()?.triggerCalibration) && (
           <CalibrationGuide
             product={effectiveMode}
             surface="desktop"
@@ -1579,9 +1582,9 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                   ? `${liveBridgeState.viewportWidth}×${liveBridgeState.viewportHeight}`
                   : '待检测');
               const diagText = liveBridgeState?.safeGpu
-                ? '安全图形模式已停用透明覆层，请从主窗恢复硬件加速'
+                ? '安全图形模式已停用透明覆层，可点上方「恢复标准模式并重启」尝试恢复'
                 : liveBridgeState?.blockingReason === 'watcher-failed'
-                  ? '窗口探测进程启动受阻（可能被杀软拦截），点击下方校准按钮重试'
+                  ? '窗口探测服务已停止（可能被杀软拦截），点击下方「重试探测」重新拉起'
                   : liveBridgeState?.blockingReason === 'minimized'
                     ? '游戏窗口已最小化，恢复窗口后自动叠加'
                     : liveBridgeState?.blockingReason === 'no-game-window'
@@ -1623,30 +1626,64 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                   step={1}
                   value={clampUiScalePercent(effectivePrefs.uiScale)}
                   aria-label="游戏内界面缩放"
-                  disabled={Boolean(liveBridgeState?.pickTarget)}
+                  disabled={safeGpu || Boolean(liveBridgeState?.safeGpu || liveBridgeState?.pickTarget)}
                   onChange={e => applyPrefPatch({ uiScale: Number(e.target.value) })}
                 />
                 <span className="st-slider-bound">100%</span>
               </div>
 
               <div className="st-cal-actions">
-                <button
-                  type="button"
-                  className="st-cal-primary-btn"
-                  disabled={safeGpu || Boolean(liveBridgeState?.pickTarget)}
-                  onClick={() => void handleTriggerCalibration(Boolean(isInspecting && liveBridgeState?.calibrationPending))}
-                >
-                  <Crosshair size={14} />
-                  <span>{isInspecting ? liveBridgeState?.calibrationPending ? '取消等待试框' : '续时 8 秒' : '在游戏窗口显示校准框 (8秒)'}</span>
-                </button>
+                {(() => {
+                  const watcherFailed = liveBridgeState?.blockingReason === 'watcher-failed';
+                  const cancelPending = Boolean(isInspecting && liveBridgeState?.calibrationPending && !watcherFailed);
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        className="st-cal-primary-btn"
+                        disabled={safeGpu || Boolean(liveBridgeState?.safeGpu)}
+                        onClick={() => void handleTriggerCalibration(cancelPending)}
+                      >
+                        <Crosshair size={14} />
+                        <span>{watcherFailed ? '重试探测' : isInspecting ? liveBridgeState?.calibrationPending ? '取消等待试框' : '续时 8 秒' : '在游戏窗口显示校准框 (8秒)'}</span>
+                      </button>
+                      {isInspecting && !liveBridgeState?.calibrationPending && !watcherFailed && (
+                        <button
+                          type="button"
+                          className="st-cal-preset-btn"
+                          onClick={() => void handleTriggerCalibration(true)}
+                        >
+                          关闭试框
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
-              {isInspecting && liveBridgeState?.clientSource !== 'none' && (
-                <div className="st-cal-feedback" data-tone="ok" role="status">
-                  {liveBridgeState?.occluded || liveBridgeState?.prtsOccluded ? '请切回游戏查看试框。'
-                    : liveBridgeState?.calibrationPending || !liveBridgeState?.visible ? '正在准备试框，显示后开始计时。'
-                      : '正在试框 · 修改位置或缩放会重新计时。'}
-                </div>
-              )}
+              {(isInspecting || liveBridgeState?.blockingReason === 'watcher-failed') && (() => {
+                const reason = liveBridgeState?.blockingReason;
+                const noGame = reason === 'no-game-window' || !liveBridgeState?.clientSource || liveBridgeState.clientSource === 'none';
+                const isPending = Boolean(liveBridgeState?.calibrationPending || !liveBridgeState?.visible);
+                const blockedText = reason === 'watcher-failed'
+                  ? '窗口探测服务已停止（可能被安全软件拦截）：点上方「重试探测」重新拉起，若仍失败请重启软件。'
+                  : reason === 'minimized'
+                    ? '游戏窗口已最小化：还原游戏窗口后即刻显示试框并开始 8 秒计时。'
+                    : noGame
+                      ? '未检测到游戏窗口：请先启动明日方舟或模拟器（无边框窗口化 / 窗口化），切入画面后会自动显示试框。'
+                      : isPending
+                        ? (liveBridgeState?.occluded
+                          ? '游戏画面被其他窗口遮挡：切回游戏画面后立即显示试框并开始 8 秒计时。'
+                          : '正在准备试框图层，显示在游戏画面后才开始 8 秒计时（不影响点击游戏）。')
+                        : liveBridgeState?.prtsOccluded
+                          ? '试框已在画面上显示（8 秒自动关闭 · 不影响点击游戏）：青框对左侧头像，金框对底部商店槽；移开或最小化主窗即可查看全图，微调会自动续时。'
+                          : '试框已显示（8 秒自动关闭 · 不影响点击游戏）：青框对准左侧头像，金框对准底部商店卡槽；若偏移可在下方微调（自动续时）或点「两点校准」，套准后点「锁定位置」。';
+                const tone = (reason === 'watcher-failed' || reason === 'minimized' || noGame || (isPending && liveBridgeState?.occluded)) ? 'warn' : 'ok';
+                return (
+                  <div className="st-cal-feedback" data-tone={tone} data-testid="modal-cal-preview-status" role="status">
+                    {blockedText}
+                  </div>
+                );
+              })()}
               {calFeedback && (
                 <div className="st-cal-feedback" data-tone={calFeedback.tone} role="status">
                   {calFeedback.text}

@@ -3082,6 +3082,17 @@ public static class OverlayRegression {
     }
     Fill(detail,1010,120,411,495,6,0,159,255);
     Require(PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(detail,1010,640,1920,1080,165,0),"connected detail bar");
+    // When PRTS's own 3rd companion bar covers x=175..465 on top of the detail drawer's
+    // thick blue bar (yRef=554..565, x=0..672), the drawer must STILL be detected so it auto-hides!
+    byte[] occludedDetail = new byte[1010*640*4];
+    Fill(occludedDetail,1010,0,390,175,11,0,159,255);
+    Fill(occludedDetail,1010,468,390,210,11,0,159,255);
+    Require(PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(occludedDetail,1010,640,1920,1080,165,0),"companion-occluded thick detail bar still hides");
+    // Thin 3px portrait rim at x=32..142 + thick blue goal at x=468..678 must NOT trigger (misses left edge & thickness).
+    byte[] thinRimGoal = new byte[1010*640*4];
+    Fill(thinRimGoal,1010,32,390,110,3,0,159,255);
+    Fill(thinRimGoal,1010,468,390,210,11,0,159,255);
+    Require(!PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(thinRimGoal,1010,640,1920,1080,165,0),"thin portrait rim + goal cannot false-trigger");
     bool seen=true, visible=true; int streak=0;
     for(int i=0;i<6;i++) PrtsGameViewportWatcher.EvaluateBoardHudState(false,0,false,ref seen,ref streak,ref visible);
     Require(visible,"missing exit alone cannot hide the board");
@@ -3099,3 +3110,91 @@ public static class OverlayRegression {
       { windowsHide: true });
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
+
+test('R6: 试框在覆层已可见或两点校准中点击必置顶覆层、保留 HUD 在上并强制广播回执', () => {
+  const f = createFixture({ hudVisible: true, withShopCheckWatcher: true });
+  try {
+    f.emitViewport({ ...fittedFrame, foreground: true, prtsFocused: true });
+    f.invoke('game-overlay-companions', {
+      visible: true,
+      view: 'bonds',
+      style: 'minimal',
+      rows: [{ seat: 1, name: 'P1', shopLevel: 4, bonds: [], leaked: 0, assisted: 0, damage: 0, sharePct: 0, color: '#00e5ff' }],
+    });
+    const win = f.instances[0];
+    assert.ok(win && win.isVisible(), 'overlay already visible via live companions');
+
+    // Case 1: Already visible overlay -> triggerCalibration(8000) MUST still re-assert alwaysOnTop + moveTop + raise HUD
+    const callsBefore = win.calls.length;
+    const hudBefore = f.hudCalls.length;
+    const hudSentBefore = f.hudSent.length;
+    const preview1 = f.invoke('game-overlay-calibrate', 8000, f.hudWindow.webContents);
+    assert.equal(preview1.calibrationPreview, true);
+    assert.equal(preview1.visible, true);
+    const recentOverlay = win.calls.slice(callsBefore);
+    assert.ok(recentOverlay.some(c => c.method === 'setAlwaysOnTop' && c.args[0] === true), 're-assert alwaysOnTop on visible overlay');
+    assert.ok(recentOverlay.some(c => c.method === 'moveTop'), 're-raise visible overlay above game');
+    assert.equal(ignoresMouse(win), true, 'preview keeps click-through');
+    assert.ok(f.hudCalls.slice(hudBefore).some(c => c.method === 'moveTop'), 'keep HUD above preview wireframe');
+    assert.ok(f.hudSent.length > hudSentBefore, 'broadcast state to HUD');
+
+    // Case 2: Re-clicking 续时 8 秒 with identical state STILL forces broadcast to HUD & re-raises overlay
+    const callsBeforeRenew = win.calls.length;
+    const hudSentBeforeRenew = f.hudSent.length;
+    const preview2 = f.invoke('game-overlay-calibrate', 8000, f.hudWindow.webContents);
+    assert.equal(preview2.calibrationPreview, true);
+    assert.ok(win.calls.slice(callsBeforeRenew).some(c => c.method === 'moveTop'), 'renew re-raises overlay');
+    assert.ok(f.hudSent.length > hudSentBeforeRenew, 'renew forces fresh broadcast to HUD');
+
+    // Case 3: Active pickTarget -> clicking 试框 8 秒 cleanly exits pick, restores click-through, enters preview
+    const pickState = f.invoke('game-overlay-prefs', { pickTarget: 'left' }, f.hudWindow.webContents);
+    assert.equal(pickState.pickTarget, 'left');
+    assert.equal(ignoresMouse(win), false);
+    const fromPick = f.invoke('game-overlay-calibrate', 8000, f.hudWindow.webContents);
+    assert.equal(fromPick.pickTarget, null);
+    assert.equal(fromPick.calibrationPreview, true);
+    assert.equal(ignoresMouse(win), true, 'exiting pick via preview restores click-through');
+  } finally { f.cleanup(); }
+});
+
+test('R6 P2-01/03: 试框中途被挡暂停计时不静默过期，且最小化与无游戏窗口互切立刻广播 blockingReason', async () => {
+  const f = createFixture({ hudVisible: true, withShopCheckWatcher: true });
+  try {
+    // 1. Mid-preview occlusion clears timer so preview waits rather than expiring while hidden
+    f.emitViewport({ ...fittedFrame, foreground: true, prtsFocused: false, occluded: false });
+    const started = f.invoke('game-overlay-calibrate', 60, f.hudWindow.webContents);
+    assert.equal(started.calibrationPreview, true);
+    assert.equal(started.calibrationPending, false);
+
+    // Occluded by 3rd-party window -> hidden, pending=true, timer cleared
+    f.emitViewport({ ...fittedFrame, foreground: false, prtsFocused: false, occluded: true });
+    assert.equal(f.overlay.getState().visible, false);
+    assert.equal(f.overlay.getState().calibrationPending, true);
+
+    // Wait longer than 60ms while hidden: preview MUST still be armed (not silently expired!)
+    await new Promise(r => setTimeout(r, 95));
+    assert.equal(f.overlay.getState().calibrationPreview, true, 'hidden preview must not expire while occluded');
+
+    // Uncover game window -> overlay shows again and arms fresh 60ms countdown
+    f.emitViewport({ ...fittedFrame, foreground: true, prtsFocused: false, occluded: false });
+    assert.equal(f.overlay.getState().visible, true);
+    assert.equal(f.overlay.getState().calibrationPending, false);
+    await new Promise(r => setTimeout(r, 95));
+    assert.equal(f.overlay.getState().calibrationPreview, false, 'resumed preview finishes fresh countdown');
+
+    // 2. minimized <-> no-game-window transition broadcasts immediately
+    f.emitViewport({ client: 'pc', minimized: true, x: 0, y: 0, width: 1920, height: 1080 });
+    assert.equal(f.overlay.getState().blockingReason, 'minimized');
+    const sentBeforeClose = f.mainSent.length;
+    f.emitViewport({ client: 'none', minimized: false });
+    assert.equal(f.overlay.getState().blockingReason, 'no-game-window');
+    assert.ok(f.mainSent.length > sentBeforeClose, 'minimized -> no-game-window must broadcast to renderer');
+    assert.equal(f.mainSent.at(-1).payload.blockingReason, 'no-game-window');
+
+    const sentBeforeMin = f.mainSent.length;
+    f.emitViewport({ client: 'pc', minimized: true, x: 0, y: 0, width: 1920, height: 1080 });
+    assert.equal(f.overlay.getState().blockingReason, 'minimized');
+    assert.ok(f.mainSent.length > sentBeforeMin, 'no-game-window -> minimized must broadcast to renderer');
+    assert.equal(f.mainSent.at(-1).payload.blockingReason, 'minimized');
+  } finally { f.cleanup(); }
+});

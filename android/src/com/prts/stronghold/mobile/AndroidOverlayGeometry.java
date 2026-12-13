@@ -154,6 +154,7 @@ final class AndroidOverlayGeometry {
     }
 
     static final long SHOP_SAMPLE_GAP_MS = 750L;
+    static final long DETAIL_SAMPLE_STALE_MS = 2800L;
 
     // Pins contain only the unadjusted physical anchor. A zero-scale pin is an
     // explicitly confirmed system layout, not a fabricated successful reading.
@@ -801,6 +802,36 @@ final class AndroidOverlayGeometry {
     static boolean isDetailBlueBarPixel(int r, int g, int b) {
         return b >= 165 && (b - r) >= 90 && g >= 85 && g <= 230 && r <= 95;
     }
+    private static boolean hasDualSideDetailBlueRow(ByteBuffer buf, int limit, int w, int h, int rowStride, int pixelStride, int py, int offsetX, float xScale) {
+        if (py < 0 || py >= h) return false;
+        int rowOff = py * rowStride;
+        int edgeHit = 0, edgeTot = 0;
+        for (int e = 0; e < 3; e++) {
+            int px = Math.round(offsetX + (6f + e * 9f) * xScale);
+            int off = rowOff + px * pixelStride;
+            if (px < 0 || px >= w || off + 2 >= limit) continue;
+            if (isDetailBlueBarPixel(buf.get(off) & 0xff, buf.get(off + 1) & 0xff, buf.get(off + 2) & 0xff)) edgeHit++;
+            edgeTot++;
+        }
+        if (edgeTot < 2 || edgeHit < 2) return false;
+        int lHit = 0, lTot = 0, rHit = 0, rTot = 0;
+        for (int i = 0; i < 6; i++) {
+            int px = Math.round(offsetX + (20f + 680f * (i + 0.5f) / 24f) * xScale);
+            int off = rowOff + px * pixelStride;
+            if (px < 0 || px >= w || off + 2 >= limit) continue;
+            if (isDetailBlueBarPixel(buf.get(off) & 0xff, buf.get(off + 1) & 0xff, buf.get(off + 2) & 0xff)) lHit++;
+            lTot++;
+        }
+        for (int i = 15; i < 23; i++) {
+            int px = Math.round(offsetX + (20f + 680f * (i + 0.5f) / 24f) * xScale);
+            int off = rowOff + px * pixelStride;
+            if (px < 0 || px >= w || off + 2 >= limit) continue;
+            if (isDetailBlueBarPixel(buf.get(off) & 0xff, buf.get(off + 1) & 0xff, buf.get(off + 2) & 0xff)) rHit++;
+            rTot++;
+        }
+        return lTot >= 4 && lHit >= 4 && rTot >= 5 && rHit >= 4;
+    }
+
     static boolean detectDetailBlueBar(ByteBuffer buf, int limit, int w, int h, int rowStride, int pixelStride, int offsetX) {
         int gameW = Math.max(1, w - Math.max(0, offsetX) * 2);
         float xScale = Math.min(gameW / 1920f, h / 1080f);
@@ -819,21 +850,27 @@ final class AndroidOverlayGeometry {
                 if (isDetailBlueBarPixel(buf.get(off) & 0xff, buf.get(off + 1) & 0xff, buf.get(off + 2) & 0xff)) rHit++;
                 rTot++;
             }
-            if (rTot < 6 || (rHit / (float) rTot) < 0.45f) continue;
+            if (rTot < 6 || (rHit / (float) rTot) < 0.35f) continue;
 
-            // 头像描边和蓝色目标点在结算画面会共线；必须是横跨中间区域的同一条蓝条。
+            // 头像描边和蓝色目标点在结算画面会共线；匹配无遮挡连续蓝条，
+            // 或当自身第 3 席伴生条遮住中段时匹配贴左边沿且厚度 >= 6 ref-px 的双侧蓝条。
             int run = 0;
-            boolean spansMiddle = false;
+            boolean matched = false;
             for (int i = 0; i < 24; i++) {
                 int px = Math.round(offsetX + (20f + 680f * (i + 0.5f) / 24f) * xScale);
                 int off = rowOff + px * pixelStride;
                 if (px < 0 || px >= w || off + 2 >= limit) { run = 0; continue; }
                 if (isDetailBlueBarPixel(buf.get(off) & 0xff, buf.get(off + 1) & 0xff, buf.get(off + 2) & 0xff)) {
                     run++;
-                    if (run >= 8 && i >= 15 && i - run + 1 <= 10) { spansMiddle = true; break; }
+                    if (run >= 8 && i >= 15 && i - run + 1 <= 10) { matched = true; break; }
                 } else run = 0;
             }
-            if (!spansMiddle) continue;
+            if (!matched) {
+                int py2 = Math.round((yRef + 6) * yScale);
+                matched = hasDualSideDetailBlueRow(buf, limit, w, h, rowStride, pixelStride, py, offsetX, xScale)
+                        && hasDualSideDetailBlueRow(buf, limit, w, h, rowStride, pixelStride, py2, offsetX, xScale);
+            }
+            if (!matched) continue;
 
             int darkCnt = 0, darkTot = 0;
             for (int dy = 26; dy <= 58; dy += 16) {
@@ -912,5 +949,64 @@ final class AndroidOverlayGeometry {
         int x = Math.max(0, first.x - 6), y = Math.max(0, first.y - 6);
         return new RectInt(x, y, Math.max(0, Math.min(layout.fullW, last.x + last.width + 6) - x),
             Math.max(0, Math.min(layout.fullH, first.y + first.height + 6) - y));
+    }
+
+    static boolean rectsOverlap(RectInt a, RectInt b) {
+        if (a == null || b == null || a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) return false;
+        return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+    }
+
+    static RectInt rectIntersection(RectInt a, RectInt b) {
+        if (!rectsOverlap(a, b)) return null;
+        int x = Math.max(a.x, b.x);
+        int y = Math.max(a.y, b.y);
+        int r = Math.min(a.x + a.width, b.x + b.width);
+        int bot = Math.min(a.y + a.height, b.y + b.height);
+        return (r > x && bot > y) ? new RectInt(x, y, r - x, bot - y) : null;
+    }
+
+    /**
+     * Returns the maximum number of pass-through overlay rectangles (including {@code rects[index]})
+     * that share at least one common pixel, so every overlapping point respects Android 12+'s
+     * combined obscuring opacity limit.
+     */
+    static int maxOverlapDepthForIndex(RectInt[] rects, int index) {
+        if (rects == null || index < 0 || index >= rects.length) return 0;
+        RectInt base = rects[index];
+        if (base == null || base.width <= 0 || base.height <= 0) return 0;
+        return maxOverlapDepthSearch(rects, index, 0, base, 1);
+    }
+
+    private static int maxOverlapDepthSearch(RectInt[] rects, int selfIndex, int cursor, RectInt current, int depth) {
+        int best = depth;
+        for (int i = cursor; i < rects.length; i++) {
+            if (i == selfIndex) continue;
+            RectInt inter = rectIntersection(current, rects[i]);
+            if (inter != null) {
+                int candidate = maxOverlapDepthSearch(rects, selfIndex, i + 1, inter, depth + 1);
+                if (candidate > best) best = candidate;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Computes a per-window alpha for {@code layerCount} overlapping {@code FLAG_NOT_TOUCHABLE}
+     * overlay windows from the same UID such that {@code 1 - (1 - alpha)^layerCount <= maxObscuringOpacity}.
+     */
+    static float passThroughOverlayAlpha(float desiredAlpha, float maxObscuringOpacity, int layerCount) {
+        if (maxObscuringOpacity <= 0f || desiredAlpha <= 0f) return 0f;
+        int n = Math.max(1, layerCount);
+        double cap = Math.max(0.0d, Math.min(1.0d, maxObscuringOpacity));
+        double perLayer = n == 1
+            ? Math.max(0.0d, cap - 0.005d)
+            : Math.max(0.0d, 1.0d - Math.pow(Math.max(0.0d, 1.0d - cap), 1.0d / n) - 0.015d);
+        if (perLayer <= 0.001d) {
+            perLayer = n == 1
+                ? cap * 0.95d
+                : (1.0d - Math.pow(Math.max(0.0d, 1.0d - cap), 1.0d / n)) * 0.95d;
+        }
+        float limit = (float) Math.max(0.0d, Math.min(cap, perLayer));
+        return Math.min(desiredAlpha, limit);
     }
 }

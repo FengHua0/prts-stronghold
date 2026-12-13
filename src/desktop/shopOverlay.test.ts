@@ -3056,3 +3056,167 @@ test('两组锁只显示已确认状态，未识别与窗口阻断不可伪装�
     assert.match(renderToStaticMarkup(createElement(FrameTools, props)), /disabled=""/);
   }
 });
+
+test('试框预览卡片与主窗校准面板展示清晰的青框/金框含义与无窗口提示，且校准页不重复首次引导', () => {
+  const previewHtml = renderToStaticMarkup(createElement(GameOverlayApp, {
+    initialPayload: buildDemoOverlayPayload(100),
+    initialCalibrationPreview: true,
+    initialViewport: { width: 1920, height: 1080 },
+  }));
+  assert.match(previewHtml, /data-testid="overlay-cal-guide"/);
+  assert.match(previewHtml, /对齐试框（8 秒自动关闭 · 不影响点击游戏）/);
+  assert.match(previewHtml, /青框 = 左侧队友头像/);
+  assert.match(previewHtml, /金框 = 底部商店卡槽/);
+  assert.match(previewHtml, /两点校准/);
+  assert.match(previewHtml, /锁定位置/);
+
+  withMockBrowser(() => {
+    const activeModalHtml = renderToStaticMarkup(createElement(ShopTargetModal, {
+      open: true,
+      initialView: 'calibrate',
+      onClose: () => {},
+      productMode: 'full',
+      initialBridgeState: {
+        available: true,
+        safeGpu: false,
+        enabled: true,
+        shortcut: 'Alt+S',
+        uiScale: 100,
+        autoTriple: true,
+        stopOnGold: true,
+        showSubtag: true,
+        suggestUpgrade: true,
+        slotOrderMode: 'auto',
+        visible: true,
+        hasVisibleContent: false,
+        calibrationPreview: true,
+        calibrationPending: false,
+        dragging: false,
+        clientSource: 'pc',
+        blockingReason: 'ready',
+      },
+    }));
+    assert.doesNotMatch(activeModalHtml, /data-testid="calibration-guide"/, 'calibrate view hides duplicate guide banner');
+    assert.match(activeModalHtml, /data-testid="modal-cal-preview-status"/);
+    assert.match(activeModalHtml, /青框对准左侧头像/);
+    assert.match(activeModalHtml, /金框对准底部商店卡槽/);
+    assert.match(activeModalHtml, /关闭试框/);
+
+    const noWindowModalHtml = renderToStaticMarkup(createElement(ShopTargetModal, {
+      open: true,
+      initialView: 'calibrate',
+      onClose: () => {},
+      productMode: 'full',
+      initialBridgeState: {
+        available: true,
+        safeGpu: false,
+        enabled: true,
+        shortcut: 'Alt+S',
+        uiScale: 100,
+        autoTriple: true,
+        stopOnGold: true,
+        showSubtag: true,
+        suggestUpgrade: true,
+        slotOrderMode: 'auto',
+        visible: false,
+        hasVisibleContent: false,
+        calibrationPreview: true,
+        calibrationPending: true,
+        dragging: false,
+        clientSource: 'none',
+        blockingReason: 'no-game-window',
+      },
+    }));
+    assert.match(noWindowModalHtml, /未检测到游戏窗口/);
+
+    // P2-01: When preview is ALREADY visible over PRTS main window (prtsOccluded=true, calibrationPending=false),
+    // status strip MUST accurately report active preview rather than saying countdown starts later.
+    const prtsCoveredActiveHtml = renderToStaticMarkup(createElement(ShopTargetModal, {
+      open: true,
+      initialView: 'calibrate',
+      onClose: () => {},
+      productMode: 'full',
+      initialBridgeState: {
+        available: true,
+        safeGpu: false,
+        enabled: true,
+        shortcut: 'Alt+S',
+        uiScale: 100,
+        autoTriple: true,
+        stopOnGold: true,
+        showSubtag: true,
+        suggestUpgrade: true,
+        slotOrderMode: 'auto',
+        visible: true,
+        hasVisibleContent: false,
+        calibrationPreview: true,
+        calibrationPending: false,
+        prtsOccluded: true,
+        dragging: false,
+        clientSource: 'pc',
+        blockingReason: 'ready',
+      },
+    }));
+    assert.match(prtsCoveredActiveHtml, /试框已在画面上显示/);
+    assert.doesNotMatch(prtsCoveredActiveHtml, /切回画面后才开始/);
+
+    // P2-02: watcher-failed shows explicit retry button ("重试探测") instead of cancel-wait
+    const watcherFailedHtml = renderToStaticMarkup(createElement(ShopTargetModal, {
+      open: true,
+      initialView: 'calibrate',
+      onClose: () => {},
+      productMode: 'full',
+      initialBridgeState: {
+        available: false,
+        safeGpu: false,
+        enabled: true,
+        shortcut: 'Alt+S',
+        uiScale: 100,
+        autoTriple: true,
+        stopOnGold: true,
+        showSubtag: true,
+        suggestUpgrade: true,
+        slotOrderMode: 'auto',
+        visible: false,
+        hasVisibleContent: false,
+        calibrationPreview: true,
+        calibrationPending: true,
+        dragging: false,
+        clientSource: 'none',
+        blockingReason: 'watcher-failed',
+      },
+    }));
+    assert.match(watcherFailedHtml, /重试探测/);
+    assert.match(watcherFailedHtml, /窗口探测服务已停止/);
+
+    // P2-4: safeGpu disables uiScale slider & updates diagnostic copy to point to top recovery button
+    const safeGpuModalHtml = renderToStaticMarkup(createElement(ShopTargetModal, {
+      open: true,
+      initialView: 'calibrate',
+      onClose: () => {},
+      productMode: 'full',
+      safeGpu: true,
+      initialBridgeState: {
+        available: false,
+        safeGpu: true,
+        enabled: true,
+        shortcut: 'Alt+S',
+        uiScale: 100,
+        autoTriple: true,
+        stopOnGold: true,
+        showSubtag: true,
+        suggestUpgrade: true,
+        slotOrderMode: 'auto',
+        visible: false,
+        hasVisibleContent: false,
+        calibrationPreview: false,
+        calibrationPending: false,
+        dragging: false,
+        clientSource: 'none',
+        blockingReason: 'safe-gpu',
+      },
+    }));
+    assert.match(safeGpuModalHtml, /可点上方「恢复标准模式并重启」尝试恢复/);
+    assert.match(safeGpuModalHtml, /aria-label="游戏内界面缩放"[^>]*disabled=""/);
+  });
+});

@@ -1246,6 +1246,44 @@ public static class PrtsGameViewportWatcher {
     return total > 0 ? (crim / (double)total) : 0.0;
   }
 
+  static bool IsDetailBlueBarPixel(byte[] bgra, int off) {
+    int b = bgra[off];
+    int g = bgra[off + 1];
+    int r = bgra[off + 2];
+    return b >= 165 && (b - r) >= 90 && g >= 85 && g <= 230 && r <= 95;
+  }
+
+  // When PRTS's own 3rd companion bar overlaps the middle of the detail drawer's
+  // blue bar before hiding, require BOTH the far-left screen-edge segment
+  // (xRef 6..24, left of any avatar rim at xRef >= 32) and the right segment
+  // across >= 6 ref-px vertical thickness to stay immune to the 3px portrait rim.
+  static bool HasDualSideDetailBlueRow(byte[] bgra, int stripW, int stripH, int py, int offsetX, double xScale) {
+    if (py < 0 || py >= stripH) return false;
+    int rowOff = py * stripW * 4;
+    int edgeHit = 0, edgeTot = 0;
+    for (int e = 0; e < 3; e++) {
+      int px = (int)Math.Round(offsetX + (6.0 + e * 9.0) * xScale);
+      if (px < 0 || px >= stripW) continue;
+      if (IsDetailBlueBarPixel(bgra, rowOff + px * 4)) edgeHit++;
+      edgeTot++;
+    }
+    if (edgeTot < 2 || edgeHit < 2) return false;
+    int lHit = 0, lTot = 0, rHit = 0, rTot = 0;
+    for (int i = 0; i < 6; i++) {
+      int px = (int)Math.Round(offsetX + (20.0 + 680.0 * (i + 0.5) / 24.0) * xScale);
+      if (px < 0 || px >= stripW) continue;
+      if (IsDetailBlueBarPixel(bgra, rowOff + px * 4)) lHit++;
+      lTot++;
+    }
+    for (int i = 15; i < 23; i++) {
+      int px = (int)Math.Round(offsetX + (20.0 + 680.0 * (i + 0.5) / 24.0) * xScale);
+      if (px < 0 || px >= stripW) continue;
+      if (IsDetailBlueBarPixel(bgra, rowOff + px * 4)) rHit++;
+      rTot++;
+    }
+    return lTot >= 4 && lHit >= 4 && rTot >= 5 && rHit >= 4;
+  }
+
   public static bool EvaluateOperatorDetailBlueBar(byte[] bgra, int stripW, int stripH, int fullW, int fullH, int stripTopOffset, int offsetX) {
     if (bgra == null || stripW <= 0 || stripH <= 0 || fullW < 320 || fullH < 180) return false;
     if (bgra.Length < stripW * stripH * 4) return false;
@@ -1264,33 +1302,31 @@ public static class PrtsGameViewportWatcher {
       for (int i = 0; i < 12; i++) {
         int px = (int)Math.Round(offsetX + (380.0 + 300.0 * (i + 0.5) / 12.0) * xScale);
         if (px < 0 || px >= stripW) continue;
-        int off = rowOff + px * 4;
-        int b = bgra[off];
-        int g = bgra[off + 1];
-        int r = bgra[off + 2];
-        if (b >= 165 && (b - r) >= 90 && g >= 85 && g <= 230 && r <= 95) rHit++;
+        if (IsDetailBlueBarPixel(bgra, rowOff + px * 4)) rHit++;
         rTot++;
       }
-      if (rTot < 6 || (rHit / (double)rTot) < 0.45) continue;
+      if (rTot < 6 || (rHit / (double)rTot) < 0.35) continue;
 
       // The last portrait rim and the blue goal can share a scanline. Counting
-      // disconnected pixels made the overlay trigger its own hide/show loop.
-      // Require one connected bar spanning the gap between the two regions.
+      // thin disconnected pixels made the overlay trigger its own hide/show loop.
+      // Match either an unobstructed connected bar OR a thick (>=6 ref-px) bar
+      // anchored at the left screen edge when PRTS's 3rd companion bar covers the middle.
       int run = 0;
-      bool spansMiddle = false;
+      bool matched = false;
       for (int i = 0; i < 24; i++) {
         int px = (int)Math.Round(offsetX + (20.0 + 680.0 * (i + 0.5) / 24.0) * xScale);
         if (px < 0 || px >= stripW) { run = 0; continue; }
-        int off = rowOff + px * 4;
-        int b = bgra[off];
-        int g = bgra[off + 1];
-        int r = bgra[off + 2];
-        if (b >= 165 && (b - r) >= 90 && g >= 85 && g <= 230 && r <= 95) {
+        if (IsDetailBlueBarPixel(bgra, rowOff + px * 4)) {
           run++;
-          if (run >= 8 && i >= 15 && i - run + 1 <= 10) { spansMiddle = true; break; }
+          if (run >= 8 && i >= 15 && i - run + 1 <= 10) { matched = true; break; }
         } else run = 0;
       }
-      if (!spansMiddle) continue;
+      if (!matched) {
+        int py2 = (int)Math.Round((yRef + 6) * yScale) - stripTopOffset;
+        matched = HasDualSideDetailBlueRow(bgra, stripW, stripH, py, offsetX, xScale)
+          && HasDualSideDetailBlueRow(bgra, stripW, stripH, py2, offsetX, xScale);
+      }
+      if (!matched) continue;
 
       int darkCnt = 0;
       int darkTot = 0;
@@ -3491,10 +3527,10 @@ function installGameOverlay({
     }
   }
 
-  function broadcastState() {
+  function broadcastState({ force = false } = {}) {
     const snapshot = getState();
     const json = JSON.stringify(snapshot);
-    if (json === lastBroadcastJson) return snapshot;
+    if (!force && json === lastBroadcastJson) return snapshot;
     lastBroadcastJson = json;
     if (mainWindow && !mainWindow.isDestroyed()) {
       try { mainWindow.webContents.send('game-overlay-state', snapshot); } catch {}
@@ -3784,9 +3820,9 @@ function installGameOverlay({
       rendererLoaded = true;
       overlayWindowReady = true;
       clearReadyShowTimer();
-      reconcileWindow();
+      reconcileWindow({ raiseForCalibration: calibrationPreview });
       pushPayloadToOverlay();
-      broadcastState();
+      broadcastState({ force: calibrationPreview });
     });
 
     clearReadyShowTimer();
@@ -3808,7 +3844,7 @@ function installGameOverlay({
     }
   }
 
-  function reconcileWindow({ regainedFocus = false, broadcastIfVisibilityChanged = false, suppressHudRaise = false } = {}) {
+  function reconcileWindow({ regainedFocus = false, broadcastIfVisibilityChanged = false, suppressHudRaise = false, raiseForCalibration = false } = {}) {
     const prevVisible = overlayVisible;
     const shouldShow = !(pick && currentViewport?.prtsOccluded) && computeGameOverlayShouldShow({
       disposed,
@@ -3829,6 +3865,10 @@ function installGameOverlay({
     if (!shouldShow) {
       clearReadyShowTimer();
       clearDpiSettleTimer();
+      if (calibrationPreview && !pick && calibrationTimer) {
+        clearTimeout(calibrationTimer);
+        calibrationTimer = null;
+      }
       if (overlayWindow && !overlayWindow.isDestroyed()) {
         const isVis = typeof overlayWindow.isVisible === 'function' ? overlayWindow.isVisible() : overlayVisible;
         if (isVis) {
@@ -3875,7 +3915,10 @@ function installGameOverlay({
         if (!pick && !suppressHudRaise) {
           raiseHudAboveOverlay();
         }
-      } else if (regainedFocus) {
+      } else if (regainedFocus || raiseForCalibration) {
+        if (raiseForCalibration && !pick) {
+          try { win.setIgnoreMouseEvents(true); } catch {}
+        }
         try { win.setAlwaysOnTop(true, 'screen-saver'); } catch {}
         if (shouldMoveOverlayTop) {
           try { win.moveTop?.(); } catch {}
@@ -4163,12 +4206,12 @@ function installGameOverlay({
     }
   }
 
-  function refreshCalibration() {
+  function refreshCalibration({ forceBroadcast = false, raiseOverlay = false } = {}) {
     if (watcherFailed && calibrationPreview) maybeRecoverFailedWatcher();
     else syncWatcherShopConfig();
-    reconcileWindow();
+    reconcileWindow({ raiseForCalibration: raiseOverlay });
     pushPayloadToOverlay();
-    return broadcastState();
+    return broadcastState({ force: forceBroadcast });
   }
 
   function triggerCalibration(durationMs = DEFAULT_CALIBRATION_MS) {
@@ -4179,7 +4222,7 @@ function installGameOverlay({
       previewDuration = Math.min(MAX_CALIBRATION_MS, Math.max(1, Math.round(ms)));
       calibrationPreview = true;
     }
-    return refreshCalibration();
+    return refreshCalibration({ forceBroadcast: true, raiseOverlay: calibrationPreview });
   }
 
   function armCalibrationTimer(ms) {
@@ -4279,6 +4322,7 @@ function installGameOverlay({
       watcherLastError = '';
     }
     hasWatcherSample = true;
+    const prevMinimized = lastRawMinimized;
     lastRawMinimized = Boolean(raw.minimized);
     lastRawHwnd = (typeof raw.hwnd === 'string' && raw.hwnd.trim())
       ? raw.hwnd.trim()
@@ -4357,6 +4401,7 @@ function installGameOverlay({
       || (!prevGameFocused && nextGameFocused);
 
     const changed = (prevViewport?.client || 'none') !== (nextViewport?.client || 'none')
+      || prevMinimized !== lastRawMinimized
       || (prevViewport?.dipRect?.x ?? null) !== (nextViewport?.dipRect?.x ?? null)
       || (prevViewport?.dipRect?.y ?? null) !== (nextViewport?.dipRect?.y ?? null)
       || (prevViewport?.dipRect?.width ?? null) !== (nextViewport?.dipRect?.width ?? null)

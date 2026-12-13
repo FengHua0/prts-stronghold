@@ -483,9 +483,10 @@ export function MobileCaptureToggle({
         </button>
       </div>
       {capture?.status === 'error' && capture.message && (
-        <div className="m-capture-err" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 160 }}>
-            <AlertTriangle size={12} /> {capture.message}
+        <div className="m-capture-err" style={{ justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 6 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 5, flex: '1 1 220px', minWidth: 0, lineHeight: 1.4 }}>
+            <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: 2 }} />
+            <span>{capture.message}</span>
           </span>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             {!running && /加速器|其他 VPN|梯子/.test(capture.message) && (

@@ -967,17 +967,29 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                 </div>
               );
             })}
-            <div className="go-cal-pill">
-              双区对齐校准预览 · {Math.round(viewport.width)}×{Math.round(viewport.height)} @{dpiScalePct}% · UI {Math.round(effectiveUiScale)}%
-              {shopUiScale !== effectiveUiScale ? ` · 商店 ${shopUiScale}%` : ''}
-              {calibrationState.companionPositionLocked ? ' · 左框已锁定' : autoInsets?.locked ? ` · 自动锚点(${autoInsets.left}px)` : ''}
-              {calibrationState.shopPositionLocked && ' · 商店已锁定'}
-              {hasCustomCompanionCal && (
-                ` · 左框 X${companionCalibration.offsetX >= 0 ? `+${companionCalibration.offsetX}` : companionCalibration.offsetX} Y${companionCalibration.offsetY >= 0 ? `+${companionCalibration.offsetY}` : companionCalibration.offsetY} ${companionCalibration.scale}%`
-              )}
-              {hasCustomShopCal && (
-                ` · 商店 X${shopCalibration.offsetX >= 0 ? `+${shopCalibration.offsetX}` : shopCalibration.offsetX} Y${shopCalibration.offsetY >= 0 ? `+${shopCalibration.offsetY}` : shopCalibration.offsetY} ${shopCalibration.scale}%`
-              )}
+            <div className="go-cal-pill" data-testid="overlay-cal-guide">
+              <div className="go-cal-pill-head">
+                <strong>对齐试框（8 秒自动关闭 · 不影响点击游戏）</strong>
+              </div>
+              <div className="go-cal-pill-legend">
+                <span className="go-cal-swatch is-left"><i aria-hidden="true" />青框 = 左侧队友头像（核对是否套准头像）</span>
+                <span className="go-cal-swatch is-shop"><i aria-hidden="true" />金框 = 底部商店卡槽（休战期亦预显位置）</span>
+              </div>
+              <div className="go-cal-pill-action">
+                套准即正常；若偏移可在「框位校准」微调 X/Y/缩放（微调自动续时）或点「两点校准」，对齐后点「锁定位置」。
+              </div>
+              <div className="go-cal-pill-meta">
+                双区对齐校准预览 · {Math.round(viewport.width)}×{Math.round(viewport.height)} @{dpiScalePct}% · UI {Math.round(effectiveUiScale)}%
+                {shopUiScale !== effectiveUiScale ? ` · 商店 ${shopUiScale}%` : ''}
+                {calibrationState.companionPositionLocked ? ' · 左框已锁定' : autoInsets?.locked ? ` · 自动锚点(${autoInsets.left}px)` : ''}
+                {calibrationState.shopPositionLocked && ' · 商店已锁定'}
+                {hasCustomCompanionCal && (
+                  ` · 左框 X${companionCalibration.offsetX >= 0 ? `+${companionCalibration.offsetX}` : companionCalibration.offsetX} Y${companionCalibration.offsetY >= 0 ? `+${companionCalibration.offsetY}` : companionCalibration.offsetY} ${companionCalibration.scale}%`
+                )}
+                {hasCustomShopCal && (
+                  ` · 商店 X${shopCalibration.offsetX >= 0 ? `+${shopCalibration.offsetX}` : shopCalibration.offsetX} Y${shopCalibration.offsetY >= 0 ? `+${shopCalibration.offsetY}` : shopCalibration.offsetY} ${shopCalibration.scale}%`
+                )}
+              </div>
             </div>
           </div>
         )}
