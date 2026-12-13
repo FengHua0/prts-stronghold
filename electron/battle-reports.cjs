@@ -192,6 +192,7 @@ function buildReportStructuralSignature(report, status) {
   return JSON.stringify([
     status || '',
     capture.match ?? null,
+    capture.continuity ?? null,
     capture.round ?? null,
     capture.phase ?? null,
     capture.self ?? null,
@@ -319,7 +320,35 @@ function installBattleReports({
     return null;
   }
 
-  function emitReportUpdate(report, childRun) {
+  let transientTimer;
+  let transientStatus;
+  function clearTransientStatus() {
+    clearTimeout(transientTimer);
+    transientTimer = transientStatus = undefined;
+  }
+
+  let pendingLeave;
+  function cancelLeave() {
+    clearTimeout(pendingLeave);
+    pendingLeave = undefined;
+  }
+
+  function emitReportUpdate(report, childRun, expired = false) {
+    const prior = pendingCoalescedReport?.report ?? state.report;
+    if (!expired && report === null && prior?.capture?.continuity && prior.capture.phase !== 'end') {
+      // A transport close isn't a settlement. Keep the original deadline across repeated nulls.
+      if (!pendingLeave) {
+        pendingLeave = setTimeout(() => emitReportUpdate(null, childRun, true), 30000);
+        pendingLeave.unref?.();
+      }
+      return;
+    }
+    cancelLeave();
+    if (transientStatus) {
+      const status = transientStatus;
+      clearTransientStatus();
+      if (!report) publish({ status });
+    }
     if (report) lastBossSummary = bossSummary(report);
     const coalesceWindow = Number.isFinite(telemetryCoalesceMs) && telemetryCoalesceMs > 0 ? telemetryCoalesceMs : 0;
     const effectiveWindow = report?.capture?.phase === 'boss' ? Math.min(coalesceWindow, 100) : coalesceWindow;
@@ -382,6 +411,8 @@ function installBattleReports({
   mainWindow.on('focus', onWindowFocus);
 
   function stop() {
+    clearTransientStatus();
+    cancelLeave();
     const previous = worker;
     worker = undefined;
     clearTimeout(startupTimer);
@@ -469,6 +500,7 @@ function installBattleReports({
       autoRestartCount = 0;
       backgroundRecoveryAttempts = 0;
     }
+    if (isAutoRetry && state.report?.capture?.continuity) emitReportUpdate(null, state.reportRun);
     const { command, args, cwd } = windowsWorkerLaunch(app, product);
     const hotCatalogDir = resolveHotCatalogDir();
     const spawnArgs = [...args, '--battle-report'];
@@ -602,6 +634,21 @@ function installBattleReports({
             }, healthyResetMs);
             if (typeof healthyTimer.unref === 'function') healthyTimer.unref();
           }
+          // A single process/table refresh miss should not reset the HUD or ban sync.
+          // Keep the original deadline even when waiting/connecting alternate.
+          if (state.status === 'listening' && state.report?.capture?.continuity
+              && state.report.capture.phase !== 'end' && ['waiting', 'connecting'].includes(message.status)) {
+            transientStatus = message.status;
+            if (!transientTimer) {
+              transientTimer = setTimeout(() => {
+                if (worker === child && transientStatus) publish({ status: transientStatus });
+                clearTransientStatus();
+              }, 8000);
+              transientTimer.unref?.();
+            }
+            continue;
+          }
+          clearTransientStatus();
           const flushed = pendingCoalescedReport;
           clearTelemetryCoalesce();
           if (flushed) {
@@ -631,8 +678,7 @@ function installBattleReports({
       restarting: isAutoRetry,
       autoRestartCount,
       failureReason: isAutoRetry ? state.failureReason : '',
-      report: null,
-      reportRun: childRun,
+      ...(isAutoRetry && state.report?.capture?.continuity ? {} : { report: null, reportRun: childRun }),
       clientSource: 'none',
       mumuWindow: null,
     });

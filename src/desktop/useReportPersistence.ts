@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import {
   markArchivedBattleReport,
   mergeLoadedHistory,
+  rememberReportNumbers,
   recordStorageId,
   removeHistoryRecord,
   type ReportRecord,
@@ -42,6 +43,7 @@ function fingerprintRecord(entry: ReportRecord): string {
   return [
     recordStorageId(entry),
     entry.label,
+    entry.report.continuity ?? '',
     entry.report.catalogVersion ?? '',
     entry.report.current ?? 0,
     rounds.length,
@@ -113,6 +115,11 @@ export function useReportPersistence({
   const latestRecordsRef = useRef(records);
   latestRecordsRef.current = records;
 
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => {
+    if (!disabled && hydrated) rememberReportNumbers(latestRecordsRef.current);
+  }, [disabled, hydrated, records.live?.label, records.history]);
+
   // 1. 启动自动加载已落盘战报（桌面优先本地目录，旧壳或浏览器回退 localStorage）
   useEffect(() => {
     if (disabled) return;
@@ -129,8 +136,10 @@ export function useReportPersistence({
             setRecords(prev => mergeLoadedHistory(prev, res.records));
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => { if (mounted) setHydrated(true); });
     } else {
+      setHydrated(true);
       const localSaved = loadFallbackRecords();
       if (localSaved.length > 0) {
         setRecords(prev => mergeLoadedHistory(prev, localSaved));
@@ -159,7 +168,7 @@ export function useReportPersistence({
 
   // 2. 历史归档 / 手动改名 / 席位确认立刻落盘（仅监听 records.history，避免 4Hz live 包触发全量扫描）
   useEffect(() => {
-    if (disabled) return;
+    if (disabled || !hydrated) return;
     if (!storeApi) {
       saveFallbackRecords(latestRecordsRef.current);
       return;
@@ -169,21 +178,19 @@ export function useReportPersistence({
         void persistSingle(item);
       }
     }
-  }, [disabled, persistSingle, records.history, storeApi]);
+  }, [disabled, hydrated, persistSingle, records.history, storeApi]);
 
   // 3. 实时对局节流落盘（1.2s）+ 退出前兜底刷盘
   useEffect(() => {
-    if (disabled || !isPersistable(records.live)) return;
-    if (!storeApi) {
-      const timer = window.setTimeout(() => saveFallbackRecords(latestRecordsRef.current), 1200);
-      return () => window.clearTimeout(timer);
-    }
-    const target = records.live;
-    const timer = window.setTimeout(() => {
-      void persistSingle(target);
+    if (disabled || !hydrated || !isPersistable(records.live)) return;
+    // A trailing debounce never fires while snapshots arrive every 250ms.
+    const timer = window.setInterval(() => {
+      const target = latestRecordsRef.current.live;
+      if (!storeApi) saveFallbackRecords(latestRecordsRef.current);
+      else if (target) void persistSingle(target);
     }, 1200);
-    return () => window.clearTimeout(timer);
-  }, [disabled, persistSingle, records.live, storeApi]);
+    return () => window.clearInterval(timer);
+  }, [disabled, hydrated, persistSingle, records.live?.key, records.live?.storageId, !!records.live?.report.rounds.length, !!records.live?.report.telemetry?.operators?.length, storeApi]);
 
   useEffect(() => {
     if (disabled) return;
@@ -222,7 +229,7 @@ export function useReportPersistence({
           markArchivedBattleReport(item.report);
           savedFingerprintsRef.current.set(recordStorageId(item), fingerprintRecord(item));
         }
-        setRecords(prev => ({ live: prev.live, history: res.records }));
+        setRecords(prev => mergeLoadedHistory({ live: prev.live, history: [] }, res.records));
         setNotice(res.migratedCount > 0
           ? `已切换保存路径，并自动迁移 ${res.migratedCount} 局本地战报。`
           : '已切换本地战报保存路径。');
@@ -247,7 +254,7 @@ export function useReportPersistence({
         markArchivedBattleReport(item.report);
         savedFingerprintsRef.current.set(recordStorageId(item), fingerprintRecord(item));
       }
-      setRecords(prev => ({ live: prev.live, history: res.records }));
+      setRecords(prev => mergeLoadedHistory({ live: prev.live, history: [] }, res.records));
       setNotice(res.config?.dir ? `已恢复默认战报路径：${res.config.dir}` : '已恢复为默认战报路径。');
     } catch {
       setError('恢复默认路径失败。');

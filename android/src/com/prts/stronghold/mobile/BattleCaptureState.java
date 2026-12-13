@@ -574,6 +574,8 @@ final class BattleCaptureState {
 
     private static int matchSerial = 0;
     private static int lastMatchSerial = 0;
+    // Stable across drawer recreation, WebView reloads, hour boundaries and seat changes.
+    private static String careerMatchKey = "";
 
     private static final List<JSONObject> broadcastMilestones = new ArrayList<>();
     private static int currentRound = 0;
@@ -1004,6 +1006,7 @@ final class BattleCaptureState {
         broadcastMilestones.clear();
         clearProtocolState();
         matchSerial = 0;
+        careerMatchKey = "";
         currentRound = 0;
         phase = "idle";
         selfSeat = 0;
@@ -1085,6 +1088,8 @@ final class BattleCaptureState {
     static synchronized void accept(StrongholdWireDecoder.Event ev, long wallNowMs, long monoNowMs) {
         long now = wallNowMs;
         if (ev == null) return;
+        if ("phase".equals(ev.kind) && stageSeed != 0 && ev.stageSeed == stageSeed
+                && ev.round > 0 && ev.round < currentRound) return; // delayed replay after foreground resume
         stateVersion++;
         messageCount++;
         lastUpdateAt = now;
@@ -3079,6 +3084,10 @@ final class BattleCaptureState {
             obj.put("packets", packetCount);
             obj.put("messages", messageCount);
             obj.put("matchSerial", matchSerial);
+            if (matchSerial > 0) {
+                if (careerMatchKey.isEmpty()) careerMatchKey = "mobile:" + java.util.UUID.randomUUID();
+                obj.put("matchKey", careerMatchKey);
+            }
             obj.put("boss_id", bossIdRaw).put("hidden_boss_id", hiddenBossIdRaw)
                 .put("prep_trace_count", prepTrace.length());
             if (prepTraceTruncated) obj.put("prep_trace_truncated", true);

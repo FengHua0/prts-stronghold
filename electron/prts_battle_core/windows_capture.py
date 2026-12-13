@@ -483,6 +483,7 @@ def segments(
     game_servers = set()
     unavailable_streak = 0
     table_error_streak = 0
+    missing_since = {}
 
     def defer_game(segment: Segment) -> None:
         if (segment.src in game_servers or segment.dst in game_servers
@@ -531,7 +532,17 @@ def segments(
                     connections = previous
                 game_servers = {server for _, server in connections}
                 next_connection_check = now + _CONNECTION_INTERVAL
-                if retired := previous - connections:
+                # An empty table while switching windows is not a confirmed disconnect.
+                # Keep only retirement metadata; never accept traffic for a missing owner.
+                for key in previous - connections:
+                    missing_since.setdefault(key, now)
+                for key in connections:
+                    missing_since.pop(key, None)
+                retired = {key for key, since in missing_since.items()
+                           if now - since >= 8.0 or (key in previous and connections - previous)}
+                if retired:
+                    for key in retired:
+                        del missing_since[key]
                     yield RetiredConnections(frozenset(retired))
             if refresh_receivers:
                 if on_source is not None and (client != last_client or _window_shifted(mumu_window, last_window)):

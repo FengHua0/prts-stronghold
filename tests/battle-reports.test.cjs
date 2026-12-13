@@ -2705,3 +2705,49 @@ test('terminal prep_trace snapshot and pending coalesced report are delivered be
     br.dispose();
   }
 });
+
+test('focus loss, brief disconnect, bounded resume and confirmed end', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {},
+  });
+  const win = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false, webContents: Object.assign(new EventEmitter(), { send() {} }),
+  });
+  let latest, status;
+  const service = installBattleReports({
+    app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
+    mainWindow: win, ipcMain: { handle() {}, removeHandler() {} }, product: loadProduct('stronghold'),
+    hasNpcapFn: () => true, spawnFn: () => child, telemetryCoalesceMs: 0,
+    onPublish: state => { latest = state.report; status = state.status; },
+  });
+  t.after(() => service.dispose());
+  service.start();
+  const emit = msg => child.stdout.write(JSON.stringify(msg) + '\n');
+  const send = (round, phase = 'prep') => emit({ kind: 'report', report: round ? {
+    capture: { match: 1, continuity: 'a'.repeat(32), round, phase }, rounds: { [round]: { phase } },
+  } : null });
+  emit({ kind: 'status', status: 'listening' });
+  send(8); win.emit('blur');
+  emit({ kind: 'status', status: 'waiting' }); t.mock.timers.tick(2500);
+  emit({ kind: 'status', status: 'connecting' }); t.mock.timers.tick(2500);
+  assert.equal(status, 'listening');
+  emit({ kind: 'status', status: 'listening' });
+  send(null); t.mock.timers.tick(12000);
+  assert.equal(latest.capture.round, 8);
+  win.emit('focus'); send(9); t.mock.timers.tick(31000);
+  assert.equal(latest.capture.round, 9);
+  send(null); t.mock.timers.tick(29000); send(null); t.mock.timers.tick(1001);
+  assert.equal(latest, null);
+  send(15, 'end'); send(null); assert.equal(latest, null);
+});
+
+test('overlay headers collapse only; exit requires separate confirmation', () => {
+  const read = name => fs.readFileSync(path.resolve(__dirname, '..', name), 'utf8');
+  const service = read('android/src/com/prts/stronghold/mobile/OverlayService.java');
+  assert.doesNotMatch(service, /toolbarChip\(panelTopBar, "×"/);
+  assert.match(service, /toolbarChip\(panelTopBar, "收起".*collapseDrawer/);
+  assert.doesNotMatch(read('src/desktop/HudStripApp.tsx'), /setOpen\(false\)/);
+  for (const name of ['MobileApp', 'TelemetryMobileApp']) assert.match(read(`src/mobile/${name}.tsx`), /<OverlayExit onExit=/);
+  for (const name of ['App', 'desktop/TelemetryApp', 'desktop/MumuDrawerApp']) assert.match(read(`src/${name}.tsx`), /hudState\?\.open && !window.confirm/);
+});

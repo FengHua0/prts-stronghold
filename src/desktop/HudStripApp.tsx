@@ -3947,17 +3947,6 @@ export default function HudStripApp({
               {ribbonExpanded ? '收起 ▴' : (isLiveBossRibbon ? '首领战况 ▾' : isLiteBrand ? '战报/详情 ▾' : '阵容/详情 ▾')}
             </button>
 
-            {!previewState && hudApi && (
-              <button
-                type="button"
-                className="d-hud-v2-close-btn"
-                title="关闭顶边悬浮终端"
-                aria-label="关闭悬浮窗"
-                onClick={() => void hudApi.setOpen(false)}
-              >
-                <X size={11} />
-              </button>
-            )}
           </div>
 
           {showPrepRemindersBar && (
@@ -4721,20 +4710,7 @@ export default function HudStripApp({
               >
                 已穿透 · 回主窗解锁
               </span>
-            ) : (
-              <button
-                type="button"
-                className="d-hud-mini-action-btn"
-                aria-label="关闭悬浮条"
-                title="关闭悬浮条"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void hudApi?.setOpen(false);
-                }}
-              >
-                <X size={12} />
-              </button>
-            )}
+            ) : null}
           </div>
         </div>
       ) : (
@@ -4996,24 +4972,6 @@ export default function HudStripApp({
                 }}
               >
                 <Lock size={11} />穿透
-              </button>
-              <button
-                type="button"
-                onClick={() => void hudApi?.setOpen(false)}
-                title="关闭悬浮条"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  padding: '2px 5px',
-                  color: hudTheme.textMuted,
-                  border: `1px solid ${hudTheme.controlBorder}`,
-                  background: hudTheme.controlBg,
-                  borderRadius: '2px',
-                  cursor: 'pointer',
-                }}
-              >
-                <X size={12} />
               </button>
             </div>
           )}

@@ -1,3 +1,4 @@
+import { OverlayExit } from './OverlayExit';
 // 青逝痕 Tenkinoko 制作
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -196,6 +197,7 @@ export default function TelemetryMobileApp() {
   const [themeId, setThemeId] = useState<DesktopThemeId>(readDesktopTheme);
   useEffect(() => subscribeDesktopTheme(setThemeId), []);
   type LiteOverlayBridge = AndroidHudBridge & {
+    stopOverlay?(): void;
     setHudTheme?(theme: DesktopThemeId): void;
     setRibbonDock?(dock: 'center' | 'right' | 'left'): void;
     setLeftCompanionStyle?(style: 'minimal' | 'frosted'): void;
@@ -943,6 +945,12 @@ export default function TelemetryMobileApp() {
                     <span className={`m-sysmenu-badge${hotUpdateSummary?.hasUpdate ? ' is-alert' : ''}`}>{hotUpdateSummary?.label || '检查更新'}</span>
                   </button>
                 )}
+              {overlay && getLiteOverlayBridge()?.stopOverlay && (
+                <OverlayExit onExit={() => {
+                  setSysMenuOpen(false);
+                  getLiteOverlayBridge()?.stopOverlay?.();
+                }} />
+              )}
               </div>
               <button
                 type="button"

@@ -771,7 +771,10 @@ export default function TelemetryApp({
               aria-pressed={Boolean(hudState?.open)}
               aria-label={hudState?.open ? '关闭悬浮窗' : '打开悬浮窗'}
               title="打开/关闭置顶悬浮窗（右键强制复位召回当前屏幕顶边）"
-              onClick={() => void desktopAPI?.hud?.setOpen(!hudState?.open)}
+              onClick={() => {
+                if (hudState?.open && !window.confirm('关闭悬浮窗？如只想收起面板，请点浮窗上的「收起」。')) return;
+                void desktopAPI?.hud?.setOpen(!hudState?.open);
+              }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 if (typeof desktopAPI?.hud?.recall === 'function') {

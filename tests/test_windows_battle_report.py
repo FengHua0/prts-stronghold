@@ -1587,6 +1587,32 @@ class LiveCaptureTests(unittest.TestCase):
         self.assertNotEqual(reports[0]['capture']['match'], reports[-1]['capture']['match'])
         self.assertNotIn('Synthetic', diagnostics.getvalue())
 
+    def test_same_seed_keeps_opaque_continuity_across_worker_restart(self):
+        tokens = []
+        for number in (2, 8):
+            payload = roster_frame(1, {1: 'example', 2: 'synthetic'}, scene_round=number)
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                collect_reports([(segment(OLD[::-1], 1, payload), 'down')], Event(), lambda _: None)
+            capture = json.loads(out.getvalue().splitlines()[0])['report']['capture']
+            self.assertRegex(capture['continuity'], r'^[a-f0-9]{32}$')
+            tokens.append(capture['continuity'])
+        self.assertEqual(tokens[0], tokens[1])
+
+    def test_focus_gap_does_not_retire_match_but_long_absence_does(self):
+        stopped = Event()
+        with patch('electron.prts_battle_core.windows_capture.game_pids', return_value={1}), \
+             patch('electron.prts_battle_core.windows_capture.game_connections', side_effect=[{OLD}, set(), {OLD}, set(), set()]), \
+             patch('electron.prts_battle_core.windows_capture.monotonic', side_effect=[0, 0.3, 2, 3, 12]), \
+             patch('electron.prts_battle_core.windows_capture.open_receiver'), \
+             patch('electron.prts_battle_core.windows_capture.select', return_value=([], [], [])), redirect_stderr(io.StringIO()):
+            stream = segments(stopped, lambda _: None)
+            try:
+                self.assertEqual([next(stream) for _ in range(4)], [None] * 4)
+                self.assertEqual(next(stream), RetiredConnections(frozenset({OLD})))
+            finally:
+                stream.close()
+
     def test_capture_emits_retirement_without_fin_or_reset(self):
         stopped = Event()
         with patch('electron.prts_battle_core.windows_capture.game_pids', return_value={1}), \

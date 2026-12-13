@@ -4581,7 +4581,6 @@ public class OverlayService extends Service {
             alphaButton = toolbarChip(panelTopBar, alphaLabel(), "切换悬浮窗透明度", 0xff38bdf8, v -> cyclePanelAlphaFromBridge(this));
             sizeButton = toolbarChip(panelTopBar, isWidePanel() ? "窄窗" : "宽窗", "切换宽窄抽屉", 0xffe0e6ff, v -> toggleWidePanelFromBridge(this));
             toolbarChip(panelTopBar, "收起", getString(R.string.overlay_collapse), 0xffe0e6ff, v -> collapseDrawer());
-            toolbarChip(panelTopBar, "×", isLiteTelemetryMode() ? "退出悬浮战报仪" : "退出悬浮助手", 0xffff6b8b, v -> exitHudOrStop());
         } else {
             // Full 版由 WebView 渲染完整抽屉顶栏，原生层仅留超薄 10dp 拖拽条防双顶栏叠床架屋
             panelTopBar.setGravity(Gravity.CENTER);

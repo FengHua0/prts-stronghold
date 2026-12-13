@@ -328,6 +328,7 @@ export interface PrepTraceFrame {
 
 export interface BattleReport {
   match: number | null;
+  continuity?: string;
   current: number | null;
   livePhase?: string;
   liveState?: number | null;
@@ -1097,6 +1098,7 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
     ? liveStateRaw
     : null;
   return repairReportDiyOperators({ match: number(capture?.match), current: rawCurrentRound,
+    ...(/^[a-f0-9]{32}$/.test(text(capture?.continuity)) ? { continuity: text(capture?.continuity) } : {}),
     livePhase, liveState, self, mode, stageId,
     selfBySettlement: self !== null && capture?.self_basis === 'help',
     selfManual: false,

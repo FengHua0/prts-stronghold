@@ -279,13 +279,17 @@ public class MainActivity extends Activity {
             OverlayService.stopActive();
             showGuide();
         });
-        actionButton(body, "关闭" + overlayLabel() + "与抓包", cardBg, cardStroke, 0xffc7cef5, 40, v -> {
+        actionButton(body, "关闭" + overlayLabel() + "与抓包", cardBg, cardStroke, 0xffc7cef5, 40, v -> new AlertDialog.Builder(this)
+            .setTitle("关闭" + overlayLabel() + "与抓包？")
+            .setMessage("悬浮球会消失，实时同步将停止。只想隐藏面板，请在浮窗中点「收起」。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确认关闭", (dialog, which) -> {
             stopService(new Intent(this, OverlayService.class));
             stopService(new Intent(this, CovenantScanService.class));
             StrongholdVpnService.stopActive(this);
             updatePermission();
             Toast.makeText(this, overlayLabel() + "与抓包已关闭，本局进度已保留", Toast.LENGTH_SHORT).show();
-        });
+        }).show());
 
         // 精简说明卡片
         LinearLayout tipsCard = new LinearLayout(this);

@@ -283,6 +283,16 @@ public final class StabilityAndResilienceTest {
         phaseR4.players.put(1, "Doctor");
         phaseR4.players.put(2, "Amiya");
         BattleCaptureState.accept(phaseR4);
+        org.json.JSONObject beforeResume = new org.json.JSONObject(BattleCaptureState.jsonForLivePoll());
+        StrongholdWireDecoder.Event replay = new StrongholdWireDecoder.Event("phase");
+        replay.messageId = 300;
+        replay.stageSeed = phaseR4.stageSeed;
+        replay.round = 1;
+        replay.phase = "prep";
+        BattleCaptureState.accept(replay);
+        org.json.JSONObject afterResume = new org.json.JSONObject(BattleCaptureState.json());
+        check(afterResume.getInt("round") == 4 && afterResume.getInt("matchSerial") == beforeResume.getInt("matchSerial"), "resume cannot rewind a seeded match");
+        check(afterResume.getString("matchKey").equals(beforeResume.getString("matchKey")), "drawer and foreground use one career id");
 
         StrongholdWireDecoder.Event liveKill = new StrongholdWireDecoder.Event("help_kill");
         liveKill.helpKills.add(new StrongholdWireDecoder.HelpKill(701, false, 2, 1, "enemy_1006_shield_2"));

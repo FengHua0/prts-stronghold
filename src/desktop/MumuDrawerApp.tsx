@@ -708,6 +708,7 @@ export default function MumuDrawerApp({
   const toggleHudWindow = async () => {
     const hudApi = window.electronAPI?.hud;
     if (!hudApi) return;
+    if (hudState?.open && !window.confirm('关闭悬浮窗？如只想收起面板，请点浮窗上的「收起」。')) return;
     await hudApi.setOpen(!hudState?.open);
   };
 

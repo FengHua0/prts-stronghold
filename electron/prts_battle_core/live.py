@@ -2,6 +2,7 @@
 """Emits only local battle summaries; no external connections or files."""
 
 import ctypes as ct
+import hashlib
 import json
 import os
 import sys
@@ -217,6 +218,11 @@ def collect_reports(results, stopped: Event, status, *, inspector: PcBattleInspe
                 for key in ("match", "round", "phase", "state", "self", "self_basis")
                 if key in capture
             }
+            if conn.match_key and conn.match_key[1]:
+                # Opaque local identity survives worker restart and spectator seat changes.
+                # Do not send roster identifiers, seed, socket or generation to the UI.
+                identity = json.dumps(conn.match_key[:2], separators=(",", ":"))
+                report["capture"]["continuity"] = hashlib.sha256(identity.encode()).hexdigest()[:32]
             # Keep display names only in the local renderer feed; diagnostics contain counts, not names.
             encoded = json.dumps({"kind": "report", "report": report}, ensure_ascii=False, allow_nan=False)
             if encoded != last_report:

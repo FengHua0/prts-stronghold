@@ -3161,3 +3161,48 @@ test('buildBossHpBarLayout never emits 100% dealt + 0.1% remaining contradiction
   assert.ok(barNoLive);
   assert.ok(Number(barNoLive.dealtPctText) + Number(barNoLive.remainPctText) <= 100.0001);
 });
+
+test('same seeded game resumes a single stored record across worker runs and slow hydration', async () => {
+  const { mergeLoadedHistory, recordStorageId } = await import('./battleReports');
+  const frame = (match: number, round: number, token = 'a') => readBattleReport({
+    capture: { match, round, continuity: token.repeat(32) }, players: {}, rounds: { [round]: { phase: 'prep' } },
+  });
+  const first = updateLiveReport({ history: [] }, frame(10, 2), 1, 1000).live!;
+  const id = recordStorageId(first);
+  const stored = { ...first, storageId: id, key: `saved:${id}`, manualNames: { 1: 'seat' } };
+  const early = updateLiveReport({ history: [] }, frame(1, 8), 2, 241000);
+  for (const records of [mergeLoadedHistory(early, [stored]),
+    updateLiveReport({ history: [stored] }, frame(1, 8), 2, 241000)]) {
+    const gap = updateLiveReport(records, null, 2, 241020);
+    const resumed = updateLiveReport(gap, frame(3, 15), 3, 245000);
+    assert.equal(resumed.history.length, 0);
+    assert.equal(recordStorageId(resumed.live!), id);
+    assert.equal(resumed.live?.manualNames?.[1], 'seat');
+    assert.deepEqual(resumed.live?.report.rounds.map(r => r.number), [2, 8, 15]);
+    const next = updateLiveReport(resumed, frame(3, 1, 'b'), 3, 246000);
+    assert.equal(next.history.length, 1);
+    assert.notEqual(next.live?.key, next.history[0].key);
+    assert.notEqual(next.live?.label, next.history[0].label);
+  }
+});
+
+test('legacy 10/10/1 and cold restart after deletion retain monotonic local numbering', async () => {
+  const { mergeLoadedHistory, rememberReportNumbers } = await import('./battleReports');
+  const saved = [10, 10, 1].map((n, i) => ({ key: `saved:old${i}`, seenAt: 10 + i,
+    label: `本地对局 ${n}`, report: report(n, 1, { 1: {} }) }));
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key: string) => data.get(key), setItem: (key: string, value: string) => data.set(key, value),
+  } });
+  try {
+    const loaded = mergeLoadedHistory({ history: [] }, saved);
+    assert.deepEqual(loaded.history.map(r => r.label), ['本地对局 12', '本地对局 11', '本地对局 10']);
+    rememberReportNumbers(loaded);
+    const fresh = updateLiveReport({ history: [] }, report(1, 1, { 1: {} }), 1, 86400000);
+    assert.equal(fresh.live?.label, '本地对局 13');
+  } finally {
+    if (prior) Object.defineProperty(globalThis, 'localStorage', prior);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  }
+});

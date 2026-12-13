@@ -558,6 +558,39 @@ export function recordStorageId(entry: ReportRecord): string {
   return `report-${Math.trunc(entry.seenAt)}-${matchPart || 'local'}`;
 }
 
+const REPORT_COUNTER = 'prts.localReportHighWater.v1';
+
+function labelNumber(entry: ReportRecord): number {
+  const n = Number(/^本地对局 (\d+)$/.exec(entry.label)?.[1]);
+  return Number.isSafeInteger(n) && n > 0 ? n : 0;
+}
+
+function highWater(): number {
+  try {
+    const value = Number(localStorage.getItem(REPORT_COUNTER));
+    return Number.isSafeInteger(value) && value > 0 ? value : 0;
+  } catch { return 0; }
+}
+
+// Commit only after React accepted the snapshot; never increment from inside an updater.
+export function rememberReportNumbers(records: ReportRecords): void {
+  const max = Math.max(records.live ? labelNumber(records.live) : 0, ...records.history.map(labelNumber));
+  try { if (max > highWater()) localStorage.setItem(REPORT_COUNTER, String(max)); } catch { /* disk labels remain authoritative */ }
+}
+
+function resumeCandidate(entry: ReportRecord, report: BattleReport, now: number): boolean {
+  return !!report.continuity && report.continuity === entry.report.continuity
+    && now >= entry.seenAt && now - entry.seenAt < 4 * 60 * 60 * 1000;
+}
+
+function resumeRecord(previous: ReportRecord, incoming: ReportRecord): ReportRecord {
+  const report = mergeSameMatch(previous.report, incoming.report);
+  archivedHistoryReports.delete(report);
+  return { ...incoming, report, storageId: recordStorageId(previous), seenAt: previous.seenAt,
+    manualNames: previous.manualNames, manualSelfSeat: report.self === null ? previous.manualSelfSeat : undefined,
+    label: previous.label };
+}
+
 export function mergeLoadedHistory(current: ReportRecords, loaded: ReportRecord[]): ReportRecords {
   if (!loaded.length) return current;
   const seenIds = new Set<string>();
@@ -573,7 +606,22 @@ export function mergeLoadedHistory(current: ReportRecords, loaded: ReportRecord[
     merged.push(nextItem.storageId ? nextItem : { ...nextItem, storageId: id });
   }
   merged.sort((a, b) => b.seenAt - a.seenAt);
-  return { live: current.live, history: merged.slice(0, MAX_REPORT_HISTORY) };
+  // Repair legacy reset/duplicate labels in chronological order, without changing file ids.
+  let number = 0;
+  for (let i = merged.length - 1; i >= 0; i--) {
+    const n = labelNumber(merged[i]);
+    if (!n) continue;
+    number = Math.max(number + 1, n);
+    if (number !== n) merged[i] = { ...merged[i], label: `本地对局 ${number}` };
+  }
+  let live = current.live;
+  if (live) {
+    const active = live;
+    const index = merged.findIndex(item => resumeCandidate(item, active.report, active.seenAt));
+    if (index >= 0) live = resumeRecord(merged.splice(index, 1)[0], active);
+    else if (labelNumber(active) && labelNumber(active) <= number) live = { ...active, label: `本地对局 ${number + 1}` };
+  }
+  return { live, history: merged.slice(0, MAX_REPORT_HISTORY) };
 }
 
 export function removeHistoryRecord(records: ReportRecords, key: string): ReportRecords {
@@ -914,18 +962,27 @@ export function updateLiveReport(records: ReportRecords, report: BattleReport | 
     archivedHistoryReports.add(live.report);
     return { history: [live, ...history.filter(entry => entry.key !== live.key)].slice(0, MAX_REPORT_HISTORY) };
   }
-  const key = `${run}:${report.match ?? 'unknown'}`;
-  const sameLive = live?.key === key ? live : undefined;
-  const previous = sameLive ?? history.find(entry => entry.key === key);
-  const next = previous && report.match !== null ? mergeSameMatch(previous.report, report) : report;
-  archivedHistoryReports.delete(next);
-  if (sameLive) return { live: { ...sameLive, manualSelfSeat: next.self === null ? sameLive.manualSelfSeat : undefined, report: next }, history };
+  const base = `${run}:${report.match ?? 'unknown'}`;
+  const key = report.continuity ? `${base}:${report.continuity}` : base;
+  const compatible = (entry: ReportRecord) => (!entry.report.continuity || !report.continuity
+    || entry.report.continuity === report.continuity);
+  const matches = (entry: ReportRecord) => ((entry.key === key || entry.key === base || entry.key.startsWith(`${base}:`)) && compatible(entry)) || resumeCandidate(entry, report, now);
+  const sameLive = live && matches(live) ? live : undefined;
+  const previous = sameLive ?? history.find(matches);
+  const incoming: ReportRecord = { key, report, seenAt: now, label: '本地实况' };
+  let next = incoming;
+  if (previous && report.match !== null) {
+    if (!report.continuity && previous.report.continuity) incoming.report = { ...report, continuity: previous.report.continuity };
+    next = resumeRecord(previous, incoming);
+  } else if (report.match !== null) {
+    const n = Math.max(highWater(), live ? labelNumber(live) : 0, ...history.map(labelNumber)) + 1;
+    next.label = `本地对局 ${n}`;
+  }
+  if (sameLive) {
+    next.key = sameLive.key;
+    return { live: report.match === null ? { ...sameLive, report } : next, history };
+  }
   if (live) archivedHistoryReports.add(live.report);
-  const rest = history.filter(entry => entry.key !== key && entry.key !== live?.key);
-  return {
-    live: { manualNames: previous?.manualNames, manualSelfSeat: next.self === null ? previous?.manualSelfSeat : undefined,
-      key, report: next, label: report.match === null ? '本地实况' : `本地对局 ${report.match}`,
-      seenAt: previous?.seenAt ?? now },
-    history: (live ? [live, ...rest] : rest).slice(0, MAX_REPORT_HISTORY),
-  };
+  const rest = history.filter(entry => entry !== previous && entry.key !== live?.key);
+  return { live: next, history: (live ? [live, ...rest] : rest).slice(0, MAX_REPORT_HISTORY) };
 }

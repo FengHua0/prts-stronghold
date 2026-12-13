@@ -1,3 +1,4 @@
+import { OverlayExit } from './OverlayExit';
 // 青逝痕 Tenkinoko 制作
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
@@ -2542,18 +2543,10 @@ export default function MobileApp(props: MobileAppProps) {
                 </button>
               )}
               {overlay && getOverlayBridge()?.stopOverlay && (
-                <button
-                  type="button"
-                  className="m-sysmenu-item is-danger"
-                  onClick={() => {
-                    setSysMenuOpen(false);
-                    getOverlayBridge()?.stopOverlay?.();
-                  }}
-                >
-                  <X size={14} />
-                  <span className="m-sysmenu-item-text">关闭悬浮助手</span>
-                  <span className="m-sysmenu-badge">退出</span>
-                </button>
+                <OverlayExit onExit={() => {
+                  setSysMenuOpen(false);
+                  getOverlayBridge()?.stopOverlay?.();
+                }} />
               )}
             </div>
             <button

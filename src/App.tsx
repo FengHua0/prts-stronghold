@@ -1590,6 +1590,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setSysMenuOpen(false);
+                if (hudState?.open && !window.confirm('关闭悬浮窗？如只想收起面板，请点浮窗上的「收起」。')) return;
                 void desktopAPI.hud?.setOpen(!hudState?.open);
               }}
               onContextMenu={(e) => {
