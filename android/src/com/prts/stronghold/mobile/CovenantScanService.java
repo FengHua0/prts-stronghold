@@ -62,6 +62,7 @@ public class CovenantScanService extends Service {
         CovenantScanService s = active;
         if (s != null && s.projection != null && !s.finished) return s.alignmentOnly ? "active" : "shared";
         if (!alignmentRequest.isEmpty() || RoundScanState.is("permission") || CovenantScanState.permissionPending()) return "pending";
+        if (OverlayService.projectionAuthLost()) return "revoked";
         return alignmentCancelled ? "cancelled" : "idle";
     }
 
@@ -300,6 +301,7 @@ public class CovenantScanService extends Service {
             captureVisible = true;
             stopByUser = false;
             stopAuthLost = false;
+            alignmentCancelled = false;
             notifiedProjectionStop.set(false);
             health.reset(SystemClock.elapsedRealtime());
             mainHandler.postDelayed(watchFrames, 1000);

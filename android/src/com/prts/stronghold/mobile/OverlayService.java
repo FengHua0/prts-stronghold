@@ -637,7 +637,7 @@ public class OverlayService extends Service {
             // Safe fail-closed degradation when MediaProjection silently stalls.
             boolean checkingPick = calibrationPendingVerify || pick != null;
             if (checkingPick ? visibility.stalled(now, rules)
-                    : shouldMonitorVisualVisibility() && visibility.checkStall(now, rules)) {
+                    : shouldMonitorVisualVisibility() && visibility.consumeStallRefresh(now, rules)) {
                 if (calibrationPendingVerify || pick != null) {
                     endCalibration("画面采集中断或停帧，校准已取消");
                 }
@@ -885,6 +885,10 @@ public class OverlayService extends Service {
         });
     }
 
+    static boolean projectionAuthLost() {
+        return visibility.state() == OverlayVisibilityController.CaptureState.AUTH_LOST;
+    }
+
     static void onVisualProjectionStopped(boolean userInitiated, boolean authLost) {
         long now = safeNowMs();
         synchronized (HUD_PREFS_LOCK) {
@@ -894,10 +898,12 @@ public class OverlayService extends Service {
             detailAutoHidden = false;
             lastDetailSampleAtMs = 0L;
             detailProbeGeneration++;
+            // A stopped projection cannot send a later visible=true. Release its
+            // visibility veto for manual guides; business overlays still need fresh frames.
+            frames.visibility(true);
             if (authLost || !userInitiated) {
                 visibility.onProjectionAuthLost(fitGeneration, now);
             } else {
-                frames.visibility(true);
                 visibility.onProjectionUserStopped(fitGeneration, now);
             }
         }

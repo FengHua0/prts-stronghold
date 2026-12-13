@@ -536,7 +536,9 @@ export default function TelemetryMobileApp() {
             />
             {overlay && (calibrationProps.onSetCutoutMarginPct || calibrationProps.onUpdateCalibration) && (
               <div className="mlite-panel mlite-ov-cutout-bar" data-testid="lite-overlay-cutout-bar" aria-label="去占位栏与屏距同步校准">
-                <OverlayCutoutControls {...calibrationProps} onOpenCalibration={() => setShopTargetSheet('calibration')} />
+                <OverlayCutoutControls {...calibrationProps}
+                  guideActive={tab === 'live' && !shopTargetSheet && !sysMenuOpen && !lanModal && !ticketModalOpen && !authModalState.open}
+                  onOpenCalibration={() => setShopTargetSheet('calibration')} />
               </div>
             )}
 

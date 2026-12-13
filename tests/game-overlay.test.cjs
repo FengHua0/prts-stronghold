@@ -3057,6 +3057,10 @@ public static class OverlayRegression {
     Fill(prep,384,135,196,100,8,15,170,185);
     Require(PrtsGameViewportWatcher.SceneMask(prep,false)==1,"ready waiting banner keeps rail only");
     Require(PrtsGameViewportWatcher.SceneMask(prep,true)==0,"detail overrides waiting");
+    byte[] noClock=(byte[])prep.Clone();
+    Fill(noClock,384,340,2,44,30,0,0,0);
+    Fill(noClock,384,325,27,54,15,180,180,180);
+    Require(PrtsGameViewportWatcher.SceneMask(noClock,false)==0,"ready button cannot double as the clock");
     Fill(prep,384,135,196,100,8,20,20,20);
     Fill(prep,384,345,43,5,7,10,180,190);
     Require(PrtsGameViewportWatcher.SceneMask(prep,false)==1,"ready seat markers without banner");

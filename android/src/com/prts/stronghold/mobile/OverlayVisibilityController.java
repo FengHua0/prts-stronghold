@@ -82,6 +82,8 @@ final class OverlayVisibilityController {
     private long cleanFrameFloorMs = 0L;
     private OverlayFrameVisibility.FrameVerdict lastVerdict = null;
 
+    // Any visibility query may detect a stall before the UI watchdog runs.
+    private boolean stallRefreshPending;
     private boolean leftVisible = false;
     private boolean shopVisible = false;
     private int leftShowStreak = 0;
@@ -285,6 +287,7 @@ final class OverlayVisibilityController {
         long ref = lastEvaluatedAtMs > 0L ? lastEvaluatedAtMs : projectionStartedAtMs;
         if (ref <= 0L || nowMs - ref <= cfg.frameStallMs) return false;
         state = CaptureState.STALLED;
+        stallRefreshPending = true;
         leftVisible = false;
         shopVisible = false;
         lastVerdict = null;
@@ -339,6 +342,12 @@ final class OverlayVisibilityController {
     synchronized boolean stalled(long nowMs, OverlayVisibilityRules rules) {
         checkStall(nowMs, rules);
         return state == CaptureState.STALLED;
+    }
+
+    synchronized boolean consumeStallRefresh(long nowMs, OverlayVisibilityRules rules) {
+        if (!stalled(nowMs, rules) || !stallRefreshPending) return false;
+        stallRefreshPending = false;
+        return true;
     }
 
     synchronized String leftStatus() {

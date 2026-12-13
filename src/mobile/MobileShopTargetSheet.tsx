@@ -358,17 +358,17 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   const [query, setQuery] = useState('');
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
-  const [calDrawerOpen, setCalDrawerOpen] = useState(initialCalibrationOpen && !!calibrationProps.onUpdateCalibration);
+  // HUD receipts recreate the submit callback; they are not requests to reopen the drawer.
+  const startInCalibration = initialCalibrationOpen && !!calibrationProps.onUpdateCalibration;
+  const [calDrawerOpen, setCalDrawerOpen] = useState(startInCalibration);
   const presetInputRef = useRef<HTMLInputElement>(null);
 
   useOverlayInputFocus(open && overlay);
   useEscapeLayer(open, ESCAPE_PRIORITY.MODAL, onClose);
 
   useEffect(() => {
-    if (initialCalibrationOpen && calibrationProps.onUpdateCalibration) {
-      setCalDrawerOpen(true);
-    }
-  }, [initialCalibrationOpen, calibrationProps.onUpdateCalibration]);
+    if (startInCalibration) setCalDrawerOpen(true);
+  }, [startInCalibration]);
 
   useEffect(() => subscribeShopTargets(() => {
     setUserState(readShopTargetUserState());

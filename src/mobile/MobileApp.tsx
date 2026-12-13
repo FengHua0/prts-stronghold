@@ -1360,7 +1360,9 @@ export default function MobileApp(props: MobileAppProps) {
                   定目标
                 </button>
               </div>
-              <OverlayCutoutControls {...calibrationProps} onOpenCalibration={() => setShopTargetSheet('calibration')} />
+              <OverlayCutoutControls {...calibrationProps}
+                guideActive={!shopTargetSheet && !sysMenuOpen && !lanModal && !ticketModalOpen && !authModalState.open}
+                onOpenCalibration={() => setShopTargetSheet('calibration')} />
             </div>
           </div>
         )}

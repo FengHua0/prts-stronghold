@@ -72,9 +72,10 @@ function useDrawerGuide(open: boolean) {
   }, [open]);
 }
 
-export function OverlayCutoutControls(props: MobileCalibrationProps & { onOpenCalibration?: () => void }) {
+export function OverlayCutoutControls(props: MobileCalibrationProps & { onOpenCalibration?: () => void; guideActive?: boolean }) {
   const [adjusting, setAdjusting] = useState(false);
-  useDrawerGuide(adjusting);
+  // A kept-alive tab retains its <details> state, but only the foreground control owns the native guide.
+  useDrawerGuide(adjusting && props.guideActive !== false && !!props.onUpdateCalibration);
   const [previewNonce, setPreviewNonce] = useState(0);
   useEffect(() => {
     if (!previewNonce) return;
@@ -366,6 +367,7 @@ export function MobileCalibrationPanel({
       document.removeEventListener('visibilitychange', refresh);
     };
   }, [alignment]);
+  const needsConsent = alignmentStatus === 'cancelled' || alignmentStatus === 'revoked';
   const sharing = alignment?.requestAlignment && alignment.getAlignmentStatus && (alignment.diagnostic || alignmentStatus === 'active' ||
     (cutoutMarginPct < 0 && calibration.cutoutMode === -1)) && (
     <button type="button" className={`m-shop-cutout-btn is-alignment${alignmentStatus === 'active' ? ' is-active' : ''}`}
@@ -377,7 +379,7 @@ export function MobileCalibrationPanel({
         } catch { setAlignmentStatus('cancelled'); }
       }}>
       {alignmentStatus === 'active' ? '停止校准共享' : alignmentStatus === 'shared' ? '已复用画面' :
-        alignmentStatus === 'pending' ? '等待授权' : alignmentStatus === 'cancelled' ? '重新授权校准' : alignment.diagnostic ? '授权画面以显示贴框' : '可选：授权画面校准'}
+        alignmentStatus === 'pending' ? '等待授权' : needsConsent ? '重新授权校准' : alignment.diagnostic ? '授权画面以显示贴框' : '可选：授权画面校准'}
     </button>
   );
   const [previewHintNonce, setPreviewHintNonce] = useState(0);
@@ -436,8 +438,10 @@ export function MobileCalibrationPanel({
             {sharing}
           </CalibrationDrawer>
         )}
-        {alignmentStatus === 'cancelled' && (
-          <p className="m-shop-cutout-hint" role="status">未开启屏幕共享，贴框已隐藏。请点「重新授权校准」后返回棋盘。</p>
+        {needsConsent && (
+          <p className="m-shop-cutout-hint" role="status">
+            {alignmentStatus === 'revoked' ? '屏幕共享已结束。' : '未开启屏幕共享。'}可在悬浮窗中手动试框。恢复自动描框请点「重新授权校准」。
+          </p>
         )}
       </div>
     </>

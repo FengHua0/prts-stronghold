@@ -60,7 +60,7 @@ public final class OverlayVisibilityRulesTest {
         check(!c.observeVerdict(1, verdict(false, false, true, "modal_texture"), 1400, rules).leftVisible
                 && c.guidePlan(true).drawLeft && c.guidePlan(true).drawShop, "modal veto immediate, guide independent");
         check(c.checkStall(5000, rules) && "恢复中".equals(c.leftStatus()) && c.guidePlan(true).canStart, "stall is not a modal");
-        check(c.stalled(5001, rules), "watchdog still observes a stall consumed by the ribbon");
+        check(c.stalled(5001, rules), "pick still observes an existing stall");
         c.markCleanFrameRequiredFrom(5010);
         check(c.evaluateCalibrationPlan(true, true, true, true, true, 5011, rules).waitForFreshFrame,
                 "drawer pause cannot reject a pick or approve a stale frame");
@@ -492,6 +492,12 @@ public final class OverlayVisibilityRulesTest {
                 && ctrl.state() == OverlayVisibilityController.CaptureState.STALLED,
             "frame stall safely degrades both regions to hidden");
 
+        // A ribbon click or another HUD reader may have detected the stall first.
+        check(!ctrl.checkStall(stalledAt + 1L, rules) && ctrl.consumeStallRefresh(stalledAt + 2L, rules),
+            "ordinary watchdog still withdraws both windows after a ribbon query");
+        check(!ctrl.consumeStallRefresh(stalledAt + 3L, rules) && ctrl.stalled(stalledAt + 4L, rules),
+            "refresh once per stall without masking the picker timeout");
+
         // Fresh frames resume -> automatically recovers from STALLED
         ctrl.observeVerdict(gen, verdict(true, false, false, ""), stalledAt + 200L, rules);
         ctrl.observeVerdict(gen, verdict(true, false, false, ""), stalledAt + 420L, rules);
@@ -614,10 +620,14 @@ public final class OverlayVisibilityRulesTest {
                 && !ctrl.isLeftAllowed(1500L, rules) && !ctrl.isShopAllowed(1500L, rules),
             "system revocation after background degrades to AUTH_LOST without falsely restoring visibility");
 
+        check("revoked".equals(CovenantScanService.alignmentStatus()) && ctrl.guidePlan(true).drawShop,
+            "the calibration panel reports lost consent without disabling manual guides");
+
         // Explicit user stop resets to IDLE
         OverlayService.onVisualProjectionStarted(2000L);
         OverlayService.onVisualProjectionStopped(true, false);
-        check(ctrl.state() == OverlayVisibilityController.CaptureState.IDLE, "user-initiated stop returns to IDLE");
+        check(ctrl.state() == OverlayVisibilityController.CaptureState.IDLE && "idle".equals(CovenantScanService.alignmentStatus()),
+            "user-initiated stop returns to IDLE without a reauthorization warning");
         OverlayService.resetHudPrefsForTests();
     }
 

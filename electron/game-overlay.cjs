@@ -1488,10 +1488,13 @@ public static class PrtsGameViewportWatcher {
   };
   static PrtsGameViewportWatcher() { /*scene-config*/ }
 
-  static bool Region(byte[] pixels, int id) {
+  static bool Region(byte[] pixels, int id, int exclude = -1) {
     int k = id * 6, threshold = SceneRules[k+4], matches = 0, count = 0;
+    int skip = exclude * 6;
     for (int y = SceneRules[k+1]; y < SceneRules[k+3]; y++) {
       for (int x = SceneRules[k]; x < SceneRules[k+2]; x++) {
+        if (skip >= 0 && x >= SceneRules[skip] && x < SceneRules[skip+2]
+          && y >= SceneRules[skip+1] && y < SceneRules[skip+3]) continue;
         int i = (384*y+x)*4, b = pixels[i], g = pixels[i+1], r = pixels[i+2];
         int light = (r+g+b)/3;
         bool hit = id == 0 ? r >= threshold && IsCrimsonExitPixel(r,g,b)
@@ -1504,7 +1507,7 @@ public static class PrtsGameViewportWatcher {
         count++;
       }
     }
-    return matches*100 >= count*SceneRules[k+5];
+    return count > 0 && matches*100 >= count*SceneRules[k+5];
   }
 
   // Bit 1: native player rail. Bit 2: allow the separate shelf detector to vote.
@@ -1517,8 +1520,9 @@ public static class PrtsGameViewportWatcher {
     if (west && east && !Region(pixels,6)) return portraits ? 3 : 2;
     // In preparation the right flank may be dark. A visible ready control plus
     // the cyan waiting banner or seats corroborates the rail, never a shelf.
-    if (portraits && (west || east) && !Region(pixels,6) && Region(pixels,2)
-      && Region(pixels,12) && (Region(pixels,13) || Region(pixels,14))) return 1;
+    // The ready button may overlap the clock, including in older signed rules.
+    if (portraits && (west || east) && !Region(pixels,6) && Region(pixels,12)
+      && (Region(pixels,13) || Region(pixels,14)) && Region(pixels,2,12)) return 1;
     // A full-width roster replaces both board flanks, but not the shop below it.
     return !west && !east && portraits && Region(pixels,6) ? 2 : 0;
   }
