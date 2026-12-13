@@ -1,35 +1,139 @@
 // 青逝痕 Tenkinoko 制作
-import React, { useState } from 'react';
-import { getGameOverlayBridge } from './shopTargetStore';
+import React, { useEffect, useState } from 'react';
+import { Lock, Unlock, ScanLine, Undo2 } from 'lucide-react';
+import { hasDetectedUiScale, resolveOverlayUiScale } from './shopOverlayGeometry';
+import { getGameOverlayBridge, type CalibrationTarget, type GameOverlayBridgeState, type ShopOverlayPrefs } from './shopTargetStore';
+import './frameControls.css';
 
-// Both surfaces subscribe to the same native state. Older shells do not support
-// position locking: never offer a switch that can only update a local preference.
-export function ShopPositionLock({ locked, compact = false }: { locked?: boolean; compact?: boolean }) {
+type FrameProps = { state?: GameOverlayBridgeState | null; target?: CalibrationTarget; compact?: boolean };
+
+function noWindow(state: FrameProps['state']) {
+  return !state || !state.clientSource || state.clientSource === 'none' || state.safeGpu || state.available === false;
+}
+
+// A queued click or slider event belongs to the profile the user could actually see.
+function frameGuard(state: FrameProps['state']) {
+  return state?.clientSource && state.physicalWidth && state.physicalHeight
+    ? { expectedFrame: { client: state.clientSource, width: state.physicalWidth, height: state.physicalHeight } }
+    : {};
+}
+
+const adjustmentKeys = new Set(['companionOffsetX', 'companionOffsetY', 'companionScale', 'shopOffsetX', 'shopOffsetY', 'shopScale']);
+
+// Keep R4 local preferences as a fallback only. Both the HUD and the modal
+// edit the same native profile, and only render values acknowledged by it.
+export function useFrameEditing(state: FrameProps['state'], applyLegacy: (patch: Partial<ShopOverlayPrefs>) => void) {
+  const [failedTarget, setFailedTarget] = useState<CalibrationTarget | null>(null);
+  const supported = typeof state?.companionPositionLocked === 'boolean';
+  const disabled = Boolean((!state && getGameOverlayBridge()) || (supported && (noWindow(state) || state?.dragging || state?.pickTarget)));
+  useEffect(() => { setFailedTarget(null); }, [state?.clientSource, state?.physicalWidth, state?.physicalHeight, disabled]);
+  const apply = (patch: Partial<ShopOverlayPrefs>, reset?: CalibrationTarget) => {
+    if (!Object.keys(patch).some(key => adjustmentKeys.has(key))) return applyLegacy(patch);
+    if (disabled) return;
+    if (!supported) return applyLegacy(patch);
+    setFailedTarget(null);
+    const fail = () => setFailedTarget(Object.keys(patch).some(key => key.startsWith('companion')) ? 'left' : 'shop');
+    const bridge = getGameOverlayBridge();
+    if (!bridge) return fail();
+    void bridge.updatePrefs({ ...frameGuard(state), ...(reset ? { resetCalibration: reset } : patch) }).then(reply => {
+      if (!reply.activeCalibration || Object.entries(patch).some(([k, v]) => reply.activeCalibration?.[k as keyof typeof reply.activeCalibration] !== v)) fail();
+    }).catch(fail);
+  };
+  const reset = (target: CalibrationTarget) => apply(target === 'left'
+    ? { companionOffsetX: 0, companionOffsetY: 0, companionScale: 100 }
+    : { shopOffsetX: 0, shopOffsetY: 0, shopScale: 100 }, target);
+  return { disabled, error: (target: CalibrationTarget) => failedTarget === target ? '未保存，请保持游戏窗口不动后重试' : '', apply, reset };
+}
+
+export function frameStatus(state: FrameProps['state'], target: CalibrationTarget) {
+  const left = target === 'left';
+  if (state?.safeGpu) return '安全图形模式';
+  if (state?.blockingReason === 'watcher-failed') return '检测失败 · 点试框重试';
+  if (state?.blockingReason === 'minimized') return '游戏已最小化';
+  if (noWindow(state) || !state) return '等待游戏窗口';
+  if (state.dragging) return '等待窗口稳定';
+  if (state.occluded || (state.pickTarget && state.calibrationPending)) return '请切回游戏';
+  if (state.pickTarget) return '请在游戏画面点选';
+  const anchor = left ? state.autoInsets : state.shopInsets;
+  const locked = left ? state.companionPositionLocked : state.shopPositionLocked;
+  const mode = locked ? '已锁定' : state.uiScale < 100 ? '手动缩放' : hasDetectedUiScale(anchor) ? '自动对齐' : '标准对齐';
+  return `${mode} · ${resolveOverlayUiScale(state.uiScale, anchor)}%`;
+}
+
+export function FrameStatus({ state, target = 'shop' }: FrameProps) {
+  return <span className="frame-fit-status" role="status" data-testid={`${target}-fit-status`}
+    title="这里显示基准缩放，下方的独立微调会在此基础上生效。">{frameStatus(state, target)}</span>;
+}
+
+// A switch represents the native result, never just the last click. A deliberate
+// second click lets someone without visual detection pin a hand-aligned preview.
+export function ShopPositionLock({ locked, state, target = 'shop', compact = false }: FrameProps & { locked?: boolean }) {
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const left = target === 'left';
+  const anchor = left ? state?.autoInsets : state?.shopInsets;
+  const needsConfirm = !locked && !hasDetectedUiScale(anchor) && typeof state?.companionPositionLocked === 'boolean';
+  useEffect(() => {
+    if (!confirm) return;
+    const id = window.setTimeout(() => setConfirm(false), 5000);
+    return () => window.clearTimeout(id);
+  }, [confirm]);
+  useEffect(() => { setConfirm(false); setFailed(false); }, [target, locked, state?.clientSource,
+    state?.physicalWidth, state?.physicalHeight, state?.uiScale, needsConfirm]);
   if (typeof locked !== 'boolean') return null;
+  const available = !state || (!noWindow(state) && !state.dragging);
   const style = compact ? 'd-hud-v2-cal-btn' : 'st-cal-preset-btn';
+  const Icon = locked ? Lock : Unlock;
   return (
-    <button
-      type="button"
-      className={style + (locked ? ' is-active' : '')}
-      data-testid="shop-position-lock"
-      aria-label="锁定商店位置"
-      aria-pressed={locked}
-      disabled={pending}
-      title={locked ? '点击解除锁定，恢复自动对齐。' : '锁住当前商店位置，仍可手动微调。'}
+    <button type="button" className={`${style} frame-lock${locked ? ' is-active' : ''}`}
+      data-testid={left ? 'companion-position-lock' : 'shop-position-lock'}
+      aria-label={`${locked ? '解除' : '锁定'}${left ? '左框' : '商店'}位置${confirm ? '，确认锁定当前标准位置' : ''}`}
+      aria-pressed={locked} disabled={pending || !available || Boolean(state?.pickTarget) || (!locked && state?.occluded)}
+      title={!available ? '先打开游戏窗口再锁定。' : locked ? '解除后恢复自动对齐，仍保留手动微调。'
+        : needsConfirm ? '尚无可靠识别结果。请先试框，再次点击会锁住当前标准位置和微调。' : '锁定当前基准，仍可微调。不会固定玩家或强制常显。'}
       onClick={async () => {
-        setPending(true);
-        setFailed(false);
+        if (needsConfirm && !confirm) { setConfirm(true); return; }
+        setPending(true); setFailed(false); setConfirm(false);
         try {
-          const next = !locked;
-          const reply = await getGameOverlayBridge()?.updatePrefs({ shopPositionLocked: next });
-          setFailed(reply?.shopPositionLocked !== next);
+          const key = left ? 'companionPositionLocked' : 'shopPositionLocked';
+          const reply = await getGameOverlayBridge()?.updatePrefs({ ...frameGuard(state), [key]: !locked, ...(needsConfirm ? { confirmStandard: true } : {}) });
+          setFailed(reply?.[key] !== !locked);
         } catch { setFailed(true); }
         finally { setPending(false); }
-      }}
-    >
-      {failed ? '点击重试' : locked ? '解除锁定' : '锁定位置'}
+      }}>
+      <Icon size={12} aria-hidden />
+      {failed ? '点击重试' : locked ? '解除锁定' : confirm ? '确认锁定当前？' : '锁定位置'}
     </button>
   );
+}
+
+export function FrameTools({ state, target = 'shop', compact = false }: FrameProps) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); }, [target, state?.pickTarget, state?.clientSource]);
+  if (typeof state?.companionPositionLocked !== 'boolean') return null;
+  const style = compact ? 'd-hud-v2-cal-btn' : 'st-cal-preset-btn';
+  const undo = target === 'left' ? state.canUndoLeft : state.canUndoShop;
+  const picking = state.pickTarget === target;
+  const unavailable = noWindow(state) || state.dragging || Boolean(state.pickTarget);
+  const description = target === 'left' ? '依次点击最上、最下两个头像的中心' : '依次点击最左、最右两个卡槽的中心';
+  return <div className="frame-tools">
+    <button type="button" className={style} disabled={!picking && (unavailable || state.occluded)}
+      data-testid={`${target}-two-point`} title={picking ? '取消点选，保留原有设置' : `${description}，预览确认后锁定`}
+      onClick={async () => {
+        try {
+          const next = picking ? null : target;
+          const reply = await getGameOverlayBridge()?.updatePrefs(picking ? { pickTarget: null, pickId: state.pickId } : { ...frameGuard(state), pickTarget: next });
+          setFailed(reply?.pickTarget !== next);
+        } catch { setFailed(true); }
+      }}><ScanLine size={12} aria-hidden />{picking ? '取消点选' : '两点校准'}</button>
+    <button type="button" className={style} disabled={unavailable || !undo} title="撤销这一组的上次微调或重置"
+      data-testid={`${target}-undo`} onClick={async () => {
+        try {
+          const reply = await getGameOverlayBridge()?.updatePrefs({ ...frameGuard(state), undoCalibration: target });
+          setFailed(!reply || Boolean(target === 'left' ? reply.canUndoLeft : reply.canUndoShop));
+        } catch { setFailed(true); }
+      }}><Undo2 size={12} aria-hidden />撤销</button>
+    {failed && <span role="status">请切回游戏重试</span>}
+  </div>;
 }

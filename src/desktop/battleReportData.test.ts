@@ -682,6 +682,14 @@ test('round matrix shows match strip, missing round gaps, inferred skipped-assis
   assert.match(html, /d-match-strip/);
   assert.match(html, /未记录.*R4/);
   assert.match(html, /d-round-gap.*R4.*未采到本回合结算/);
+  const view = (seat: number, eliminatedAt: number) => renderToStaticMarkup(createElement(RoundMatrix, {
+    report: { ...data, eliminated: { 2: eliminatedAt } }, seat, live: true, onPreview: () => {},
+  }));
+  const out = view(2, 5);
+  assert.match(out, /未记录<\/span><b[^>]*>R1 R2 R4<\/b>/);
+  for (const round of [6, 7]) assert.ok(out.includes(`R${round}</b><span>本席已淘汰</span>`));
+  assert.match(view(2, 6), /R6<\/b><span>未采到本回合结算/);
+  assert.match(view(4, 5), /未记录<\/span><b[^>]*>R1 R2 R4 R6 R7<\/b>/);
   assert.match(html, /未进协防 · 本路净漏/);
   const bossPreHtml = renderToStaticMarkup(createElement(BossDamage, {
     report: data, number: 14, onRound: () => {}, onPreview: () => {}, reference: null,

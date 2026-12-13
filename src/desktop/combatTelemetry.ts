@@ -545,7 +545,7 @@ function readShopGoods(raw: unknown): ShopGood[] {
   });
 }
 
-export function readSeatLineups(raw: unknown): Record<number, SeatLineup> {
+export function readSeatLineups(raw: unknown, currentRound: number | null = null): Record<number, SeatLineup> {
   const root = asObj(raw);
   if (!root) return {};
   const result: Record<number, SeatLineup> = {};
@@ -608,17 +608,17 @@ export function readSeatLineups(raw: unknown): Record<number, SeatLineup> {
         ...(cultivateId ? { cultivateId } : {}),
       };
     };
+    // A new round may reach us before all four seats refresh. Expire only the
+    // temporary component in the live projection, not the archived seat snapshot.
+    const bondRound = asNum(entry.bond_round) ?? asNum(entry.round);
+    const expired = currentRound !== null && bondRound !== null && bondRound > 0 && bondRound < currentRound;
     const rawBonds = entry.active_bonds ?? entry.activeBonds;
     const activeBonds: SeatActiveBond[] | undefined = Array.isArray(rawBonds)
       ? rawBonds.flatMap(item => {
           const row = asObj(item);
           const bondId = asStr(row?.bond_id) || asStr(row?.bondId);
           if (!row || !bondId) return [];
-          const baseStacks = typeof row.base_stacks === 'number' && Number.isFinite(row.base_stacks)
-            ? clampBondCount(row.base_stacks)
-            : typeof row.baseStacks === 'number' && Number.isFinite(row.baseStacks)
-              ? clampBondCount(row.baseStacks)
-              : 0;
+          const rawBase = asNum(row.base_stacks) ?? asNum(row.baseStacks);
           const tempStacks = typeof row.temp_stacks === 'number' && Number.isFinite(row.temp_stacks)
             ? clampBondCount(row.temp_stacks)
             : typeof row.tempStacks === 'number' && Number.isFinite(row.tempStacks)
@@ -628,9 +628,9 @@ export function readSeatLineups(raw: unknown): Record<number, SeatLineup> {
           const rawPeople = [row.opCount, row.op_count, row.count]
             .find((v): v is number => typeof v === 'number' && Number.isFinite(v));
           const rawOpCount = rawPeople !== undefined ? clampBondCount(rawPeople) : undefined;
-          const rawStacks = typeof row.stacks === 'number' && Number.isFinite(row.stacks)
-            ? clampBondCount(row.stacks)
-            : (baseStacks + tempStacks > 0 ? clampBondCount(baseStacks + tempStacks) : 0);
+          const rawStacks = clampBondCount(asNum(row.stacks) ?? (clampBondCount(rawBase ?? 0) + tempStacks));
+          // Some older snapshots provide only total + temporary, not base.
+          const baseStacks = clampBondCount(rawBase ?? (tempStacks > 0 ? rawStacks - tempStacks : 0));
           const mappedName = mapBondIdToCovenant(bondId);
           const threshold = mappedName ? covenantThreshold(mappedName) : 2;
           const thresholdCheckCount = rawOpCount ?? 0;
@@ -641,10 +641,10 @@ export function readSeatLineups(raw: unknown): Record<number, SeatLineup> {
               : thresholdCheckCount >= threshold;
           return [{
             bondId,
-            stacks: rawStacks,
+            stacks: expired && tempStacks > 0 ? baseStacks : rawStacks,
             ...(rawOpCount !== undefined ? { opCount: rawOpCount } : {}),
             baseStacks,
-            tempStacks,
+            tempStacks: expired ? 0 : tempStacks,
             active,
           }];
         })

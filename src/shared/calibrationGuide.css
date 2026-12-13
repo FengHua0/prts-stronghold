@@ -20,7 +20,7 @@
 .calibration-guide[data-surface="hud"] {
   --guide-accent: var(--hud2-accent);
   --guide-base: var(--hud2-card-bg);
-  --guide-ink: var(--hud2-ink);
+  --guide-ink: var(--hud2-text);
   --guide-line: var(--hud2-line);
   font-size: 11px;
   padding: 5px 10px;

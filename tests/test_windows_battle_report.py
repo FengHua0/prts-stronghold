@@ -231,6 +231,8 @@ class PreparationTelemetryTests(unittest.TestCase):
         analyzer.accept(segment(OLD, 1, frame(339, raw)), 'up')
         step = frame(341, struct.pack('!iBHB', 8, 2, 1, 12) + wire_ints([2, 1, 1, 3, 9]))
         analyzer.accept(segment(OLD, 1 + len(frame(339, raw)), step), 'up')
+        live = conn.model.snapshot()['lineups'][2]['active_bonds'][0]
+        self.assertEqual((2, 10, 9, 19), tuple(live[k] for k in ('count', 'base_stacks', 'temp_stacks', 'stacks')))
         conn.model.set_phase(2, 'prep')
         result = analyzer.snapshot()
         self.assertEqual([], result['bond_stack_curves'])
@@ -244,6 +246,40 @@ class PreparationTelemetryTests(unittest.TestCase):
 
 
 class MatchStatsTests(unittest.TestCase):
+    def test_active_layers_follow_seat_component_and_full_board_corrections(self):
+        model = MatchStats()
+        model.set_phase(4, 'self')
+        for seat, base in enumerate([6, 10, 7, 8], 1):
+            rows = [struct.pack('>BHHBB', 1, base, 0, 13, 3 if seat == 4 else 2).hex()]
+            if seat == 3:
+                rows += ['01000a00000b02', '01000200000e02', '00000400001201']
+            model.set_shops([dict(seat=seat, round=4, raw_bonds=rows)])
+        before = model.snapshot()
+        def layers(result):
+            return [result['lineups'][s]['active_bonds'][0]['stacks'] for s in range(1, 5)]
+        actions = [(12, (s, 13, 1, 2, 2)) for s in range(1, 5)]
+        model.add_step(4, 8, actions)
+        model.add_step(4, 8, actions, uplink=True)
+        model.record_stack_steps(4, [(12, (3, 18, 0, 2, 6)), (12, (3, 13, 3, 2, 20)), (12, (3, 13, 1, 1, 1))])
+        after = model.snapshot()
+        self.assertEqual([6, 10, 7, 8], layers(before))
+        self.assertEqual([8, 12, 9, 10], layers(after))
+        self.assertEqual([(2, 9), (2, 10), (2, 2), (1, 4)],
+                         [(b['count'], b['stacks']) for b in after['lineups'][3]['active_bonds']])
+        model.set_scene_bonds(4, {1: ['01000300000d02']})
+        model.add_step(4, 8, actions)
+        self.assertEqual([3, 12, 9, 10], layers(model.snapshot()))
+        model.update_board_status(4, 2, {}, {}, [])
+        model.set_phase(5, 'prep')
+        model.record_stack_steps(4, [(12, (3, 13, 1, 9, 11))])
+        model.record_stack_steps(5, [(12, (3, 13, 0, 2, 20))])
+        end = model.snapshot()
+        self.assertEqual([], end['lineups'][2]['active_bonds'])
+        # The serialized seat remains a dated R4 observation; consumers expire temporary layers at R5.
+        self.assertEqual(4, end['lineups'][3]['round'])
+        self.assertEqual(9, end['lineups'][3]['active_bonds'][0]['stacks'])
+        self.assertEqual(9, end['round_lineups']['4']['3']['active_bonds'][0]['stacks'])
+
     def test_current_bond_people_and_stacks_are_separate_snapshots(self):
         model = MatchStats()
         model.set_shops([dict(seat=1, round=2, raw_bonds=[

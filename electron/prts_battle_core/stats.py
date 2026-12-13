@@ -192,6 +192,13 @@ def decode_raw_bonds(raw_bonds, *, detailed: bool = False) -> list[dict]:
         decoded[bond_id] = entry
     return list(decoded.values())
 
+def _loadout_bonds(loadout: Mapping) -> list[dict]:
+    # Live updates are copy-on-write. A later full board replaces them, even
+    # when the new total is lower. Never use a historical peak as a live value.
+    live = loadout.get('live_bonds')
+    return [dict(b) for b in live] if live is not None else decode_raw_bonds(loadout.get('raw_bonds'), detailed=True)
+
+
 def _enemy_outcome(enemy_id: str, count: int) -> dict:
     name, raw, factor = _enemy(enemy_id)
     return {'id': enemy_id, 'name': name, 'count': count,
@@ -339,6 +346,8 @@ class MatchStats:
         self.stack_peaks = {}
         self.stack_generators = {}
         self.bond_stacks_revision = 0
+        self._stack_events = set()
+        self._stack_event_round = 0
 
     def prep_phase(self, number, phase, timestamp, *, has_runtime=False):
         if timestamp is None:
@@ -424,13 +433,47 @@ class MatchStats:
             self.stack_peak(seat, number, ident, False, base)
             self.stack_peak(seat, number, ident, True, temp)
 
-    def add_bond_updates(self, source, updates, self_seat):
+    def _record_stack_total(self, seat, number, identifier, temp, added, total, event):
+        bond = BOND_IDENTIFIER_TO_ID.get(identifier)
+        if (not bond or seat not in range(1, 5) or number not in range(1, 16)
+                or temp not in (0, 1) or not 0 < added <= total <= 65535):
+            return False
+        if number != self.current_round:
+            return False
+        if number != self._stack_event_round:
+            self._stack_events.clear()
+            self._stack_event_round = number
+        # A relayed step or retry must not undo a subsequent board correction.
+        key = (seat, identifier, temp, total, event)
+        if key in self._stack_events:
+            return False
+        self._stack_events.add(key)
+        self.stack_peak(seat, number, identifier, temp, total)
+        loadout = self.seat_loadouts.get(seat)
+        if not loadout or loadout.get('round') != number:
+            return True
+        rows = _loadout_bonds(loadout)
+        field = 'temp_stacks' if temp else 'base_stacks'
+        for row in rows:
+            if row['bond_id'] != bond or not row['active'] or min(999, total) <= row[field]:
+                continue
+            # total is the running value of ONE component, not an increment.
+            row[field] = min(999, total)
+            row['stacks'] = min(999, row['base_stacks'] + row['temp_stacks'])
+            loadout['live_bonds'] = rows
+            self.rounds.setdefault(number, RoundStats()).seat_loadouts[seat] = dict(loadout)
+            self.loadout_revision += 1
+            break
+        return True
+
+    def add_bond_updates(self, source, updates, self_seat, req_seq=None):
         seat, ident, equip = self.instance_owners.get(source, (self_seat, None, False))
         if seat not in range(1, 5) or not self.current_round:
             return
         info = resolve_trap_identifier(ident) if equip else resolve_chess_identifier(ident)
         for temp, identifier, added, total in updates:
-            self.stack_peak(seat, self.current_round, identifier, temp, total)
+            if not self._record_stack_total(seat, self.current_round, identifier, temp, added, total, (source, req_seq)):
+                continue
             bond = BOND_IDENTIFIER_TO_ID.get(identifier)
             if not info or not bond or not added:
                 continue
@@ -744,6 +787,7 @@ class MatchStats:
             'raw_bonds': list(raw_bonds),
             'board_bonds_received': True,  # 空棋盘快照也应清掉已撤下的盟约
         }
+        loadout.pop('live_bonds', None)
         self.seat_loadouts[seat] = loadout
         if 1 <= eff_round <= 15:
             self.rounds.setdefault(eff_round, RoundStats()).seat_loadouts[seat] = dict(loadout)
@@ -801,12 +845,13 @@ class MatchStats:
                 }
                 self.loadout_revision += 1
             elif eff_round >= prev.get("round", 0):
+                prev.pop('live_bonds', None)
                 prev["raw_bonds"] = cleaned
                 if eff_round > prev.get("round", 0):
                     prev["round"] = eff_round
                 self.loadout_revision += 1
-            if 1 <= eff_round <= 15 and eff_round in self.rounds and seat in self.rounds[eff_round].seat_loadouts:
-                self.rounds[eff_round].seat_loadouts[seat]["raw_bonds"] = list(cleaned)
+            if 1 <= eff_round <= 15 and self.seat_loadouts[seat]['round'] == eff_round:
+                self.rounds.setdefault(eff_round, RoundStats()).seat_loadouts[seat] = dict(self.seat_loadouts[seat])
 
     def _fallback_squad_slots(self, exclude_seat: int | None = None) -> list[dict]:
         merged: list[dict] = []
@@ -1384,16 +1429,15 @@ class MatchStats:
         self.observed_boss_rounds.add(round_number)
         self.rounds.setdefault(round_number, RoundStats()).boss_ended = True
 
-    def record_stack_steps(self, round_number, actions):
+    def record_stack_steps(self, round_number, actions, seq=None):
         for op, params in actions:
-            if op == 12 and len(params) >= 5:
-                seat, ident, temp, _, total = params[:5]
-                self.stack_peak(seat, round_number, ident, temp, total)
+            if op == 12 and len(params) == 5:
+                seat, ident, temp, added, total = params
+                self._record_stack_total(seat, round_number, ident, temp, added, total, ('step', seq))
 
     def add_step(self, round_number: int, seq: int, actions: Iterable[StepAction], *, uplink: bool=False, uid: int | None=None, inferred: bool=False) -> None:
-        if uplink:
-            actions = tuple(actions)
-            self.record_stack_steps(self.current_round or round_number, actions)
+        actions = tuple(actions)
+        self.record_stack_steps(round_number, actions, seq)
         data = self.rounds.get(round_number)
         if not self.is_boss_round(round_number) or data is None or (uplink and not inferred and data.phase != 'boss'):
             return None
@@ -1854,7 +1898,7 @@ class MatchStats:
                         "stacks": b["stacks"],
                         "active": b["active"],
                     }
-                    for b in decode_raw_bonds(loadout.get("raw_bonds"), detailed=True)
+                    for b in _loadout_bonds(loadout)
                 ]
                 shop_level = int(loadout.get("shop_level") or 0)
                 if not deployed_compact and not bench_names and not active_bonds_compact and shop_level <= 0:
@@ -2291,7 +2335,7 @@ class MatchStats:
                         **({"give_bond_id": tinfo["give_bond_id"]} if tinfo.get("give_bond_id") else {}),
                     })
 
-            active_bonds = decode_raw_bonds(loadout.get("raw_bonds"), detailed=True)
+            active_bonds = _loadout_bonds(loadout)
             lineups[seat] = {
                 "round": loadout.get("round") or None,
                 "shop_level": loadout.get("shop_level") or None,

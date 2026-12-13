@@ -1,0 +1,89 @@
+// 青逝痕 Tenkinoko 制作
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { DesktopThemeId } from '../desktop/desktopTheme';
+import {
+  mergeHudReceipt,
+  parseHudPrefsJson,
+  sendCalibrationPatch,
+  type AndroidCalibrationPatch,
+  type AndroidHudBridge,
+} from './androidHudPrefs';
+
+function snapshot(bridge?: AndroidHudBridge) {
+  try { return bridge?.getHudPrefsJson?.(); } catch { return undefined; }
+}
+
+export function useAndroidHudPrefs(
+  bridge: AndroidHudBridge | undefined, theme: DesktopThemeId, overlay: boolean, sheetOpen: boolean,
+) {
+  const [hudPrefs, setHudPrefs] = useState(() => parseHudPrefsJson(snapshot(bridge), theme));
+  const [calibrationError, setCalibrationError] = useState('');
+  const lastSnapshot = useRef<string | undefined>(undefined);
+  const refresh = useCallback((detail?: unknown) => {
+    const raw = snapshot(bridge);
+    if (detail === undefined && raw === lastSnapshot.current) return;
+    lastSnapshot.current = raw;
+    setHudPrefs(prev => mergeHudReceipt(prev, detail, raw));
+  }, [bridge]);
+
+  useEffect(() => {
+    const onChanged = (event: Event) => refresh((event as CustomEvent).detail);
+    window.addEventListener('prts-hud-prefs-changed', onChanged);
+    return () => window.removeEventListener('prts-hud-prefs-changed', onChanged);
+  }, [refresh]);
+
+  useEffect(() => {
+    setCalibrationError('');
+    if (!sheetOpen || !bridge?.getHudPrefsJson) return;
+    // 主应用不一定收到悬浮窗事件；只在面板可见时补读，不重放任何写请求。
+    const syncVisible = () => { if (!document.hidden) refresh(); };
+    syncVisible();
+    document.addEventListener('visibilitychange', syncVisible);
+    const timer = window.setInterval(syncVisible, 1000);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', syncVisible);
+    };
+  }, [sheetOpen, bridge, refresh]);
+
+  const submit = (send: () => boolean) => {
+    try {
+      setCalibrationError(send() ? '' : '画面或设置已变化，请重新确认。');
+    } catch {
+      setCalibrationError('校准未完成，请重新打开悬浮窗。');
+    }
+    refresh();
+  };
+  const onUpdateCalibration = bridge?.getHudPrefsJson && bridge.setOverlayCalibration
+    ? (patch: AndroidCalibrationPatch) => submit(() => sendCalibrationPatch(bridge, hudPrefs, overlay, patch))
+    : undefined;
+  const setCutoutMargin = (pct: number) => submit(() => {
+    if (!bridge?.setCutoutMarginPct) return false;
+    const cutoutMarginPct = Math.max(-1, Math.min(12, Math.trunc(pct)));
+    if (hudPrefs.diagnostics.calibrationScreen && bridge.setOverlayCalibration) {
+      return sendCalibrationPatch(bridge, hudPrefs, overlay, { cutoutMarginPct });
+    }
+    bridge.setCutoutMarginPct(cutoutMarginPct);
+    return true;
+  });
+  const preview = (durationMs = 8000) => submit(() => {
+    if (!overlay || !bridge?.triggerCalibrationPreview) return false;
+    bridge.triggerCalibrationPreview(durationMs);
+    return true;
+  });
+
+  return {
+    hudPrefs, setHudPrefs,
+    calibrationProps: {
+      cutoutMarginPct: hudPrefs.cutoutMarginPct,
+      onSetCutoutMarginPct: bridge?.setCutoutMarginPct ? setCutoutMargin : undefined,
+      supportsShopPositionLock: hudPrefs.supportsShopPositionLock,
+      supportsLeftPositionLock: hudPrefs.supportsLeftPositionLock,
+      calibration: hudPrefs.calibration,
+      diagnostics: hudPrefs.diagnostics,
+      calibrationError,
+      onUpdateCalibration,
+      onTriggerCalibrationPreview: overlay && bridge?.triggerCalibrationPreview ? preview : undefined,
+    },
+  };
+}

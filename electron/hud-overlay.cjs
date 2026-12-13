@@ -349,7 +349,7 @@ function resolveTargetDisplayId({ screenApi, mainWindow, gameBounds }) {
   }
 }
 
-function installHudOverlay({ app, mainWindow, ipcMain, globalShortcut, product, onExpandDrawer, onCloseWhileCollapsed, onCompanionPrefsChange, onAction, getGameBounds, createPeekWatcher, Window = BrowserWindow, screenApi, prefsPersistDebounceMs, now }) {
+function installHudOverlay({ app, mainWindow, ipcMain, globalShortcut, product, onExpandDrawer, onCloseWhileCollapsed, onCompanionPrefsChange, onAction, onRenderProcessGone, getGameBounds, createPeekWatcher, Window = BrowserWindow, screenApi, prefsPersistDebounceMs, now }) {
   const resolvedScreen = screenApi || screen;
   const nowFn = typeof now === 'function' ? now : Date.now;
   let hudWindow = null;
@@ -950,6 +950,7 @@ function installHudOverlay({ app, mainWindow, ipcMain, globalShortcut, product, 
     let hudCrashRecoveries = 0;
     win.webContents.on('render-process-gone', (_event, details) => {
       if (hudWindow !== win || win.isDestroyed() || details?.reason === 'clean-exit') return;
+      try { onRenderProcessGone?.({ ...(details || {}), recoveryAttempt: hudCrashRecoveries + 1 }); } catch {}
       if (hudCrashRecoveries < 2) {
         hudCrashRecoveries += 1;
         hudWindowReady = false;

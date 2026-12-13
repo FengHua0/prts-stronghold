@@ -140,11 +140,15 @@ export function normalizeShopCalibration(
   };
 }
 
+export function hasDetectedUiScale(anchor?: OverlayAutoInsets | null): anchor is OverlayAutoInsets & { uiScale: number } {
+  const value = anchor?.uiScale;
+  return Boolean(anchor?.locked && typeof value === 'number' && Number.isInteger(value) && value >= 90 && value <= 100);
+}
+
 /** Manual non-default settings win. Never write visual estimates into preferences. */
 export function resolveOverlayUiScale(configured: number, anchor?: OverlayAutoInsets | null): number {
   const manual = clampUiScalePercent(configured);
-  return manual === 100 && anchor?.locked && (anchor.uiScale === 90 || anchor.uiScale === 95)
-    ? anchor.uiScale : manual;
+  return manual === 100 && hasDetectedUiScale(anchor) ? anchor.uiScale : manual;
 }
 
 export function resolveEffectiveHorizontalInsets(

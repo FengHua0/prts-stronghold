@@ -10,6 +10,7 @@ import {
   buildGameOverlayPayload,
   deriveCompShopTargets,
   getGameOverlayBridge,
+  frameAdjustments,
   mergeShopTargets,
   normalizeShopOverlayPrefs,
   readActiveCovenantExcludedIds,
@@ -40,6 +41,7 @@ export interface ShopOverlayBarState {
 
 export interface UseShopOverlayControllerOptions {
   liveReport?: BattleReport | null;
+  sessionKey?: string;
   isLive: boolean;
   hasExplicitComp: boolean;
   comp?: MetaCompGuide | null;
@@ -112,6 +114,10 @@ function isSameOverlayBridgeUiState(
     && prev.suggestUpgrade === next.suggestUpgrade
     && prev.slotOrderMode === next.slotOrderMode
     && prev.shopPositionLocked === next.shopPositionLocked
+    && prev.companionPositionLocked === next.companionPositionLocked
+    && prev.canUndoLeft === next.canUndoLeft && prev.canUndoShop === next.canUndoShop
+    && prev.pickId === next.pickId && prev.pickTarget === next.pickTarget
+    && JSON.stringify(prev.activeCalibration) === JSON.stringify(next.activeCalibration)
     && prev.shopProtocolPriority === next.shopProtocolPriority
     && prev.keepVisibleWhenUnfocused === next.keepVisibleWhenUnfocused
     && prev.calibrationPreview === next.calibrationPreview
@@ -134,6 +140,7 @@ function isSameOverlayBridgeUiState(
 export function useShopOverlayController(options: UseShopOverlayControllerOptions): ShopOverlayController {
   const {
     liveReport = null,
+    sessionKey,
     isLive,
     hasExplicitComp,
     comp = null,
@@ -157,6 +164,7 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
   const [modalInitialView, setModalInitialView] = useState<'pick' | 'calibrate'>('pick');
 
   const clearedLegacyShortcutRef = useRef(false);
+  const seededCalibration = useRef(false);
 
   // Subscribe to Electron gameOverlay IPC state when available
   useEffect(() => {
@@ -171,6 +179,11 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
       }
       setBridgeState(prev => (isSameOverlayBridgeUiState(prev, state) ? prev : state));
       const localPrefs = readLocalShopOverlayPrefs();
+      if (!seededCalibration.current && typeof state.companionPositionLocked === 'boolean') {
+        seededCalibration.current = true;
+        void bridge.updatePrefs({ seedCalibration: frameAdjustments(localPrefs) })
+          .catch(() => { seededCalibration.current = false; });
+      }
       const nextPrefs = normalizeShopOverlayPrefs(state.prefs ?? state, localPrefs);
       setPrefs(prev => (JSON.stringify(prev) === JSON.stringify(nextPrefs) ? prev : nextPrefs));
       if (localPrefs.enabled !== nextPrefs.enabled || localPrefs.shortcut !== nextPrefs.shortcut) {
@@ -352,7 +365,8 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
   const payload = useMemo<GameOverlayRenderPayload>(
     () =>
       buildGameOverlayPayload({
-        report: liveReport,
+        report: isLive ? liveReport : null,
+        sessionKey,
         live: isLive,
         prefs,
         targets: resolvedTargets,
@@ -368,6 +382,7 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
       }),
     [
       liveReport,
+      sessionKey,
       isLive,
       prefs,
       resolvedTargets,
@@ -393,7 +408,9 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
     const json = JSON.stringify(payload);
     if (json === lastSyncedJsonRef.current) return;
     lastSyncedJsonRef.current = json;
-    void bridge.syncPayload(payload).catch(() => {});
+    void bridge.syncPayload(payload).catch(() => {
+      if (lastSyncedJsonRef.current === json) lastSyncedJsonRef.current = '';
+    });
   }, [bridge, payload]);
 
   const openModal = useCallback((view: 'pick' | 'calibrate' = 'pick') => {

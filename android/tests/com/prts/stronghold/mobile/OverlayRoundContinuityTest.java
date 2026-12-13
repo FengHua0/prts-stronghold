@@ -15,6 +15,74 @@ public final class OverlayRoundContinuityTest {
         if (!condition) throw new AssertionError(message);
     }
 
+    private static void testLiveBondLayers() {
+        BattleCaptureState.resetMatch();
+        StrongholdWireDecoder.Event e = new StrongholdWireDecoder.Event("preparation");
+        e.round = 4;
+        e.seat = 3;
+        int[] start = {6, 10, 7, 8};
+        StrongholdWireDecoder.Event relay = new StrongholdWireDecoder.Event("step");
+        StrongholdWireDecoder.Step step = new StrongholdWireDecoder.Step(83);
+        for (int s = 1; s <= 4; s++) {
+            List<StrongholdWireDecoder.WireBond> rows = new ArrayList<>();
+            rows.add(new StrongholdWireDecoder.WireBond("skillfulShip", start[s-1], s == 4 ? 3 : 2, true));
+            if (s == 3) {
+                rows.add(new StrongholdWireDecoder.WireBond("preciShip", 10, 2, true));
+                rows.add(new StrongholdWireDecoder.WireBond("steadShip", 2, 2, true));
+                rows.add(new StrongholdWireDecoder.WireBond("investShip", 4, 1, false));
+            }
+            e.wireBondsBySeat.put(s, rows);
+            step.ops.add(12);
+            step.params.add(Arrays.asList(s, 13, 1, 2, 2));
+        }
+        e.pieceIds.put(3, Collections.singletonMap(73, 88));
+        BattleCaptureState.accept(e);
+        List<BattleCaptureState.BondStatus> before = BattleCaptureState.getSeatBonds(3);
+        check("灵巧7层".equals(OverlayService.companionBondLabel(before.get(1))), "initial active 7 layers, not 2 people");
+        step.ops.add(12); step.params.add(Arrays.asList(3, 18, 0, 2, 6));
+        step.ops.add(12); step.params.add(Arrays.asList(3, 13, 2, 4, 40));
+        relay.steps.add(step);
+        BattleCaptureState.accept(relay);
+        StrongholdWireDecoder.Event echo = new StrongholdWireDecoder.Event("uplink");
+        echo.steps.add(step);
+        BattleCaptureState.accept(echo);
+        for (int s = 1; s <= 4; s++) {
+            List<BattleCaptureState.BondStatus> seat = BattleCaptureState.getSeatBonds(s);
+            BattleCaptureState.BondStatus skill = seat.get(s == 3 ? 1 : 0);
+            check(skill.stacks == start[s-1] + 2 && skill.tempStacks == 2 && skill.opCount == (s == 4 ? 3 : 2),
+                "seat-specific total, no double-counting the relayed step");
+        }
+        List<BattleCaptureState.BondStatus> live = BattleCaptureState.getSeatBonds(3);
+        for (boolean prep : new boolean[]{true, false}) {
+            List<BattleCaptureState.BondStatus> chips = OverlayService.companionChips(live, prep, false);
+            check(chips.size() == 3 && "精准10层".equals(OverlayService.companionBondLabel(chips.get(0)))
+                && "灵巧9层".equals(OverlayService.companionBondLabel(chips.get(1)))
+                && "坚守2层".equals(OverlayService.companionBondLabel(chips.get(2))), "prep + combat share the three active chips");
+        }
+        check(live.get(3).stacks == 4 && before.get(1).stacks == 7, "inactive and previous snapshots are immutable");
+        StrongholdWireDecoder.Event gen = new StrongholdWireDecoder.Event("bond_stack");
+        gen.sourceInstId = 73;
+        gen.stackUpdates.add(new int[]{0, 13, 5, 12});
+        BattleCaptureState.accept(gen);
+        BattleCaptureState.accept(gen);
+        check(BattleCaptureState.getSeatBonds(3).get(0).stacks == 14, "permanent update retains temporary component and reorders");
+        StrongholdWireDecoder.Event correction = new StrongholdWireDecoder.Event("board_position");
+        correction.seat = 1;
+        correction.wireBondsBySeat.put(1, Collections.singletonList(new StrongholdWireDecoder.WireBond("skillfulShip", 3, 2, true)));
+        BattleCaptureState.accept(correction);
+        BattleCaptureState.accept(echo);
+        check(BattleCaptureState.getSeatBonds(1).get(0).stacks == 3, "replayed event must not undo a lower correction");
+        StrongholdWireDecoder.Event next = new StrongholdWireDecoder.Event("preparation");
+        next.round = 5; next.seat = 1;
+        BattleCaptureState.accept(next);
+        BattleCaptureState.accept(echo);
+        check(BattleCaptureState.getLiveSeatBonds(3).get(0).stacks == 12, "next round expires temporary layers even before the seat refreshes");
+        JSONObject archived = new JSONObject(BattleCaptureState.json()).getJSONObject("round_lineups").getJSONObject("4")
+            .getJSONObject("3").getJSONArray("active_bonds").getJSONObject(0);
+        check(archived.getInt("stacks") == 14 && archived.getInt("count") == 2, "archive keeps the original round, not the next or the peak");
+        BattleCaptureState.resetMatch();
+    }
+
     private static void testOverlayGeometry() {
         int[][] screens = {
             // 宽、高、安全边距、左框 x/y、行距、第一张商店卡 x/y/宽/高
@@ -173,6 +241,7 @@ public final class OverlayRoundContinuityTest {
     public static void main(String[] args) {
         testAlignmentConsent();
         testOverlayGeometry();
+        testLiveBondLayers();
         testShopHighlights();
         testRibbonWidthBudget();
         check(OverlayService.staleStripRound(4, 9, false, true, false), "remount during live follow");
@@ -425,7 +494,9 @@ public final class OverlayRoundContinuityTest {
         List<BattleCaptureState.BondStatus> intents = OverlayService.companionIntents(BattleCaptureState.getSeatBonds(1));
         check(intents.size() == 2 && "叙拉1/3".equals(OverlayService.companionBondLabel(intents.get(0)))
             && "投资1/3".equals(OverlayService.companionBondLabel(intents.get(1))), "never turn stacks into 2/3");
-        check("炎3".equals(OverlayService.companionBondLabel(activeYan)), "active head count is not a stack counter");
+        check("炎9层".equals(OverlayService.companionBondLabel(activeYan)), "active stacked covenant shows layers, not people");
+        check("炎3".equals(OverlayService.companionBondLabel(new BattleCaptureState.BondStatus("炎", 3, 3))),
+            "no stack observation: keep the active head count, never invent layers");
         check(OverlayService.companionIntents(Arrays.asList(activeYan, arcaneOne)).isEmpty(), "hide intentions with an active core");
         lineup.round = 1;
         lineup.wireBondsBySeat.put(1, Collections.emptyList());
@@ -479,6 +550,19 @@ public final class OverlayRoundContinuityTest {
         check(y2_0 == y4_1 && y2_1 == y4_2, "Android duo slots align vertically with 4-player slots 1 & 2");
         check(y3_0 > y4_0 && y3_0 < y4_1 && Math.abs((y3_0 + y3_2) - (y4_0 + AndroidOverlayGeometry.leftCompanionSlotY(fhd, 3, 4))) <= 2,
             "Android trio slots center symmetrically around 4-player column midpoint");
+
+        for (int divisor : new int[]{1, 2}) {
+            int w = 1920 / divisor, h = 1080 / divisor, stride = 4 * w + 32;
+            java.nio.ByteBuffer pixels = java.nio.ByteBuffer.allocate(h * stride);
+            for (int[] segment : new int[][]{{413,590}, {32,142}, {120,615}}) {
+                for (int x = segment[0] / divisor; x < segment[1] / divisor; x++) {
+                    int off = 694 / divisor * stride + x * 4;
+                    pixels.put(off + 1, (byte)159).put(off + 2, (byte)255);
+                }
+                boolean detail = AndroidOverlayGeometry.detectDetailBlueBar(pixels, pixels.limit(), w, h, stride, 4, 0);
+                check(detail == (segment[0] == 120), "only a connected bar hides left frames; never rim + blue goal");
+            }
+        }
 
         // Operator detail pixel predicates & hysteresis state machine
         check(AndroidOverlayGeometry.isCrimsonExitPixel(170, 24, 32), "Crimson exit door red matches");
@@ -747,8 +831,10 @@ public final class OverlayRoundContinuityTest {
         check(latch.update(dw, dh, oneSide) == null && latch.update(dw, dh, oneSide) == null
             && latch.update(dw, dh, oneSide) != null, "Reset retriggers even the identical fit");
         for (int i = 0; i < 8; ++i) check(latch.update(dw, dh, null) == null, "Keep a brief transition stable");
-        check(latch.update(dw, dh, null).leftInset < 0, "Lost geometry expires to the system fallback");
+        check(latch.update(dw, dh, null) == null, "Nine misses do not signal a fallback jump");
+        for (int i = 0; i < 3; ++i) check(latch.update(dw, dh, oneSide) == null, "Same fit after occlusion is still committed");
         testVisualAnchors();
+        testFoldableProbe();
         check(AndroidOverlayGeometry.matchesDisplay(1920, 864, 2400, 1080)
                 && AndroidOverlayGeometry.matchesDisplay(2400, 1080, 2400, 1080)
                 && AndroidOverlayGeometry.matchesDisplay(1920, 865, 2400, 1080)
@@ -774,10 +860,12 @@ public final class OverlayRoundContinuityTest {
     private static void testShopPosition() {
         int w = 2400, h = 1080;
         AndroidOverlayGeometry.OverlayCalibration cal = new AndroidOverlayGeometry.OverlayCalibration(100, 11, 9, 3, -4, 103, -1);
-        String window = AndroidOverlayGeometry.ShopPosition.windowKey(w, h, 80, 0, -1, cal);
+        OverlayCalibrationState.Screen window = new OverlayCalibrationState.Screen(w, h, 80, 0, 0, 0, 1, 3);
         AndroidOverlayGeometry.HorizontalInsets wrong = new AndroidOverlayGeometry.HorizontalInsets(0, 0, 100, 0);
         for (int pct : new int[]{90, 95}) {
-            AndroidOverlayGeometry.ShopPosition pos = new AndroidOverlayGeometry.ShopPosition();
+            OverlayCalibrationState prefs = new OverlayCalibrationState();
+            prefs.select(window);
+            AndroidOverlayGeometry.ShopPosition pos = prefs.shop;
             AndroidOverlayGeometry.HorizontalInsets good = AndroidOverlayGeometry.scaleDetectedInsetsToScreen(
                     1920, 864, w, h, new AndroidOverlayGeometry.HorizontalInsets(32, 56, pct, 32));
             pos.observe(w, h, wrong, 0);
@@ -796,12 +884,13 @@ public final class OverlayRoundContinuityTest {
             }
             check(sameRect(slot(shown, 5), slot(pos.resolve(w, h, 80, 0, -1, 3, cal), 5)),
                     "closed, empty, covered and conflicting frames never reseat the stable shelf");
-            pos.setLocked(true, window, shown);
-            String pin = pos.savedBase();
-            pos = new AndroidOverlayGeometry.ShopPosition();
-            pos.load(true, pin);
-            pos.onWindow(h, w, "portrait");
-            pos.onWindow(w, h, window);
+            check(pos.lock(false), "confirmed position can be pinned");
+            String saved = prefs.save();
+            prefs = new OverlayCalibrationState();
+            prefs.load(saved, cal, -1, false, null);
+            prefs.select(new OverlayCalibrationState.Screen(h, w, 0, 0, 80, 0, 0, 3));
+            prefs.select(window);
+            pos = prefs.shop;
             pos.resetAutomatic();
             AndroidOverlayGeometry.ShopLayout restored = pos.resolve(w, h, 80, 0, -1, 3, cal);
             for (int i = 0; i < 6; i++) check(sameRect(slot(shown, i), slot(restored, i)), "locked slot after restart " + i);
@@ -810,30 +899,29 @@ public final class OverlayRoundContinuityTest {
             check(shifted.x == slot(shown, 0).x + 10 && shifted.y == slot(shown, 0).y - 5, "locked offsets apply exactly once");
             AndroidOverlayGeometry.OverlayCalibration zoom = new AndroidOverlayGeometry.OverlayCalibration(100, 0, 0, 13, -9, 110, -1);
             check(slot(pos.resolve(w, h, 80, 0, -1, 3, zoom), 0).width > shifted.width, "manual shop scale stays live");
-            pos.onWindow(w, h, AndroidOverlayGeometry.ShopPosition.windowKey(w, h, 0, 80, -1, cal));
+            prefs.select(new OverlayCalibrationState.Screen(w, h, 0, 80, 0, 0, 3, 3));
             AndroidOverlayGeometry.ShopLayout rotated = pos.resolve(w, h, 0, 80, -1, 3, cal);
-            check(pos.locked() && rotated.layout.gameLeft == 115 && rotated.cal.uiScalePct == 100, "cutout swap recomputes the base");
-            pos.onWindow(w, 1200, AndroidOverlayGeometry.ShopPosition.windowKey(w, 1200, 80, 0, -1, cal));
+            check(!pos.locked() && rotated.layout.gameLeft == 115 && rotated.cal.uiScalePct == 100, "cutout swap recomputes the base");
+            prefs.select(new OverlayCalibrationState.Screen(w, 1200, 80, 0, 0, 0, 1, 3));
             check(pos.fit() == null, "same width alone cannot restore the pin");
-            pos.onWindow(w, h, window);
+            prefs.select(window);
             check(sameRect(slot(shown, 0), slot(pos.resolve(w, h, 80, 0, -1, 3, cal), 0)), "rotation back restores the matching pin");
-            pos.setLocked(false, null, null);
+            pos.unlock();
             check(sameRect(slot(shown, 0), slot(pos.resolve(w, h, 80, 0, -1, 3, cal), 0)), "no default grid on unlock");
             for (int i = 0; i < 3; i++) pos.observe(w, h, wrong, 15000 + i * 240);
-            check(pos.savedBase() == null && pos.fit() == wrong, "unlock learns a new shelf");
+            check(pos.pin() == null && pos.fit() == wrong, "unlock learns a new shelf");
         }
         AndroidOverlayGeometry.ShopPosition manual = new AndroidOverlayGeometry.ShopPosition();
-        manual.setLocked(true, window, manual.resolve(w, h, 80, 0, -1, 3, cal));
+        check(!manual.lock(false) && manual.lock(true), "standard geometry needs confirmation before locking");
         manual.hint(wrong);
         for (int i = 0; i < 4; i++) manual.observe(w, h, wrong, i * 240);
         check(manual.fit() == null && manual.resolve(w, h, 80, 0, -1, 3, cal).layout.gameLeft == 115,
                 "lock before any sample blocks both board fallback and shelf learning");
-        manual.setLocked(false, null, null);
+        manual.unlock();
         manual.hint(new AndroidOverlayGeometry.HorizontalInsets(130, 75, 95, 15));
-        manual.setLocked(true, window, manual.resolve(w, h, 80, 0, -1, 3, cal));
-        manual.onWindow(w, h, window);
-        check(manual.fit().shopLeft == 15 && manual.fit().rightInset == 75 && manual.fit().uiScale == 95,
-                "pin the effective board-derived shelf origin, not the portrait margin");
+        check(manual.fit().shopLeft == 15 && manual.fit().rightInset == 75 && manual.fitScale() == 0,
+                "portrait hint positions the shelf provisionally");
+        check(!manual.lock(false) && !manual.locked(), "never pin a provisional shelf as a confirmed reading");
     }
 
     private static void testShopVisibility() {
@@ -865,14 +953,14 @@ public final class OverlayRoundContinuityTest {
         OverlayService.resetHudPrefsForTests();
         check(!new JSONObject(OverlayService.getHudPrefsJson(null)).getBoolean("shopPositionLocked"), "default unlocked");
         OverlayService.setCutoutMarginPct(null, 6);
-        OverlayService.setOverlayCalibrationFromBridge(null, "{\"shopPositionLocked\":true}");
+        OverlayService.setOverlayCalibrationFromBridge(null, "{\"shopPositionLocked\":true,\"confirmStandard\":true}");
         OverlayService.setOverlayCalibrationFromBridge(null, "{\"leftOffsetXRef\":13,\"shopOffsetXRef\":-11}");
         JSONObject prefs = new JSONObject(OverlayService.getHudPrefsJson(null));
         check(prefs.getBoolean("shopPositionLocked") && prefs.getInt("cutoutMarginPct") == 6,
                 "lock-only patch preserves the manual margin and missing lock preserves true");
         OverlayService.setOverlayCalibrationFromBridge(null, "{\"shopPositionLocked\":false}");
         check(new JSONObject(OverlayService.getHudPrefsJson(null)).getInt("cutoutMarginPct") == 6, "unlock-only does not reset manual margin");
-        OverlayService.setOverlayCalibrationFromBridge(null, "{\"shopPositionLocked\":true}");
+        OverlayService.setOverlayCalibrationFromBridge(null, "{\"shopPositionLocked\":true,\"confirmStandard\":true}");
         long before = OverlayService.currentFitGeneration();
         OverlayService.setOverlayCalibrationFromBridge(null, "{\"cutoutMode\":-1}");
         prefs = new JSONObject(OverlayService.getHudPrefsJson(null));
@@ -943,15 +1031,67 @@ public final class OverlayRoundContinuityTest {
         AndroidOverlayGeometry.HorizontalInsets leftOnly = new AndroidOverlayGeometry.HorizontalInsets(80, 0, pct, 80);
         for (int i = 22; i < 33; i++) shelf.observe(w, h, leftOnly, i * 240, true);
         check(shelf.fit() == shop, "left-only motion cannot reseat the shelf");
-        shelf.setLocked(true, "current", shelf.resolve(w, h, 0, 0, -1, 2f, AndroidOverlayGeometry.OverlayCalibration.DEFAULT));
+        check(shelf.lock(false), "price-confirmed shelf lock");
         for (int i = 33; i < 44; i++) shelf.observe(w, h, old, i * 240, true);
         check(shelf.fit() == shop, "explicit lock ignores even strong price evidence");
+        if (pct == 90) {
+            // Gold on the edge of a badge must not pull a UI 90 grid to 91.
+            // Resample the same pixels, including the source and capture row padding.
+            for (int slot = 0; slot < 4; slot++) {
+                int cx = x + Math.round((105 - slot * 220) * k), cy = y + Math.round(19 * k);
+                for (int dy = -16; dy <= 16; dy++) for (int dx = -16; dx <= 16; dx++) {
+                    int d2 = dx * dx + dy * dy;
+                    if (d2 >= 14 * 14 && d2 <= 16 * 16) buf.putInt((cy + dy) * stride + (cx + dx) * 4, 0xeeb020ff);
+                }
+            }
+            probe = AndroidOverlayGeometry.probeShop(buf, w, h, stride, 4, null, 0);
+            check(probe.alignedPrices && probe.anchor.uiScale == 90, "UI 90 gold rim, original");
+            int row = 1920 * 4 + 32;
+            java.nio.ByteBuffer reduced = java.nio.ByteBuffer.allocate(row * 1080);
+            for (int py = 0; py < 1080; py++) for (int px = 0; px < 1920; px++) {
+                int sx = (int)((px + 0.5) * w / 1920), sy = (int)((py + 0.5) * h / 1080);
+                reduced.putInt(py * row + px * 4, buf.getInt(sy * stride + sx * 4));
+            }
+            probe = AndroidOverlayGeometry.probeShop(reduced, 1920, 1080, row, 4, null, 0);
+            check(probe.alignedPrices && probe.anchor.uiScale == 90, "UI 90 gold rim, reduced");
+        }
+    }
+
+    private static void testFoldableProbe() {
+        int w = 1599, h = 1920, stride = w * 4 + 16;
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(stride * h);
+        paint(buf, stride, 0, 0, w, h, 0x343434ff);
+        float unit = w / 1920f, scale = unit * 0.94f;
+        for (int i = 0; i < 3; i++) {
+            int x = Math.round(34 * scale), y = Math.round(h / 2f + (208 + (i + 0.5f) * 126 - 540) * scale);
+            int side = Math.round(107 * scale);
+            paint(buf, stride, x, y, side, side, 0xfefefeff);
+            paint(buf, stride, x+1, y+1, side-2, side-2, 0x221144ff);
+        }
+        AndroidOverlayGeometry.HorizontalInsets board = AndroidOverlayGeometry.detectHorizontalUiInsets(
+                buf, buf.limit(), w, h, stride, 4, 0, 0, true);
+        check(board != null && board.uiScale == 94, "portrait-biased foldable avatar fit");
+        float k = unit * 94 / 90f;
+        int x = Math.round(w - 459*k - 72*(k-unit)), y = Math.round(h - 272*k - 36*(k-unit));
+        for (int slot = 0; slot < 4; slot++) {
+            int left = x - Math.round(slot*220*k);
+            paint(buf, stride, left, y, Math.round(210*k), Math.round(248*k), 0x969696ff);
+            paint(buf, stride, left + Math.round(20*k), y + Math.round(20*k), Math.round(44*k), Math.round(48*k), 0x141414ff);
+            paint(buf, stride, left + Math.round(92*k), y, Math.round(26*k), Math.round(36*k), 0x121212ff);
+            paint(buf, stride, left + Math.round(102*k), y + Math.round(10*k), Math.round(6*k), Math.round(18*k), 0xeeb020ff);
+        }
+        int control = x + Math.round(228*k);
+        paint(buf, stride, control, y, Math.round(182*k), Math.round(42*k), 0x080808ff);
+        paint(buf, stride, control + 30, y + 2, 25, 24, 0xeeb020ff);
+        paint(buf, stride, control + 20, h - Math.round(70*k), 62, 13, 0xeeeeeeff);
+        AndroidOverlayGeometry.ShopProbe shelf = AndroidOverlayGeometry.probeShop(buf, w, h, stride, 4, board, 0);
+        check(shelf.alignedPrices && shelf.anchor != null && shelf.anchor.uiScale == 94, "portrait-biased foldable shelf fit");
     }
 
     private static void testVisualAnchors() {
         int w = 1920, h = 1080, stride = w*4 + 32;
         java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(stride*h);
-        for (int pct : new int[]{90, 95, 100}) {
+        for (int pct = 90; pct <= 100; pct++) {
             for (int seats : new int[]{2, 3, 4}) {
                 paint(buf, stride, 0, 0, w, h, 0x343434ff);
                 paint(buf, stride, 218, 32, 88, 94, 0xa8181eff);
@@ -965,7 +1105,7 @@ public final class OverlayRoundContinuityTest {
                 AndroidOverlayGeometry.HorizontalInsets actual = AndroidOverlayGeometry.detectHorizontalUiInsets(
                         buf, buf.limit(), w, h, stride, 4, 0, 0, true);
                 check(actual != null && actual.leftInset == 0 && actual.rightInset == 0 && actual.uiScale == pct,
-                        "Portraits win over red art, stride padding and obstructed exit: " + seats + "/" + pct);
+                        "Portraits win over red art, stride padding and obstructed exit: " + seats + "/" + pct + " got " + (actual == null ? "none" : actual.uiScale));
             }
             check(AndroidOverlayGeometry.detectShopAnchor(buf, w, h, stride, 4, null, 0) == null,
                     "Closed shop cannot change shelf scale");
@@ -981,7 +1121,7 @@ public final class OverlayRoundContinuityTest {
             paint(buf, stride, control + 30, y + 2, 25, 32, 0xeeb020ff);
             paint(buf, stride, control + 20, h - Math.round(70*k), 80, 17, 0xeeeeeeff);
             AndroidOverlayGeometry.HorizontalInsets shop = AndroidOverlayGeometry.detectShopAnchor(buf, w, h, stride, 4, null, 0);
-            check(shop != null && shop.uiScale == pct && shop.rightInset == 0, "Independent shop fit " + pct);
+            check(shop != null && shop.uiScale == pct && shop.rightInset == 0, "Independent shop fit " + pct + " got " + (shop == null ? "none" : shop.uiScale));
             paint(buf, stride, 0, y, control - 2, h - y, 0x343434ff);
             AndroidOverlayGeometry.ShopProbe sold = AndroidOverlayGeometry.probeShop(buf, w, h, stride, 4, null, 0);
             check(sold.controls && sold.anchor == null, "sold cards leave visibility evidence but no new geometry");

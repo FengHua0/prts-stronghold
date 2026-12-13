@@ -940,7 +940,8 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
       const r = round(value);
       return r === null ? [] : [r];
     }))].sort((a, b) => a - b);
-  const lineups = readSeatLineups(root.lineups);
+  const rawCurrentRound = round(capture?.round);
+  const lineups = readSeatLineups(root.lineups, rawCurrentRound);
   const streaksTable = numberTable(root.streaks);
   const streaks = Object.keys(streaksTable).length
     ? Object.fromEntries(Object.entries(streaksTable).map(([k, v]) => [Number(k), Math.trunc(v)])) as Record<number, number>
@@ -1058,7 +1059,6 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
     ? null
     : (typeof rawForceEnd === 'number' && Number.isFinite(rawForceEnd) && rawForceEnd >= 0 ? rawForceEnd : undefined);
   const prepPace = readPrepPace(root.prep_pace ?? root.prepPace);
-  const rawCurrentRound = round(capture?.round);
   const prepReminders = readPrepReminders(root.prep_reminders ?? root.prepReminders, self, rawCurrentRound);
   const prepTrace = readPrepTraceFrames(root.prep_trace ?? root.prepTrace);
   const prepTraceTruncated = root.prep_trace_truncated === true || root.prepTraceTruncated === true;

@@ -12,6 +12,8 @@ Var prtsRetriedSafe
 Var prtsLaunchErr
 Var prtsLaunchArgs
 Var prtsLaunchTry
+Var prtsOldRunning
+Var prtsOldRunningDir
 
 !ifndef PRTS_PRODUCT_KEY
   !define PRTS_PRODUCT_KEY "stronghold"
@@ -170,8 +172,121 @@ Function PrtsCheckFreeSpaceMb
   ${EndIf}
 FunctionEnd
 
-; Clean previous cached build directories under $prtsCacheRoot (keeps active $R9 and in-flight tmp-* folders).
+; Input: $3 = file path. Output: $4 = "1" if file exists and cannot be opened exclusively for write (in use), "0" otherwise.
+Function PrtsIsFileLocked
+  Push $5
+  StrCpy $4 "0"
+  IfFileExists "$3" 0 prts_lock_done
+  ; GENERIC_WRITE (0x40000000), dwShareMode=0 (exclusive), OPEN_EXISTING (3), FILE_ATTRIBUTE_NORMAL (0x80)
+  System::Call 'kernel32::CreateFileW(w r3,i 0x40000000,i 0,p 0,i 3,i 0x80,p 0)i.r5'
+  ${If} $5 == -1
+    StrCpy $4 "1"
+  ${Else}
+    System::Call 'kernel32::CloseHandle(p r5)'
+  ${EndIf}
+prts_lock_done:
+  Pop $5
+FunctionEnd
+
+; Input: $R1 = command line. Runs hidden (CREATE_NO_WINDOW) and waits up to 2500ms.
+Function PrtsRunHiddenWait
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  System::Call '*(i 68,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,&i2 0,&i2 0,i 0,i 0,i 0,i 0)p.R2'
+  System::Call '*(i 0,i 0,i 0,i 0)p.R3'
+  System::Call 'kernel32::CreateProcessW(p 0,w R1,p 0,p 0,i 0,i 0x08000000,p 0,p 0,p R2,p R3)i.R4'
+  System::Free $R2
+  ${If} $R4 != 0
+    System::Call '*$R3(p .R5,p .R6,i,i)'
+    System::Call 'kernel32::CloseHandle(p R6)'
+    System::Call 'kernel32::WaitForSingleObject(p R5,i 2500)'
+    System::Call 'kernel32::CloseHandle(p R5)'
+  ${EndIf}
+  System::Free $R3
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+FunctionEnd
+
+; Elevated taskkill fallback when an older sibling build was launched as Administrator.
+Function PrtsTaskkillElevated
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $R2
+  Push $R4
+  Push $R5
+  StrCpy $0 "$SYSDIR\taskkill.exe"
+  StrCpy $1 '/F /T /IM "${APP_EXECUTABLE_FILENAME}"'
+  StrCpy $2 "$SYSDIR"
+  System::Call '*(&w16 "runas")p.r3'
+  System::Call '*(&w1024 r0)p.r4'
+  System::Call '*(&w1024 r1)p.r5'
+  System::Call '*(&w1024 r2)p.r6'
+  ; fMask = SEE_MASK_NOCLOSEPROCESS (64), nShow = SW_HIDE (0)
+  System::Call '*(i 60,i 64,p 0,p r3,p r4,p r5,p r6,i 0,p 0,p 0,p 0,p 0,i 0,p 0,p 0)p.R2'
+  System::Call 'shell32::ShellExecuteExW(p R2)i.R4'
+  ${If} $R4 != 0
+    System::Call '*$R2(i,i,p,p,p,p,p,i,p,p,p,p,i,p,p .R5)'
+    ${If} $R5 != 0
+      System::Call 'kernel32::WaitForSingleObject(p R5,i 3000)'
+      System::Call 'kernel32::CloseHandle(p R5)'
+    ${EndIf}
+  ${EndIf}
+  System::Free $R2
+  System::Free $3
+  System::Free $4
+  System::Free $5
+  System::Free $6
+  Pop $R5
+  Pop $R4
+  Pop $R2
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; Wait up to 2s for $prtsOldRunningDir's main executable and app.asar locks to clear. Output: $4 = "0" unlocked / "1" still locked.
+Function PrtsWaitSiblingUnlocked
+  Push $6
+  StrCpy $6 "0"
+prts_wait_unlock_loop:
+  StrCpy $3 "$prtsOldRunningDir\${APP_EXECUTABLE_FILENAME}"
+  Call PrtsIsFileLocked
+  ${If} $4 == "0"
+    StrCpy $3 "$prtsOldRunningDir\resources\app.asar"
+    Call PrtsIsFileLocked
+  ${EndIf}
+  ${If} $4 == "0"
+    Goto prts_wait_unlock_done
+  ${EndIf}
+  IntOp $6 $6 + 1
+  ${If} $6 >= 8
+    Goto prts_wait_unlock_done
+  ${EndIf}
+  Sleep 250
+  Goto prts_wait_unlock_loop
+prts_wait_unlock_done:
+  Pop $6
+FunctionEnd
+
+; Clean previous cached build directories under $prtsCacheRoot (keeps active $R9, in-flight tmp-* folders, and any running sibling build).
 Function PrtsPruneOldCache
+  StrCpy $prtsOldRunning "0"
+  StrCpy $prtsOldRunningDir ""
   ${If} $prtsCacheRoot == ""
     Return
   ${EndIf}
@@ -183,6 +298,20 @@ prts_prune_loop:
   StrCmp $1 $R9 prts_prune_next
   StrCpy $2 $1 4
   StrCmp $2 "tmp-" prts_prune_next
+  StrCpy $3 "$prtsCacheRoot\$1\${APP_EXECUTABLE_FILENAME}"
+  Call PrtsIsFileLocked
+  ${If} $4 == "1"
+    StrCpy $prtsOldRunning "1"
+    StrCpy $prtsOldRunningDir "$prtsCacheRoot\$1"
+    Goto prts_prune_next
+  ${EndIf}
+  StrCpy $3 "$prtsCacheRoot\$1\resources\app.asar"
+  Call PrtsIsFileLocked
+  ${If} $4 == "1"
+    StrCpy $prtsOldRunning "1"
+    StrCpy $prtsOldRunningDir "$prtsCacheRoot\$1"
+    Goto prts_prune_next
+  ${EndIf}
   RMDir /r "$prtsCacheRoot\$1"
 prts_prune_next:
   FindNext $0 $1
@@ -334,10 +463,43 @@ prts_check_auto_placement:
     StrCpy $prtsCleanupInstDir "1"
   ${EndIf}
 
+  ; Prune unlocked stale caches and detect if a DIFFERENT cached build is still running (never delete files out from under it).
+  Call PrtsPruneOldCache
+  ${If} $prtsOldRunning == "1"
+    Call PrtsCloseSplash
+    SetSilent normal
+    MessageBox MB_YESNO|MB_ICONQUESTION "检测到旧版「${PRODUCT_FILENAME}」正在运行。$\r$\n$\r$\n是否立即关闭旧版并启动当前新版本？$\r$\n（选「是」自动切换至新版；选「否」保持旧版正常运行）" IDYES prts_switch_new_ver
+    SetErrorLevel 0
+    Quit
+prts_switch_new_ver:
+    StrCpy $R1 '"$SYSDIR\taskkill.exe" /IM "${APP_EXECUTABLE_FILENAME}"'
+    Call PrtsRunHiddenWait
+    Call PrtsWaitSiblingUnlocked
+    ${If} $4 == "1"
+      StrCpy $R1 '"$SYSDIR\taskkill.exe" /F /T /IM "${APP_EXECUTABLE_FILENAME}"'
+      Call PrtsRunHiddenWait
+      Call PrtsWaitSiblingUnlocked
+    ${EndIf}
+    ${If} $4 == "1"
+      Call PrtsTaskkillElevated
+      Call PrtsWaitSiblingUnlocked
+    ${EndIf}
+    ${If} $4 == "1"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "无法自动关闭正在运行的旧版程序（可能正以管理员权限运行）。$\r$\n$\r$\n请先手动关闭旧版「${PRODUCT_FILENAME}」窗口或托盘图标，再重新双击当前新版本。"
+      SetErrorLevel 1
+      Quit
+    ${EndIf}
+    Call PrtsPruneOldCache
+    Call PrtsShowSplash
+  ${EndIf}
+
   ; Fast path: reuse verified versioned cache (0 ms unpack, avoids antivirus re-scan & mid-game I/O stalls).
   IfFileExists "$INSTDIR\.prts-ready" 0 prts_need_unpack
   IfFileExists "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0 prts_need_unpack
   IfFileExists "$INSTDIR\ffmpeg.dll" 0 prts_need_unpack
+  IfFileExists "$INSTDIR\icudtl.dat" 0 prts_need_unpack
+  IfFileExists "$INSTDIR\v8_context_snapshot.bin" 0 prts_need_unpack
+  IfFileExists "$INSTDIR\resources.pak" 0 prts_need_unpack
   IfFileExists "$INSTDIR\resources\app.asar" prts_app_ready prts_need_unpack
 
 prts_need_unpack:

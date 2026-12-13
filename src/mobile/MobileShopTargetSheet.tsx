@@ -51,10 +51,9 @@ import {
   type ShopTargetUserState,
 } from '../desktop/shopTargetStore';
 import { useOverlayInputFocus } from './MobileLanPanel';
-import { CalibrationGuide } from '../shared/CalibrationGuide';
+import { MobileCalibrationPanel, type MobileCalibrationProps } from './MobileCalibrationPanel';
 import {
   DEFAULT_ANDROID_OVERLAY_CALIBRATION,
-  resetCalibrationPatch,
   type AndroidOverlayCalibration,
   type AndroidOverlayDiagnostics,
 } from './androidHudPrefs';
@@ -313,7 +312,7 @@ const MODE_LABELS: Readonly<Record<ShopTargetTier, string>> = {
 
 // ---------- Mobile Shop Target Sheet Component ----------
 
-export interface MobileShopTargetSheetProps {
+export interface MobileShopTargetSheetProps extends MobileCalibrationProps {
   open: boolean;
   onClose: () => void;
   productMode: 'full' | 'telemetry';
@@ -325,43 +324,13 @@ export interface MobileShopTargetSheetProps {
   liveShopLevel?: number | null;
   bannedCovenants?: readonly string[];
   bannedOperators?: readonly string[];
-  cutoutMarginPct?: number;
-  onSetCutoutMarginPct?: (pct: number) => void;
-  supportsShopPositionLock?: boolean;
-  calibration?: AndroidOverlayCalibration;
-  diagnostics?: AndroidOverlayDiagnostics;
-  onUpdateCalibration?: (patch: Partial<AndroidOverlayCalibration>) => void;
-  onTriggerCalibrationPreview?: (durationMs?: number) => void;
+  initialCalibrationOpen?: boolean;
 }
 
 export const MobileShopTargetSheet: React.FC<MobileShopTargetSheetProps> = (props) => {
   if (!props.open) return null;
   return <MobileShopTargetSheetOpen {...props} />;
 };
-
-export function ShopPositionLock({
-  calibration, supportsShopPositionLock, onUpdateCalibration,
-}: Pick<MobileShopTargetSheetProps, 'calibration' | 'supportsShopPositionLock' | 'onUpdateCalibration'>) {
-  const hintId = React.useId();
-  const locked = calibration?.shopPositionLocked;
-  if (!supportsShopPositionLock || !onUpdateCalibration || typeof locked !== 'boolean') return null;
-  return (
-    <div className="m-shop-cal-diag">
-      <button
-        type="button"
-        className={`m-shop-cutout-btn${locked ? ' is-active' : ''}`}
-        role="switch"
-        aria-label="锁定位置"
-        aria-checked={locked}
-        aria-describedby={hintId}
-        onClick={() => onUpdateCalibration({ shopPositionLocked: !locked })}
-      >
-        锁定位置 · {locked ? '开' : '关'}
-      </button>
-      <p id={hintId} className="m-shop-cutout-hint">只锁商店位置，不强制常显，仍可手调。</p>
-    </div>
-  );
-}
 
 const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   open,
@@ -375,13 +344,8 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   liveShopLevel = null,
   bannedCovenants = [],
   bannedOperators = [],
-  cutoutMarginPct = -1,
-  onSetCutoutMarginPct,
-  supportsShopPositionLock = false,
-  calibration = DEFAULT_ANDROID_OVERLAY_CALIBRATION,
-  diagnostics,
-  onUpdateCalibration,
-  onTriggerCalibrationPreview,
+  initialCalibrationOpen = false,
+  ...calibrationProps
 }) => {
   const isFull = productMode === 'full';
   const activeComp = isFull ? comp : null;
@@ -394,39 +358,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   const [query, setQuery] = useState('');
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
-  const [calDrawerOpen, setCalDrawerOpen] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
-  const adjusted = cutoutMarginPct >= 0 || (Object.keys(DEFAULT_ANDROID_OVERLAY_CALIBRATION) as (keyof AndroidOverlayCalibration)[])
-    .some(key => calibration[key] !== DEFAULT_ANDROID_OVERLAY_CALIBRATION[key]);
-  useEffect(() => {
-    if (!confirmReset) return;
-    const timeout = window.setTimeout(() => setConfirmReset(false), 4000);
-    return () => window.clearTimeout(timeout);
-  }, [confirmReset]);
-  useEffect(() => { setConfirmReset(false); }, [cutoutMarginPct, calibration.cutoutMode, calibration.uiScalePct,
-    calibration.leftOffsetXRef, calibration.leftOffsetYRef, calibration.shopOffsetXRef, calibration.shopOffsetYRef,
-    calibration.shopScalePct, calibration.shopPositionLocked]);
-  const alignment = typeof window === 'undefined' ? undefined : window.PRTSOverlay as {
-    getAlignmentStatus?(): string;
-    requestAlignment?(): void;
-    stopAlignment?(): void;
-  } | undefined;
-  const [alignmentStatus, setAlignmentStatus] = useState('idle');
-  useEffect(() => {
-    if (!alignment?.getAlignmentStatus) return;
-    const refresh = () => {
-      if (document.hidden) return;
-      try { setAlignmentStatus(alignment.getAlignmentStatus?.() ?? 'idle'); }
-      catch { setAlignmentStatus('cancelled'); }
-    };
-    refresh();
-    const timer = window.setInterval(refresh, 1000);
-    document.addEventListener('visibilitychange', refresh);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', refresh);
-    };
-  }, [alignment]);
+  const [calDrawerOpen, setCalDrawerOpen] = useState(initialCalibrationOpen && !!calibrationProps.onUpdateCalibration);
   const presetInputRef = useRef<HTMLInputElement>(null);
 
   useOverlayInputFocus(open && overlay);
@@ -665,17 +597,9 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
         </header>
 
         <div className={`m-shop-body-wrap${calDrawerOpen ? ' is-adjusting' : ''}`}>
-        {onUpdateCalibration && (
-          <CalibrationGuide
-            product={productMode}
-            surface="android"
-            adjusted={adjusted}
-            canPreview={Boolean(overlay && onTriggerCalibrationPreview)}
-            onInspect={() => {
-              setCalDrawerOpen(true);
-              if (overlay) onTriggerCalibrationPreview?.(8000);
-            }}
-          />
+        {(calibrationProps.onSetCutoutMarginPct || calibrationProps.onUpdateCalibration) && (
+          <MobileCalibrationPanel {...calibrationProps} product={productMode} overlay={overlay}
+            expanded={calDrawerOpen} setExpanded={setCalDrawerOpen} />
         )}
         <div className="m-shop-meta-bar">
           <span className="m-shop-mode-copy">
@@ -731,276 +655,6 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
           </button>
           <span className="m-shop-count-tag">共 {totalActiveCount} 项</span>
         </div>
-
-        {(onSetCutoutMarginPct || onUpdateCalibration) && (
-          <div className="m-shop-cutout-block" data-testid="mobile-shop-cutout-row" aria-label="游戏去占位栏与屏距同步校准">
-            <div className="m-shop-cutout-row" data-compact={Boolean(onUpdateCalibration && !calDrawerOpen)}
-              data-idle={alignmentStatus === 'idle'}>
-              <span className="m-shop-cutout-label" title="适配全面屏挖孔、单侧占位、双侧对称及游戏内UI缩放">
-                {onUpdateCalibration && !calDrawerOpen ? (adjusted ? '已微调' : '标准对齐') : '屏距校准'}
-              </span>
-              <button
-                type="button"
-                className={`m-shop-cutout-btn${cutoutMarginPct < 0 && calibration.cutoutMode === -1 ? ' is-active' : ''}`}
-                aria-pressed={cutoutMarginPct < 0 && calibration.cutoutMode === -1}
-                onClick={() => {
-                  onSetCutoutMarginPct?.(-1);
-                  onUpdateCalibration?.({ cutoutMode: -1 });
-                }}
-              >
-                自动
-              </button>
-              <button
-                type="button"
-                className={`m-shop-cutout-btn${cutoutMarginPct === 0 || (cutoutMarginPct < 0 && calibration.cutoutMode === 0) ? ' is-active' : ''}`}
-                aria-pressed={cutoutMarginPct === 0 || (cutoutMarginPct < 0 && calibration.cutoutMode === 0)}
-                title="去掉游戏占位栏/全面屏延伸到挖孔区时点此归零，同时校准左框与商店描框"
-                onClick={() => {
-                  if (onUpdateCalibration) onUpdateCalibration({ cutoutMode: 0 });
-                  else onSetCutoutMarginPct?.(0);
-                }}
-              >
-                0%无占位
-              </button>
-              {onUpdateCalibration && (
-                <>
-                  <button
-                    type="button"
-                    className={`m-shop-cutout-btn${cutoutMarginPct < 0 && calibration.cutoutMode === 1 ? ' is-active' : ''}`}
-                    aria-pressed={cutoutMarginPct < 0 && calibration.cutoutMode === 1}
-                    title="仅避让摄像头挖孔所在一侧（解决单侧偏位）"
-                    onClick={() => onUpdateCalibration({ cutoutMode: 1 })}
-                  >
-                    仅挖孔侧
-                  </button>
-                  <button
-                    type="button"
-                    className={`m-shop-cutout-btn${cutoutMarginPct < 0 && calibration.cutoutMode === 2 ? ' is-active' : ''}`}
-                    aria-pressed={cutoutMarginPct < 0 && calibration.cutoutMode === 2}
-                    title="强制左右双侧对称留白"
-                    onClick={() => onUpdateCalibration({ cutoutMode: 2 })}
-                  >
-                    双侧对称
-                  </button>
-                </>
-              )}
-              {onSetCutoutMarginPct && (
-                <span className="m-shop-cutout-stepper">
-                  <button
-                    type="button"
-                    className="m-shop-cutout-btn"
-                    aria-label="减小屏距"
-                    disabled={cutoutMarginPct === 0}
-                    onClick={() => onSetCutoutMarginPct(cutoutMarginPct < 0 ? 0 : Math.max(0, cutoutMarginPct - 1))}
-                  >
-                    -
-                  </button>
-                  <span className="m-shop-cutout-val">
-                    {cutoutMarginPct < 0
-                      ? (calibration.cutoutMode === 0 ? '无占位' : calibration.cutoutMode === 1 ? '单侧' : calibration.cutoutMode === 2 ? '对称' : '自动')
-                      : `${cutoutMarginPct}%`}
-                  </span>
-                  <button
-                    type="button"
-                    className="m-shop-cutout-btn"
-                    aria-label="增大屏距"
-                    disabled={cutoutMarginPct >= 12}
-                    onClick={() => onSetCutoutMarginPct(cutoutMarginPct < 0 ? 1 : Math.min(12, cutoutMarginPct + 1))}
-                  >
-                    +
-                  </button>
-                </span>
-              )}
-              {alignment?.requestAlignment && alignment.getAlignmentStatus && (alignmentStatus === 'active' ||
-                (cutoutMarginPct < 0 && calibration.cutoutMode === -1)) && (
-                <button
-                  type="button"
-                  className={`m-shop-cutout-btn is-alignment${alignmentStatus === 'active' ? ' is-active' : ''}`}
-                  disabled={alignmentStatus === 'pending' || alignmentStatus === 'shared'}
-                  onClick={() => {
-                    try {
-                      if (alignmentStatus === 'active') alignment.stopAlignment?.();
-                      else { setAlignmentStatus('pending'); alignment.requestAlignment?.(); }
-                    } catch { setAlignmentStatus('cancelled'); }
-                  }}
-                >
-                  {alignmentStatus === 'active' ? '停止校准共享' : alignmentStatus === 'shared' ? '已复用画面' :
-                    alignmentStatus === 'pending' ? '等待授权' : alignmentStatus === 'cancelled' ? '重新授权校准' : '授权画面校准'}
-                </button>
-              )}
-              {overlay && onTriggerCalibrationPreview && (
-                <button
-                  type="button"
-                  className="m-shop-cutout-btn is-wireframe"
-                  onClick={() => onTriggerCalibrationPreview(8000)}
-                  title="在屏幕上叠加8秒青色左框与金色商店槽对齐线框"
-                >
-                  试框 8 秒
-                </button>
-              )}
-              {onUpdateCalibration && (
-                <button
-                  type="button"
-                  className={`m-shop-cutout-btn is-adjust${calDrawerOpen ? ' is-active' : ''}`}
-                  aria-expanded={calDrawerOpen}
-                  onClick={() => { setConfirmReset(false); setCalDrawerOpen(prev => !prev); }}
-                >
-                  {calDrawerOpen ? '收起精调 ▴' : '位置微调 ▾'}
-                </button>
-              )}
-            </div>
-            {alignmentStatus === 'cancelled' && (
-              <p className="m-shop-cutout-hint" role="status">未开启屏幕共享，仍按屏幕参数对齐。若系统未弹窗，请从主应用授权。</p>
-            )}
-            {calDrawerOpen && onUpdateCalibration && (
-              <div className="m-shop-cal-drawer" data-testid="mobile-shop-cal-drawer">
-                <div className="m-shop-cal-diag">
-                  <span>
-                    {diagnostics?.screenWidth && diagnostics?.screenHeight
-                      ? `${diagnostics.screenWidth}×${diagnostics.screenHeight} · 挖孔 L${diagnostics.cutoutLeft ?? 0}/R${diagnostics.cutoutRight ?? 0}`
-                      : '打开悬浮窗后自动采集屏参'}
-                    {diagnostics?.autoInsetLocked
-                      ? ` · 自动锚点 L${diagnostics.autoInsetLeft ?? 0}/R${diagnostics.autoInsetRight ?? 0}`
-                      : ' · 按屏幕参数对齐'}
-                    {` · 目标 ${totalActiveCount} 项`}
-                  </span>
-                  <button
-                    type="button"
-                    className="m-shop-cutout-btn"
-                    disabled={!adjusted}
-                    onClick={() => {
-                      if (!confirmReset) { setConfirmReset(true); return; }
-                      setConfirmReset(false);
-                      onUpdateCalibration(resetCalibrationPatch(supportsShopPositionLock));
-                    }}
-                  >
-                    {confirmReset ? '确认全部重置' : '恢复标准'}
-                  </button>
-                </div>
-                <p className="m-shop-cutout-hint">有游戏画面授权时可自动识别，未授权时按屏幕与挖孔位置对齐。UI 缩放低于 100% 时优先使用手动值。</p>
-                <div className="m-shop-cal-grid">
-                  <div className="m-shop-cal-item">
-                    <span>UI缩放</span>
-                    <button
-                      type="button"
-                      className="m-shop-cutout-btn"
-                      disabled={calibration.uiScalePct <= 90}
-                      onClick={() => onUpdateCalibration({ uiScalePct: Math.max(90, calibration.uiScalePct - 1) })}
-                    >
-                      -
-                    </button>
-                    <strong className="m-shop-cutout-val">{calibration.uiScalePct}%</strong>
-                    <button
-                      type="button"
-                      className="m-shop-cutout-btn"
-                      disabled={calibration.uiScalePct >= 100}
-                      onClick={() => onUpdateCalibration({ uiScalePct: Math.min(100, calibration.uiScalePct + 1) })}
-                    >
-                      +
-                    </button>
-                  </div>
-                  <div className="m-shop-cal-item">
-                    <span>左框X</span>
-                    <button
-                      type="button"
-                      className="m-shop-cutout-btn"
-                      onClick={() => onUpdateCalibration({ leftOffsetXRef: Math.max(-120, calibration.leftOffsetXRef - 4) })}
-                    >
-                      -4
-                    </button>
-                    <strong className="m-shop-cutout-val">{calibration.leftOffsetXRef}</strong>
-                    <button
-                      type="button"
-                      className="m-shop-cutout-btn"
-                      onClick={() => onUpdateCalibration({ leftOffsetXRef: Math.min(120, calibration.leftOffsetXRef + 4) })}
-                    >
-                      +4
-                    </button>
-                  </div>
-                  <div className="m-shop-cal-item">
-                    <span>左框Y</span>
-                    <button
-                      type="button"
-                      className="m-shop-cutout-btn"
-                      onClick={() => onUpdateCalibration({ leftOffsetYRef: Math.max(-120, calibration.leftOffsetYRef - 4) })}
-                    >
-                      -4
-                    </button>
-                    <strong className="m-shop-cutout-val">{calibration.leftOffsetYRef}</strong>
-                    <button
-                      type="button"
-                      className="m-shop-cutout-btn"
-                      onClick={() => onUpdateCalibration({ leftOffsetYRef: Math.min(120, calibration.leftOffsetYRef + 4) })}
-                    >
-                      +4
-                    </button>
-                  </div>
-                  <div className="m-shop-cal-item">
-                    <span>商店X</span>
-                    <button
-                      type="button"
-                      className="m-shop-cutout-btn"
-                      onClick={() => onUpdateCalibration({ shopOffsetXRef: Math.max(-120, calibration.shopOffsetXRef - 4) })}
-                    >
-                      -4
-                    </button>
-                    <strong className="m-shop-cutout-val">{calibration.shopOffsetXRef}</strong>
-                    <button
-                      type="button"
-                      className="m-shop-cutout-btn"
-                      onClick={() => onUpdateCalibration({ shopOffsetXRef: Math.min(120, calibration.shopOffsetXRef + 4) })}
-                    >
-                      +4
-                    </button>
-                  </div>
-                  <div className="m-shop-cal-item">
-                    <span>商店Y</span>
-                    <button
-                      type="button"
-                      className="m-shop-cutout-btn"
-                      onClick={() => onUpdateCalibration({ shopOffsetYRef: Math.max(-120, calibration.shopOffsetYRef - 4) })}
-                    >
-                      -4
-                    </button>
-                    <strong className="m-shop-cutout-val">{calibration.shopOffsetYRef}</strong>
-                    <button
-                      type="button"
-                      className="m-shop-cutout-btn"
-                      onClick={() => onUpdateCalibration({ shopOffsetYRef: Math.min(120, calibration.shopOffsetYRef + 4) })}
-                    >
-                      +4
-                    </button>
-                  </div>
-                  <div className="m-shop-cal-item">
-                    <span>商店宽</span>
-                    <button
-                      type="button"
-                      className="m-shop-cutout-btn"
-                      disabled={calibration.shopScalePct <= 85}
-                      onClick={() => onUpdateCalibration({ shopScalePct: Math.max(85, calibration.shopScalePct - 2) })}
-                    >
-                      -
-                    </button>
-                    <strong className="m-shop-cutout-val">{calibration.shopScalePct}%</strong>
-                    <button
-                      type="button"
-                      className="m-shop-cutout-btn"
-                      disabled={calibration.shopScalePct >= 115}
-                      onClick={() => onUpdateCalibration({ shopScalePct: Math.min(115, calibration.shopScalePct + 2) })}
-                    >
-                      +
-                    </button>
-                  </div>
-                </div>
-                <ShopPositionLock
-                  calibration={calibration}
-                  supportsShopPositionLock={supportsShopPositionLock}
-                  onUpdateCalibration={onUpdateCalibration}
-                />
-              </div>
-            )}
-          </div>
-        )}
 
         <div className="m-shop-presets-row" aria-label="常用自定义预设">
           {userState.presets.map(preset => (

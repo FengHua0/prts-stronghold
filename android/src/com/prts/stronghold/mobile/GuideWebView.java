@@ -195,7 +195,7 @@ final class GuideWebView {
         view.addJavascriptInterface(new RoundBridge(context.getApplicationContext()), "PRTSRound");
         view.addJavascriptInterface(new LanSyncBridge(context.getApplicationContext()), "PRTSLan");
         view.addJavascriptInterface(new LanHostBridge(context.getApplicationContext()), "PRTSLanHost");
-        view.addJavascriptInterface(new OverlayBridge(context.getApplicationContext()), "PRTSOverlay");
+        view.addJavascriptInterface(new OverlayBridge(context.getApplicationContext(), overlay, view), "PRTSOverlay");
         view.addJavascriptInterface(updateBridge, "PRTSUpdate");
         view.addJavascriptInterface(new DisplayBridge(context.getApplicationContext()), "PRTSDisplay");
         view.setWebChromeClient(new WebChromeClient() {
@@ -467,11 +467,24 @@ final class GuideWebView {
 
     private static final class OverlayBridge {
         private final Context appContext;
-        OverlayBridge(Context appContext) { this.appContext = appContext; }
+        private final boolean overlay;
+        private final WebView view;
+        OverlayBridge(Context appContext, boolean overlay, WebView view) {
+            this.appContext = appContext; this.overlay = overlay; this.view = view;
+        }
+        private void refreshMainPrefs() {
+            // The service notifies its own drawer. The main app may be editing
+            // the previous landscape screen with no running overlay service.
+            if (!overlay) view.post(() -> {
+                if (!activeViews.contains(view)) return;
+                String prefs = OverlayService.getHudPrefsJson(appContext);
+                view.evaluateJavascript("window.dispatchEvent(new CustomEvent('prts-hud-prefs-changed',{detail:" + prefs + "}));", null);
+            });
+        }
         @JavascriptInterface public void setShopTargets(String json) { OverlayService.setShopTargetsFromBridge(appContext, json); }
         @JavascriptInterface public void setShopHighlightEnabled(boolean enabled) { OverlayService.setShopHighlightEnabled(appContext, enabled); }
-        @JavascriptInterface public void setCutoutMarginPct(int pct) { OverlayService.setCutoutMarginPct(appContext, pct); }
-        @JavascriptInterface public void setOverlayCalibration(String json) { OverlayService.setOverlayCalibrationFromBridge(appContext, json); }
+        @JavascriptInterface public void setCutoutMarginPct(int pct) { OverlayService.setCutoutMarginPct(appContext, pct); refreshMainPrefs(); }
+        @JavascriptInterface public void setOverlayCalibration(String json) { OverlayService.setOverlayCalibrationFromBridge(appContext, json, overlay); refreshMainPrefs(); }
         @JavascriptInterface public String getAlignmentStatus() { return CovenantScanService.alignmentStatus(); }
         @JavascriptInterface public void requestAlignment() {
             new Handler(Looper.getMainLooper()).post(() -> CovenantScanService.requestAlignment(appContext));
@@ -479,7 +492,7 @@ final class GuideWebView {
         @JavascriptInterface public void stopAlignment() {
             new Handler(Looper.getMainLooper()).post(CovenantScanService::stopAlignment);
         }
-        @JavascriptInterface public void triggerCalibrationPreview(int durationMs) { OverlayService.triggerCalibrationPreviewFromBridge(durationMs); }
+        @JavascriptInterface public void triggerCalibrationPreview(int durationMs) { if (overlay) OverlayService.triggerCalibrationPreviewFromBridge(durationMs); }
         @JavascriptInterface public int getCurrentRound() { return OverlayService.getCurrentRound(); }
         @JavascriptInterface public void updateStrip(int round, String headline, String detail) {
             OverlayService.updateStripFromBridge(round, 0, headline, "", detail);

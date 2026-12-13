@@ -1158,6 +1158,7 @@ export default function App() {
 
   const hasShopOverlayUi = Boolean(desktopAPI?.gameOverlay || isMumuDemo || isShopDemo);
   const shopOverlay = useShopOverlayController({
+    sessionKey: records.live?.key,
     liveReport: liveReportWithNames,
     isLive: isLiveMatch,
     hasExplicitComp: guideStage === 'detail',
@@ -1331,7 +1332,9 @@ export default function App() {
     const sig = JSON.stringify(payload);
     if (sig === lastCompanionSigRef.current) return;
     lastCompanionSigRef.current = sig;
-    void syncCompanions(payload)?.catch(() => {});
+    void syncCompanions(payload)?.catch(() => {
+      if (lastCompanionSigRef.current === sig) lastCompanionSigRef.current = '';
+    });
   }, [
     desktopTheme,
     hudIsOpen,

@@ -817,6 +817,9 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         ipcMain,
         globalShortcut,
         product,
+        onRenderProcessGone: (details) => {
+          logStartup('hud-render-process-gone', details);
+        },
         getGameBounds: () => gameOverlay?.getTargetWindowInfo?.()?.clientBounds || latestMumuWindow || null,
         onAction: (action) => {
           if (action?.type === 'toggle-shop-frame' && gameOverlay) {

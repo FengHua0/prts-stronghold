@@ -9,7 +9,10 @@ import { readBattleReport } from '../desktop/battleReportData';
 import { demoReport } from '../desktop/demo/battleReportFixture';
 import { rankCompsByBanState } from '../utils/tacticalLogic';
 import { buildLanJournalImportPayload } from './MobileLanPanel';
-import { applyCalibrationPatch, DEFAULT_ANDROID_OVERLAY_CALIBRATION, parseHudPrefsJson, resetCalibrationPatch } from './androidHudPrefs';
+import {
+  calibrationFrame, DEFAULT_ANDROID_OVERLAY_CALIBRATION, mergeHudReceipt, parseHudPrefsJson, resetCalibrationPatch,
+  sendCalibrationPatch, type AndroidCalibrationPatch,
+} from './androidHudPrefs';
 import { isOverlayRuntime } from './RoundSync';
 import { emptySession, MOBILE_SESSION_KEY, mobileReducer, nextOwnershipState, restoreFavorites, restoreSession, toggleFavoriteId } from './mobileSession';
 
@@ -842,53 +845,200 @@ test('悬浮抽屉移除扫盟约入口、禁选红标激活、分档评分胶�
   assert.match(runningHtml, /打开商店描框目标库/);
 });
 
-test('安卓商店位置锁：旧桥不显示假锁，新桥开关状态和说明可由读屏识别', async () => {
-  const { ShopPositionLock } = await import('./MobileShopTargetSheet');
-  const render = (raw: unknown) => {
-    const prefs = parseHudPrefsJson(raw);
-    return renderToStaticMarkup(createElement(ShopPositionLock, {
-      calibration: prefs.calibration,
-      supportsShopPositionLock: prefs.supportsShopPositionLock,
-      onUpdateCalibration() { assert.fail('渲染不得写入校准'); },
-    }));
-  };
-  for (const raw of ['{}', '{bad', { shopPositionLocked: 'false' }, { shopPositionLocked: 1 }]) {
-    assert.equal(parseHudPrefsJson(raw).calibration.shopPositionLocked, false);
-    assert.equal(render(raw), '');
-  }
-  const readOnly = parseHudPrefsJson({ shopPositionLocked: false });
-  assert.equal(renderToStaticMarkup(createElement(ShopPositionLock, readOnly)), '');
-  assert.ok(!('shopPositionLocked' in resetCalibrationPatch(false)));
-  for (const locked of [false, true]) {
-    const html = render(JSON.stringify({ shopPositionLocked: locked }));
-    assert.match(html, /role="switch" aria-label="锁定位置"/);
-    assert.ok(html.includes(`aria-checked="${locked}"`));
-    assert.ok(html.includes(`锁定位置 · ${locked ? '开' : '关'}`));
-    assert.match(html, /aria-describedby="([^"]+)".*id="\1"[^>]*>只锁商店位置，不强制常显，仍可手调/);
-  }
+const hudSnapshot = {
+  leftPositionLocked: false, shopPositionLocked: false, shopHighlight: false, cutoutMarginPct: 6, calCutoutMode: 1,
+  calUiScale: 100, calLeftX: 16, calLeftY: -12, calLeftScale: 98, calShopX: -8, calShopY: 10, calShopScale: 106,
+  leftMode: 'bonds', leftStyle: 'frosted', widePanel: true, autoInsetLocked: true, screenWidth: 2400, screenHeight: 1080,
+  leftFitScale: 95, shopFitScale: 0, calibrationReady: true, canUndoLeft: true, canUndoShop: false, calibrationNotice: '',
+};
+
+test('安卓 HUD 增量保留两框微调，识别比例、已锁标准和撤销资格互不串框', () => {
+  const before = parseHudPrefsJson(JSON.stringify(hudSnapshot));
+  assert.equal(before.supportsLeftPositionLock, true);
+  assert.equal(before.calibration.leftScalePct, 98);
+  assert.equal(calibrationFrame(before, 'left', true).status, '自动对齐 · 95%');
+  assert.equal(calibrationFrame(before, 'shop', true).status, '标准对齐');
+  const locked = parseHudPrefsJson({ shopPositionLocked: true, canUndoShop: true, calibrationNotice: '已锁定' }, before.theme, before);
+  assert.deepEqual(locked.calibration, { ...before.calibration, shopPositionLocked: true });
+  assert.equal(calibrationFrame(locked, 'shop', true).status, '已锁定 · 100%');
+  assert.equal(locked.diagnostics.canUndoLeft, true);
+  assert.equal(locked.diagnostics.canUndoShop, true);
+  assert.equal(locked.diagnostics.calibrationNotice, '已锁定');
+  const adjusted = parseHudPrefsJson('{"calShopX":-4,"leftFitScale":0,"canUndoLeft":false,"calibrationNotice":""}', locked.theme, locked);
+  assert.deepEqual(adjusted.calibration, { ...locked.calibration, shopOffsetXRef: -4 });
+  assert.equal(adjusted.cutoutMarginPct, 6);
+  assert.equal(adjusted.shopHighlight, false);
+  assert.equal(adjusted.supportsLeftPositionLock, true);
+  assert.equal(adjusted.diagnostics.calibrationNotice, '');
+  assert.equal(calibrationFrame(adjusted, 'left', true).status, '标准对齐');
+  assert.equal(calibrationFrame(adjusted, 'left', true).canUndo, false);
+  assert.equal(calibrationFrame(adjusted, 'shop', true).canUndo, true);
+  assert.deepEqual(parseHudPrefsJson({ shopPositionLocked: 'false', leftPositionLocked: 1, calLeftScale: '90',
+    leftFitScale: Infinity, canUndoLeft: 'true', calibrationNotice: {}, calibrationReady: 0 }, adjusted.theme, adjusted), adjusted);
+  assert.equal(parseHudPrefsJson({ calLeftScale: 45 }).calibration.leftScalePct, 85);
+  assert.equal(parseHudPrefsJson({ calLeftScale: 160 }).calibration.leftScalePct, 115);
+  const waiting = parseHudPrefsJson({ calibrationReady: false }, before.theme, before);
+  assert.equal(calibrationFrame(waiting, 'left', true).status, '等待游戏');
+  assert.equal(calibrationFrame(waiting, 'left', false).status, '打开悬浮窗');
 });
 
-test('安卓两版 HUD：锁定、增量通知、手调和解锁互不覆盖，全部重置才恢复标准', () => {
-  const prefs = parseHudPrefsJson(JSON.stringify({
-    shopPositionLocked: false, shopHighlight: false, cutoutMarginPct: 6, calCutoutMode: 1,
-    calUiScale: 94, calLeftX: 16, calLeftY: -12, calShopX: -8, calShopY: 10, calShopScale: 106,
-    leftMode: 'bonds', leftStyle: 'frosted', widePanel: true, autoInsetLocked: true, screenWidth: 2400,
+test('安卓框位状态：手动 UI 优先于识别，锁定显示有效基准，不混入单框微调', () => {
+  const manual = parseHudPrefsJson({ ...hudSnapshot, calUiScale: 93, leftFitScale: 90, shopFitScale: 95 });
+  const auto = parseHudPrefsJson({ calUiScale: 100 }, manual.theme, manual);
+  const locks = { leftPositionLocked: true, shopPositionLocked: true };
+  const manualLocked = parseHudPrefsJson(locks, manual.theme, manual);
+  const autoLocked = parseHudPrefsJson(locks, auto.theme, auto);
+  for (const [target, fit] of [['left', 90], ['shop', 95]] as const) {
+    assert.equal(calibrationFrame(manual, target, true).status, '手动缩放 · 93%');
+    assert.equal(calibrationFrame(manual, target, true).fit, fit);
+    assert.equal(calibrationFrame(manualLocked, target, true).status, '已锁定 · 93%');
+    assert.equal(calibrationFrame(auto, target, true).status, `自动对齐 · ${fit}%`);
+    assert.equal(calibrationFrame(autoLocked, target, true).status, `已锁定 · ${fit}%`);
+  }
+  const waiting = parseHudPrefsJson({ calibrationReady: false, shopFitScale: 0 }, manual.theme, manual);
+  assert.equal(calibrationFrame(waiting, 'left', true).status, '等待游戏');
+  assert.equal(calibrationFrame(waiting, 'shop', false).status, '打开悬浮窗');
+  const standardLock = parseHudPrefsJson(locks, waiting.theme, waiting);
+  assert.equal(calibrationFrame(standardLock, 'shop', true).fit, 0);
+  assert.equal(calibrationFrame(standardLock, 'shop', true).status, '已锁定 · 93%');
+});
+
+test('安卓暂估对齐不伪造已识别，换屏后拒绝延迟的偏移、锁和重置', () => {
+  const live = { ...hudSnapshot, calibrationScreen: 'A', shopHintScale: 94 };
+  const prefs = parseHudPrefsJson(live);
+  const frame = calibrationFrame(prefs, 'shop', true);
+  assert.equal(frame.fit, 0);
+  assert.equal(frame.status, '暂估对齐 · 94%');
+  for (const invalid of [89, 92.5, 101, '94']) {
+    assert.equal(parseHudPrefsJson({ leftFitScale: invalid }, prefs.theme, prefs).diagnostics.leftFitScale, 0);
+  }
+  const sent: unknown[] = [];
+  const bridge = { getHudPrefsJson: () => JSON.stringify(live), setOverlayCalibration: (json: string) => sent.push(JSON.parse(json)) };
+  const send = (patch: AndroidCalibrationPatch) => sendCalibrationPatch(bridge, prefs, true, patch);
+  assert.equal(send({ shopPositionLocked: true }), false);
+  assert.equal(send({ cutoutMarginPct: 4 }), true);
+  live.calibrationScreen = 'B';
+  assert.equal(send({ leftPositionLocked: true }), false);
+  assert.equal(send({ shopOffsetXRef: 9 }), false);
+  assert.equal(send({ resetCalibration: 'shop' }), false);
+  assert.equal(send({ pickTarget: 'left' }), false);
+  assert.deepEqual(sent, [{ cutoutMarginPct: 4, expectedScreen: 'A' }]);
+});
+
+test('安卓原生契约：只发单框指令；标准锁必须确认，画面变化阻止旧请求，取点仅在悬浮窗', () => {
+  const sent: unknown[] = [];
+  const live = { ...hudSnapshot, calUiScale: 93 };
+  const bridge = { getHudPrefsJson: () => JSON.stringify(live), setOverlayCalibration: (json: string) => sent.push(JSON.parse(json)) };
+  const prefs = parseHudPrefsJson(bridge.getHudPrefsJson());
+  const send = (patch: AndroidCalibrationPatch, overlay = true) => sendCalibrationPatch(bridge, prefs, overlay, patch);
+  assert.equal(send({ shopPositionLocked: true }), false);
+  assert.equal(send({ leftPositionLocked: true, confirmStandard: true }), false);
+  assert.equal(send({ pickTarget: 'left' }, false), false);
+  assert.equal(send({ undoCalibration: 'shop' }), false);
+  live.calibrationReady = false;
+  assert.equal(send({ leftPositionLocked: true }), false);
+  assert.equal(send({ shopPositionLocked: true, confirmStandard: true }), false);
+  assert.equal(send({ pickTarget: 'shop' }), false);
+  live.calibrationReady = true;
+  live.shopFitScale = 90;
+  assert.equal(send({ shopPositionLocked: true, confirmStandard: true }), false);
+  live.shopFitScale = 0;
+  assert.deepEqual(sent, []);
+  const valid: AndroidCalibrationPatch[] = [
+    { leftScalePct: 102 }, { shopOffsetXRef: -4 }, { leftPositionLocked: true }, { shopPositionLocked: true, confirmStandard: true },
+    { pickTarget: 'left' }, { pickTarget: 'shop' }, { resetCalibration: 'shop' }, { undoCalibration: 'left' },
+  ];
+  for (const patch of valid) assert.equal(send(patch), true);
+  live.calibrationReady = false;
+  assert.equal(send({ leftPositionLocked: false }), true);
+  assert.deepEqual(sent, [...valid, { leftPositionLocked: false }]);
+  assert.deepEqual(resetCalibrationPatch(true, true), DEFAULT_ANDROID_OVERLAY_CALIBRATION);
+});
+
+test('安卓原生回执：拒绝、异步旧通知不伪造成功；无全量时接收原生增量', () => {
+  const current = { ...hudSnapshot, calibrationNotice: '请先确认标准位置' };
+  const bridge = { getHudPrefsJson: () => JSON.stringify(current), setOverlayCalibration() {} };
+  const prefs = parseHudPrefsJson(hudSnapshot);
+  assert.equal(sendCalibrationPatch(bridge, prefs, true, { shopPositionLocked: true, confirmStandard: true }), true);
+  const denied = mergeHudReceipt(prefs, undefined, bridge.getHudPrefsJson());
+  assert.equal(denied.calibration.shopPositionLocked, false);
+  assert.equal(denied.diagnostics.calibrationNotice, '请先确认标准位置');
+  current.leftPositionLocked = true;
+  current.calLeftScale = 107;
+  current.calibrationNotice = '';
+  const accepted = mergeHudReceipt(denied, { leftPositionLocked: false, calLeftScale: 93 }, bridge.getHudPrefsJson());
+  assert.equal(accepted.calibration.leftPositionLocked, true);
+  assert.equal(accepted.calibration.leftScalePct, 107);
+  assert.equal(accepted.diagnostics.calibrationNotice, '');
+  const unlocked = mergeHudReceipt(accepted, '{"leftPositionLocked":false}', '{bad');
+  assert.deepEqual(unlocked.calibration, { ...accepted.calibration, leftPositionLocked: false });
+});
+
+test('安卓旧桥按布尔能力降级：不提交左框缩放、锁、命令或确认位，保留原商店锁', () => {
+  const sent: unknown[] = [];
+  for (const value of [undefined, null, 0, 'false']) {
+    const old = parseHudPrefsJson({ ...hudSnapshot, leftPositionLocked: value });
+    assert.equal(old.supportsLeftPositionLock, false);
+    assert.equal(sendCalibrationPatch({ setOverlayCalibration: json => sent.push(json) }, old, true, { leftScalePct: 105 }), false);
+    assert.equal(sendCalibrationPatch({ setOverlayCalibration: json => sent.push(json) }, old, true, { resetCalibration: 'left' }), false);
+  }
+  const { leftPositionLocked, leftScalePct, shopPositionLocked, ...legacy } = DEFAULT_ANDROID_OVERLAY_CALIBRATION;
+  assert.deepEqual(resetCalibrationPatch(false), legacy);
+  assert.deepEqual(resetCalibrationPatch(true), { ...legacy, shopPositionLocked });
+  const old = { shopPositionLocked: false, screenWidth: 2400, screenHeight: 1080, autoInsetLocked: true };
+  const bridge = { getHudPrefsJson: () => JSON.stringify(old), setOverlayCalibration: (json: string) => sent.push(JSON.parse(json)) };
+  assert.equal(sendCalibrationPatch(bridge, parseHudPrefsJson(old), true, { shopPositionLocked: true }), true);
+  assert.deepEqual(sent, [{ shopPositionLocked: true }]);
+});
+
+test('安卓两版描框库：首屏保留框位入口，分段页签、读屏状态和取点权限使用真实回执', async () => {
+  const { MobileShopTargetSheet } = await import('./MobileShopTargetSheet');
+  const { OverlayCutoutControls } = await import('./MobileCalibrationPanel');
+  const controls = renderToStaticMarkup(createElement(OverlayCutoutControls, {
+    onUpdateCalibration() {}, onTriggerCalibrationPreview() {},
   }));
-  const locked = applyCalibrationPatch(prefs, { shopPositionLocked: true });
-  assert.deepEqual(locked, { ...prefs, calibration: { ...prefs.calibration, shopPositionLocked: true } });
-  assert.deepEqual(parseHudPrefsJson({ shopPositionLocked: true }, prefs.theme, prefs), locked);
-  const adjusted = applyCalibrationPatch(locked, { shopOffsetXRef: -4 });
-  assert.deepEqual(adjusted, { ...locked, calibration: { ...locked.calibration, shopOffsetXRef: -4 } });
-  assert.deepEqual(parseHudPrefsJson('{"calShopX":-4}', locked.theme, locked), adjusted);
-  assert.deepEqual(parseHudPrefsJson({ shopPositionLocked: 'false' }, adjusted.theme, adjusted), adjusted);
-  const unlocked = applyCalibrationPatch(adjusted, { shopPositionLocked: false });
-  assert.deepEqual(unlocked, applyCalibrationPatch(prefs, { shopOffsetXRef: -4 }));
-  assert.deepEqual(parseHudPrefsJson({ shopPositionLocked: false }, adjusted.theme, adjusted), unlocked);
-  const reset = applyCalibrationPatch(adjusted, resetCalibrationPatch(adjusted.supportsShopPositionLock));
-  assert.deepEqual(reset.calibration, DEFAULT_ANDROID_OVERLAY_CALIBRATION);
-  assert.equal(reset.cutoutMarginPct, -1);
-  assert.equal(reset.shopHighlight, false);
-  assert.equal(reset.supportsShopPositionLock, true);
+  assert.match(controls, />试框 8 秒<\/button>/);
+  for (const productMode of ['full', 'telemetry'] as const) {
+    const render = (raw: unknown, overlay: boolean, initialCalibrationOpen = true) => renderToStaticMarkup(
+      createElement(MobileShopTargetSheet, {
+        ...parseHudPrefsJson(raw), open: true, initialCalibrationOpen, productMode, overlay, enabled: true,
+        onToggleEnabled() {}, onClose() {}, onSetCutoutMarginPct() { assert.fail('渲染不得写入屏距'); },
+        onUpdateCalibration() { assert.fail('渲染不得写入校准'); },
+        onTriggerCalibrationPreview() { assert.fail('渲染不得试框'); },
+      }));
+    const compact = render(hudSnapshot, true, false);
+    assert.match(compact, /data-testid="mobile-shop-cal-toggle"[^>]*>框位校准/);
+    assert.doesNotMatch(compact, /mobile-shop-cal-drawer/);
+    const active = render(hudSnapshot, true);
+    assert.match(active, /role="tablist" aria-label="选择校准框位"/);
+    assert.match(active, /mobile-cal-target-left" aria-selected="true"/);
+    assert.match(active, /mobile-cal-target-shop" aria-selected="false"/);
+    assert.match(active, /自动对齐 · 95%/);
+    assert.match(active, />试框 8 秒<\/button>/);
+    assert.match(render({ ...hudSnapshot, calUiScale: 93, leftFitScale: 90 }, true), /手动缩放 · 93%/);
+    assert.match(active, /增大左框缩放/);
+    assert.match(active, /mobile-cal-pick/);
+    assert.match(active, /头像中心/);
+    assert.match(active, /仅重置左框/);
+    assert.doesNotMatch(active, /增大商店框缩放|确认全部重置/);
+    const main = render({ ...hudSnapshot, calibrationReady: false }, false);
+    assert.match(main, /打开悬浮窗/);
+    assert.match(main, /role="switch" aria-label="锁定位置"[^>]*disabled/);
+    assert.doesNotMatch(main, /mobile-cal-pick|is-wireframe/);
+    const locked = render({ ...hudSnapshot, leftPositionLocked: true, leftFitScale: 0, calibrationReady: false }, true);
+    assert.match(locked, /role="switch" aria-label="锁定位置" aria-checked="true"[^>]*>解锁位置/);
+    assert.match(locked, /已锁定 · 100%/);
+    assert.match(locked, /disabled="" data-testid="mobile-cal-pick"/);
+    for (const raw of ['{}', '{bad', { shopPositionLocked: 'false' }, { shopPositionLocked: 1 }]) {
+      assert.doesNotMatch(render(raw, true), /role="switch"|增大左框缩放|mobile-cal-pick|mobile-cal-undo|mobile-cal-reset/);
+    }
+    for (const locked of [false, true]) {
+      const r4 = render({ shopPositionLocked: locked }, true);
+      assert.ok(r4.includes(`锁定位置 · ${locked ? '开' : '关'}`));
+      assert.match(r4, /aria-describedby="([^"]+)".*id="\1"[^>]*>只锁商店位置，不强制常显，仍可手调/);
+      assert.doesNotMatch(r4, /mobile-cal-pick|mobile-cal-undo|mobile-cal-reset/);
+    }
+  }
 });
 
 test('画面校准由两版安卓用户在自动模式主动授权，旧壳与手动模式不显示入口', async () => {

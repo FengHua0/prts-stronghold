@@ -220,8 +220,7 @@ public class CovenantScanService extends Service {
                 @Override public void onCapturedContentVisibilityChanged(boolean visible) {
                     if (finished || captureVisible == visible) return;
                     captureVisible = visible;
-                    if (visible) OverlayService.interruptVisualSampling();
-                    else OverlayService.onVisualCaptureLost();
+                    OverlayService.onSharedContentVisibility(visible);
                 }
                 @Override public void onCapturedContentResize(int width, int height) {
                     if (display != null && !finished) {
@@ -383,7 +382,9 @@ public class CovenantScanService extends Service {
         ImageReader old = reader;
         if (old == null) return;
         reader = null;
-        OverlayService.onVisualCaptureLost();
+        // A resize while the shared app is hidden is not a visibility gain.
+        if (finished) OverlayService.onSharedContentVisibility(true);
+        else OverlayService.onVisualCaptureLost();
         old.close();
     }
 
@@ -458,7 +459,7 @@ public class CovenantScanService extends Service {
         try {
             int w = frame.getWidth();
             int h = frame.getHeight();
-            if (w < 320 || h < 180 || w <= h) return;
+            if (w < 320 || h < 180) return;
             Image.Plane plane = frame.getPlanes()[0];
             ByteBuffer buf = plane.getBuffer();
             int pixelStride = plane.getPixelStride();
@@ -468,17 +469,18 @@ public class CovenantScanService extends Service {
                     || (h - 1L) * rowStride + (w - 1L) * pixelStride + 3 > limit) return;
             int targetW = OverlayService.getFullScreenWidth(), targetH = OverlayService.getFullScreenHeight();
             if (!AndroidOverlayGeometry.matchesDisplay(sourceWidth, sourceHeight, targetW, targetH)
-                    || Math.abs(w / (float)h - targetW / (float)targetH) > 0.08f) {
+                    || !AndroidOverlayGeometry.matchesDisplay(w, h, targetW, targetH)) {
                 // Projection resize can trail the display rotation. Never commit that frame.
-                insetStabilizer.freeze();
+                insetStabilizer.reset();
                 boardHudProbe.reset();
                 OverlayService.setDetailAutoHidden(generation, false);
+                OverlayService.onUnmappableProjection(generation);
                 return;
             }
             int insetX = OverlayService.currentGameLeftInset(w, h);
             boolean exitBlocked = OverlayService.isRibbonDockedLeft();
-            boolean blueBar = detectDetailBlueBar(buf, limit, w, h, rowStride, pixelStride, insetX)
-                    || (insetX > 0 && detectDetailBlueBar(buf, limit, w, h, rowStride, pixelStride, 0));
+            boolean blueBar = AndroidOverlayGeometry.detectDetailBlueBar(buf, limit, w, h, rowStride, pixelStride, insetX)
+                    || (insetX > 0 && AndroidOverlayGeometry.detectDetailBlueBar(buf, limit, w, h, rowStride, pixelStride, 0));
             // Test the drawer BEFORE changing either crop. Its red artwork must not
             // become the next board origin, even when the left rows are disabled.
             int cutRight = OverlayService.captureCutout(w, true);
@@ -537,63 +539,6 @@ public class CovenantScanService extends Service {
             }
         }
         return total > 0 ? (crim / (float) total) : 0f;
-    }
-
-    private static boolean detectDetailBlueBar(ByteBuffer buf, int limit, int w, int h, int rowStride, int pixelStride, int offsetX) {
-        int gameW = Math.max(1, w - Math.max(0, offsetX) * 2);
-        float xScale = Math.min(gameW / 1920f, h / 1080f);
-        float yScale = h / 1080f;
-        if (xScale <= 0f || yScale <= 0f) return false;
-        for (int yRef = 430; yRef <= 735; yRef += 3) {
-            int py = Math.round(yRef * yScale);
-            if (py < 0 || py >= h) continue;
-            int rowOff = py * rowStride;
-            int rHit = 0, rTot = 0;
-            for (int i = 0; i < 12; i++) {
-                int px = Math.round(offsetX + (380f + 300f * (i + 0.5f) / 12f) * xScale);
-                if (px < 0 || px >= w) continue;
-                int off = rowOff + px * pixelStride;
-                if (off + 2 >= limit) continue;
-                if (AndroidOverlayGeometry.isDetailBlueBarPixel(buf.get(off) & 0xff, buf.get(off + 1) & 0xff, buf.get(off + 2) & 0xff)) rHit++;
-                rTot++;
-            }
-            if (rTot < 6 || (rHit / (float) rTot) < 0.45f) continue;
-
-            int spanHit = 0, spanTot = 0, run = 0, maxRun = 0;
-            for (int i = 0; i < 24; i++) {
-                int px = Math.round(offsetX + (20f + 680f * (i + 0.5f) / 24f) * xScale);
-                if (px < 0 || px >= w) continue;
-                int off = rowOff + px * pixelStride;
-                if (off + 2 >= limit) continue;
-                if (AndroidOverlayGeometry.isDetailBlueBarPixel(buf.get(off) & 0xff, buf.get(off + 1) & 0xff, buf.get(off + 2) & 0xff)) {
-                    spanHit++;
-                    run++;
-                    if (run > maxRun) maxRun = run;
-                } else if (run > 0) {
-                    run--;
-                }
-                spanTot++;
-            }
-            if (spanTot < 14 || (spanHit / (float) spanTot) < 0.35f || maxRun < 6) continue;
-
-            int darkCnt = 0, darkTot = 0;
-            for (int dy = 26; dy <= 58; dy += 16) {
-                int pyD = Math.round((yRef + dy) * yScale);
-                if (pyD < 0 || pyD >= h) continue;
-                int dRowOff = pyD * rowStride;
-                for (int ix = 0; ix < 10; ix++) {
-                    int pxD = Math.round(offsetX + (60f + 600f * (ix + 0.5f) / 10f) * xScale);
-                    if (pxD < 0 || pxD >= w) continue;
-                    int off = dRowOff + pxD * pixelStride;
-                    if (off + 2 >= limit) continue;
-                    float lum = 0.299f * (buf.get(off) & 0xff) + 0.587f * (buf.get(off + 1) & 0xff) + 0.114f * (buf.get(off + 2) & 0xff);
-                    if (lum <= 115f) darkCnt++;
-                    darkTot++;
-                }
-            }
-            if (darkTot >= 10 && (darkCnt / (float) darkTot) >= 0.45f) return true;
-        }
-        return false;
     }
 
     private void onFrameAvailable(ImageReader source) {

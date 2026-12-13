@@ -384,7 +384,21 @@ final class LanHostServer {
                 if (!lineup.has("equips")) lineup.put("equips", new JSONArray());
                 if (!lineup.has("squad")) lineup.put("squad", new JSONArray());
             }
-            lineups.put(key, lineup.put("shop_level", level).put("active_bonds", active));
+            JSONArray existingActive = lineup.optJSONArray("active_bonds");
+            if (existingActive == null) {
+                lineup.put("active_bonds", active);
+            } else {
+                for (int j = 0; j < existingActive.length(); j++) {
+                    JSONObject b = existingActive.optJSONObject(j);
+                    if (b == null) continue;
+                    String bid = b.optString("bond_id", "");
+                    if (bid.isEmpty()) {
+                        String mapped = BOND_IDS.getOrDefault(b.optString("name", ""), "");
+                        if (mapped != null && !mapped.isEmpty()) b.put("bond_id", mapped);
+                    }
+                }
+            }
+            lineups.put(key, lineup.put("shop_level", level));
         }
         report.put("stage_id", stageId).put("players", players).put("hp", hp).put("eliminated", eliminated).put("lineups", lineups)
             .put("self_operator_peaks", capture.optJSONArray("self_operator_peaks") != null ? capture.getJSONArray("self_operator_peaks") : new JSONArray())

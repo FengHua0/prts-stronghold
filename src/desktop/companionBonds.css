@@ -1,0 +1,21 @@
+/* Keep an entire chip, including the unit, together. Wrap the readout before
+   clipping a secondary covenant or a long boss status on a narrow viewport. */
+.go-comp-row .go-cbar-bonds,
+.go-comp-row .go-cbar-top.is-wide {
+  flex-wrap: wrap;
+  max-width: 100%;
+  row-gap: 2px;
+}
+
+.go-comp-row .go-cbar-bonds.is-dense {
+  column-gap: 2px;
+}
+
+.go-cbar-bonds.is-dense .go-cbar-bond-chip {
+  gap: 1px;
+  padding-inline: 2px;
+}
+
+.go-cbar-top.is-wide > .go-cbar-bonds ~ * {
+  margin-left: auto;
+}

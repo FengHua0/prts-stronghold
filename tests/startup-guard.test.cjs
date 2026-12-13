@@ -659,6 +659,16 @@ test('NSIS portable startup script captures CreateProcessW error code, retries t
     /prts_launch_attempt:[\s\S]+?StrCpy\s+\$prtsLaunchTry\s+"0"[\s\S]+?prts_launch_retry:[\s\S]+?Call\s+PrtsLaunchProcess[\s\S]+?\$\{AndIf\}\s+\$prtsLaunchTry\s+<\s+4[\s\S]+?\$prtsLaunchErr\s+==\s+32[\s\S]+?\$prtsLaunchErr\s+==\s+33[\s\S]+?\$prtsLaunchErr\s+==\s+5[\s\S]+?IntOp\s+\$prtsLaunchTry\s+\$prtsLaunchTry\s+\+\s+1[\s\S]+?Sleep\s+750[\s\S]+?Goto\s+prts_launch_retry/,
   );
 
+  // 4. PrtsPruneOldCache checks exclusive file lock BEFORE RMDir /r so running sibling versions never lose icudtl.dat/resources.pak,
+  //    and prompts cleanly to switch from an older running build to the newly launched version.
+  assert.ok(startupNsh.includes('Function PrtsIsFileLocked') && startupNsh.includes('CreateFileW(w r3,i 0x40000000,i 0,p 0,i 3,i 0x80,p 0)'));
+  assert.match(
+    startupNsh,
+    /Function\s+PrtsPruneOldCache[\s\S]+?Call\s+PrtsIsFileLocked[\s\S]+?StrCpy\s+\$prtsOldRunning\s+"1"[\s\S]+?RMDir\s+\/r\s+"\$prtsCacheRoot\\\$1"/,
+  );
+  assert.ok(startupNsh.includes('是否立即关闭旧版并启动当前新版本'), 'prompts user to switch cleanly when an older version is still open');
+  assert.ok(startupNsh.includes('icudtl.dat') && startupNsh.includes('v8_context_snapshot.bin') && startupNsh.includes('resources.pak'), 'verifies core Chromium runtime files on fast-path cache hit');
+
   // 4. PrtsShellExecuteElevated allocates persistent UTF-16LE buffers for 32-bit 60-byte SHELLEXECUTEINFOW and frees all allocations
   const elevatedMatch = startupNsh.match(/Function\s+PrtsShellExecuteElevated[\s\S]+?FunctionEnd/);
   assert.ok(elevatedMatch, 'missing PrtsShellExecuteElevated');

@@ -745,140 +745,179 @@ html[data-theme="closure"] .m-shop-sheet {
 }
 
 .m-shop-cutout-block {
+  --ms-cal-size: 12px;
   flex: none;
+  min-width: 0;
   border-bottom: 1px solid var(--ms-line);
   background: color-mix(in srgb, var(--ms-canvas) 65%, var(--ms-elev));
+  color: var(--ms-ink);
+  font-size: var(--ms-cal-size);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
 }
 
-.m-shop-cutout-row {
+html[data-font-scale="lg"] .m-shop-cutout-block { --ms-cal-size: 13px; }
+html[data-font-scale="xl"] .m-shop-cutout-block { --ms-cal-size: 14px; }
+
+.m-shop-cutout-row,
+.m-shop-cal-status,
+.m-shop-cal-actions,
+.m-shop-cal-confirm {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 5px 10px;
+  gap: 5px;
 }
 
-/* 常用入口留在一行；只有进入精调才展示挖孔方案和数值。已开始的共享随时可停。 */
-.calibration-guide ~ .m-shop-cutout-block .m-shop-cutout-row[data-compact="true"][data-idle="true"],
-.m-shop-cutout-row[data-compact="true"] > .m-shop-cutout-btn:not(.is-adjust, .is-wireframe, .is-alignment),
-.m-shop-cutout-row[data-compact="true"] > .m-shop-cutout-stepper { display: none; }
-.m-shop-cutout-row[data-compact="true"] .m-shop-cutout-label { margin-right: auto; }
-.m-shop-cutout-stepper {
+.m-shop-cutout-block > .m-shop-cutout-row { padding: 6px 10px; }
+.m-shop-cutout-block .m-shop-cutout-btn {
+  appearance: none;
+  min-height: 34px;
+  padding: 3px 8px;
+  font: inherit;
+  font-weight: 700;
+  color: var(--ms-ink);
+  background: var(--ms-elev);
+  border: 1px solid var(--ms-line);
+  border-radius: 2px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.m-shop-cutout-btn.is-adjust {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  white-space: nowrap;
-  flex: none;
+  gap: 5px;
+  margin-right: auto;
+  border-left: 3px solid var(--ms-accent);
 }
 
 .m-shop-cutout-btn.is-wireframe {
   border-color: color-mix(in srgb, var(--ms-sec) 65%, transparent);
-  background: color-mix(in srgb, var(--ms-sec) 14%, var(--ms-canvas));
+  background: color-mix(in srgb, var(--ms-sec) 12%, var(--ms-canvas));
   color: var(--ms-sec);
 }
 
-.m-shop-cal-drawer {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 6px 10px 7px;
-  border-top: 1px dashed var(--ms-line);
-  background: color-mix(in srgb, var(--ms-canvas) 82%, var(--ms-bg));
+/* 首次引导已有试框；始终保留框位入口与正在进行的共享。 */
+.calibration-guide + .m-shop-cutout-block .m-shop-cutout-row[data-compact="true"] .is-wireframe { display: none; }
+.m-shop-cutout-btn.is-active {
+  border-color: var(--ms-accent);
+  background: color-mix(in srgb, var(--ms-accent) 14%, var(--ms-canvas));
+  color: var(--ms-accent);
 }
 
-.m-shop-cal-diag {
+.m-shop-cutout-block button:disabled { opacity: .5; cursor: not-allowed; }
+.m-shop-cutout-block button:focus-visible { outline: 2px solid var(--ms-sec); outline-offset: 1px; }
+.m-shop-cutout-block button:active:not(:disabled) { border-color: var(--ms-accent); }
+
+.m-shop-cal-drawer { padding: 0 10px 9px; }
+.m-shop-cal-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.m-shop-cal-tabs button {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 10px;
-  color: var(--ms-muted);
-  font-variant-numeric: tabular-nums;
+  justify-content: center;
+  gap: 5px;
+  min-height: 38px;
+  padding: 5px 2px;
+  border: 1px solid color-mix(in srgb, var(--ms-muted) 45%, var(--ms-line));
+  border-radius: 2px 0 0 2px;
+  background: var(--ms-elev);
+  color: var(--ms-ink);
+  font: inherit;
+  font-size: calc(var(--ms-cal-size) + 1px);
+  font-weight: 800;
+  cursor: pointer;
+  touch-action: manipulation;
 }
 
-.m-shop-cal-diag span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.m-shop-cal-tabs button:last-child { border-radius: 0 2px 2px 0; }
+.m-shop-cal-tabs button[aria-selected="true"] {
+  border-color: var(--ms-accent);
+  background: var(--ms-accent);
+  color: var(--ms-accent-fg);
 }
 
-.m-shop-cutout-hint {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--ms-muted);
-}
-
-.m-shop-cal-grid {
+.m-shop-cal-grid,
+.m-shop-cal-frame,
+.m-shop-cal-common,
+.m-shop-cal-fields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr));
-  gap: 4px 6px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.m-shop-cal-grid { padding-top: 6px; }
+.m-shop-cal-frame { container-type: inline-size; }
+.m-shop-cal-status { justify-content: space-between; }
+.m-shop-cal-status [role="status"] { color: var(--ms-sec); }
+.m-shop-cal-actions .m-shop-cutout-btn { flex: 1 0 auto; }
+.m-shop-cal-common {
+  border-top: 1px solid var(--ms-line);
+  padding-top: 7px;
+  gap: 5px;
+}
+.m-shop-cal-common .m-shop-cal-status strong { color: var(--ms-muted); }
+.m-shop-cal-scroll-cue { display: none; }
+@media (orientation: landscape) and (max-height: 480px) {
+  .m-shop-cal-scroll-cue { display: inline; font-weight: 400; }
+  .m-shop-cal-grid, .m-shop-cal-frame { gap: 4px; }
 }
 
 .m-shop-cal-item {
-  display: inline-flex;
+  display: grid;
   align-items: center;
-  gap: 3px;
-  min-width: 0;
-  font-size: 10px;
-  color: var(--ms-muted);
+  grid-template-columns: minmax(0, 1fr) 36px 48px 36px;
 }
-
+.m-shop-cal-item span,
+.m-shop-cutout-label { font-weight: 700; color: var(--ms-muted); }
+.m-shop-cutout-stepper {
+  display: inline-grid;
+  align-items: center;
+  grid-template-columns: 36px 48px 36px;
+}
 .m-shop-cal-item .m-shop-cutout-btn,
 .m-shop-cutout-stepper .m-shop-cutout-btn {
-  min-width: 34px;
-  min-height: 34px;
-  padding-inline: 4px;
-  font-size: 13px;
-  touch-action: manipulation;
+  padding-inline: 0;
+  font-size: 16px;
 }
-.m-shop-cal-item .m-shop-cutout-val { font-size: 12px; min-width: 34px; }
-.m-shop-cal-item span {
-  font-size: 11px;
-  margin-right: auto;
-  white-space: nowrap;
-  font-weight: 700;
-}
-
-.m-shop-cutout-label {
-  font-size: 10.5px;
-  font-weight: 700;
-  color: var(--ms-muted);
-  margin-right: 2px;
-}
-
-.m-shop-cutout-btn {
-  min-height: 30px;
-  appearance: none;
-  cursor: pointer;
-  padding: 2px 7px;
-  border-radius: 2px;
-  border: 1px solid var(--ms-line);
-  background: var(--ms-canvas);
-  color: var(--ms-ink);
-  font-size: 10.5px;
-  font-weight: 700;
-  line-height: 1.3;
-}
-
-html:is([data-font-scale="lg"], [data-font-scale="xl"]) .m-shop-cutout-row .m-shop-cutout-btn { font-size: 12px; }
-.m-shop-cutout-btn.is-active {
-  border-color: var(--ms-accent);
-  background: color-mix(in srgb, var(--ms-accent) 18%, var(--ms-canvas));
-  color: var(--ms-accent);
-}
-
-.m-shop-cutout-btn:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
-}
-
 .m-shop-cutout-val {
-  min-width: 28px;
   text-align: center;
-  font-family: var(--font-mono, monospace);
-  font-size: 10.5px;
   font-weight: 800;
-  color: var(--ms-accent);
+  color: var(--ms-ink);
 }
+
+/* 按抽屉内容宽度排版，横屏小窗也不会挤掉数值或加减按钮。 */
+@container (min-width: 346px) {
+  .m-shop-cal-fields { display: flex; }
+  .m-shop-cal-fields .m-shop-cal-item {
+    flex: 1 1 0;
+    grid-template-columns: 34px minmax(0, 1fr) 34px;
+    row-gap: 3px;
+    text-align: center;
+  }
+  .m-shop-cal-fields .m-shop-cal-item span { grid-column: 1 / -1; }
+}
+
+.m-shop-cal-notice,
+.m-shop-cal-confirm {
+  padding: 6px 8px;
+  border-left: 3px solid var(--ms-accent);
+  background: color-mix(in srgb, var(--ms-accent) 9%, var(--ms-canvas));
+  color: var(--ms-ink);
+  overflow-wrap: anywhere;
+}
+.m-shop-cal-confirm { justify-content: flex-end; }
+.m-shop-cal-confirm span { flex: 1 0 100%; }
+.m-shop-cal-diag,
+.m-shop-cutout-hint {
+  margin: 0;
+  color: var(--ms-muted);
+  font-size: calc(var(--ms-cal-size) - 1px);
+  overflow-wrap: anywhere;
+}
+.m-shop-cal-notice,
+.m-shop-cutout-block > .m-shop-cutout-hint { margin: 0 10px 7px; }

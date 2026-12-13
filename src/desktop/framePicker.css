@@ -1,0 +1,64 @@
+.go-point-picker {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  pointer-events: auto;
+  cursor: crosshair;
+  color: var(--go-comp-text);
+  /* A non-zero alpha keeps the transparent Electron window hittable on Windows. */
+  background: color-mix(in srgb, var(--go-comp-glass) 8%, transparent);
+}
+.go-pick-tools {
+  position: absolute;
+  left: 55%;
+  top: 40%;
+  transform: translate(-50%, -50%);
+  width: min(72vw, 610px);
+  box-sizing: border-box;
+  max-height: 55vh;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  cursor: default;
+  font-size: clamp(12px, 1vw, 17px);
+  border: 1px solid var(--go-comp-line);
+  border-left: 3px solid var(--go-comp-sec);
+  background: var(--go-comp-glass);
+  border-radius: 2px;
+}
+.go-pick-tools strong { color: var(--go-comp-sec); }
+.go-pick-tools small { width: 100%; text-align: center; color: var(--go-comp-text-sec); }
+.go-pick-tools button {
+  cursor: pointer;
+  background: var(--go-comp-glass);
+  color: var(--go-comp-text);
+  border: 1px solid var(--go-comp-muted);
+  padding: 5px 9px;
+  font: inherit;
+  border-radius: 2px;
+}
+.go-pick-tools button:is([aria-pressed=true],.go-pick-save,:hover) {
+  border-color: var(--go-key-accent);
+  color: var(--go-key-text);
+  box-shadow: inset 0 -2px var(--go-key-accent);
+}
+.go-pick-tools button:is([aria-pressed=true], .go-pick-save) {
+  background: color-mix(in srgb, var(--go-key-accent) 20%, var(--go-comp-glass));
+  font-weight: 800;
+}
+.go-pick-mark, .go-pick-box { position: absolute; pointer-events: none; box-sizing: border-box; }
+.go-pick-mark {
+  transform: translate(-50%, -50%);
+  text-align: center;
+  width: 22px;
+  line-height: 20px;
+  color: var(--go-comp-sec);
+  border: 1px solid currentColor;
+  background: var(--go-comp-glass);
+}
+.go-pick-box { border: 2px solid; outline: 1px solid var(--go-comp-glass); }
+.go-root .go-cal-pill { max-width: calc(100% - 36px); border-radius: 2px; white-space: normal; }

@@ -9,6 +9,7 @@ const { isNoSandboxMode, isSafeGpuMode } = require('./startup-guard.cjs');
 
 const DEFAULT_GAME_OVERLAY_SHORTCUT = 'Alt+S';
 const DEFAULT_CALIBRATION_MS = 8000;
+const PICK_TIMEOUT_MS = 30_000;
 const MAX_CALIBRATION_MS = 60_000;
 const MAX_WATCHER_STDOUT_BUF = 64 * 1024;
 const MAX_WATCHER_STDERR_CHARS = 1024;
@@ -27,6 +28,7 @@ const DEFAULT_GAME_OVERLAY_PREFS = Object.freeze({
   showSubtag: true,
   suggestUpgrade: true,
   slotOrderMode: 'auto',
+  companionPositionLocked: false,
   shopPositionLocked: false,
   shopProtocolPriority: true,
   keepVisibleWhenUnfocused: true,
@@ -1007,7 +1009,8 @@ public static class PrtsGameViewportWatcher {
                 int wh = wr.Bottom - wr.Top;
                 if (prtsPid != 0 && pid == prtsPid) {
                   double dpiScale = GetWindowDpiScale(cur);
-                  if (ww <= (int)(780 * dpiScale) || wh <= (int)(540 * dpiScale)) {
+                  if (ww <= (int)(780 * dpiScale) || wh <= (int)(540 * dpiScale)
+                      || IsOwnGameOverlayWindow(cur, exStyle, wr, clientRect)) {
                     cur = GetWindow(cur, GW_HWNDPREV);
                     continue;
                   }
@@ -1053,11 +1056,11 @@ public static class PrtsGameViewportWatcher {
   }
 
   static bool IsOwnGameOverlayWindow(IntPtr hwnd, long exStyle, RECT wr, RECT gameClientRect) {
-    if ((exStyle & WS_EX_TRANSPARENT) == 0) return false;
     string title = GetWindowTitle(hwnd);
     if (!string.IsNullOrEmpty(title) && title.IndexOf("\u6E38\u620F\u8986\u5C42", StringComparison.Ordinal) >= 0) {
       return true;
     }
+    if ((exStyle & WS_EX_TRANSPARENT) == 0) return false;
     int gw = gameClientRect.Right - gameClientRect.Left;
     int gh = gameClientRect.Bottom - gameClientRect.Top;
     if (gw > 0 && gh > 0) {
@@ -1270,27 +1273,24 @@ public static class PrtsGameViewportWatcher {
       }
       if (rTot < 6 || (rHit / (double)rTot) < 0.45) continue;
 
-      int spanHit = 0;
-      int spanTot = 0;
+      // The last portrait rim and the blue goal can share a scanline. Counting
+      // disconnected pixels made the overlay trigger its own hide/show loop.
+      // Require one connected bar spanning the gap between the two regions.
       int run = 0;
-      int maxRun = 0;
+      bool spansMiddle = false;
       for (int i = 0; i < 24; i++) {
         int px = (int)Math.Round(offsetX + (20.0 + 680.0 * (i + 0.5) / 24.0) * xScale);
-        if (px < 0 || px >= stripW) continue;
+        if (px < 0 || px >= stripW) { run = 0; continue; }
         int off = rowOff + px * 4;
         int b = bgra[off];
         int g = bgra[off + 1];
         int r = bgra[off + 2];
         if (b >= 165 && (b - r) >= 90 && g >= 85 && g <= 230 && r <= 95) {
-          spanHit++;
           run++;
-          if (run > maxRun) maxRun = run;
-        } else if (run > 0) {
-          run--;
-        }
-        spanTot++;
+          if (run >= 8 && i >= 15 && i - run + 1 <= 10) { spansMiddle = true; break; }
+        } else run = 0;
       }
-      if (spanTot < 14 || (spanHit / (double)spanTot) < 0.35 || maxRun < 6) continue;
+      if (!spansMiddle) continue;
 
       int darkCnt = 0;
       int darkTot = 0;
@@ -1356,6 +1356,10 @@ public static class PrtsGameViewportWatcher {
     return (pixels[q] + pixels[q+1] + pixels[q+2]) < 3 * (lo - 38);
   }
 
+  // Preserve the R4 candidates on ties. Only refine a column after it has
+  // passed the common vertical-edge vote; do not rescan the strip per scale.
+  static readonly int[] GridScales = { 100, 95, 90, 99, 98, 97, 96, 94, 93, 92, 91 };
+
   public static bool DetectPortraitAnchor(byte[] pixels, int stripW, int stripH, int start, int w, int h, int right,
       out int left, out int ui) {
     left = -1; ui = 0;
@@ -1373,13 +1377,15 @@ public static class PrtsGameViewportWatcher {
         if (PortraitEdge(pixels, stride, start, x, y, -gap, 0)) votes++;
       }
       if (votes < 9) continue;
-      for (int pct = 100; pct >= 90; pct -= 5) {
+      for (int index = 0; index < GridScales.Length; index++) {
+        int pct = GridScales[index];
+        int radius = index < 3 ? tol : Math.Max(1, tol / 2);
         int origin = Math.Max(0, (int)Math.Round(x - 34.5 * unit * pct / 100.0));
         double sc = Math.Min((w - origin - right) / 1920.0, unit) * pct / 100.0;
         origin = Math.Max(0, (int)Math.Round(x - 34.5 * sc));
         if (origin <= Math.Max(2, 4 * unit)) origin = 0;
         if (origin > w * 0.14 || sc <= 0) continue;
-        int side = (int)Math.Round(106.8 * sc);
+        int side = (int)Math.Round(107 * sc);
         if (x + side + tol + gap >= stripW) continue;
         // Two-player positions are the middle two rows of the four-player grid.
         for (int count = 4; count >= 3; count--) {
@@ -1393,19 +1399,24 @@ public static class PrtsGameViewportWatcher {
               if (PortraitEdge(pixels, stride, start, x, top + pos, -gap, 0)) vertical++;
             }
             if (vertical < 5) continue;
-            for (int d = -tol; d <= tol; d++) {
+            // Broad tolerances still admit the original three scales. Rank
+            // coincident hits by residuals to both top and right edges.
+            int rowError = tol, colError = tol + 1;
+            for (int d = -radius; d <= radius; d++) {
               int row = 0, col = 0;
               for (int j = 1; j <= 9; j++) {
                 int pos = j * side / 10;
                 if (PortraitEdge(pixels, stride, start, x + pos, top + d, 0, -gap)) row++;
                 if (PortraitEdge(pixels, stride, start, x + side + d, top + pos, gap, 0)) col++;
               }
-              horizontal = Math.Max(horizontal, row);
-              opposite = Math.Max(opposite, col);
+              if (row > horizontal) { horizontal = row; rowError = Math.Abs(d); }
+              else if (row == horizontal) rowError = Math.Min(rowError, Math.Abs(d));
+              if (col > opposite) { opposite = col; colError = Math.Abs(d + 1); }
+              else if (col == opposite) colError = Math.Min(colError, Math.Abs(d + 1));
             }
             if (horizontal >= 5 && opposite >= 4) {
               matches++;
-              quality += vertical + horizontal + opposite;
+              quality += 16 * (vertical + horizontal + opposite) - rowError - colError;
             }
           }
           if (matches >= 2 && quality > best) {
@@ -1420,27 +1431,19 @@ public static class PrtsGameViewportWatcher {
   public sealed class BoardAnchor {
     public int Left = -1, Right = -1, Ui;
     public bool Locked { get { return Left >= 0; } }
-    int candL, candR, candUi, streak, misses;
-    bool verified;
-    public void Reset() {
-      Left = Right = -1; Ui = streak = misses = 0; verified = false;
-    }
+    int candL, candR, candUi, streak;
+    public void Reset() { Left = Right = -1; Ui = streak = 0; }
     public void Freeze() { streak = 0; }
     public void Observe(int width, int natural, int left, int right, int ui, bool blocked) {
-      if (blocked) { Freeze(); return; }
-      bool portraits = ui > 0;
-      // No number of repeated red titles can authorize an implausible jump.
+      // Unknown frames only break a pending streak. A red title may bootstrap
+      // near the expected margin, but never move a previously fitted grid.
       int slack = Math.Max(6, (int)Math.Round(width * 0.012));
-      if (!portraits && verified && left >= 0 && Math.Abs(left - Left) <= 5) {
-        streak = misses = 0; // The exit independently corroborates a temporarily obscured portrait grid.
+      bool portraits = ui >= 90 && ui <= 100;
+      if (blocked || left < 0 || right < 0 || Math.Max(left, right) > Math.Round(width * 0.14)
+        || (!portraits && (ui != 0 || Locked || Math.Abs(left - natural) > slack))) {
+        Freeze();
         return;
       }
-      if (left < 0 || right < 0 || (!portraits && (Math.Abs(left - natural) > slack || verified))) {
-        streak = 0;
-        if (++misses >= 9) Reset();
-        return;
-      }
-      misses = 0;
       if (streak == 0 || Math.Abs(candL - left) > 6 || Math.Abs(candR - right) > 6 || ui != candUi) {
         candL = left; candR = right; candUi = ui; streak = 1;
       } else if (streak < 3) streak++;
@@ -1448,7 +1451,6 @@ public static class PrtsGameViewportWatcher {
       if (!Locked || Math.Abs(candL - Left) > 3 || Math.Abs(candR - Right) > 3 || Ui != ui) {
         Left = candL; Right = candR; Ui = ui;
       }
-      verified = portraits;
     }
   }
 
@@ -1645,6 +1647,34 @@ public static class PrtsGameViewportWatcher {
         rightCornerBlockedByPrts, out matchedScale, out hasPrices);
   }
 
+  // A narrow price centre or a dark gap flanked by two card faces is
+  // scale-specific. Probe a few pixels on the existing capture, not eleven
+  // full sets of ROIs. This is a refinement gate, never a visibility vote.
+  static bool HasFineShopGrid(byte[] pixels, int w, int h, double x, double y, double scale) {
+    int prices = 0, gaps = 0;
+    for (int i = 0; i < 4; i++) {
+      double start = x - i * 220.0 * scale;
+      int cx = (int)Math.Round(start + 105 * scale);
+      if (cx >= 0 && cx < w) {
+        for (int dy = 13; dy <= 25; dy += 4) {
+          int py = (int)Math.Round(y + dy * scale);
+          if (py < 0 || py >= h) continue;
+          int p = (py * w + cx) * 4;
+          int r = pixels[p+2], g = pixels[p+1], b = pixels[p];
+          if (r > 155 && g >= 85 && g <= 235 && b < 110 && r - b > 75) { prices++; break; }
+        }
+      }
+      if (i == 3) continue;
+      int mid = (int)Math.Round(start - 5 * scale);
+      int side = Math.Max(2, (int)Math.Round(12 * scale));
+      int row = (int)Math.Round(y + 120 * scale);
+      if (mid < side || mid + side >= w || row < 0 || row >= h) continue;
+      int gap = (row * w + mid) * 4 + 1;
+      if (pixels[gap] + 35 < Math.Min(pixels[gap - 4 * side], pixels[gap + 4 * side])) gaps++;
+    }
+    return prices >= 3 || gaps >= 3;
+  }
+
   static int ScoreShopUi(byte[] bgra, int stripW, int stripH, int fullW, int fullH, int stripTopOffset,
       int configuredUiScale, int configuredTotalSlots, int minAnchorsRequired, int overrideLeftInset,
       int overrideRightInset, bool rightCornerBlockedByPrts, out int matchedScale, out bool hasPrices) {
@@ -1661,21 +1691,7 @@ public static class PrtsGameViewportWatcher {
     double rightEdge = Math.Max(1.0, (double)(fullW - rightInset));
 
     int cfgScale = Math.Max(90, Math.Min(100, configuredUiScale));
-    int[] baseScales = new int[] { cfgScale, 100, 95, 90 };
-    int[] scales = new int[4];
-    int scaleCount = 0;
-    for (int i = 0; i < baseScales.Length; i++) {
-      int s = baseScales[i];
-      bool dup = false;
-      for (int j = 0; j < scaleCount; j++) {
-        if (Math.Abs(scales[j] - s) <= 2) {
-          dup = true;
-          break;
-        }
-      }
-      if (!dup) scales[scaleCount++] = s;
-    }
-
+    bool cornerSeen = false, precise = false;
     int cfgSlots = Math.Max(1, Math.Min(6, configuredTotalSlots));
     int[] baseSlots = new int[] { cfgSlots, 5, 6, 4 };
     int[] slotCandidates = new int[4];
@@ -1694,8 +1710,12 @@ public static class PrtsGameViewportWatcher {
 
     double baseScale = Math.Min(effectiveW / 1920.0, fullH / 1080.0);
 
-    for (int si = 0; si < scaleCount; si++) {
-      double k = scales[si] / 90.0;
+    for (int si = -1; si < GridScales.Length; si++) {
+      bool fine = si >= 3;
+      if (fine && (!cornerSeen || precise || rightCornerBlockedByPrts)) break;
+      int pct = si < 0 ? cfgScale : GridScales[si];
+      if (si >= 0 && pct == cfgScale) continue;
+      double k = pct / 90.0;
       double scale = baseScale * k;
       double anchor = (k - 1.0) * baseScale;
 
@@ -1703,6 +1723,8 @@ public static class PrtsGameViewportWatcher {
       double s5y = (fullH - (1080.0 - 808.0) * scale - 36.0 * anchor) - stripTopOffset;
       double s5w = 210.0 * scale;
       double s5h = 262.0 * scale + 36.0 * anchor;
+
+      if (fine && !HasFineShopGrid(bgra, stripW, stripH, s5x, s5y, scale)) continue;
 
       // Anchor 1: Coin badge
       double coinX = s5x + s5w + 18.0 * scale;
@@ -1743,6 +1765,7 @@ public static class PrtsGameViewportWatcher {
 
       // Fast-path: composite requires (coinOk || collapseOk) unless PRTS window covers right corner
       if (!rightCornerBlockedByPrts && !coinOk && !collapseOk) continue;
+      cornerSeen = true;
 
       // Anchor 3: LEVEL button
       bool levelOk = false;
@@ -1816,7 +1839,9 @@ public static class PrtsGameViewportWatcher {
       // Prefer the best supported grid, not the first plausible configured scale.
       // Within one anchor count, a verified price row beats one extra card hit.
       int quality = 1000 * score + (alignedPrices ? 200 : 0) + 100 * cardHits + (int)Math.Round(16.0 * fit);
-      if (quality > best) { best = quality; matchedScale = scales[si]; hasPrices = alignedPrices; }
+      bool exact = fine || (!rightCornerBlockedByPrts && HasFineShopGrid(bgra, stripW, stripH, s5x, s5y, scale));
+      if (exact) quality += 40;
+      if (quality > best) { best = quality; matchedScale = pct; hasPrices = alignedPrices; precise = exact; }
     }
     return best;
   }
@@ -2020,6 +2045,20 @@ public static class PrtsGameViewportWatcher {
             );
             foreground = gameFocused || prtsFocused;
 
+            bool lbtnDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            if (lbtnDown && gameFocused) {
+              if (lbtnDownSinceMs < 0) lbtnDownSinceMs = nowMs;
+              dragging = (nowMs - lbtnDownSinceMs) >= DRAG_HOLD_MS;
+            } else {
+              lbtnDownSinceMs = -1;
+              dragging = false;
+            }
+
+            // Suppress sampling from the first press through the release animation,
+            // not just after the slower HUD drag indicator switches on.
+            if (lbtnDown && foreground) shelfSettleUntilMs = nowMs + SHOP_CHECK_INTERVAL_MS;
+            bool shelfInMotion = nowMs < shelfSettleUntilMs;
+
             RECT occRect = cr;
             if (string.Equals(client, "pc", StringComparison.Ordinal)) {
               if (current.RenderHwnd != lastTrimHwnd || !RectEquals(cr, lastTrimRawRect)) {
@@ -2054,7 +2093,7 @@ public static class PrtsGameViewportWatcher {
               int rawW = cr.Right - cr.Left;
               int rawH = cr.Bottom - cr.Top;
               if (ShouldCheckPcBlackBars(rawW, rawH)) {
-                if (foregroundClear && !inFocusSettle && (nowMs - lastTrimCheckMs >= BLACK_BAR_CHECK_INTERVAL_MS)) {
+                if (foregroundClear && !inFocusSettle && !shelfInMotion && (nowMs - lastTrimCheckMs >= BLACK_BAR_CHECK_INTERVAL_MS)) {
                   RECT trimmed;
                   bool detectedTrim = TryTrimPcBlackBars(cr, barCapture, out trimmed);
                   if (detectedTrim) {
@@ -2083,20 +2122,6 @@ public static class PrtsGameViewportWatcher {
             width = cr.Right - cr.Left;
             height = cr.Bottom - cr.Top;
 
-            bool lbtnDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-            if (lbtnDown && gameFocused) {
-              if (lbtnDownSinceMs < 0) lbtnDownSinceMs = nowMs;
-              dragging = (nowMs - lbtnDownSinceMs) >= DRAG_HOLD_MS;
-            } else {
-              lbtnDownSinceMs = -1;
-              dragging = false;
-            }
-
-            // Suppress sampling from the first press through the release animation,
-            // not just after the slower HUD drag indicator switches on.
-            if (lbtnDown && gameFocused) shelfSettleUntilMs = nowMs + SHOP_CHECK_INTERVAL_MS;
-            bool shelfInMotion = nowMs < shelfSettleUntilMs;
-
             if (width != anchorLastW || height != anchorLastH || lastConfiguredUi != uiScale) {
               lastConfiguredUi = uiScale;
               shopUiVisible = false;
@@ -2105,10 +2130,15 @@ public static class PrtsGameViewportWatcher {
               companionHideStreak = 0;
               companionUiVisible = true;
               lastCompanionCheckMs = lastShopCheckMs = -10000;
-              anchorLastW = width;
-              anchorLastH = height;
-              board.Reset();
-              shelf.Reset();
+              if (width != anchorLastW || height != anchorLastH) {
+                anchorLastW = width;
+                anchorLastH = height;
+                board.Reset();
+                shelf.Reset();
+              } else {
+                board.Freeze();
+                shelf.Freeze();
+              }
             }
 
             int naturalInset = ResolveUltraWideHorizontalInset(width, height);
@@ -2117,14 +2147,14 @@ public static class PrtsGameViewportWatcher {
             // Never learn coordinates from an idle desktop, an obscured/dragged window,
             // a calibration preview, or a partially opened operator drawer.
             bool probeBoard = checkCompanionUi || checkShopUi;
-            if (occluded || prtsOccluded || !foregroundClear || inFocusSettle || dragging || !probeBoard) {
+            if (occluded || prtsOccluded || !foregroundClear || inFocusSettle || shelfInMotion || !probeBoard) {
               board.Freeze();
               shelf.Freeze();
               freezeShelfFit = true;
             }
             if (probeBoard && !occluded && !prtsOccluded) {
               int compIntervalMs = (companionSteadyTicks >= 2 && companionHideStreak == 0 && board.Locked) ? COMPANION_STEADY_INTERVAL_MS : COMPANION_CHECK_INTERVAL_MS;
-              if (!dragging && !inFocusSettle && (nowMs - lastCompanionCheckMs >= compIntervalMs)) {
+              if (!shelfInMotion && !inFocusSettle && (nowMs - lastCompanionCheckMs >= compIntervalMs)) {
                 lastCompanionCheckMs = nowMs;
                 int insetX = board.Locked ? board.Left : naturalInset;
                 double bScale = Math.Min(width / 1920.0, height / 1080.0);
@@ -2430,18 +2460,94 @@ function normalizeDetectorOverrides(raw) {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-// Store only physical shelf geometry, never a window handle, screen origin or
-// user offsets. Limit the history so a resize cannot create unbounded profiles.
-const MAX_SHOP_PINS = 4;
-function validShopPin(pin) {
-  return pin && normalizeClientSource(pin.client) !== 'none'
-    && Number.isInteger(pin.width) && pin.width >= 320 && pin.width <= 65536
-    && Number.isInteger(pin.height) && pin.height >= 180 && pin.height <= 65536
-    && Number.isInteger(pin.inset) && pin.inset >= -1 && pin.inset <= Math.round(pin.width * 0.14)
-    && Number.isInteger(pin.uiScale) && pin.uiScale >= 90 && pin.uiScale <= 100;
+// Only explicit edits create profiles. Window handles, desktop coordinates and
+// DPI are deliberately NOT part of the key. Insets are physical, not DIP.
+const MAX_CALIBRATION_PROFILES = 24;
+const CALIBRATION_FIELDS = {
+  left: ['companionOffsetX', 'companionOffsetY', 'companionScale'],
+  shop: ['shopOffsetX', 'shopOffsetY', 'shopScale'],
+};
+const LOCK_FIELD = { left: 'companionPositionLocked', shop: 'shopPositionLocked' };
+const CALIBRATION_TARGETS = Object.keys(CALIBRATION_FIELDS);
+const STANDARD_PIN = 'standard'; // different from a detected zero-inset grid
+
+function calibrationEnv(client, { width, height }) {
+  if (normalizeClientSource(client) === 'none'
+    || !Number.isInteger(width) || width < 320 || width > 65536
+    || !Number.isInteger(height) || height < 180 || height > 65536) return null;
+  return { client, width, height };
 }
 
-function normalizeGameOverlayPrefs(raw, fallback = DEFAULT_GAME_OVERLAY_PREFS) {
+function sameEnv(a, b) {
+  return a.client === b.client && a.width === b.width && a.height === b.height;
+}
+
+function validScale(value) {
+  return Number.isInteger(value) && value >= 90 && value <= 100;
+}
+
+function physicalPin(width, left, right, uiScale) {
+  if (!Number.isInteger(left) || !Number.isInteger(right) || left < 0 || right < 0
+    || Math.max(left, right) > Math.round(width * 0.14)) return null;
+  return { left, right, ...(validScale(uiScale) ? { uiScale } : {}) };
+}
+
+// Match the renderer's reference-pixel offsets and independent multipliers.
+function calibrationValues(target, source, base) {
+  const [x, y, scale] = CALIBRATION_FIELDS[target];
+  const read = (key, min, max, fallback) => Number.isFinite(source?.[key])
+    ? Math.max(min, Math.min(max, Math.round(source[key]))) : (base?.[key] ?? fallback);
+  return { [x]: read(x, -120, 120, 0), [y]: read(y, -120, 120, 0), [scale]: read(scale, 85, 115, 100) };
+}
+
+function completeCalibration(target, source) {
+  return CALIBRATION_FIELDS[target].every(key => Number.isFinite(source?.[key]));
+}
+
+function readCalibrationGroup(target, source, width) {
+  let pin = source?.pin;
+  if (pin !== STANDARD_PIN) {
+    pin = pin && (target === 'left' || pin.left === pin.right)
+      && (pin.uiScale === undefined || validScale(pin.uiScale))
+      ? physicalPin(width, pin.left, pin.right, pin.uiScale) : null;
+  }
+  return { ...calibrationValues(target, source), pin };
+}
+
+function calibrationProfile(env, source) {
+  const profile = { ...env, undo: {} };
+  for (const target of CALIBRATION_TARGETS) {
+    profile[target] = readCalibrationGroup(target, source?.[target], env.width);
+    if (completeCalibration(target, source?.undo?.[target])) {
+      profile.undo[target] = readCalibrationGroup(target, source.undo[target], env.width);
+    }
+  }
+  return profile;
+}
+
+function readCalibrationProfiles(src) {
+  const profiles = [];
+  // R4 had one global switch and up to four physical shelf pins. Migrate
+  // existing pins, never the implicit permission to lock a future viewport.
+  const legacy = !Array.isArray(src.calibrationProfiles);
+  const rows = legacy ? (src.shopPositionLocked === true && src.shopPositionPins) : src.calibrationProfiles;
+  if (!Array.isArray(rows)) return profiles;
+  for (const row of rows.slice(0, MAX_CALIBRATION_PROFILES)) {
+    if (!row) continue;
+    const env = calibrationEnv(row.client, row);
+    if (!env || profiles.some(p => sameEnv(p, env))) continue;
+    const profile = calibrationProfile(env, legacy ? null : row);
+    if (legacy) {
+      if (!validScale(row.uiScale)) continue;
+      profile.shop.pin = row.inset === -1 ? STANDARD_PIN : physicalPin(env.width, row.inset, row.inset, row.uiScale);
+      if (!profile.shop.pin) continue;
+    }
+    profiles.push(profile);
+  }
+  return profiles;
+}
+
+function normalizeOverlaySwitches(raw, fallback = DEFAULT_GAME_OVERLAY_PREFS) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const base = fallback && typeof fallback === 'object' ? fallback : DEFAULT_GAME_OVERLAY_PREFS;
   const detectorOverrides = src.detectorOverrides === null
@@ -2462,6 +2568,7 @@ function normalizeGameOverlayPrefs(raw, fallback = DEFAULT_GAME_OVERLAY_PREFS) {
     slotOrderMode: normalizeSlotOrderMode(src.slotOrderMode)
       || normalizeSlotOrderMode(base.slotOrderMode)
       || DEFAULT_GAME_OVERLAY_PREFS.slotOrderMode,
+    companionPositionLocked: typeof src.companionPositionLocked === 'boolean' ? src.companionPositionLocked : base.companionPositionLocked === true,
     shopPositionLocked: typeof src.shopPositionLocked === 'boolean' ? src.shopPositionLocked : base.shopPositionLocked === true,
     shopProtocolPriority: typeof src.shopProtocolPriority === 'boolean'
       ? src.shopProtocolPriority
@@ -2470,14 +2577,15 @@ function normalizeGameOverlayPrefs(raw, fallback = DEFAULT_GAME_OVERLAY_PREFS) {
       ? src.keepVisibleWhenUnfocused
       : (typeof base.keepVisibleWhenUnfocused === 'boolean' ? base.keepVisibleWhenUnfocused : DEFAULT_GAME_OVERLAY_PREFS.keepVisibleWhenUnfocused),
   };
-  const pins = src.shopPositionPins ?? base.shopPositionPins;
-  if (result.shopPositionLocked && Array.isArray(pins)) {
-    result.shopPositionPins = pins.filter(validShopPin).slice(0, MAX_SHOP_PINS)
-      .map(({ client, width, height, inset, uiScale }) => ({ client, width, height, inset, uiScale }));
-  }
-  if (detectorOverrides) {
-    result.detectorOverrides = detectorOverrides;
-  }
+  if (detectorOverrides) result.detectorOverrides = detectorOverrides;
+  return result;
+}
+
+function normalizeGameOverlayPrefs(raw, fallback = DEFAULT_GAME_OVERLAY_PREFS) {
+  const result = normalizeOverlaySwitches(raw, fallback);
+  const profiles = readCalibrationProfiles(raw || {});
+  if (profiles.length) result.calibrationProfiles = profiles;
+  if (raw?.calibrationInitialized === true) result.calibrationInitialized = true;
   return result;
 }
 
@@ -2506,7 +2614,7 @@ function writePersistedGameOverlayPrefs(prefsPath, prefs) {
 
 let asyncPrefsWriteCounter = 0;
 
-async function writePersistedGameOverlayPrefsAsync(prefsPath, prefs) {
+async function writePersistedGameOverlayPrefsAsync(prefsPath, prefs, isCurrent = () => true) {
   if (!prefsPath) return false;
   const clean = normalizeGameOverlayPrefs(prefs, DEFAULT_GAME_OVERLAY_PREFS);
   const content = JSON.stringify(clean, null, 2);
@@ -2514,11 +2622,17 @@ async function writePersistedGameOverlayPrefsAsync(prefsPath, prefs) {
   try {
     await fs.promises.mkdir(path.dirname(prefsPath), { recursive: true });
     await fs.promises.writeFile(tmpPath, content, 'utf8');
+    // A newer edit or a synchronous shutdown flush can overtake the async
+    // write. Do the version check and final swap in the same event-loop turn.
+    if (!isCurrent()) {
+      await fs.promises.unlink(tmpPath);
+      return false;
+    }
     try {
-      await fs.promises.rename(tmpPath, prefsPath);
+      fs.renameSync(tmpPath, prefsPath);
     } catch {
       try { await fs.promises.unlink(tmpPath); } catch {}
-      await fs.promises.writeFile(prefsPath, content, 'utf8');
+      return isCurrent() && writePersistedGameOverlayPrefs(prefsPath, clean);
     }
     return true;
   } catch {
@@ -2866,8 +2980,10 @@ function createWin32ViewportWatcher({
     const handleExit = () => {
       if (exitHandled) return;
       exitHandled = true;
-      if (child === proc) child = null;
-      if (closed) return;
+      if (closed || child !== proc) return;
+      child = null;
+      // Input capture must not outlive a watcher, even during a retry delay.
+      onUpdate({ client: 'none' });
       if (restartTimer) {
         clearTimeout(restartTimer);
         restartTimer = null;
@@ -3001,7 +3117,17 @@ function installGameOverlay({
     ? path.join(resolvedUserDataDir, 'overlay-watcher')
     : (prefsPath ? path.join(path.dirname(prefsPath), 'overlay-watcher') : undefined);
 
-  let prefs = readPersistedGameOverlayPrefs(prefsPath);
+  let { calibrationProfiles: profiles = [], calibrationInitialized = false, ...prefs } = readPersistedGameOverlayPrefs(prefsPath);
+  // The public booleans are always derived from the current profile, not the
+  // old global switch. Only the persistence path ever sees the profile list.
+  prefs.companionPositionLocked = prefs.shopPositionLocked = false;
+  let initialEnv = null;
+  let pendingSeed = null;
+  let pick = null;
+  let pickId = 0;
+  let previewDuration = DEFAULT_CALIBRATION_MS;
+  let rendererLoaded = false;
+  let lastBroadcastJson = '';
   let overlayWindow = null;
   let overlayWindowReady = false;
   let overlayVisible = false;
@@ -3110,15 +3236,20 @@ function installGameOverlay({
     }
   }
 
+  function persistedPrefs() {
+    return { ...prefs, calibrationProfiles: profiles, calibrationInitialized };
+  }
+
   function flushPersistedPrefs() {
     if (persistPrefsTimer) {
       clearTimeout(persistPrefsTimer);
       persistPrefsTimer = null;
     }
     if (!prefsDirty && lastFlushedVersion >= prefsWriteVersion) return;
-    prefsDirty = false;
-    lastFlushedVersion = prefsWriteVersion;
-    writePersistedGameOverlayPrefs(prefsPath, prefs);
+    if (writePersistedGameOverlayPrefs(prefsPath, persistedPrefs())) {
+      prefsDirty = false;
+      lastFlushedVersion = prefsWriteVersion;
+    }
   }
 
   function schedulePersistPrefs() {
@@ -3137,11 +3268,10 @@ function installGameOverlay({
       persistPrefsTimer = null;
       if (!prefsDirty || targetVersion < prefsWriteVersion) return;
       prefsDirty = false;
-      const snapshot = { ...prefs };
+      const snapshot = persistedPrefs();
       persistChain = persistChain.then(async () => {
-        if (disposed || targetVersion < prefsWriteVersion || lastFlushedVersion >= targetVersion) return;
-        await writePersistedGameOverlayPrefsAsync(prefsPath, snapshot);
-        if (targetVersion > lastFlushedVersion) {
+        const isCurrent = () => !disposed && targetVersion === prefsWriteVersion && lastFlushedVersion < targetVersion;
+        if (isCurrent() && await writePersistedGameOverlayPrefsAsync(prefsPath, snapshot, isCurrent)) {
           lastFlushedVersion = targetVersion;
         }
       }).catch(() => {});
@@ -3217,7 +3347,7 @@ function installGameOverlay({
       return lastRawMinimized ? 'minimized' : 'no-game-window';
     }
     if (currentViewport.occluded) return 'occluded';
-    if (currentViewport.prtsOccluded && !calibrationPreview) return 'prts-occluded';
+    if (currentViewport.prtsOccluded && (!calibrationPreview || pick)) return 'prts-occluded';
     const focusedOk = Boolean(currentViewport.foreground)
       || Boolean(prefs.keepVisibleWhenUnfocused && !currentViewport.occluded)
       || Boolean(calibrationPreview && currentViewport.prtsFocused);
@@ -3230,15 +3360,34 @@ function installGameOverlay({
     return 'ready';
   }
 
-  function rendererPrefs() {
-    // Only the current resolved grid leaves the main process, never other displays' pins.
-    const { shopPositionPins, ...visiblePrefs } = prefs;
-    return visiblePrefs;
+  function findProfile(env) {
+    return env && profiles.find(profile => sameEnv(profile, env));
+  }
+
+  function calibrationState() {
+    const env = currentViewport?.env;
+    const profile = findProfile(env);
+    const locks = {
+      companionPositionLocked: Boolean(profile?.left.pin),
+      shopPositionLocked: Boolean(profile?.shop.pin),
+    };
+    return {
+      ...locks,
+      prefs: { ...prefs, ...locks },
+      ...(calibrationInitialized && env ? { activeCalibration: {
+        ...calibrationValues('left', profile?.left),
+        ...calibrationValues('shop', profile?.shop),
+      } } : {}),
+      canUndoLeft: Boolean(profile?.undo.left),
+      canUndoShop: Boolean(profile?.undo.shop),
+      pickTarget: pick?.target ?? null,
+      pickId,
+    };
   }
 
   function getState() {
     const available = !safeGpu && !watcherFailed;
-    const visiblePrefs = rendererPrefs();
+    const calibration = calibrationState();
     const reason = safeGpu ? 'safe-gpu' : (watcherFailed ? 'watcher-failed' : '');
     const effectiveShopVisible = Boolean(
       currentViewport
@@ -3249,20 +3398,14 @@ function installGameOverlay({
     const dipW = currentViewport?.dipRect?.width || 0;
     const dipH = currentViewport?.dipRect?.height || 0;
     const dpiScalePct = (physW > 0 && dipW > 0) ? Math.round((physW / dipW) * 100) : 100;
-    const calibrationPending = Boolean(
-      calibrationPreview
-      && !overlayWindowReady
-      && currentViewport
-      && currentViewport.client !== 'none'
-      && !currentViewport.occluded,
-    );
+    const calibrationPending = calibrationPreview && (!overlayVisible || !rendererLoaded || Boolean(pick && !pick.interactive));
     return {
       available,
       reason,
       blockingReason: computeBlockingReason(),
       safeGpu: Boolean(safeGpu),
-      ...visiblePrefs,
-      prefs: visiblePrefs,
+      ...calibration.prefs,
+      ...calibration,
       visible: Boolean(overlayVisible),
       calibrationPending,
       hasVisibleContent: Boolean(hasVisibleContent),
@@ -3330,7 +3473,7 @@ function installGameOverlay({
       dpiScalePct,
       autoInsets: currentViewport?.autoInsets ? { ...currentViewport.autoInsets } : null,
       shopInsets: currentViewport?.shopInsets ? { ...currentViewport.shopInsets } : null,
-      prefs: rendererPrefs(),
+      ...calibrationState(),
       dragging: Boolean(currentViewport?.dragging),
       calibrationPreview: Boolean(calibrationPreview),
       visible: Boolean(overlayVisible),
@@ -3343,12 +3486,16 @@ function installGameOverlay({
     try {
       overlayWindow.webContents.send('game-overlay-payload-push', buildPayloadPush());
     } catch {
-      // ignore send errors on closing window
+      // A clickable overlay without its pick UI would block the whole game.
+      if (pick?.interactive) triggerCalibration(0);
     }
   }
 
   function broadcastState() {
     const snapshot = getState();
+    const json = JSON.stringify(snapshot);
+    if (json === lastBroadcastJson) return snapshot;
+    lastBroadcastJson = json;
     if (mainWindow && !mainWindow.isDestroyed()) {
       try { mainWindow.webContents.send('game-overlay-state', snapshot); } catch {}
     }
@@ -3543,6 +3690,27 @@ function installGameOverlay({
       },
     });
     overlayWindow = win;
+    rendererLoaded = false;
+    // The watcher must still identify our own surface while it is clickable.
+    win.on?.('page-title-updated', event => event.preventDefault());
+    const cancelPick = () => {
+      if (!disposed && pick && overlayWindow === win) triggerCalibration(0);
+    };
+    win.on?.('blur', cancelPick);
+    win.on?.('hide', () => { if (pick?.interactive) cancelPick(); });
+    const checkPickBounds = () => {
+      if (pick?.interactive && overlayWindow === win && !win.isDestroyed()
+        && hasBoundsDrift(win.getBounds(), currentViewport?.dipRect)) cancelPick();
+    };
+    win.on?.('move', checkPickBounds);
+    win.on?.('resize', checkPickBounds);
+    win.on?.('unresponsive', cancelPick);
+    win.webContents?.on?.('unresponsive', cancelPick);
+    win.webContents?.on?.('did-start-loading', () => {
+      if (overlayWindow !== win) return;
+      if (rendererLoaded) cancelPick();
+      rendererLoaded = false;
+    });
 
     const lockOverlayZoom = () => {
       try { win.webContents?.setZoomFactor?.(1.0); } catch {}
@@ -3570,7 +3738,10 @@ function installGameOverlay({
     });
 
     win.webContents?.on?.('render-process-gone', (_event, details) => {
-      if (disposed || overlayWindow !== win || win.isDestroyed() || details?.reason === 'clean-exit') return;
+      if (disposed || overlayWindow !== win || win.isDestroyed()) return;
+      rendererLoaded = false;
+      cancelPick();
+      if (details?.reason === 'clean-exit') return;
       if (crashRecoveries < 2) {
         crashRecoveries += 1;
         overlayWindowReady = false;
@@ -3589,6 +3760,11 @@ function installGameOverlay({
 
     win.on?.('closed', () => {
       if (overlayWindow !== win) return;
+      rendererLoaded = false;
+      if (pick) {
+        endCalibration();
+        syncWatcherShopConfig();
+      }
       clearReadyShowTimer();
       clearCrashReloadTimer();
       clearDpiSettleTimer();
@@ -3605,10 +3781,11 @@ function installGameOverlay({
     win.webContents?.on?.('did-finish-load', () => {
       if (disposed || overlayWindow !== win || win.isDestroyed()) return;
       lockOverlayZoom();
+      rendererLoaded = true;
       overlayWindowReady = true;
       clearReadyShowTimer();
+      reconcileWindow();
       pushPayloadToOverlay();
-      reconcileWindow({ broadcastIfVisibilityChanged: true });
       broadcastState();
     });
 
@@ -3633,7 +3810,7 @@ function installGameOverlay({
 
   function reconcileWindow({ regainedFocus = false, broadcastIfVisibilityChanged = false, suppressHudRaise = false } = {}) {
     const prevVisible = overlayVisible;
-    const shouldShow = computeGameOverlayShouldShow({
+    const shouldShow = !(pick && currentViewport?.prtsOccluded) && computeGameOverlayShouldShow({
       disposed,
       safeGpu,
       tempHidden,
@@ -3695,19 +3872,20 @@ function installGameOverlay({
         if (shouldMoveOverlayTop) {
           try { win.moveTop?.(); } catch {}
         }
-        if (!suppressHudRaise) {
+        if (!pick && !suppressHudRaise) {
           raiseHudAboveOverlay();
         }
       } else if (regainedFocus) {
         try { win.setAlwaysOnTop(true, 'screen-saver'); } catch {}
         if (shouldMoveOverlayTop) {
           try { win.moveTop?.(); } catch {}
-          if (!suppressHudRaise) {
+          if (!pick && !suppressHudRaise) {
             raiseHudAboveOverlay();
           }
         }
       }
-      overlayVisible = true;
+      overlayVisible = typeof win.isVisible !== 'function' || win.isVisible();
+      onOverlayShown(win);
     }
 
     if (broadcastIfVisibilityChanged && prevVisible !== overlayVisible) {
@@ -3767,6 +3945,7 @@ function installGameOverlay({
       onFailed: ({ stderr } = {}) => {
         if (disposed) return;
         watcherFailed = true;
+        if (pick) endCalibration();
         resetVisualSession();
         watcherLastError = typeof stderr === 'string' ? stderr.slice(-MAX_WATCHER_STDERR_CHARS) : '';
         hasWatcherSample = false;
@@ -3774,6 +3953,7 @@ function installGameOverlay({
         lastRawMinimized = false;
         currentViewport = null;
         reconcileWindow();
+        pushPayloadToOverlay();
         broadcastState();
       },
       ...(watcherScriptDir ? { scriptDir: watcherScriptDir } : {}),
@@ -3788,46 +3968,112 @@ function installGameOverlay({
     startViewportWatcher();
   }
 
-  function resolveShopPosition(viewport, lockNow = false) {
-    const { client, physicalRect, dipRect, detectedShopInsets: detected } = viewport;
-    if (!prefs.shopPositionLocked) return detected;
-    const { width, height } = physicalRect;
-    const pins = prefs.shopPositionPins ?? [];
-    let pin = pins.find(p => p.client === client && p.width === width && p.height === height);
-    if (!pin) {
-      // On a different display/client wait for its own verified fit. An explicit
-      // lock without a fit freezes the standard preview, including manual offsets.
-      if (!lockNow && pins.length && !detected) return null;
-      pin = { client, width, height, inset: detected?.physicalRight ?? -1,
-        uiScale: prefs.uiScale === 100 ? (detected?.uiScale ?? 100) : prefs.uiScale };
-      if (!validShopPin(pin)) return detected;
-      prefs = { ...prefs, shopPositionPins: [pin, ...pins].slice(0, MAX_SHOP_PINS) };
-      if (!lockNow) schedulePersistPrefs();
+  function storeProfile(profile) {
+    profiles = [profile, ...profiles.filter(p => !sameEnv(p, profile))].slice(0, MAX_CALIBRATION_PROFILES);
+  }
+
+  // The renderer and the first watcher sample can arrive in either order.
+  // Never copy legacy offsets to a second resolution, even after restarting.
+  function migrateCalibration(seed) {
+    if (calibrationInitialized) return false;
+    if (!pendingSeed && CALIBRATION_TARGETS.every(t => completeCalibration(t, seed))) {
+      pendingSeed = { ...calibrationValues('left', seed), ...calibrationValues('shop', seed) };
     }
-    // -1 is the standard layout (including automatic ultra-wide safe margins).
-    return toDipInsets(physicalRect, dipRect, pin.inset, pin.inset, pin.uiScale);
+    if (!initialEnv || !pendingSeed) return false;
+    const profile = calibrationProfile(initialEnv, findProfile(initialEnv));
+    for (const target of CALIBRATION_TARGETS) {
+      const values = calibrationValues(target, pendingSeed);
+      Object.assign(profile[target], values);
+      if (profile.undo[target]) Object.assign(profile.undo[target], values);
+    }
+    storeProfile(profile);
+    pendingSeed = null;
+    calibrationInitialized = true;
+    return true;
+  }
+
+  function resolvePositions(viewport) {
+    const profile = findProfile(viewport.env);
+    viewport.autoInsets = toDipInsets(viewport, profile?.left.pin ?? viewport.detected.left);
+    viewport.shopInsets = toDipInsets(viewport, profile?.shop.pin ?? viewport.detected.shop);
+  }
+
+  // A group is a single undo unit: its three adjustments AND its physical pin.
+  // A failed lock cannot partially apply the adjustments sent alongside it.
+  function editCalibration(patch, onlyTarget = patch.resetCalibration ?? patch.undoCalibration) {
+    const env = currentViewport?.env;
+    if (!env || currentViewport.dragging || (patch.resetCalibration && patch.undoCalibration)) return false;
+    const existing = findProfile(env);
+    const profile = existing ? { ...existing, undo: { ...existing.undo } } : calibrationProfile(env);
+    let changed = false;
+    for (const target of CALIBRATION_TARGETS) {
+      if (onlyTarget !== undefined && target !== onlyTarget) continue;
+      const before = profile[target];
+      const locking = patch[LOCK_FIELD[target]];
+      const adjusting = CALIBRATION_FIELDS[target].some(key => Number.isFinite(patch[key]));
+      let after;
+      if (patch.undoCalibration === target) {
+        if (!profile.undo[target]) continue;
+        profile[target] = profile.undo[target];
+        delete profile.undo[target];
+        changed = true;
+        continue;
+      }
+      if (patch.resetCalibration === target) {
+        after = readCalibrationGroup(target, null, env.width);
+      } else {
+        if (!adjusting && typeof locking !== 'boolean') continue;
+        let pin = before.pin;
+        if (locking === false) pin = null;
+        if (locking === true && !pin) {
+          const detected = currentViewport.detected[target];
+          // A title-only inset has no measured scale. A late standard confirmation
+          // may not pin a different grid that arrived between the two clicks.
+          if (patch.pickId === undefined && (!validScale(detected?.uiScale)) !== (patch.confirmStandard === true)) continue;
+          // Capture the scale visible when locking. Later global overrides are
+          // temporary and cannot mutate this pin or its undo snapshot.
+          pin = detected ? { ...detected, ...(prefs.uiScale !== 100 ? { uiScale: prefs.uiScale } : {}) } : STANDARD_PIN;
+        }
+        after = { ...calibrationValues(target, patch, before), pin };
+      }
+      if ((adjusting || patch.resetCalibration === target) && !calibrationInitialized) {
+        calibrationInitialized = true;
+        changed = true;
+      }
+      if (after.pin === before.pin && CALIBRATION_FIELDS[target].every(key => after[key] === before[key])) continue;
+      profile.undo[target] = before;
+      profile[target] = after;
+      changed = true;
+    }
+    if (changed) storeProfile(profile);
+    return changed;
   }
 
   function updatePrefs(patch) {
-    if (disposed) return getState();
+    if (disposed || !patch || typeof patch !== 'object' || Array.isArray(patch)) return getState();
+    // A stale UI event must not overwrite the profile for a newly selected window.
+    if (Object.hasOwn(patch, 'expectedFrame') && (!currentViewport?.env || !patch.expectedFrame
+      || !sameEnv(patch.expectedFrame, currentViewport.env))) return getState();
+    if (Object.hasOwn(patch, 'pickTarget') || Object.hasOwn(patch, 'pickId')) return updatePick(patch);
+
+    // IPC can edit switches and numeric values, never supply a profile or pin.
+    const nextPrefs = normalizeOverlaySwitches({ ...patch, companionPositionLocked: false, shopPositionLocked: false }, prefs);
+    const scaleChanged = nextPrefs.uiScale !== prefs.uiScale;
+    const switchesChanged = JSON.stringify(nextPrefs) !== JSON.stringify(prefs);
+    const seeded = migrateCalibration(patch.seedCalibration);
+    const edited = !pick && editCalibration(patch);
+    if (!seeded && !edited && !switchesChanged) return getState();
+    if (pick && (scaleChanged || seeded)) endCalibration();
     const prevEnabled = prefs.enabled;
     const prevShortcut = prefs.shortcut;
-    // Renderer requests are switches, not a source of native geometry.
-    const nextPrefs = normalizeGameOverlayPrefs({ ...patch, shopPositionPins: prefs.shopPositionPins }, prefs);
-    const scaleChanged = nextPrefs.uiScale !== prefs.uiScale;
-    const lockChanged = nextPrefs.shopPositionLocked !== prefs.shopPositionLocked;
-    if (!nextPrefs.shopProtocolPriority) shopVisualDegraded = false;
-    if (!nextPrefs.enabled || scaleChanged) resetVisualSession();
-    if (scaleChanged) delete nextPrefs.shopPositionPins;
     prefs = nextPrefs;
-    if (currentViewport && (lockChanged || scaleChanged)) {
-      if (scaleChanged) currentViewport.detectedShopInsets = null;
-      currentViewport.shopInsets = resolveShopPosition(currentViewport, true);
-    }
+    if (!prefs.shopProtocolPriority) shopVisualDegraded = false;
+    if (!prefs.enabled || scaleChanged) resetVisualSession();
+    // A manual global scale is an override, not evidence against either pin.
+    if (currentViewport) resolvePositions(currentViewport);
+    if (calibrationPreview && !pick && (edited || scaleChanged)) clearCalibrationTimer();
     schedulePersistPrefs();
-    if (prefs.shortcut !== prevShortcut) {
-      registerToggleShortcut(prefs.shortcut);
-    }
+    if (prefs.shortcut !== prevShortcut) registerToggleShortcut(prefs.shortcut);
     if (!prevEnabled && prefs.enabled && watcherFailed) {
       maybeRecoverFailedWatcher();
     } else {
@@ -3902,51 +4148,108 @@ function installGameOverlay({
     return getState();
   }
 
-  function triggerCalibration(durationMs) {
-    if (disposed) return getState();
+  function endCalibration() {
     clearCalibrationTimer();
-    if (safeGpu) {
-      calibrationPreview = false;
-      return broadcastState();
-    }
-    if (durationMs === 0 || durationMs === false) {
-      calibrationPreview = false;
-      syncWatcherShopConfig();
-      reconcileWindow();
-      pushPayloadToOverlay();
-      return broadcastState();
-    }
-    let ms = DEFAULT_CALIBRATION_MS;
-    if (durationMs !== undefined && durationMs !== null) {
-      const parsed = Number(durationMs);
-      if (!Number.isFinite(parsed) || parsed <= 0) {
-        calibrationPreview = false;
-        syncWatcherShopConfig();
-        reconcileWindow();
-        pushPayloadToOverlay();
-        return broadcastState();
+    calibrationPreview = false;
+    const interactive = pick?.interactive;
+    pick = null;
+    if (interactive && overlayWindow && !overlayWindow.isDestroyed()) {
+      // Restore pass-through before hiding, reconfiguring the watcher or
+      // sending IPC. Never leave a broken input surface over the game.
+      try { overlayWindow.setIgnoreMouseEvents(true); } catch {
+        try { overlayWindow.destroy(); } catch {}
       }
-      ms = Math.min(MAX_CALIBRATION_MS, Math.max(1, Math.round(parsed)));
+      raiseHudAboveOverlay();
     }
-    calibrationPreview = true;
-    if (watcherFailed) {
-      maybeRecoverFailedWatcher();
-    } else {
-      syncWatcherShopConfig();
-    }
+  }
+
+  function refreshCalibration() {
+    if (watcherFailed && calibrationPreview) maybeRecoverFailedWatcher();
+    else syncWatcherShopConfig();
     reconcileWindow();
     pushPayloadToOverlay();
-    calibrationTimer = setTimeout(() => {
-      calibrationTimer = null;
-      if (disposed || !calibrationPreview) return;
-      calibrationPreview = false;
-      syncWatcherShopConfig();
-      reconcileWindow();
-      pushPayloadToOverlay();
-      broadcastState();
-    }, ms);
-    calibrationTimer.unref?.();
     return broadcastState();
+  }
+
+  function triggerCalibration(durationMs = DEFAULT_CALIBRATION_MS) {
+    if (disposed) return getState();
+    endCalibration();
+    const ms = Number(durationMs ?? DEFAULT_CALIBRATION_MS);
+    if (!safeGpu && Number.isFinite(ms) && ms > 0) {
+      previewDuration = Math.min(MAX_CALIBRATION_MS, Math.max(1, Math.round(ms)));
+      calibrationPreview = true;
+    }
+    return refreshCalibration();
+  }
+
+  function armCalibrationTimer(ms) {
+    calibrationTimer = setTimeout(() => triggerCalibration(0), ms);
+    calibrationTimer.unref?.();
+  }
+
+  function changedPickBounds(prev, next) {
+    if (!prev || !next) return true;
+    return ['x', 'y', 'width', 'height'].some(k => prev.physicalRect[k] !== next.physicalRect[k]
+      || prev.dipRect[k] !== next.dipRect[k]);
+  }
+
+  function canPickHere() {
+    const view = currentViewport;
+    return !disposed && !safeGpu && !watcherFailed && !tempHidden && view?.env
+      && (view.foreground || view.prtsFocused) && !view.occluded
+      // A covering settings window may initiate a pick. Wait passively for
+      // the game to be uncovered; a NEW obstruction always cancels capture.
+      && (!view.prtsOccluded || (view.prtsFocused && (!pick || pick.waiting)));
+  }
+
+  function updatePick(patch) {
+    const hasId = Object.hasOwn(patch, 'pickId');
+    if (hasId && (!pick || patch.pickId !== pickId)) return getState();
+    if (patch.pickTarget === null) return pick ? triggerCalibration(0) : getState();
+    if (hasId) {
+      if (Date.now() >= pick.deadline || !canPickHere()) return triggerCalibration(0);
+      const { target } = pick;
+      if (!pick.interactive || !overlayVisible || currentViewport.dragging || patch.pickTarget !== undefined
+        || patch[LOCK_FIELD[target]] !== true || patch.confirmStandard !== true
+        || !completeCalibration(target, patch) || patch.resetCalibration || patch.undoCalibration) return getState();
+      // Detection is frozen throughout the pick. Commit only this group,
+      // including its displayed baseline, before notifying any renderer.
+      const changed = editCalibration(patch, target);
+      endCalibration();
+      resolvePositions(currentViewport);
+      if (changed) schedulePersistPrefs();
+      return refreshCalibration();
+    }
+    if (!CALIBRATION_TARGETS.includes(patch.pickTarget) || !canPickHere() || currentViewport.dragging) return getState();
+    endCalibration();
+    pickId++;
+    pick = {
+      target: patch.pickTarget, deadline: Date.now() + PICK_TIMEOUT_MS,
+      waiting: currentViewport.prtsOccluded, interactive: false,
+    };
+    calibrationPreview = true;
+    armCalibrationTimer(PICK_TIMEOUT_MS);
+    return refreshCalibration();
+  }
+
+  function onOverlayShown(win) {
+    if (!calibrationPreview || !overlayVisible || !rendererLoaded) return;
+    if (!pick) {
+      if (!calibrationTimer) armCalibrationTimer(previewDuration);
+      return;
+    }
+    if (pick.interactive) return;
+    if (!canPickHere() || Date.now() >= pick.deadline || hasBoundsDrift(win.getBounds?.(), currentViewport.dipRect)) {
+      return triggerCalibration(0);
+    }
+    try {
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.moveTop?.();
+      pick.interactive = true;
+      win.setIgnoreMouseEvents(false);
+    } catch {
+      triggerCalibration(0);
+    }
   }
 
   function setPreferredClient(client) {
@@ -3958,15 +4261,14 @@ function installGameOverlay({
     return preferredClient;
   }
 
-  function toDipInsets(physicalRect, dipRect, physicalLeft, physicalRight, uiScale) {
-    if (!(physicalRect.width > 0) || !Number.isInteger(physicalLeft) || !Number.isInteger(physicalRight)
-      || physicalLeft < 0 || physicalRight < 0 || Math.max(physicalLeft, physicalRight) > Math.round(physicalRect.width * 0.14)) return null;
-    const factor = dipRect.width / physicalRect.width;
+  function toDipInsets(viewport, pin) {
+    if (!pin || pin === STANDARD_PIN) return null;
+    const factor = viewport.dipRect.width / viewport.physicalRect.width;
     return {
       locked: true,
-      left: Math.round(physicalLeft * factor), right: Math.round(physicalRight * factor),
-      physicalLeft, physicalRight,
-      ...([90, 95, 100].includes(uiScale) ? { uiScale } : {}),
+      left: Math.round(pin.left * factor), right: Math.round(pin.right * factor),
+      physicalLeft: pin.left, physicalRight: pin.right,
+      ...(pin.uiScale ? { uiScale: pin.uiScale } : {}),
     };
   }
 
@@ -3983,7 +4285,7 @@ function installGameOverlay({
       : (Number.isFinite(Number(raw.hwnd)) && Number(raw.hwnd) > 0 ? Math.trunc(Number(raw.hwnd)) : 0);
     const prevViewport = currentViewport;
     const prevVisible = overlayVisible;
-    const client = normalizeClientSource(raw.client ?? raw.clientSource);
+    const client = lastRawMinimized ? 'none' : normalizeClientSource(raw.client ?? raw.clientSource);
 
     const supportsShopUiCheck = Boolean(watcher && typeof watcher.setShopCheckConfig === 'function');
     const incomingSeq = Number.isFinite(Number(raw.shopCheckSeq)) ? Math.trunc(Number(raw.shopCheckSeq)) : 0;
@@ -4006,21 +4308,30 @@ function installGameOverlay({
       };
       const dipRect = convertPhysicalRectToDip(physicalRect, resolvedScreen);
       if (dipRect) {
-        const autoInsets = raw.autoAnchorLocked
-          ? toDipInsets(physicalRect, dipRect, raw.autoInsetLeft, raw.autoInsetRight, raw.boardUiScale) : null;
-        const detectedShopInsets = seqSatisfied
-          ? toDipInsets(physicalRect, dipRect, raw.shopInset, raw.shopInset, raw.shopUiScale)
-          : (!targetChanged && prevViewport?.detectedShopInsets) || null;
-        if (resolvedShopUiVisible && raw.shopUiVisible === true && computeCheckShopUi() && !raw.occluded && !raw.prtsOccluded) {
-          shopVisualConfirmed = true;
-          shopVisualDegraded = false;
+        const env = calibrationEnv(client, physicalRect);
+        const detected = !targetChanged && prevViewport ? { ...prevViewport.detected } : { left: null, shop: null };
+        const canLearn = !calibrationPreview && !tempHidden && !raw.dragging && !raw.occluded && !raw.prtsOccluded
+          && (raw.foreground || raw.prtsFocused);
+        if (canLearn && raw.autoAnchorLocked === true && raw.companionUiVisible !== false
+          && (raw.boardUiScale === undefined || raw.boardUiScale === 0 || validScale(raw.boardUiScale))) {
+          const fit = physicalPin(physicalRect.width, raw.autoInsetLeft, raw.autoInsetRight, raw.boardUiScale);
+          // A title alone must not erase a previously verified portrait scale.
+          if (fit && (fit.uiScale || !detected.left?.uiScale)) detected.left = fit;
+        }
+        if (canLearn && seqSatisfied && !raw.shopCaptureFailed) {
+          const fit = physicalPin(physicalRect.width, raw.shopInset, raw.shopInset, raw.shopUiScale);
+          if (fit && validScale(raw.shopUiScale)) detected.shop = fit;
+          if (resolvedShopUiVisible && raw.shopUiVisible === true && computeCheckShopUi()) {
+            shopVisualConfirmed = true;
+            shopVisualDegraded = false;
+          }
         }
         nextViewport = {
           client,
           physicalRect,
           dipRect,
-          autoInsets,
-          detectedShopInsets,
+          env,
+          detected,
           foreground: Boolean(raw.foreground),
           prtsFocused: Boolean(raw.prtsFocused),
           occluded: Boolean(raw.occluded),
@@ -4032,7 +4343,11 @@ function installGameOverlay({
           dragging: Boolean(raw.dragging),
           hwnd: lastRawHwnd,
         };
-        nextViewport.shopInsets = resolveShopPosition(nextViewport);
+        if (env && !initialEnv && !raw.dragging) {
+          initialEnv = env;
+          if (migrateCalibration()) schedulePersistPrefs();
+        }
+        resolvePositions(nextViewport);
       }
     }
 
@@ -4049,6 +4364,9 @@ function installGameOverlay({
       || (prevViewport?.autoInsets?.left ?? -1) !== (nextViewport?.autoInsets?.left ?? -1)
       || (prevViewport?.autoInsets?.right ?? -1) !== (nextViewport?.autoInsets?.right ?? -1)
       || prevViewport?.autoInsets?.uiScale !== nextViewport?.autoInsets?.uiScale
+      || prevViewport?.autoInsets?.physicalLeft !== nextViewport?.autoInsets?.physicalLeft
+      || prevViewport?.autoInsets?.physicalRight !== nextViewport?.autoInsets?.physicalRight
+      || prevViewport?.shopInsets?.physicalRight !== nextViewport?.shopInsets?.physicalRight
       || prevViewport?.shopInsets?.uiScale !== nextViewport?.shopInsets?.uiScale
       || prevViewport?.shopInsets?.left !== nextViewport?.shopInsets?.left
       || prevViewport?.physicalRect?.width !== nextViewport?.physicalRect?.width
@@ -4063,9 +4381,15 @@ function installGameOverlay({
       || Boolean(prevViewport?.dragging) !== Boolean(nextViewport?.dragging);
 
     currentViewport = nextViewport;
+    const cancelled = pick && (targetChanged || changedPickBounds(prevViewport, nextViewport) || !canPickHere());
+    if (pick && !currentViewport?.prtsOccluded) pick.waiting = false;
+    if (cancelled) {
+      endCalibration();
+      syncWatcherShopConfig();
+    }
     syncShopFallbackTimer();
     reconcileWindow({ regainedFocus, suppressHudRaise: regainedFocus });
-    if (regainedFocus) {
+    if (regainedFocus && !pick) {
       if (typeof onGameFocusRegained === 'function') {
         try { onGameFocusRegained(nextViewport); } catch {}
       } else {
@@ -4073,7 +4397,7 @@ function installGameOverlay({
       }
     }
 
-    if (changed || prevVisible !== overlayVisible) {
+    if (changed || cancelled || prevVisible !== overlayVisible) {
       pushPayloadToOverlay();
       broadcastState();
     }
@@ -4083,6 +4407,7 @@ function installGameOverlay({
     if (disposed) return false;
     const nextHidden = Boolean(flag);
     if (nextHidden) {
+      if (pick) triggerCalibration(0);
       if (overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible()) {
         tempHidden = true;
         clearReadyShowTimer();
@@ -4105,15 +4430,12 @@ function installGameOverlay({
     if (disposed || !currentViewport || currentViewport.client === 'none' || !currentViewport.physicalRect) return;
     const nextDipRect = convertPhysicalRectToDip(currentViewport.physicalRect, resolvedScreen);
     if (!nextDipRect) return;
-    const rescale = value => value && toDipInsets(currentViewport.physicalRect, nextDipRect,
-      value.physicalLeft, value.physicalRight, value.uiScale);
-    currentViewport = {
-      ...currentViewport,
-      dipRect: nextDipRect,
-      autoInsets: rescale(currentViewport.autoInsets),
-      detectedShopInsets: rescale(currentViewport.detectedShopInsets),
-      shopInsets: rescale(currentViewport.shopInsets),
-    };
+    if (pick) {
+      endCalibration();
+      syncWatcherShopConfig();
+    }
+    currentViewport = { ...currentViewport, dipRect: nextDipRect };
+    resolvePositions(currentViewport);
     reconcileWindow();
     pushPayloadToOverlay();
     broadcastState();
@@ -4122,9 +4444,11 @@ function installGameOverlay({
   const screenEvents = ['display-metrics-changed', 'display-added', 'display-removed'];
 
   const onBeforeQuit = () => {
+    endCalibration();
     flushPersistedPrefs();
   };
   const onWillQuit = () => {
+    endCalibration();
     flushPersistedPrefs();
     stopWatcher();
     unregisterToggleShortcut();
@@ -4147,7 +4471,15 @@ function installGameOverlay({
       }
       return getState();
     },
-    'game-overlay-prefs': (_event, patch) => updatePrefs(patch),
+    'game-overlay-prefs': (event, patch) => {
+      if (patch?.seedCalibration !== undefined && event.sender !== mainWindow?.webContents) return getState();
+      // A closing overlay may still submit a delayed cancel. Only the HUD
+      // and settings window can cancel without knowing the current token.
+      if (patch?.pickTarget === null && event.sender === overlayWindow?.webContents && !Object.hasOwn(patch, 'pickId')) {
+        return getState();
+      }
+      return updatePrefs(patch);
+    },
     'game-overlay-payload': (_event, payload) => syncPayload(payload),
     'game-overlay-companions': (_event, companions) => syncCompanions(companions),
     'game-overlay-calibrate': (_event, durationMs) => triggerCalibration(durationMs),
@@ -4209,11 +4541,11 @@ function installGameOverlay({
     dispose() {
       if (disposed) return;
       disposed = true;
+      endCalibration();
       flushPersistedPrefs();
       clearReadyShowTimer();
       clearCrashReloadTimer();
       clearDpiSettleTimer();
-      clearCalibrationTimer();
       clearShopProtocolFallbackTimer();
       stopWatcher();
       unregisterToggleShortcut();

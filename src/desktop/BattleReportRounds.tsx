@@ -737,7 +737,9 @@ export function RoundMatrix({ report, seat = report?.self ?? null, live = false,
     const missingRounds: number[] = [];
     const present = new Set(rows.map(row => row.number));
     const highest = rows.at(-1)?.number ?? 0;
-    for (let n = 1; n < highest; n++) if (!present.has(n)) missingRounds.push(n);
+    for (let n = 1; n < highest && n <= (effectiveElimRound ?? Infinity); n++) {
+      if (!present.has(n)) missingRounds.push(n);
+    }
 
     const showPrepPace = !solo && Boolean(report.prepPace && report.prepPace.validRounds > 0);
     content = <>
@@ -804,9 +806,12 @@ export function RoundMatrix({ report, seat = report?.self ?? null, live = false,
             </span>
             {compact && selection === row.number ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           </button>{compact && selection === row.number && detail}
-            {gaps.map(missing => <div key={`gap-${missing}`} className="d-round-gap" title="本回合未收到自路或协防结算包">
-              <b className="d-round-number">R{missing}</b><span>未采到本回合结算（可能全队无漏或瞬时丢包）</span>
-            </div>)}
+            {gaps.map(missing => {
+              const eliminated = effectiveSeat !== null && isSeatEliminatedInRound(report, effectiveSeat, missing);
+              return <div key={`gap-${missing}`} className="d-round-gap" title={eliminated ? undefined : '本回合未收到自路或协防结算包'}>
+                <b className="d-round-number">R{missing}</b><span>{eliminated ? '本席已淘汰' : '未采到本回合结算（可能全队无漏或瞬时丢包）'}</span>
+              </div>;
+            })}
           </Fragment>;
         })}
       </section>

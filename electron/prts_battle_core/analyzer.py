@@ -543,7 +543,7 @@ class Analyzer:
                     conn.model.battle_config['mode_id'] = event['mode_id']
             return
         if kind == 'bond_stack':
-            conn.model.add_bond_updates(event['source_inst_id'], event['updates'], conn.player)
+            conn.model.add_bond_updates(event['source_inst_id'], event['updates'], conn.player, event.get('req_seq'))
             return
         if kind == 'spawn_plan':
             source = f"上行 {event['message_id']}"
@@ -783,9 +783,9 @@ class Analyzer:
                             self.boss_events['unassigned'] += 1
                         elif inferred:
                             self.boss_events['inferred'] += 1
-                    if uplink and boss_round is None:
-                        for _, actions in event['steps']:
-                            model.record_stack_steps(model.current_round, actions)
+                    if boss_round is None:
+                        for seq, actions in event['steps']:
+                            model.record_stack_steps(model.current_round, actions, seq)
                     if boss_round is not None:
                         if uplink and inferred:
                             self.boss_events['inferred'] += 1

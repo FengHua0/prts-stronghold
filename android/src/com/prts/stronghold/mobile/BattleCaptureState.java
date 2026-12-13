@@ -52,6 +52,10 @@ final class BattleCaptureState {
         final int stacks;
         final int threshold;
         final boolean active;
+        BondStatus withStacks(int base, int temp) {
+            int total = Math.min(999, base + temp);
+            return new BondStatus(bondId, name, total > 0 ? total : opCount, opCount, base, temp, total, threshold, active);
+        }
         BondStatus(String name, int count, int threshold) {
             this(name, count, threshold, "独行".equals(name) ? (count == 1) : (count >= threshold));
         }
@@ -741,6 +745,14 @@ final class BattleCaptureState {
     private static final Map<Integer, int[]> owners = new HashMap<>();
     private static final Map<Integer, Map<String, StackCurve>> stacks = new HashMap<>();
     private static int maxStackRound;
+    private static final int[] bondRoundBySeat = new int[5];
+    private static final Set<String> stackEvents = new HashSet<>();
+    private static int stackEventRound;
+    private static final Comparator<BondStatus> BOND_ORDER = (a, b) -> {
+        if (a.active != b.active) return a.active ? -1 : 1;
+        int cmp = Integer.compare(b.count, a.count);
+        return cmp != 0 ? cmp : a.name.compareTo(b.name);
+    };
 
     private static StackCurve stackPeak(int seat, int round, String bond, int temp, int total) {
         if (seat < 1 || seat > 4 || round < 1 || round > 15 || bond == null) return null;
@@ -758,7 +770,37 @@ final class BattleCaptureState {
         }
     }
 
-    private static void recordStacks(StrongholdWireDecoder.Event ev) {
+    private static boolean acceptStackTotal(int seat, int id, int temp, int added, int total, String event) {
+        if (currentRound < 1 || currentRound > 15 || seat < 1 || seat > 4 || StrongholdWireDecoder.bondId(id) == null
+                || (temp != 0 && temp != 1) || added <= 0 || added > total || total > 65535) return false;
+        if (stackEventRound != currentRound) {
+            stackEvents.clear();
+            stackEventRound = currentRound;
+        }
+        // Repeated step broadcasts must not undo a newer (even lower) board snapshot.
+        return stackEvents.add(event + ":" + seat + ":" + id + ":" + temp + ":" + total);
+    }
+
+    private static boolean updateLiveBond(int seat, int id, int temp, int total) {
+        if (bondRoundBySeat[seat] != currentRound) return false;
+        List<BondStatus> bonds = activeBondsBySeat.get(seat);
+        if (bonds == null) return false;
+        total = Math.min(999, total);
+        for (int i = 0; i < bonds.size(); i++) {
+            BondStatus b = bonds.get(i);
+            if (!b.active || b.bondIdent != id || total <= (temp == 0 ? b.baseStacks : b.tempStacks)) continue;
+            // One running component, not a delta or the peak of a past round.
+            bonds.set(i, temp == 0 ? b.withStacks(total, b.tempStacks) : b.withStacks(b.baseStacks, total));
+            Collections.sort(bonds, BOND_ORDER);
+            SeatBoardSnapshot snap = roundLineupSnapshots.getOrDefault(currentRound, Collections.emptyMap()).get(seat);
+            if (snap != null) snap.bonds = new ArrayList<>(bonds);
+            else captureRoundSeatSnapshot(currentRound, seat);
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean recordStacks(StrongholdWireDecoder.Event ev) {
         maxStackRound = Math.max(maxStackRound, currentRound);
         ev.pieceIds.forEach((seat, ids) -> ids.forEach((inst, ident) -> owners.put(inst, new int[] {seat, ident, 0})));
         ev.equipInstToIdentBySeat.forEach((seat, ids) -> ids.forEach((inst, ident) -> owners.put(inst, new int[] {seat, ident, 1})));
@@ -768,19 +810,25 @@ final class BattleCaptureState {
             for (StrongholdWireDecoder.BondObservation row : ev.bondObservations)
                 recordBondPeaks(row.seat, row.round, row.bonds);
         }
-        if ("uplink".equals(ev.kind)) {
+        if (ev.round > 0 && ev.round != currentRound) return false;
+        boolean changed = false;
+        if ("uplink".equals(ev.kind) || "step".equals(ev.kind)) {
             for (StrongholdWireDecoder.Step step : ev.steps) for (int i = 0; i < step.ops.size(); i++) {
                 List<Integer> p = step.params.get(i);
-                if (step.ops.get(i) == 12 && p.size() >= 5)
-                    stackPeak(p.get(0), currentRound, StrongholdWireDecoder.bondId(p.get(1)), p.get(2), p.get(4));
+                if (step.ops.get(i) != 12 || p.size() != 5
+                        || !acceptStackTotal(p.get(0), p.get(1), p.get(2), p.get(3), p.get(4), "step:" + step.seq)) continue;
+                stackPeak(p.get(0), currentRound, StrongholdWireDecoder.bondId(p.get(1)), p.get(2), p.get(4));
+                changed |= updateLiveBond(p.get(0), p.get(1), p.get(2), p.get(4));
             }
         }
-        if (ev.stackUpdates.isEmpty()) return;
+        if (ev.stackUpdates.isEmpty()) return changed;
         int[] owner = owners.get(ev.sourceInstId);
         int seat = owner == null ? selfSeat : owner[0];
         for (int[] u : ev.stackUpdates) {
+            if (!acceptStackTotal(seat, u[1], u[0], u[2], u[3], ev.sourceInstId + ":" + ev.reqSeq)) continue;
             StackCurve c = stackPeak(seat, currentRound, StrongholdWireDecoder.bondId(u[1]), u[0], u[3]);
-            if (c == null || owner == null || u[2] == 0) continue;
+            changed |= updateLiveBond(seat, u[1], u[0], u[3]);
+            if (c == null || owner == null) continue;
             boolean equip = owner[2] == 1;
             String id = equip ? StrongholdEnemyCatalog.trapIdForIdent(owner[1]) : StrongholdEnemyCatalog.charIdForIdent(owner[1]);
             if (id.isEmpty()) continue;
@@ -790,6 +838,7 @@ final class BattleCaptureState {
             g.equip = equip;
             if (u[0] == 0) g.base += u[2]; else g.temp += u[2];
         }
+        return changed;
     }
 
     private static void writeStacks(JSONObject obj) throws org.json.JSONException {
@@ -835,6 +884,9 @@ final class BattleCaptureState {
 
     private static void clearProtocolState() {
         stacks.clear();
+        stackEvents.clear();
+        stackEventRound = 0;
+        java.util.Arrays.fill(bondRoundBySeat, 0);
         owners.clear();
         maxStackRound = 0;
         playerGameStates.clear();
@@ -1348,7 +1400,7 @@ final class BattleCaptureState {
         }
         if ("phase".equals(ev.kind) || !ev.gameStateBySeat.isEmpty()) recordPrep(now);
         shouldPushOverlay |= stateChanged;
-        recordStacks(ev);
+        shouldPushOverlay |= recordStacks(ev);
         for (Map.Entry<Integer, int[]> row : ev.reminders.entrySet()) {
             int s = row.getKey();
             if (!reminders.containsKey(s) || reminders.get(s)[0] <= row.getValue()[0]) {
@@ -2089,11 +2141,8 @@ final class BattleCaptureState {
                         wb.baseStacks, wb.tempStacks, wb.stacks, StrongholdEnemyCatalog.covenantThreshold(cn), wb.active));
                 }
                 List<BondStatus> list = new ArrayList<>(merged.values());
-                Collections.sort(list, (a, b) -> {
-                    if (a.active != b.active) return a.active ? -1 : 1;
-                    int cmp = Integer.compare(b.count, a.count);
-                    return cmp != 0 ? cmp : a.name.compareTo(b.name);
-                });
+                Collections.sort(list, BOND_ORDER);
+                bondRoundBySeat[s] = ev.round > 0 ? ev.round : currentRound;
                 List<BondStatus> prevList = activeBondsBySeat.put(s, list);
                 if (!bondListsEqual(prevList, list)) changed = true;
                 continue;
@@ -2217,11 +2266,8 @@ final class BattleCaptureState {
                 int th = StrongholdEnemyCatalog.covenantThreshold(entry.getKey());
                 list.add(new BondStatus(entry.getKey(), c, th));
             }
-            Collections.sort(list, (a, b) -> {
-                if (a.active != b.active) return a.active ? -1 : 1;
-                int cmp = Integer.compare(b.count, a.count);
-                return cmp != 0 ? cmp : a.name.compareTo(b.name);
-            });
+            Collections.sort(list, BOND_ORDER);
+            bondRoundBySeat[s] = 0; // 人数推算没有可信的永久/临时层数基线。
             List<BondStatus> prevList = activeBondsBySeat.put(s, list);
             if (!bondListsEqual(prevList, list)) changed = true;
         }
@@ -2361,6 +2407,20 @@ final class BattleCaptureState {
         return list != null ? new ArrayList<>(list) : Collections.<BondStatus>emptyList();
     }
 
+    static synchronized List<BondStatus> getLiveSeatBonds(int seat) {
+        List<BondStatus> rows = getSeatBonds(seat);
+        if (!rows.isEmpty() && bondRoundBySeat[seat] > 0 && bondRoundBySeat[seat] < currentRound) {
+            // Other seats can advance first. Expire temporary stacks in the live
+            // view without changing the previous round's frozen report.
+            for (int i = 0; i < rows.size(); i++) {
+                BondStatus b = rows.get(i);
+                if (b.tempStacks > 0) rows.set(i, b.withStacks(b.baseStacks, 0));
+            }
+            Collections.sort(rows, BOND_ORDER);
+        }
+        return rows;
+    }
+
     static synchronized List<RoundWave> buildAllWaves() {
         if (spawnPlanByRound.isEmpty()) return Collections.emptyList();
         List<Integer> rounds = new ArrayList<>(spawnPlanByRound.keySet());
@@ -2450,7 +2510,7 @@ final class BattleCaptureState {
             sumEsc += escaped[s];
             String stratShort = shortStrategistName(resolveStrategistName(skillIdBySeat.getOrDefault(s, "")));
             int[] unitCounts = countSeatBoardUnits(s);
-            rows.add(new SeatLeakRow(s, seatLabel(s), s == effectiveSelf, seatHp(s), seatShopLevel(s), leaked[s], assisted[s], covered[s], escaped[s], getSeatBonds(s), stratShort,
+            rows.add(new SeatLeakRow(s, seatLabel(s), s == effectiveSelf, seatHp(s), seatShopLevel(s), leaked[s], assisted[s], covered[s], escaped[s], getLiveSeatBonds(s), stratShort,
                 unitCounts[0], unitCounts[1], leakKnown[s], assistKnown[s], escapeKnown[s]));
         }
         List<EnemyCount> enemies = new ArrayList<>();
@@ -2790,6 +2850,7 @@ final class BattleCaptureState {
                 .put("bench", bench)
                 .put("equips", equipsArr)
                 .put("squad", squadArr)
+                .put("bond_round", bondRoundBySeat[seatId])
                 .put("active_bonds", bondsToJsonArray(getSeatBonds(seatId), false))
                 .put("piece_count", field.length() + bench.length())
                 .put("deployed_count", field.length());

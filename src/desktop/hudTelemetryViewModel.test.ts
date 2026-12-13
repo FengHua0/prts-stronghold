@@ -3563,6 +3563,47 @@ test('computeCompanionSlotGeometry centers 16:10 vertically, insets 21:9 ultrawi
   assert.doesNotMatch(lockEndHtml, /data-testid="overlay-left-companions"/, 'lockVisible=true still hides cleanly at match end');
 });
 
+test('四席战斗：已激活用总层，三项同显；换席和临时层变化同步到左框、漏兜和首领视图', async () => {
+  const { default: GameOverlayApp } = await import('./GameOverlayApp');
+  const { formatCovenantChipLabel } = await import('./covenantBonds');
+  for (const temp of [0, 2]) {
+    const lineups = Object.fromEntries([6, 10, 7, 8].map((base, i) => [i + 1, {
+      round: 4, shop_level: i < 2 ? 3 : 2, active_bonds: [
+        { bond_id: 'skillfulShip', count: i === 3 ? 3 : 2, active: true, base_stacks: base, temp_stacks: temp, stacks: base + temp },
+        ...(i === 2 ? [
+          { bond_id: 'preciShip', count: 2, active: true, stacks: 10 },
+          { bond_id: 'steadShip', count: 2, active: true, stacks: 2 },
+        ] : []),
+      ],
+    }]));
+    const parsed = readBattleReport({
+      capture: { round: 4, self: 3, phase: 'combat' }, live_phase: 'combat', battle_config: { mode_id: 'mode_multi_hard' },
+      players: { 1: 'P1', 2: 'P2', 3: 'P3', 4: 'P4' }, rounds: { 4: { phase: 'combat' } },
+      hp: { 1: 24, 2: 25, 3: 27, 4: 23 }, lineups,
+    });
+    const next = readBattleReport({ capture: { round: 5, self: 3 }, players: { 1: 'P1', 3: 'P3' }, rounds: { 5: { phase: 'prep' } }, lineups });
+    assert.equal(next.lineups[3].activeBonds?.[0].stacks, 7);
+    assert.equal(next.lineups[3].activeBonds?.[0].tempStacks, 0);
+    const leak = buildHudLeakData({ parsed, selfSeat: 3, soloMode: false, leakCumulative: true, leakSelectedRound: 4 });
+    for (const mode of ['auto', 'bonds', 'dps'] as const) {
+      const hud = buildHudCompanionOverlayData({ parsed, mode, sortMode: 'hp_ko_sink' });
+      assert.equal(hud.view, mode === 'auto' ? 'leak' : mode);
+      assert.deepEqual(hud.rows[0].bonds.map(b => [b.name, b.count, b.opCount]), [
+        ['精准', 10, 2], ['灵巧', 7 + temp, 2], ['坚守', 2, 2],
+      ]);
+      const html = renderToStaticMarkup(createElement(GameOverlayApp, { initialCompanions: hud }));
+      for (const seat of [1, 2, 3, 4]) {
+        const card = leak.cards.find(c => c.seat === seat)!;
+        const left = html.split('data-testid="overlay-comp-row-' + seat + '"')[1].split('data-testid="overlay-avatar-frame-')[0];
+        assert.ok(left.includes('灵巧' + ([6, 10, 7, 8][seat - 1] + temp) + '层'));
+        for (const b of card.bonds.shown) assert.ok(left.includes(formatCovenantChipLabel(b, 'compact')));
+        if (seat === 3) assert.match(left, /精准10层[\s\S]*灵巧[79]层[\s\S]*坚守2层/);
+      }
+      assert.doesNotMatch(html, /精准2|灵巧[23]</);
+    }
+  }
+});
+
 test('左栏只用当席有效人数：层数、库存、同名更正、清空与切席不能拼成 2/3', async () => {
   const { default: GameOverlayApp } = await import('./GameOverlayApp');
   const { computeSeatCovenantIntentions } = await import('./covenantBonds');

@@ -527,6 +527,30 @@ test('resolveVisualShopSlots maps real-match right-to-left shelves accurately an
     productMode: 'full',
   });
   assert.equal(afterBuyPayload.totalSlots, 6);
+  resetSlotLayoutHintCache();
+  const observe = (report: BattleReport, sessionKey = 'A', live = true) => buildGameOverlayPayload({
+    sessionKey, report, live, prefs: { ...DEFAULT_SHOP_OVERLAY_PREFS, enabled: false }, targets: [],
+  });
+  assert.equal(observe(baseRefreshReport, 'A', false).active, false);
+  assert.equal(observe(afterBuySlot5Report).totalSlots, 5);
+  assert.equal(observe(baseRefreshReport).active, false);
+  assert.equal(observe(afterBuySlot5Report).totalSlots, 6);
+  assert.equal(observe(afterBuySlot5Report, 'B').totalSlots, 5);
+  assert.equal(observe({ ...afterBuySlot5Report, self: 2, lineups: { 2: afterBuySlot5Report.lineups![1] } }).totalSlots, 5);
+  for (const productMode of ['full', 'telemetry'] as const) {
+    for (const slotOrderMode of ['auto', 'rtl', 'ltr'] as const) {
+      resetSlotLayoutHintCache();
+      const render = (report: BattleReport) => buildGameOverlayPayload({
+        productMode, report, live: true, prefs: { ...DEFAULT_SHOP_OVERLAY_PREFS, slotOrderMode },
+        targets: [{ id: 'char_4110_delphn', kind: 'operator', name: '风絮', tier: 4, mode: 'key' }],
+      });
+      for (const frame of [render(baseRefreshReport), render(afterBuySlot5Report)]) {
+        assert.equal(frame.totalSlots, 6);
+        assert.equal(frame.shopMarkers.find(item => item.name === '风絮')?.visualSlot, slotOrderMode === 'ltr' ? 0 : 5);
+      }
+    }
+  }
+  resetSlotLayoutHintCache();
 });
 
 // ============================================================================
@@ -1242,6 +1266,15 @@ test('GameOverlayApp renders board+shop layers, all 5 marker tiers, upgrade box,
     assert.match(html, new RegExp(`卡槽 ${slot}`));
   }
   assert.doesNotMatch(html, />LEVEL</);
+
+  for (const hide of [{ initialShopEnabled: false }, { initialShopUiVisible: false }]) {
+    const preview = renderToStaticMarkup(createElement(GameOverlayApp, {
+      ...hide, initialPayload: buildDemoOverlayPayload(95), initialCalibrationPreview: true,
+      initialViewport: { width: 1440, height: 900 },
+    }));
+    assert.match(preview, /卡槽 5/);
+    assert.doesNotMatch(preview, /go-callout|go-corner /);
+  }
 
   // Standby / inactive calibration renders all 6 slots (卡槽 1..6) without any LEVEL upgrade box
   const standbyCalHtml = renderToStaticMarkup(
@@ -2945,4 +2978,81 @@ test('四端首次对齐只读旧校准，分产品记忆，安全模式和无�
     assert.doesNotMatch(renderToStaticMarkup(createElement(ShopTargetModal, desktop)), guide);
     assert.match(renderToStaticMarkup(createElement(MobileShopTargetSheet, { ...mobile, onUpdateCalibration: update })), guide);
   });
+});
+
+
+test('关闭左标仍按本局人数试框，离开对局不复用旧席位', async () => {
+  const { buildHudCompanionOverlayData } = await import('./hudTelemetryViewModel');
+  for (const count of [2, 3, 4]) {
+    const parsed = readBattleReport({
+      capture: { match: 12, round: 2, self: 1, phase: 'prep' },
+      battle_config: { mode_id: 'mode_multi_hard' },
+      players: Object.fromEntries(Array.from({ length: count }, (_, i) => [i + 1, 'P' + (i + 1)])),
+      rounds: { 2: { phase: 'prep' } },
+    });
+    const hidden = buildHudCompanionOverlayData({ parsed, mode: 'off' });
+    assert.equal(hidden.visible, false);
+    assert.equal(hidden.rows.length, 0);
+    assert.equal(hidden.portraitSlots, count);
+    const html = renderToStaticMarkup(createElement(GameOverlayApp, {
+      initialCompanions: hidden, initialCalibrationPreview: true, initialViewport: { width: 1440, height: 810 },
+    }));
+    assert.equal(html.match(/data-testid="overlay-cal-comp-/g)?.length, count);
+    assert.doesNotMatch(html, /data-testid="overlay-left-companions"/);
+    for (const livePhase of ['lobby', 'idle', 'end']) {
+      assert.equal(buildHudCompanionOverlayData({ parsed: { ...parsed, livePhase }, mode: 'off' }).portraitSlots, undefined);
+    }
+  }
+});
+
+test('两点校准反解与最终绘制同源，含 2–4 人、4–6 槽、中间缩放和超宽屏', async () => {
+  const { fitFramePoints } = await import('./framePointFit');
+  for (const [width, height] of [[1280, 720], [2000, 1125], [2560, 1404], [2560, 1600], [3440, 1440]]) {
+    for (const target of ['left', 'shop'] as const) for (const count of target === 'left' ? [2, 3, 4] : [4, 5, 6]) {
+      for (const uiScale of [90, 91, 94, 96, 99, 100]) {
+        const insets = { locked: true, left: 21, right: 9, uiScale };
+        assert.equal(resolveOverlayUiScale(100, insets), uiScale);
+        for (const scale of [85, 98, 100, 105, 115]) {
+          const cal = { offsetX: 8, offsetY: -6, scale };
+          const boxes = Array.from({ length: count }, (_, i) => target === 'left'
+            ? computeCompanionSlotGeometry(i, width, height, uiScale, count, cal, insets).avatar
+            : computeShopSlotRect(i + 6 - count, width, height, uiScale, 'closure', cal, insets));
+          const points = boxes.map(b => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 }));
+          if (points.some(p => p.x < 0 || p.y < 0 || p.x >= width || p.y >= height)) continue;
+          const grid = { width, height, count, uiScale, target, theme: 'closure' as const, insets };
+          const a = points[0], b = points[count - 1];
+          assert.deepEqual(fitFramePoints(grid, a, b), { ...cal, boxes });
+          assert.equal(fitFramePoints(grid, b, a), null);
+          assert.equal(fitFramePoints(grid, a, { x: NaN, y: 0 }), null);
+          assert.equal(fitFramePoints({ ...grid, count: 1 }, a, b), null);
+        }
+      }
+    }
+  }
+});
+
+test('两组锁只显示已确认状态，未识别与窗口阻断不可伪装成自动对齐', async () => {
+  const { frameStatus, ShopPositionLock, FrameTools } = await import('./ShopPositionLock');
+  const state = { available: true, clientSource: 'pc', uiScale: 100, companionPositionLocked: true,
+    shopPositionLocked: false, autoInsets: { left: 0, right: 0, uiScale: 96, locked: true },
+    shopInsets: { left: 0, right: 0, uiScale: 91, locked: true } } as GameOverlayBridgeState;
+  assert.equal(frameStatus(state, 'left'), '已锁定 · 96%');
+  assert.equal(frameStatus(state, 'shop'), '自动对齐 · 91%');
+  assert.equal(frameStatus({ ...state, shopInsets: null }, 'shop'), '标准对齐 · 100%');
+  assert.equal(frameStatus({ ...state, clientSource: 'none' }, 'shop'), '等待游戏窗口');
+  assert.equal(frameStatus({ ...state, uiScale: 95 }, 'shop'), '手动缩放 · 95%');
+  assert.equal(renderToStaticMarkup(createElement(FrameTools, { state: null })), '');
+  for (const [locked, uiScale] of [[false, 93], [true, 89], [true, 94.5], [true, 101]] as const) {
+    assert.equal(frameStatus({ ...state, shopInsets: { left: 0, right: 0, locked, uiScale } }, 'shop'), '标准对齐 · 100%');
+  }
+  const picking = { ...state, pickTarget: 'left' as const };
+  const other = renderToStaticMarkup(createElement(FrameTools, { state: picking, target: 'shop' }));
+  assert.doesNotMatch(other, /取消点选/);
+  assert.match(other, /disabled=""/);
+  assert.match(renderToStaticMarkup(createElement(FrameTools, { state: picking, target: 'left' })), /取消点选/);
+  for (const compact of [true, false]) for (const target of ['shop', 'left'] as const) {
+    const props = { compact, target, state: { ...state, clientSource: 'none' as const } };
+    assert.match(renderToStaticMarkup(createElement(ShopPositionLock, { ...props, locked: false })), /disabled=""/);
+    assert.match(renderToStaticMarkup(createElement(FrameTools, props)), /disabled=""/);
+  }
 });

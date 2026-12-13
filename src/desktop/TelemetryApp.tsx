@@ -424,6 +424,7 @@ export default function TelemetryApp({
   const hudIsOpen = Boolean(hudState?.open);
   const hasShopOverlayUi = Boolean(desktopAPI?.gameOverlay || previewApi);
   const shopOverlay = useShopOverlayController({
+    sessionKey: records.live?.key,
     liveReport,
     isLive: isLiveMatch,
     hasExplicitComp: false,
@@ -457,7 +458,9 @@ export default function TelemetryApp({
     const sig = JSON.stringify(payload);
     if (sig === lastCompanionSigRef.current) return;
     lastCompanionSigRef.current = sig;
-    void syncCompanions(payload)?.catch(() => {});
+    void syncCompanions(payload)?.catch(() => {
+      if (lastCompanionSigRef.current === sig) lastCompanionSigRef.current = '';
+    });
   }, [
     desktopTheme,
     hudIsOpen,

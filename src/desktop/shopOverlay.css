@@ -1149,6 +1149,13 @@ html[data-theme="closure"] .d-guide-shop-strip {
   --st-accent-fg: #080a20;
 }
 
+html[data-theme="endfield"] .st-inline-bar,
+html[data-theme="endfield"] .st-modal,
+html[data-theme="endfield"] .d-guide-shop-strip {
+  --st-accent: var(--accent-endfield, #ffe600);
+  --st-accent-fg: var(--accent-endfield-fg, #090c18);
+}
+
 .st-inline-bar {
   display: flex;
   align-items: center;

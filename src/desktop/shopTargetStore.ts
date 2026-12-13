@@ -161,7 +161,37 @@ export interface GameOverlayViewportState {
   dragging: boolean;
 }
 
-export interface GameOverlayBridgeState {
+export type CalibrationTarget = 'left' | 'shop';
+export type FrameAdjustments = Pick<ShopOverlayPrefs,
+  'companionOffsetX' | 'companionOffsetY' | 'companionScale' | 'shopOffsetX' | 'shopOffsetY' | 'shopScale'>;
+
+// Old shells don't own per-window calibration. Do not copy a profile back to
+// localStorage: that would overwrite the user's R4 fallback on another client.
+export function frameAdjustments(prefs: ShopOverlayPrefs): FrameAdjustments {
+  const { companionOffsetX, companionOffsetY, companionScale, shopOffsetX, shopOffsetY, shopScale } = prefs;
+  return { companionOffsetX, companionOffsetY, companionScale, shopOffsetX, shopOffsetY, shopScale };
+}
+
+export interface CalibrationState {
+  companionPositionLocked?: boolean;
+  shopPositionLocked?: boolean;
+  activeCalibration?: FrameAdjustments;
+  canUndoLeft?: boolean;
+  canUndoShop?: boolean;
+  pickTarget?: CalibrationTarget | null;
+  pickId?: number;
+}
+
+export type GameOverlayPrefsPatch = Partial<ShopOverlayPrefs> & Pick<CalibrationState,
+  'companionPositionLocked' | 'shopPositionLocked' | 'pickTarget' | 'pickId'> & {
+    confirmStandard?: boolean;
+    resetCalibration?: CalibrationTarget;
+    undoCalibration?: CalibrationTarget;
+    seedCalibration?: FrameAdjustments;
+    expectedFrame?: { client: OverlayClientSource; width: number; height: number };
+  };
+
+export interface GameOverlayBridgeState extends CalibrationState {
   available: boolean;
   reason?: string;
   blockingReason?: GameOverlayBlockingReason;
@@ -175,8 +205,6 @@ export interface GameOverlayBridgeState {
   showSubtagProb?: boolean;
   suggestUpgrade: boolean;
   slotOrderMode: ShopSlotOrderMode;
-  /** Native only: the main process owns the physical grid, not localStorage. */
-  shopPositionLocked?: boolean;
   shopProtocolPriority?: boolean;
   keepVisibleWhenUnfocused?: boolean;
   prefs?: ShopOverlayPrefs;
@@ -208,7 +236,7 @@ export interface GameOverlayBridgeState {
   watcherError?: string;
 }
 
-export interface GameOverlayPayloadPush {
+export interface GameOverlayPayloadPush extends CalibrationState {
   payload: GameOverlayRenderPayload | null;
   viewport?: GameOverlayViewportState | null;
   clientSource?: OverlayClientSource;
@@ -226,7 +254,7 @@ export interface GameOverlayPayloadPush {
 
 export interface GameOverlayBridge {
   getState(): Promise<GameOverlayBridgeState>;
-  updatePrefs(patch: Partial<ShopOverlayPrefs> & { shopPositionLocked?: boolean }): Promise<GameOverlayBridgeState>;
+  updatePrefs(patch: GameOverlayPrefsPatch): Promise<GameOverlayBridgeState>;
   syncPayload(payload: GameOverlayRenderPayload | null): Promise<GameOverlayBridgeState>;
   triggerCalibration(durationMs?: number | boolean): Promise<GameOverlayBridgeState>;
   onState(callback: (state: GameOverlayBridgeState) => void): () => void;
@@ -2364,6 +2392,7 @@ export function resetSlotLayoutHintCache(): void {
 }
 
 export interface BuildGameOverlayPayloadInput {
+  sessionKey?: string;
   report?: BattleReport | null;
   live: boolean;
   prefs: ShopOverlayPrefs;
@@ -2402,13 +2431,21 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
   const slotCounts = getShopSlotCounts(report?.mode, liveShopLevel);
   const liveRound = report?.current ?? selfLineup?.round ?? 1;
   const goodsType = selfLineup?.goodsType ?? 0;
-  const refreshKey = `${matchKey}|${liveRound}|${liveShopLevel}|${selfLineup?.refreshSeq ?? 0}|${goodsType}`;
+  const refreshKey = `${input.sessionKey ?? ''}|${matchKey}|${selfSeat}|${liveRound}|${liveShopLevel}|${selfLineup?.refreshSeq ?? 0}|${goodsType}`;
   const prevObserved = maxObservedSlotsByRefresh.get(refreshKey) ?? 0;
   const effectiveTotalSlots = computeEffectiveTotalSlots(selfShopGoods, slotCounts, prevObserved);
 
-  // Strictly inactive unless enabled + live + prep/special_prep phase + non-empty shop shelf
+  // 记录真实货架宽度，与是否画框分开。关闭描框后买空末格再开启时，不能把槽位整体挪动。
   const isPrepPhase = report?.livePhase === 'prep' || report?.livePhase === 'special_prep';
-  if (!prefs.enabled || !live || !report || !isPrepPhase || selfShopGoods.length === 0) {
+  const liveShelf = live && isPrepPhase && selfShopGoods.length > 0;
+  if (liveShelf && effectiveTotalSlots > prevObserved) {
+    if (!maxObservedSlotsByRefresh.has(refreshKey) && maxObservedSlotsByRefresh.size >= MAX_OBSERVED_REFRESH_KEYS) {
+      const oldestKey = maxObservedSlotsByRefresh.keys().next().value;
+      if (oldestKey !== undefined) maxObservedSlotsByRefresh.delete(oldestKey);
+    }
+    maxObservedSlotsByRefresh.set(refreshKey, effectiveTotalSlots);
+  }
+  if (!prefs.enabled || !report || !liveShelf) {
     return {
       matchKey,
       active: false,
@@ -2422,17 +2459,9 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
     };
   }
 
-  if (effectiveTotalSlots > prevObserved) {
-    if (!maxObservedSlotsByRefresh.has(refreshKey) && maxObservedSlotsByRefresh.size >= MAX_OBSERVED_REFRESH_KEYS) {
-      const oldestKey = maxObservedSlotsByRefresh.keys().next().value;
-      if (oldestKey !== undefined) maxObservedSlotsByRefresh.delete(oldestKey);
-    }
-    maxObservedSlotsByRefresh.set(refreshKey, effectiveTotalSlots);
-  }
-
   const { items: visualGoods } = resolveVisualShopSlots(
     selfShopGoods,
-    slotCounts,
+    { ...slotCounts, totalSlots: effectiveTotalSlots },
     goodsType,
     prefs.slotOrderMode,
     input.prevSlotLayoutHint ?? null,

@@ -1,0 +1,249 @@
+package com.prts.stronghold.mobile;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** Only accessed under OverlayService's HUD_PREFS_LOCK. No telemetry or images are persisted. */
+final class OverlayCalibrationState {
+    static final String PREF = "overlayCalibrationScreensV1";
+    private static final String UNBOUND = "unbound";
+    private JSONObject profiles = new JSONObject();
+    private String screen = UNBOUND;
+    private Group undoLeft, undoShop;
+    final AndroidOverlayGeometry.Position left = new AndroidOverlayGeometry.Position();
+    final AndroidOverlayGeometry.ShopPosition shop = new AndroidOverlayGeometry.ShopPosition();
+    volatile AndroidOverlayGeometry.OverlayCalibration cal = AndroidOverlayGeometry.OverlayCalibration.DEFAULT;
+    volatile int margin = -1;
+    String notice = "";
+    long revision;
+
+    static final class Screen {
+        final int w, h, left, right, top, bottom, rotation;
+        final float density;
+        Screen(int w, int h, int left, int right, int top, int bottom, int rotation, float density) {
+            this.w = w; this.h = h; this.left = left; this.right = right;
+            this.top = top; this.bottom = bottom; this.rotation = rotation; this.density = density;
+        }
+        boolean usable() {
+            return w >= 320 && h >= 180 && rotation >= 0 && rotation <= 3
+                    && AndroidOverlayGeometry.isWideHudCanvas(w, h, density);
+        }
+        String legacyPrefix() { return w + "/" + h + "/" + left + "/" + right + "/"; }
+        String key() { return legacyPrefix() + top + "/" + bottom + "/" + rotation; }
+    }
+
+    // A group and its single undo slot never include global settings, the other
+    // group, provisional visual readings, player counts or shop contents.
+    private static final class Group {
+        final int x, y, scale;
+        final AndroidOverlayGeometry.HorizontalInsets pin;
+        Group(int x, int y, int scale, AndroidOverlayGeometry.HorizontalInsets pin) {
+            this.x = x; this.y = y; this.scale = scale; this.pin = pin;
+        }
+        JSONObject json() throws JSONException {
+            JSONObject value = new JSONObject().put("x", x).put("y", y).put("scale", scale);
+            if (pin != null) value.put("fit", pin.uiScale).put("l", pin.leftInset).put("r", pin.rightInset);
+            return value;
+        }
+        static Group read(JSONObject obj, int width) {
+            if (obj == null) return null;
+            int fit = obj.optInt("fit", -1);
+            AndroidOverlayGeometry.HorizontalInsets pin = fit == 0 ? AndroidOverlayGeometry.Position.STANDARD
+                    : checkedPin(width, obj.optInt("l", -1), obj.optInt("r", -1), fit);
+            return new Group(obj.optInt("x"), obj.optInt("y"), obj.optInt("scale", 100), pin);
+        }
+        boolean same(Group other) {
+            return x == other.x && y == other.y && scale == other.scale && pin == other.pin;
+        }
+    }
+
+    private static AndroidOverlayGeometry.HorizontalInsets checkedPin(int w, int l, int r, int pct) {
+        return pct >= 90 && pct <= 100 && l >= 0 && r >= 0 && Math.max(l, r) <= Math.round(w * 0.14f)
+                ? new AndroidOverlayGeometry.HorizontalInsets(l, r, pct, l) : null;
+    }
+
+    private Group group(boolean isLeft) {
+        return isLeft ? new Group(cal.leftOffsetXRef, cal.leftOffsetYRef, cal.leftScalePct, left.pin())
+                : new Group(cal.shopOffsetXRef, cal.shopOffsetYRef, cal.shopScalePct, shop.pin());
+    }
+
+    private void restore(boolean isLeft, Group group) {
+        if (group == null) group = new Group(0, 0, 100, null);
+        cal = cal.withGroup(isLeft, group.x, group.y, group.scale);
+        (isLeft ? left : shop).restore(group.pin);
+    }
+
+    void load(String saved, AndroidOverlayGeometry.OverlayCalibration old, int oldMargin,
+            boolean shopLocked, String oldBase) throws JSONException {
+        if (saved != null) try {
+            JSONObject data = new JSONObject(saved);
+            String last = data.optString("last", UNBOUND);
+            if (data.optJSONObject(last) != null) {
+                profiles = data;
+                open(last);
+                return;
+            }
+        } catch (JSONException ignored) { /* Still have the original, untouched preferences. */ }
+        cal = old;
+        margin = oldMargin;
+        if (shopLocked && oldBase == null) shop.restore(AndroidOverlayGeometry.Position.STANDARD);
+        if (shopLocked && oldBase != null) {
+            // R4: w/h/cutL/cutR/margin/mode/ui:left:right:pct. Never import
+            // those pixels on a different screen just because it opened first.
+            String[] parts = oldBase.split(":", -1), dims = parts[0].split("/");
+            if (parts.length == 4 && dims.length == 7) try {
+                AndroidOverlayGeometry.HorizontalInsets pin = checkedPin(Integer.parseInt(dims[0]), Integer.parseInt(parts[1]),
+                        Integer.parseInt(parts[2]), Integer.parseInt(parts[3]));
+                if (pin != null) {
+                    profiles.put("legacyFor", dims[0] + "/" + dims[1] + "/" + dims[2] + "/" + dims[3] + "/");
+                    shop.restore(pin);
+                }
+            } catch (NumberFormatException ignored) {}
+        }
+    }
+
+    private void store() throws JSONException {
+        JSONObject value = new JSONObject().put("ui", cal.uiScalePct).put("cutout", cal.cutoutMode)
+                .put("margin", margin).put("left", group(true).json()).put("shop", group(false).json());
+        if (undoLeft != null) value.put("undoLeft", undoLeft.json());
+        if (undoShop != null) value.put("undoShop", undoShop.json());
+        profiles.put(screen, value).put("last", screen);
+    }
+
+    String save() throws JSONException { store(); return profiles.toString(); }
+
+    private void open(String key) {
+        screen = key;
+        JSONObject value = profiles.optJSONObject(key);
+        if (value == null) value = new JSONObject();
+        int width = 0;
+        String prefix = UNBOUND.equals(key) ? profiles.optString("legacyFor", "") : key;
+        if (prefix.indexOf('/') > 0) try { width = Integer.parseInt(prefix.split("/")[0]); } catch (NumberFormatException ignored) {}
+        cal = new AndroidOverlayGeometry.OverlayCalibration(value.optInt("ui", 100), 0, 0, 0, 0, 100, value.optInt("cutout", -1));
+        margin = Math.max(-1, Math.min(12, value.optInt("margin", -1)));
+        restore(true, Group.read(value.optJSONObject("left"), width));
+        restore(false, Group.read(value.optJSONObject("shop"), width));
+        undoLeft = Group.read(value.optJSONObject("undoLeft"), width);
+        undoShop = Group.read(value.optJSONObject("undoShop"), width);
+        notice = "";
+        revision++;
+    }
+
+    boolean select(Screen next) throws JSONException {
+        // A phone's portrait app edits the last usable screen (or the unbound
+        // first-run settings). Never invent an environment from fallback sizes.
+        if (!next.usable() || screen.equals(next.key())) return false;
+        store();
+        if (!profiles.has(next.key()) && profiles.has(UNBOUND)
+                && next.legacyPrefix().equals(profiles.optString("legacyFor", next.legacyPrefix()))) {
+            profiles.put(next.key(), profiles.remove(UNBOUND));
+            profiles.remove("legacyFor");
+        }
+        open(next.key());
+        return true;
+    }
+
+    void resetAutomatic() { left.resetAutomatic(); shop.resetAutomatic(); }
+
+    private void remember(boolean isLeft, Group before) {
+        if (isLeft) undoLeft = before; else undoShop = before;
+        revision++;
+    }
+
+    private void patchGroup(boolean isLeft, JSONObject obj) {
+        String prefix = isLeft ? "left" : "shop", lock = prefix + "PositionLocked";
+        Group before = group(isLeft);
+        AndroidOverlayGeometry.Position pos = isLeft ? left : shop;
+        if (obj.optBoolean(lock, pos.locked()) != pos.locked()) {
+            if (pos.locked()) pos.unlock();
+            else if (!pos.lock(Boolean.TRUE.equals(obj.opt("confirmStandard")))) {
+                notice = (isLeft ? "左框" : "商店") + (pos.fitScale() > 0 ? "识别已更新，请重新确认" : "尚未识别，请先确认标准位置");
+                return;
+            }
+        }
+        cal = cal.withGroup(isLeft, obj.optInt(prefix + "OffsetXRef", before.x),
+                obj.optInt(prefix + "OffsetYRef", before.y), obj.optInt(prefix + "ScalePct", before.scale));
+        if (!before.same(group(isLeft))) remember(isLeft, before);
+    }
+
+    boolean matches(String expected) {
+        if (expected == null || screen.equals(expected)) return true;
+        notice = "屏幕已切换，请重新调整";
+        return false;
+    }
+
+    boolean patch(JSONObject obj) {
+        if (!matches(obj.optString("expectedScreen", null))) return false;
+        long before = revision;
+        notice = "";
+        if (obj.has("resetCalibration") || obj.has("undoCalibration")) {
+            boolean reset = obj.has("resetCalibration");
+            String target = obj.optString(reset ? "resetCalibration" : "undoCalibration");
+            boolean isLeft = "left".equals(target);
+            if (!isLeft && !"shop".equals(target)) return false;
+            String label = isLeft ? "左框" : "商店";
+            if (reset) {
+                Group previous = group(isLeft);
+                if (previous.same(new Group(0, 0, 100, null))) return false;
+                remember(isLeft, previous);
+                restore(isLeft, null);
+                notice = label + "已恢复默认";
+            } else {
+                Group undo = isLeft ? undoLeft : undoShop;
+                if (undo == null) { notice = "暂无可撤销的调整"; return false; }
+                // An undo of a nudge must not throw away an otherwise unchanged live fit.
+                AndroidOverlayGeometry.Position pos = isLeft ? left : shop;
+                if (!pos.locked() && undo.pin == null) cal = cal.withGroup(isLeft, undo.x, undo.y, undo.scale);
+                else restore(isLeft, undo);
+                if (isLeft) undoLeft = null; else undoShop = null;
+                revision++;
+                notice = "已撤销" + label + "调整";
+            }
+        } else {
+            AndroidOverlayGeometry.OverlayCalibration prev = cal;
+            int prevMargin = margin;
+            if (obj.has("cutoutMode")) margin = -1;
+            else if (obj.has("cutoutMarginPct")) margin = Math.max(-1, Math.min(12, obj.optInt("cutoutMarginPct", margin)));
+            cal = new AndroidOverlayGeometry.OverlayCalibration(obj.optInt("uiScalePct", prev.uiScalePct), prev.leftOffsetXRef,
+                    prev.leftOffsetYRef, prev.leftScalePct, prev.shopOffsetXRef, prev.shopOffsetYRef,
+                    prev.shopScalePct, obj.optInt("cutoutMode", prev.cutoutMode));
+            if (prev.uiScalePct != cal.uiScalePct || prev.cutoutMode != cal.cutoutMode || prevMargin != margin) {
+                resetAutomatic();
+                revision++;
+            }
+            patchGroup(true, obj);
+            patchGroup(false, obj);
+        }
+        return before != revision;
+    }
+
+    boolean confirmPick(OverlayPointPick pick) {
+        if (pick == null || pick.preview() == null || revision != pick.revision) return false;
+        boolean isLeft = pick.left;
+        AndroidOverlayGeometry.OverlayCalibration preview = pick.preview();
+        AndroidOverlayGeometry.HorizontalInsets base = pick.base;
+        Group before = group(isLeft);
+        restore(isLeft, isLeft ? new Group(preview.leftOffsetXRef, preview.leftOffsetYRef, preview.leftScalePct, base)
+                : new Group(preview.shopOffsetXRef, preview.shopOffsetYRef, preview.shopScalePct, base));
+        remember(isLeft, before);
+        notice = (isLeft ? "左框" : "商店") + "已校准并锁定";
+        return true;
+    }
+
+    void writePrefs(JSONObject obj, boolean ready) throws JSONException {
+        obj.put("calibrationScreen", screen)
+                .put("leftHintScale", left.fit() == null ? 0 : left.fit().uiScale)
+                .put("shopHintScale", shop.fit() == null ? 0 : shop.fit().uiScale)
+                .put("calUiScale", cal.uiScalePct).put("calCutoutMode", cal.cutoutMode).put("cutoutMarginPct", margin)
+                .put("calLeftX", cal.leftOffsetXRef).put("calLeftY", cal.leftOffsetYRef).put("calLeftScale", cal.leftScalePct)
+                .put("calShopX", cal.shopOffsetXRef).put("calShopY", cal.shopOffsetYRef).put("calShopScale", cal.shopScalePct)
+                .put("leftPositionLocked", left.locked()).put("shopPositionLocked", shop.locked())
+                .put("canUndoLeft", undoLeft != null).put("canUndoShop", undoShop != null)
+                .put("leftFitScale", left.fitScale()).put("shopFitScale", shop.fitScale())
+                .put("calibrationReady", ready).put("calibrationNotice", notice);
+        AndroidOverlayGeometry.HorizontalInsets fit = left.fit() != null ? left.fit() : shop.fit();
+        obj.put("autoInsetLocked", fit != null && cal.uiScalePct == 100);
+        obj.put("autoInsetLeft", fit != null ? fit.leftInset : -1);
+        obj.put("autoInsetRight", fit != null ? fit.rightInset : -1);
+    }
+}

@@ -1046,6 +1046,8 @@ export interface HudCompanionOverlayPayload {
     aliveCount: number;
     soloBottleneckSeat: ReportSeat | null;
   } | null;
+  /** Keep the native grid for calibration even when the live labels are switched off. */
+  portraitSlots?: number;
   rows: HudCompanionSeatRow[];
   calibration?: CompanionCalibration;
   lockVisible?: boolean;
@@ -1275,6 +1277,9 @@ export function buildHudCompanionOverlayData({
       themeId,
       sortMode,
       round: roundNo,
+      ...(parsed && mode === 'off' && !isTerminalOrIdlePhase && !allActiveSeatsEliminated
+        && !isSoloMode(parsed.mode) && !parsed.deckPool?.isSingle && activeSeats.length >= 2
+        ? { portraitSlots: activeSeats.length } : {}),
       rows: [],
       ...(calibration ? { calibration } : {}),
       ...(typeof lockVisible === 'boolean' ? { lockVisible } : {}),
@@ -1411,7 +1416,8 @@ export function buildHudCompanionOverlayData({
     const toChip = (b: SeatCovenantStatus): HudCompanionBondChip => ({
       name: b.name,
       shortName: b.shortName,
-      count: b.opCount > 0 ? b.opCount : b.stacks,
+      // 已激活与四席面板共用展示值；只有未激活进度以人数为分子。
+      count: b.active ? b.count : b.opCount,
       opCount: b.opCount,
       stacks: b.stacks,
       baseStacks: b.baseStacks,

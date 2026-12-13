@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
+import { formatCovenantChipLabel } from './covenantBonds';
 import { formatTelemetryTotal } from './combatTelemetry';
 import { useDesktopTheme } from './desktopTheme';
 import {
@@ -25,12 +26,15 @@ import {
 import {
   getGameOverlayBridge,
   subscribeGameOverlayState,
+  type CalibrationState,
   type GameOverlayBridgeState,
   type GameOverlayPayloadPush,
   type GameOverlayRenderPayload,
   type ShopOverlayCardMarker,
 } from './shopTargetStore';
 import './shopOverlay.css';
+import './companionBonds.css';
+import { FramePointPicker } from './FramePointPicker';
 
 export interface GameOverlayAppProps {
   initialPayload?: GameOverlayRenderPayload | null;
@@ -210,6 +214,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   );
   const companionHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shopHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [calibrationState, setCalibrationState] = useState<CalibrationState>({});
   const [autoInsets, setAutoInsets] = useState<OverlayAutoInsets | null>(null);
   const [shopInsets, setShopInsets] = useState<OverlayAutoInsets | null>(null);
   const [dpiScalePct, setDpiScalePct] = useState<number>(100);
@@ -345,9 +350,13 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       }
     };
 
+    const syncCalibrationState = ({ activeCalibration, pickTarget, pickId, companionPositionLocked, shopPositionLocked }: CalibrationState) => {
+      setCalibrationState({ activeCalibration, pickTarget, pickId, companionPositionLocked, shopPositionLocked });
+    };
     const applyBridgeState = (rawState: GameOverlayBridgeState | null | undefined) => {
       const state = rawState as GameOverlayExtendedState | null | undefined;
       if (!alive || !state) return;
+      syncCalibrationState(state);
       if (typeof state.calibrationPreview === 'boolean') {
         setCalibrationPreview(state.calibrationPreview);
       }
@@ -392,6 +401,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
         return;
       }
       const envelope = raw as GameOverlayExtendedPush;
+      syncCalibrationState(envelope);
       if ('payload' in envelope) {
         setPayload(envelope.payload ?? null);
       }
@@ -456,30 +466,19 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   const shopUiScale = resolveOverlayUiScale(uiScale, shopInsets);
   // GameOverlay runs in an isolated Electron session partition ('prts-game-overlay'); NEVER read localStorage here!
   // Always trust authoritative calibration & lockVisible forwarded via IPC from mainWindow / HUD 2.0.
-  const companionCalibration: CompanionCalibration = useMemo(
-    () => normalizeCompanionCalibration(companions?.calibration ?? payload?.companionCalibration),
-    [
-      companions?.calibration?.offsetX,
-      companions?.calibration?.offsetY,
-      companions?.calibration?.scale,
-      payload?.companionCalibration?.offsetX,
-      payload?.companionCalibration?.offsetY,
-      payload?.companionCalibration?.scale,
-    ],
-  );
-  const shopCalibration: ShopCalibration = useMemo(
-    () => normalizeShopCalibration(payload?.shopCalibration),
-    [
-      payload?.shopCalibration?.offsetX,
-      payload?.shopCalibration?.offsetY,
-      payload?.shopCalibration?.scale,
-    ],
-  );
+  const { activeCalibration: profile, pickTarget, pickId } = calibrationState;
+  const companionCalibration: CompanionCalibration = normalizeCompanionCalibration(profile ? {
+    offsetX: profile.companionOffsetX, offsetY: profile.companionOffsetY, scale: profile.companionScale,
+  } : companions?.calibration ?? payload?.companionCalibration);
+  const shopCalibration: ShopCalibration = normalizeShopCalibration(profile ? {
+    offsetX: profile.shopOffsetX, offsetY: profile.shopOffsetY, scale: profile.shopScale,
+  } : payload?.shopCalibration);
   const companionLockVisible = Boolean(companions?.lockVisible ?? payload?.companionLockVisible);
   const overlayScale = Math.min(viewport.width / 1920, viewport.height / 1080) * (effectiveUiScale / 100);
   const goScale = Math.min(viewport.width / 1920, viewport.height / 1080) * (shopUiScale / 90);
   const totalSlots = payload?.totalSlots ?? 5;
-  const showShopCards = Boolean(calibrationPreview || (shopEnabled && shopUiVisible));
+  // Trial outlines are independent of bought cards and must not reveal a closed or disabled shop.
+  const showShopCards = shopEnabled && shopUiVisible;
   const activeMarkers = showShopCards && payload?.active ? payload.shopMarkers : [];
   const showCompanions = Boolean(
     (calibrationPreview || companionUiVisible || companionLockVisible)
@@ -496,13 +495,23 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
     || shopCalibration.offsetY !== 0
     || shopCalibration.scale !== 100;
 
-  const calRows = Math.min(4, companions?.rows?.length || 4);
+  const calRows = Math.min(4, companions?.rows?.length || companions?.portraitSlots || 4);
   const calTotalSlots = payload && Number.isInteger(totalSlots) && totalSlots >= 4 && totalSlots <= 6 ? totalSlots : 6;
   const calFirstSlot = Math.max(0, 6 - calTotalSlots);
   const calSlots = useMemo(
     () => Array.from({ length: 6 - calFirstSlot }, (_, i) => calFirstSlot + i),
     [calFirstSlot],
   );
+
+  if (pickTarget && pickId !== undefined && calibrationPreview) {
+    const left = pickTarget === 'left';
+    return <div className="go-root" data-theme={displayTheme}>
+      <FramePointPicker key={pickId} pickId={pickId} grid={{
+        target: pickTarget, ...viewport, theme: overlayTheme, count: left ? calRows : calTotalSlots,
+        uiScale: left ? effectiveUiScale : shopUiScale, insets: left ? autoInsets : shopInsets,
+      }} />
+    </div>;
+  }
 
   return (
     <div
@@ -554,10 +563,30 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
               const safeAssisted = finiteNonNeg(row.assisted);
               const intentBonds = Array.isArray(row.intentBonds) ? row.intentBonds : [];
               const safeBonds = Array.isArray(row.bonds) ? row.bonds : [];
-              const leadBond = safeBonds[0] ?? intentBonds[0] ?? null;
-              const chipValue = (bond: typeof safeBonds[number]) => bond.intent
-                ? `${bond.count}/${bond.threshold ?? 3}`
-                : !bond.opCount && bond.stacks ? `${bond.stacks}层` : bond.count || '';
+              // Keep the same active chips in prep, leak and boss views. Never
+              // turn an inactive intention's residual stacks into head count.
+              const chips = (companions.view === 'bonds'
+                ? [...safeBonds, ...intentBonds]
+                : row.ko ? [] : safeBonds.length ? safeBonds : intentBonds.slice(0, 1)
+              ).slice(0, 3);
+              const bondLine = chips.length > 0 && (
+                <div className={`go-cbar-bonds${chips.length === 3 ? ' is-dense' : ''}`}>
+                  {chips.map(bond => (
+                    <span
+                      key={bond.name}
+                      className={`go-cbar-bond-chip${bond.intent ? ' is-intent' : bond.clash ? ' is-clash' : ''}`}
+                      data-clash={bond.clash ? '1' : '0'}
+                      data-intent={bond.intent ? '1' : undefined}
+                    >
+                      {!isTelemetryLite && bond.slug && <img src={`/assets/bonds/${bond.slug}.png`} alt="" />}
+                      <span>{bond.intent
+                        ? `${bond.shortName}${bond.opCount ?? bond.count}/${bond.threshold ?? 3}`
+                        : formatCovenantChipLabel({ ...bond, stacks: bond.stacks ?? 0, opCount: bond.opCount ?? 0 }, 'compact')
+                      }{bond.clash ? '撞' : ''}</span>
+                    </span>
+                  ))}
+                </div>
+              );
               const currentRoundLeaked = finiteNonNeg(row.roundLeaked ?? row.leaked);
               const currentRoundAssisted = finiteNonNeg(row.roundAssisted ?? row.assisted);
               const leakKnown = row.roundLeakKnown ?? (row.roundLeaked !== undefined || currentRoundLeaked > 0);
@@ -571,7 +600,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                 const deployedCount = finiteNonNeg(row.deployedCount);
                 const benchCount = finiteNonNeg(row.benchCount);
                 const goldenCount = finiteNonNeg(row.goldenCount);
-                const hasBondsRow = safeBonds.length > 0 || intentBonds.length > 0;
+                const hasBondsRow = chips.length > 0;
                 const hasTopLeftMeta = Boolean(
                   row.ko
                   || row.strategist
@@ -632,34 +661,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                         )}
                       </div>
                     )}
-                    {hasBondsRow && (
-                      <div className="go-cbar-bonds">
-                        {safeBonds.map(bond => (
-                          <span
-                            key={`${row.seat}-act-${bond.name}`}
-                            className={`go-cbar-bond-chip${bond.clash ? ' is-clash' : ''}`}
-                            data-clash={bond.clash ? '1' : '0'}
-                          >
-                            {!isTelemetryLite && bond.slug && (
-                              <img src={`/assets/bonds/${bond.slug}.png`} alt="" />
-                            )}
-                            <span>{bond.shortName}{chipValue(bond)}{bond.clash ? '撞' : ''}</span>
-                          </span>
-                        ))}
-                        {intentBonds.map(ib => (
-                          <span
-                            key={`${row.seat}-int-${ib.name}`}
-                            className="go-cbar-bond-chip is-intent"
-                            data-intent="1"
-                          >
-                            {!isTelemetryLite && ib.slug && (
-                              <img src={`/assets/bonds/${ib.slug}.png`} alt="" />
-                            )}
-                            <span>{ib.shortName}{chipValue(ib)}</span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    {bondLine}
                   </>
                 );
               } else if (companions.view === 'leak') {
@@ -677,21 +679,11 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                 stripContent = (
                   <>
                     <div className="go-cbar-top is-wide">
-                      <span className="go-cbar-meta-group">
-                        {leadBond ? (
-                          <span className={`go-cbar-bond-chip${leadBond.intent ? ' is-intent' : ''}${leadBond.clash ? ' is-clash' : ''}`}>
-                            {!isTelemetryLite && leadBond.slug && (
-                              <img src={`/assets/bonds/${leadBond.slug}.png`} alt="" />
-                            )}
-                            <span>
-                              {leadBond.shortName}
-                              {chipValue(leadBond)}
-                            </span>
-                          </span>
-                        ) : (
+                      {bondLine || (
+                        <span className="go-cbar-meta-group">
                           <span className="go-cbar-strat">{stripStrategistOverlaySuffix(row.strategist) || (row.isSelf ? '我方' : '防线')}</span>
-                        )}
-                      </span>
+                        </span>
+                      )}
                       {row.ko ? (
                         <span className="go-cbar-vals">
                           <span className="go-cbar-val is-ko">已淘汰</span>
@@ -785,21 +777,11 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                 stripContent = (
                   <>
                     <div className="go-cbar-top is-wide">
-                      <span className="go-cbar-meta-group">
-                        {leadBond ? (
-                          <span className={`go-cbar-bond-chip${leadBond.intent ? ' is-intent' : ''}`}>
-                            {!isTelemetryLite && leadBond.slug && (
-                              <img src={`/assets/bonds/${leadBond.slug}.png`} alt="" />
-                            )}
-                            <span>
-                              {leadBond.shortName}
-                              {chipValue(leadBond)}
-                            </span>
-                          </span>
-                        ) : (
+                      {bondLine || (
+                        <span className="go-cbar-meta-group">
                           <span className="go-cbar-strat">{stripStrategistOverlaySuffix(row.strategist) || (row.isSelf ? '我方' : '攻坚')}</span>
-                        )}
-                      </span>
+                        </span>
+                      )}
                       <span
                         className={`go-cbar-dps${row.ko && row.damage <= 0 ? ' is-ko' : ''}${hasResidualCap ? ' is-cap' : ''}${isBelowThreshold ? ' is-threshold' : ''}${isAwaitingBoss ? ' is-await' : ''}`}
                         data-below-20={isBelow20 ? '1' : undefined}
@@ -988,7 +970,8 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
             <div className="go-cal-pill">
               双区对齐校准预览 · {Math.round(viewport.width)}×{Math.round(viewport.height)} @{dpiScalePct}% · UI {Math.round(effectiveUiScale)}%
               {shopUiScale !== effectiveUiScale ? ` · 商店 ${shopUiScale}%` : ''}
-              {autoInsets?.locked ? ` · 自动锚点(${autoInsets.left}px)` : ''}
+              {calibrationState.companionPositionLocked ? ' · 左框已锁定' : autoInsets?.locked ? ` · 自动锚点(${autoInsets.left}px)` : ''}
+              {calibrationState.shopPositionLocked && ' · 商店已锁定'}
               {hasCustomCompanionCal && (
                 ` · 左框 X${companionCalibration.offsetX >= 0 ? `+${companionCalibration.offsetX}` : companionCalibration.offsetX} Y${companionCalibration.offsetY >= 0 ? `+${companionCalibration.offsetY}` : companionCalibration.offsetY} ${companionCalibration.scale}%`
               )}

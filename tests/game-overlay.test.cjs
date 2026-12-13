@@ -19,6 +19,7 @@ const {
   normalizeGameOverlayPrefs,
   readPersistedGameOverlayPrefs,
   writePersistedGameOverlayPrefs,
+  writePersistedGameOverlayPrefsAsync,
   convertPhysicalRectToDip,
   hasVisibleShopPayload,
   hasVisibleCompanionPayload,
@@ -145,6 +146,7 @@ function createFakeWindowClass({
 }
 
 function createFixture({
+  initialPrefs,
   safeGpu = false,
   autoReady = true,
   simulateCrossDpiDrift = false,
@@ -161,6 +163,7 @@ function createFixture({
   shopProtocolFallbackMs,
 } = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-game-overlay-'));
+  if (initialPrefs) fs.writeFileSync(path.join(tmpDir, 'game-overlay-prefs.json'), JSON.stringify(initialPrefs));
   const appEmitter = new EventEmitter();
   const app = {
     getPath: () => tmpDir,
@@ -333,6 +336,7 @@ test('prefs normalization clamps uiScale to 90..100, validates flags/shortcut/sl
     showSubtag: true,
     suggestUpgrade: true,
     slotOrderMode: 'auto',
+    companionPositionLocked: false,
     shopPositionLocked: false,
     shopProtocolPriority: true,
     keepVisibleWhenUnfocused: true,
@@ -375,6 +379,7 @@ test('prefs normalization clamps uiScale to 90..100, validates flags/shortcut/sl
     showSubtag: false,
     suggestUpgrade: false,
     slotOrderMode: 'rtl',
+    companionPositionLocked: false,
     shopPositionLocked: false,
     shopProtocolPriority: true,
     keepVisibleWhenUnfocused: true,
@@ -2451,12 +2456,16 @@ test('board and shop fits travel independently through IPC and are reprojected f
       assert.equal(state.shopInsets.uiScale, 90);
       assert.equal(state.autoInsets.uiScale, 95);
     }
-    f.emitViewport({ ...frame, autoAnchorLocked: false, shopUiScale: 100 });
-    assert.equal(f.overlay.getState().autoInsets, null);
+    const reliable = f.overlay.getState().autoInsets;
+    for (let i = 0; i < 12; i++) f.emitViewport({ ...frame, autoAnchorLocked: false, shopUiScale: 100 });
+    assert.deepEqual(f.overlay.getState().autoInsets, reliable, 'unknown frames do not expire the last reliable left fit');
     assert.equal(f.overlay.getState().shopInsets.uiScale, 100);
     const last = f.instances[0].sent.filter(msg => msg.channel === 'game-overlay-payload-push').at(-1);
     assert.equal(last.payload.shopInsets.uiScale, 100);
-    assert.equal(last.payload.autoInsets, null);
+    assert.deepEqual(last.payload.autoInsets, reliable);
+    f.emitViewport({ ...frame, hwnd: 2, autoAnchorLocked: false });
+    assert.equal(f.overlay.getState().autoInsets, null, 'a real target change clears unpinned detections');
+    assert.equal(f.instances[0].sent.filter(msg => msg.channel === 'game-overlay-payload-push').at(-1).payload.autoInsets, null);
   } finally { f.cleanup(); }
 });
 
@@ -2480,8 +2489,8 @@ test('shop position lock follows the physical viewport, not the left bar, visibi
     f.invoke('game-overlay-prefs', { shopPositionLocked: true }, f.hudWindow.webContents);
     for (const sent of [f.mainSent, f.hudSent]) {
       assert.equal(sent.at(-1).payload.shopPositionLocked, true);
-    assert.equal(sent.at(-1).payload.shopPositionPins, undefined);
-    assert.equal(sent.at(-1).payload.prefs.shopPositionPins, undefined);
+      assert.equal(sent.at(-1).payload.shopPositionPins, undefined);
+      assert.equal(sent.at(-1).payload.prefs.shopPositionPins, undefined);
     }
     emit({ shopInset: -1, shopUiScale: 0, shopUiVisible: false });
     assert.equal(state().visible, false, 'a position lock never forces the shelf to stay open');
@@ -2501,11 +2510,15 @@ test('shop position lock follows the physical viewport, not the left bar, visibi
     assert.equal(state().shopInsets.right, 130);
     emit({ width: 2560, shopInset: -1, shopUiScale: 0 });
     assert.equal(state().shopInsets, null, 'a resize cannot reuse the old fit');
+    assert.equal(state().shopPositionLocked, false);
     emit({ width: 2560, shopInset: 0, shopUiScale: 95 });
+    assert.equal(state().shopPositionLocked, false, 'a fresh resolution cannot silently inherit a lock');
+    f.invoke('game-overlay-prefs', { shopPositionLocked: true });
     emit({ width: 2560, shopInset: 20, shopUiScale: 90 });
     assert.equal(state().shopInsets.uiScale, 95);
     emit({ client: 'mumu', shopInset: 36 });
     assert.equal(state().shopInsets.right, 18, 'different client uses its own fit');
+    assert.equal(state().shopPositionLocked, false);
     emit({ client: 'none' });
     emit({ hwnd: 17, shopInset: 0, shopUiScale: 100 });
     assert.equal(state().shopInsets.right, 130, 'restoring same layout restores its own grid');
@@ -2524,6 +2537,9 @@ test('explicit lock survives restart including standard position, ignores inject
     try {
       f.emitViewport({ ...frame, shopInset: detected ? 0 : -1, shopUiScale: detected ? 90 : 0 });
       f.invoke('game-overlay-prefs', { shopPositionLocked: true, shopPositionPins: [{ ...frame, inset: 99, uiScale: 95 }] });
+      assert.equal(f.overlay.getState().shopPositionLocked, detected, 'no implicit standard lock');
+      if (!detected) f.invoke('game-overlay-prefs', { shopPositionLocked: true, confirmStandard: true });
+      assert.equal(f.overlay.getState().shopPositionLocked, true);
       const baseline = f.overlay.getState().shopInsets;
       assert.equal(baseline?.uiScale, detected ? 90 : undefined);
       f.overlay.dispose();
@@ -2539,12 +2555,398 @@ test('explicit lock survives restart including standard position, ignores inject
       handlers.get('game-overlay-prefs')({ sender, senderFrame: sender.mainFrame }, { uiScale: 96 });
       assert.equal(restored.getState().uiScale, 96);
       sample({ ...frame, shopInset: 60, shopUiScale: 90 });
-      assert.equal(restored.getState().shopInsets, null);
+      assert.equal(restored.getState().shopPositionLocked, true);
+      assert.deepEqual(restored.getState().shopInsets, baseline, 'a manual override cannot replace the pin with standard');
+      const auto = handlers.get('game-overlay-prefs')({ sender, senderFrame: sender.mainFrame }, { uiScale: 100 });
+      assert.equal(auto.shopPositionLocked, true);
+      assert.deepEqual(auto.shopInsets, baseline);
     } finally { restored?.dispose(); f.cleanup(); }
   }
 });
 
-test('native watcher: 2/3/4-seat portrait grids, scale selection, red title, detail, expiry and independent shelf',
+const gameFrame = { client: 'pc', hwnd: 10, width: 1920, height: 1080, x: 10, y: 20, foreground: true };
+const fittedFrame = { ...gameFrame, autoAnchorLocked: true, autoInsetLeft: 48, autoInsetRight: 11,
+  boardUiScale: 97, shopInset: 60, shopUiScale: 93 };
+const neutralCalibration = { companionOffsetX: 0, companionOffsetY: 0, companionScale: 100,
+  shopOffsetX: 0, shopOffsetY: 0, shopScale: 100 };
+const legacyCalibration = { companionOffsetX: -25, companionOffsetY: 4, companionScale: 95,
+  shopOffsetX: 8, shopOffsetY: -6, shopScale: 101 };
+
+function lastOverlayPush(win) {
+  return win.sent.filter(m => m.channel === 'game-overlay-payload-push').at(-1).payload;
+}
+
+function ignoresMouse(win) {
+  return win.calls.filter(c => c.method === 'setIgnoreMouseEvents').at(-1).args[0];
+}
+
+test('R5: no window means no lock, no implicit standard pin, no raw geometry or echo broadcasts', () => {
+  const f = createFixture();
+  const edit = patch => f.invoke('game-overlay-prefs', patch);
+  try {
+    const locks = { companionPositionLocked: true, shopPositionLocked: true };
+    const original = f.overlay.getState();
+    assert.deepEqual(edit({ ...locks, confirmStandard: true, shopScale: 99 }), original);
+    assert.deepEqual(edit({ pickTarget: 'left' }), original);
+    assert.equal(f.mainSent.length, 0);
+    f.emitViewport(gameFrame);
+    const none = f.overlay.getState();
+    assert.equal(none.activeCalibration, undefined, 'legacy payload remains authoritative until initialization');
+    assert.equal(none.companionPositionLocked, false);
+    assert.equal(none.shopPositionLocked, false);
+    const sent = f.mainSent.length;
+    assert.deepEqual(edit({ ...locks, companionOffsetX: 20, confirmStandard: 1,
+      calibrationInitialized: true, calibrationProfiles: [{ ...gameFrame, left: { pin: 'standard' } }],
+      shopPositionPins: [{ ...gameFrame, inset: 11, uiScale: 90 }] }), none);
+    assert.equal(f.mainSent.length, sent);
+    const confirmed = edit({ ...locks, confirmStandard: true });
+    assert.equal(confirmed.companionPositionLocked, true);
+    assert.equal(confirmed.shopPositionLocked, true);
+    f.emitViewport(fittedFrame);
+    assert.equal(f.overlay.getState().autoInsets, null);
+    assert.equal(f.overlay.getState().shopInsets, null);
+    const count = f.mainSent.length;
+    edit(locks);
+    edit(confirmed.prefs);
+    assert.equal(f.mainSent.length, count, 'replayed switches and invisible detections do not loop');
+    assert.equal(edit({ companionPositionLocked: false }).autoInsets.uiScale, 97);
+    assert.equal(edit({ shopPositionLocked: false }).shopInsets.uiScale, 93);
+    f.emitViewport({ ...gameFrame, minimized: true });
+    assert.equal(edit({ ...locks, confirmStandard: true }).shopPositionLocked, false);
+  } finally { f.cleanup(); }
+});
+
+test('R5: stale frame edits and stale fallback confirmations never reach another profile', () => {
+  const f = createFixture();
+  const expectedFrame = { client: gameFrame.client, width: gameFrame.width, height: gameFrame.height };
+  const edit = patch => f.invoke('game-overlay-prefs', { expectedFrame, ...patch });
+  try {
+    f.emitViewport({ ...fittedFrame, boardUiScale: 0 });
+    assert.equal(edit({ companionPositionLocked: true }).companionPositionLocked, false);
+    f.emitViewport(fittedFrame);
+    assert.equal(edit({ companionPositionLocked: true, confirmStandard: true }).companionPositionLocked, false);
+    assert.equal(edit({ companionPositionLocked: true }).companionPositionLocked, true);
+    assert.equal(edit({ shopOffsetX: 8 }).activeCalibration.shopOffsetX, 8);
+    for (const other of [{ width: 1600 }, { height: 900 }, { client: 'mumu' }]) {
+      f.emitViewport({ ...fittedFrame, ...other });
+      const before = f.overlay.getState();
+      assert.deepEqual(edit({ shopOffsetX: 42 }), before);
+      assert.deepEqual(edit({ companionPositionLocked: true }), before);
+      assert.deepEqual(edit({ pickTarget: 'shop' }), before);
+      assert.deepEqual(edit({ resetCalibration: 'shop' }), before);
+    }
+    f.emitViewport(fittedFrame);
+    assert.equal(f.overlay.getState().activeCalibration.shopOffsetX, 8);
+  } finally { f.cleanup(); }
+});
+
+test('R5: R4 shelf pins and a one-time legacy seed survive startup races without leaking across environments', () => {
+  for (const seedFirst of [true, false]) {
+    const f = createFixture({ initialPrefs: { shopPositionLocked: true, shopPositionPins: [
+      { ...gameFrame, inset: 32, uiScale: 95 },
+      { ...gameFrame, client: 'mumu', inset: -1, uiScale: 100 },
+      { ...gameFrame, client: 'ldplayer', inset: 3000, uiScale: 100 },
+    ] } });
+    const seed = { seedCalibration: legacyCalibration };
+    const edit = patch => f.invoke('game-overlay-prefs', patch);
+    try {
+      f.invoke('game-overlay-prefs', { seedCalibration: neutralCalibration }, f.hudWindow.webContents);
+      if (seedFirst) {
+        edit(seed);
+        edit({ seedCalibration: neutralCalibration });
+        f.emitViewport({ ...gameFrame, client: 'none' });
+        f.emitViewport({ ...gameFrame, width: 1234, dragging: true });
+        assert.equal(f.overlay.getState().activeCalibration, undefined);
+      }
+      f.emitViewport(fittedFrame);
+      assert.equal(f.overlay.getState().shopInsets.right, 32);
+      f.emitViewport({ ...fittedFrame, client: 'mumu' });
+      if (!seedFirst) edit(seed);
+      const other = f.overlay.getState();
+      assert.deepEqual(other.activeCalibration, neutralCalibration);
+      assert.equal(other.shopPositionLocked, true);
+      assert.equal(other.shopInsets, null, 'legacy confirmed standard is distinct from a zero inset');
+      f.emitViewport({ ...fittedFrame, client: 'ldplayer' });
+      assert.equal(f.overlay.getState().shopPositionLocked, false);
+      f.emitViewport({ ...gameFrame, hwnd: 77 });
+      assert.deepEqual(f.overlay.getState().activeCalibration, legacyCalibration);
+      assert.equal(f.overlay.getState().canUndoShop, false);
+      assert.equal(edit({ shopOffsetY: 15 }).activeCalibration.companionOffsetX, -25);
+      assert.equal(edit({ seedCalibration: neutralCalibration }).activeCalibration.shopOffsetY, 15);
+      assert.deepEqual(edit({ undoCalibration: 'shop' }).activeCalibration, legacyCalibration);
+    } finally { f.cleanup(); }
+  }
+});
+
+test('R5: per-client physical profiles, asymmetric locks, DPI, independent reset/undo and IPC parity after restart', () => {
+  let dpi = 1;
+  const screen = new EventEmitter();
+  screen.screenToDipRect = (_, r) => ({ ...r, width: r.width / dpi, height: r.height / dpi });
+  const f = createFixture({ screenApi: screen });
+  const edit = patch => f.invoke('game-overlay-prefs', patch);
+  let restored;
+  try {
+    f.emitViewport(fittedFrame);
+    edit({ seedCalibration: legacyCalibration });
+    f.invoke('game-overlay-payload', { shop: { slots: [{ slotIndex: 0 }] }, shopCalibration: { offsetX: 99 } });
+    edit({ shopPositionLocked: true, shopOffsetY: -10 });
+    edit({ companionPositionLocked: true, companionScale: 96 });
+    const moved = { ...fittedFrame, autoInsetLeft: 22, autoInsetRight: 3, shopInset: 12, boardUiScale: 90 };
+    f.emitViewport(moved);
+    edit({ uiScale: 91 });
+    edit({ uiScale: 100 });
+    dpi = 2;
+    screen.emit('display-metrics-changed');
+    const locked = f.overlay.getState();
+    assert.deepEqual(locked.autoInsets, { locked: true, left: 24, right: 6, physicalLeft: 48, physicalRight: 11, uiScale: 97 });
+    assert.equal(locked.shopInsets.right, 30);
+    assert.equal(locked.shopInsets.uiScale, 93);
+    assert.deepEqual(locked.activeCalibration, { ...legacyCalibration, shopOffsetY: -10, companionScale: 96 });
+    assert.ok(locked.canUndoLeft && locked.canUndoShop);
+    const push = lastOverlayPush(f.instances[0]);
+    for (const key of ['autoInsets', 'shopInsets', 'activeCalibration', 'companionPositionLocked', 'shopPositionLocked',
+      'canUndoLeft', 'canUndoShop', 'pickId', 'pickTarget']) assert.deepEqual(push[key], locked[key], key);
+    for (const obj of [locked, push, f.mainSent.at(-1).payload, f.hudSent.at(-1).payload]) {
+      assert.doesNotMatch(JSON.stringify(obj), /PositionPins|calibrationProfiles|calibrationInitialized|"pin"|"undo"/);
+      assert.equal(obj.prefs.shopPositionLocked, true);
+      assert.equal(obj.prefs.companionPositionLocked, true);
+    }
+    const reset = edit({ resetCalibration: 'left' });
+    assert.equal(reset.companionPositionLocked, false);
+    assert.equal(reset.autoInsets.physicalLeft, 22, 'reset resumes current detection');
+    assert.equal(reset.shopPositionLocked, true);
+    assert.deepEqual(reset.activeCalibration, { ...locked.activeCalibration, companionScale: 100, companionOffsetX: 0, companionOffsetY: 0 });
+    for (const change of [{ client: 'mumu' }, { width: 1921 }, { height: 1079 }]) {
+      f.emitViewport({ ...fittedFrame, ...change });
+      const fresh = edit({ undoCalibration: 'left' });
+      assert.deepEqual(fresh.activeCalibration, neutralCalibration);
+      assert.equal(fresh.companionPositionLocked || fresh.shopPositionLocked || fresh.canUndoLeft || fresh.canUndoShop, false);
+      assert.equal(edit({ companionOffsetX: -500 }).activeCalibration.companionOffsetX, -120);
+      assert.equal(edit({ shopScale: 300 }).activeCalibration.shopScale, 115);
+    }
+    f.emitViewport({ ...gameFrame, hwnd: 99, x: -400 });
+    const undo = edit({ undoCalibration: 'left' });
+    assert.deepEqual(undo.autoInsets, locked.autoInsets);
+    assert.deepEqual(undo.activeCalibration, locked.activeCalibration);
+    assert.equal(undo.canUndoLeft, false);
+    assert.equal(undo.canUndoShop, true);
+    const shopReset = edit({ resetCalibration: 'shop' });
+    assert.equal(shopReset.shopPositionLocked, false);
+    assert.equal(shopReset.companionPositionLocked, true);
+    assert.deepEqual(shopReset.activeCalibration, { ...locked.activeCalibration, shopOffsetX: 0, shopOffsetY: 0, shopScale: 100 });
+    f.overlay.dispose();
+    const initialPrefs = JSON.parse(fs.readFileSync(path.join(f.tmpDir, 'game-overlay-prefs.json'), 'utf8'));
+    restored = createFixture({ initialPrefs, screenApi: screen });
+    restored.emitViewport({ ...gameFrame, client: 'mumu' });
+    const other = restored.overlay.updatePrefs({ seedCalibration: legacyCalibration });
+    assert.equal(other.activeCalibration.companionOffsetX, -120);
+    assert.equal(other.activeCalibration.shopScale, 115);
+    restored.emitViewport(gameFrame);
+    const after = restored.overlay.updatePrefs({ undoCalibration: 'shop' });
+    assert.deepEqual(after.activeCalibration, locked.activeCalibration);
+    assert.deepEqual(after.autoInsets, locked.autoInsets);
+    assert.deepEqual(after.shopInsets, locked.shopInsets);
+    assert.ok(after.companionPositionLocked && after.shopPositionLocked);
+  } finally { restored?.cleanup(); f.cleanup(); }
+});
+
+test('R5: locking at a manual scale, stale disk writes and later overrides preserve the visible pin', async () => {
+  const f = createFixture();
+  const file = path.join(f.tmpDir, 'game-overlay-prefs.json');
+  try {
+    f.emitViewport(fittedFrame);
+    f.overlay.updatePrefs({ uiScale: 96 });
+    f.overlay.updatePrefs({ companionPositionLocked: true, shopPositionLocked: true, companionOffsetX: -7 });
+    f.overlay.updatePrefs({ uiScale: 91 });
+    const state = f.overlay.updatePrefs({ uiScale: 100 });
+    assert.equal(state.autoInsets.uiScale, 96);
+    assert.equal(state.shopInsets.uiScale, 96);
+    f.overlay.flushPersistedPrefs();
+    const saved = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(saved, /"hwnd"|"x"|"y"|"dipRect"|"physicalRect"/);
+    assert.equal(await writePersistedGameOverlayPrefsAsync(file, DEFAULT_GAME_OVERLAY_PREFS, () => false), false);
+    assert.equal(fs.readFileSync(file, 'utf8'), saved);
+    assert.deepEqual(fs.readdirSync(f.tmpDir).filter(name => name.endsWith('.tmp')), []);
+  } finally { f.cleanup(); }
+});
+
+test('R5: preview starts at actual display, adjustments renew it, and neither preview nor drag learns coordinates', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = createFixture({ autoReady: false, readyShowFallbackMs: 15000, prefsPersistDebounceMs: 0 });
+  const state = () => f.overlay.getState();
+  try {
+    f.emitViewport(fittedFrame);
+    const original = state();
+    const noise = { ...fittedFrame, autoInsetLeft: 160, shopInset: 44, boardUiScale: 90 };
+    f.emitViewport({ ...noise, dragging: true });
+    assert.equal(f.overlay.updatePrefs({ shopPositionLocked: true }).shopPositionLocked, false);
+    f.emitViewport({ ...noise, occluded: true });
+    f.emitViewport({ ...noise, foreground: false });
+    f.emitViewport({ ...noise, boardUiScale: 0, shopCaptureFailed: true });
+    assert.deepEqual(state().autoInsets, original.autoInsets);
+    assert.deepEqual(state().shopInsets, original.shopInsets);
+    const pending = f.invoke('game-overlay-calibrate');
+    const win = f.instances[0];
+    assert.equal(pending.calibrationPending, true);
+    t.mock.timers.tick(10000);
+    assert.equal(state().calibrationPreview, true, 'did not consume the eight seconds loading');
+    win.webContents.emit('did-finish-load');
+    assert.equal(state().visible, true);
+    assert.equal(state().calibrationPending, false);
+    t.mock.timers.tick(7999);
+    f.overlay.updatePrefs({ companionOffsetX: -4 });
+    f.emitViewport(noise);
+    t.mock.timers.tick(7999);
+    assert.equal(state().calibrationPreview, true);
+    assert.deepEqual(state().autoInsets, original.autoInsets);
+    assert.deepEqual(state().shopInsets, original.shopInsets);
+    f.overlay.updatePrefs({ shopScale: 105 });
+    t.mock.timers.tick(7999);
+    assert.equal(state().calibrationPreview, true);
+    t.mock.timers.tick(1);
+    assert.equal(state().calibrationPreview, false);
+    assert.equal(win.isVisible(), false);
+    assert.equal(win.calls.some(c => c.method === 'setIgnoreMouseEvents' && !c.args[0]), false);
+    f.emitViewport(noise);
+    assert.equal(state().autoInsets.physicalLeft, 160);
+    assert.equal(state().shopInsets.physicalRight, 44);
+  } finally { f.cleanup(); }
+});
+
+test('R5: pick token guards cancellation and atomic group confirmation, with overlay above PRTS and no focus theft', () => {
+  const f = createFixture({ hudVisible: true, withShopCheckWatcher: true });
+  const edit = (patch, sender) => f.invoke('game-overlay-prefs', patch, sender);
+  try {
+    f.emitViewport(fittedFrame);
+    edit({ seedCalibration: legacyCalibration });
+    f.invoke('game-overlay-calibrate');
+    const win = f.instances[0];
+    const callsBefore = win.calls.length;
+    assert.equal(ignoresMouse(win), true);
+    const first = edit({ pickTarget: 'shop' });
+    assert.ok(first.pickId > 0);
+    assert.equal(lastOverlayPush(win).pickTarget, 'shop');
+    assert.equal(lastOverlayPush(win).pickId, first.pickId);
+    assert.equal(ignoresMouse(win), false);
+    assert.ok(win.calls.slice(callsBefore).some(c => c.method === 'moveTop'), 'raise an already visible overlay');
+    assert.equal(win.calls.some(c => c.method === 'focus'), false);
+    const second = edit({ pickTarget: 'left' });
+    assert.ok(second.pickId > first.pickId);
+    const fromOverlay = patch => edit(patch, win.webContents);
+    const confirm = { companionOffsetX: -32, companionOffsetY: 12, companionScale: 104,
+      companionPositionLocked: true, confirmStandard: true };
+    const before = f.mainSent.length;
+    assert.deepEqual(fromOverlay({ pickTarget: null, pickId: first.pickId }), second);
+    assert.deepEqual(fromOverlay({ pickTarget: null }), second);
+    assert.deepEqual(fromOverlay({ ...confirm, pickId: first.pickId }), second);
+    assert.deepEqual(fromOverlay({ ...confirm, companionScale: NaN, pickId: second.pickId }), second);
+    assert.deepEqual(fromOverlay({ ...confirm, confirmStandard: false, pickId: second.pickId }), second);
+    assert.deepEqual(fromOverlay({ shopOffsetX: 3, shopOffsetY: 2, shopScale: 97, shopPositionLocked: true,
+      confirmStandard: true, pickId: second.pickId }), second);
+    assert.equal(f.mainSent.length, before);
+    f.emitViewport({ ...fittedFrame, prtsFocused: true, foreground: false, autoInsetLeft: 200 });
+    assert.equal(f.overlay.getState().pickTarget, 'left');
+    assert.equal(ignoresMouse(win), false);
+    const count = f.mainSent.length;
+    const committed = fromOverlay({ ...confirm, pickId: second.pickId, shopOffsetX: 66, shopPositionLocked: true });
+    assert.equal(f.mainSent.length, count + 1, 'no intermediate unlocked or half-edited state');
+    assert.equal(committed.pickTarget, null);
+    assert.equal(ignoresMouse(win), true);
+    assert.equal(committed.companionPositionLocked, true);
+    assert.equal(committed.autoInsets.physicalLeft, 48, 'the displayed pick baseline remains frozen');
+    assert.equal(committed.shopPositionLocked, false);
+    assert.deepEqual(committed.activeCalibration, { ...legacyCalibration, companionOffsetX: -32, companionOffsetY: 12, companionScale: 104 });
+    assert.deepEqual(lastOverlayPush(win).activeCalibration, committed.activeCalibration);
+    assert.deepEqual(fromOverlay({ ...confirm, pickId: second.pickId, companionOffsetX: 13 }), committed);
+    assert.deepEqual(edit({ undoCalibration: 'left' }).activeCalibration, legacyCalibration);
+    assert.equal(f.overlay.getState().companionPositionLocked, false);
+    f.emitViewport({ ...gameFrame, width: 1600 });
+    const shop = edit({ pickTarget: 'shop' });
+    const saved = fromOverlay({ pickId: shop.pickId, shopOffsetX: 12, shopOffsetY: -10, shopScale: 97,
+      shopPositionLocked: true, confirmStandard: true });
+    assert.equal(saved.pickTarget, null);
+    assert.equal(saved.shopPositionLocked, true);
+    assert.equal(saved.shopInsets, null);
+    assert.equal(saved.activeCalibration.shopScale, 97);
+    assert.equal(ignoresMouse(win), true);
+    const again = edit({ pickTarget: 'left' });
+    assert.equal(fromOverlay({ pickTarget: null, pickId: again.pickId }).pickTarget, null);
+    assert.equal(ignoresMouse(win), true);
+    edit({ pickTarget: 'left' });
+    assert.equal(edit({ pickTarget: null }, f.hudWindow.webContents).pickTarget, null);
+    assert.equal(ignoresMouse(win), true);
+  } finally { f.cleanup(); }
+});
+
+test('R5: pick waits for PRTS to uncover and renderer load; 30s hard deadline rejects even delayed callbacks', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = createFixture({ autoReady: false, readyShowFallbackMs: 50 });
+  const edit = patch => f.overlay.updatePrefs(patch);
+  try {
+    f.emitViewport({ ...gameFrame, prtsFocused: true, prtsOccluded: true });
+    const start = edit({ pickTarget: 'shop' });
+    assert.equal(start.calibrationPending, true);
+    assert.equal(start.blockingReason, 'prts-occluded');
+    assert.equal(start.visible, false);
+    f.emitViewport(gameFrame);
+    const win = f.instances[0];
+    t.mock.timers.tick(1000);
+    assert.equal(ignoresMouse(win), true, 'fallback readiness may not capture before script load');
+    win.webContents.emit('did-finish-load');
+    assert.equal(ignoresMouse(win), false);
+    t.mock.timers.tick(28999);
+    assert.equal(f.overlay.getState().pickTarget, 'shop');
+    t.mock.timers.tick(1);
+    assert.equal(f.overlay.getState().pickTarget, null);
+    assert.equal(ignoresMouse(win), true);
+    const next = edit({ pickTarget: 'shop' });
+    t.mock.timers.setTime(Date.now() + 30000);
+    const expired = edit({ pickId: next.pickId, shopOffsetX: 5, shopOffsetY: -10, shopScale: 98,
+      shopPositionLocked: true, confirmStandard: true });
+    assert.equal(expired.pickTarget, null);
+    assert.equal(expired.shopPositionLocked, false);
+    assert.equal(expired.activeCalibration, undefined);
+    assert.equal(ignoresMouse(win), true);
+  } finally { f.cleanup(); }
+});
+
+test('R5: pick always restores pass-through on focus, occlusion, viewport, watcher and renderer failure paths', () => {
+  for (const interrupt of [
+    ...[{ foreground: false }, { occluded: true }, { prtsOccluded: true }, { client: 'none' }, { client: 'mumu' },
+      { x: 11 }, { width: 1800 }, { hwnd: 42 }, { minimized: true }].map(patch => f => f.emitViewport({ ...gameFrame, ...patch })),
+    (f, win) => win.emit('blur'),
+    (f, win) => { win.bounds.x += 10; win.emit('move'); },
+    (f, win) => { win.bounds.height -= 5; win.emit('resize'); },
+    (f, win) => { win.webContents.send = () => { throw new Error('renderer unavailable'); }; f.overlay.syncPayload(null); },
+    (f, win) => win.emit('unresponsive'),
+    (f, win) => win.webContents.emit('render-process-gone', {}, { reason: 'crashed' }),
+    (f, win) => win.webContents.emit('did-start-loading'),
+    (f, win, screen) => screen.emit('display-metrics-changed'),
+    f => f.triggerWatcherFailure({}),
+    f => f.overlay.setTemporarilyHidden(true),
+    f => f.overlay.triggerCalibration(0),
+    f => f.overlay.updatePrefs({ uiScale: 96 }),
+    f => f.overlay.dispose(),
+  ]) {
+    const screen = new EventEmitter();
+    const f = createFixture({ screenApi: screen });
+    try {
+      f.emitViewport(gameFrame);
+      const { pickId } = f.overlay.updatePrefs({ pickTarget: 'left' });
+      const win = f.instances[0];
+      assert.equal(ignoresMouse(win), false);
+      interrupt(f, win, screen);
+      assert.equal(ignoresMouse(win), true, String(interrupt));
+      const state = f.overlay.updatePrefs({ pickId, companionPositionLocked: true, confirmStandard: true,
+        companionOffsetX: 1, companionOffsetY: 2, companionScale: 103 });
+      assert.equal(state.pickTarget, null);
+      assert.equal(state.companionPositionLocked, false);
+      assert.equal(state.activeCalibration, undefined);
+    } finally { f.cleanup(); }
+  }
+});
+
+test('native watcher: 2/3/4-seat portrait grids, scale selection, red title, detail, evidence retention and independent shelf',
   { skip: process.platform !== 'win32' }, () => {
     const source = PS_VIEWPORT_WATCHER_SCRIPT.match(/\$cs = @'\r?\n([\s\S]*?)\r?\n'@/)[1];
     const harness = `
@@ -2636,7 +3038,7 @@ public static class OverlayRegression {
     Require(PrtsGameViewportWatcher.EvaluateShopUi(b,w,h-top,w,h,top,100,4,3,0,0,true),"blocked corner fallback");
   }
   public static void Run() {
-    foreach(int pct in new int[]{90,95,100}) {
+    foreach(int pct in new int[]{90,95,100,91,92,93,94,96,97,98,99}) {
       for(int n=2;n<=4;n++) {
         Portrait(1280,720,n,pct); Portrait(1920,1080,n,pct); Portrait(1920,1200,n,pct);
         Portrait(2560,1440,n,pct); Portrait(3440,1440,n,pct); Portrait(3840,2160,n,pct);
@@ -2654,9 +3056,32 @@ public static class OverlayRegression {
     for(int i=0;i<3;i++) board.Observe(1920,0,156,156,0,false);
     Require(board.Left==0,"spectator title cannot replace fit");
     for(int i=0;i<6;i++) board.Observe(1920,0,-1,-1,0,false);
-    Require(!board.Locked,"missed frames must expire");
+    Require(board.Locked && board.Left==0 && board.Ui==100,"nine missed frames are not new evidence");
+    for(int i=0;i<30;i++) board.Observe(1920,0,-1,-1,0,false);
+    for(int i=0;i<8;i++) board.Observe(1920,0,15,0,0,false);
+    Require(board.Locked && board.Left==0 && board.Ui==100,"even a plausible title must not replace a verified fit");
+    for(int i=0;i<2;i++) board.Observe(1920,0,34,0,97,false);
+    board.Freeze();
+    for(int i=0;i<2;i++) board.Observe(1920,0,34,0,97,false);
+    Require(board.Left==0 && board.Ui==100,"drag breaks the pending streak");
+    board.Observe(1920,0,34,0,97,false);
+    Require(board.Left==34 && board.Right==0 && board.Ui==97,"a sustained portrait grid can replace the fit");
+    board.Reset();
+    Require(!board.Locked && board.Ui==0,"real geometry change invalidates left fit");
     for(int i=0;i<6;i++) board.Observe(1920,0,156,156,0,false);
     Require(!board.Locked,"false red jump cannot initialize an empty fit");
+    for(int i=0;i<3;i++) board.Observe(1920,0,12,0,0,false);
+    Require(board.Locked && board.Left==12 && board.Right==0,"plausible title can bootstrap an empty fit");
+    // At y=694 the last portrait rim + blue goal used to look like a detail
+    // bar only while the companion itself was drawn (feedback flicker).
+    byte[] detail = new byte[1010*640*4];
+    Fill(detail,1010,413,528,177,3,0,159,255);
+    for (int i=0; i<4; i++) {
+      Fill(detail,1010,32,528,110,3,0,159,i%2==0 ? 255 : 0);
+      Require(!PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(detail,1010,640,1920,1080,165,0),"portrait + goal is not a drawer");
+    }
+    Fill(detail,1010,120,411,495,6,0,159,255);
+    Require(PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(detail,1010,640,1920,1080,165,0),"connected detail bar");
     bool seen=true, visible=true; int streak=0;
     for(int i=0;i<6;i++) PrtsGameViewportWatcher.EvaluateBoardHudState(false,0,false,ref seen,ref streak,ref visible);
     Require(visible,"missing exit alone cannot hide the board");
