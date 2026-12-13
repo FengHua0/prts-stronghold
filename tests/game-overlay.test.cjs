@@ -3050,6 +3050,18 @@ public static class OverlayRegression {
     Require(PrtsGameViewportWatcher.SceneMask(scene,false)==3,"board and rail");
     Require(PrtsGameViewportWatcher.SceneMask(scene,true)==0,"detail veto");
     Require(gate.Observe(3)==0 && gate.Observe(3)==3 && gate.Observe(2)==2 && gate.Observe(0)==0,"confirm show but hide immediately");
+    byte[] prep=(byte[])scene.Clone();
+    Fill(prep,384,290,50,56,88,30,30,30);
+    Fill(prep,384,325,27,54,15,180,180,180);
+    Require(PrtsGameViewportWatcher.SceneMask(prep,false)==0,"one flank and bright patch alone insufficient");
+    Fill(prep,384,135,196,100,8,15,170,185);
+    Require(PrtsGameViewportWatcher.SceneMask(prep,false)==1,"ready waiting banner keeps rail only");
+    Require(PrtsGameViewportWatcher.SceneMask(prep,true)==0,"detail overrides waiting");
+    Fill(prep,384,135,196,100,8,20,20,20);
+    Fill(prep,384,345,43,5,7,10,180,190);
+    Require(PrtsGameViewportWatcher.SceneMask(prep,false)==1,"ready seat markers without banner");
+    Fill(prep,384,6,41,21,99,30,30,30);
+    Require(PrtsGameViewportWatcher.SceneMask(prep,false)==0,"ready without portraits");
     Fill(scene,384,0,39,384,104,24,24,24);
     for(int column=7;column<22;column+=2) Fill(scene,384,column,45,1,60,190,190,190);
     Require(PrtsGameViewportWatcher.SceneMask(scene,false)==2,"roster permits separate shelf probe");

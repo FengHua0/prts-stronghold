@@ -167,6 +167,16 @@ public final class OverlayRoundContinuityTest {
             } else check(matches.isEmpty(), "hide shop outside preparation");
         }
 
+        BattleCaptureState.TelemetrySnapshot yanShop = new BattleCaptureState.TelemetrySnapshot(true, 12, "prep", 1,
+            20, 0, 0, null, null, null, false, null, null, null, null, "", Arrays.asList(
+                new BattleCaptureState.ShopGoodSnapshot(2, 1, 0, false, "", "", "老鲤", false),
+                new BattleCaptureState.ShopGoodSnapshot(1, 1, 0, false, "", "", "凛视", false),
+                new BattleCaptureState.ShopGoodSnapshot(0, 1, 0, false, "", "", "锅人", false)),
+            Collections.emptyMap(), Collections.emptySet(), 2L);
+        check(OverlayService.computeShopHighlights(yanShop, Collections.emptySet(), Collections.emptySet(),
+            Collections.emptySet(), Collections.emptySet(), Collections.singleton("老鲤"), false, true)
+            .equals(Collections.singletonMap(3, "凑盟约")), "Yan: sold slots do not shift Lee from fourth visual card");
+
         // 扩展 6 档描框 + 凑盟约 + 留牌观察 + autoTriple/stopOnGold 开关校验
         List<BattleCaptureState.ShopGoodSnapshot> extGoods = Arrays.asList(
             new BattleCaptureState.ShopGoodSnapshot(0, 1, 0, false, "", "", "追金干员", false),

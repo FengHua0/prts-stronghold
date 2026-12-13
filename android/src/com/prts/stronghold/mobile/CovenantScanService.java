@@ -109,6 +109,50 @@ public class CovenantScanService extends Service {
     private volatile boolean pendingRescue;
     private volatile boolean finished;
     private volatile long lastFrame;
+    private volatile long lastReceived, lastProbeCost;
+    private int loadLevel;
+    private volatile int rebindCount;
+    private final OverlayVisibilityController.FrameHealth health = new OverlayVisibilityController.FrameHealth();
+    private final Runnable watchFrames = new Runnable() {
+        @Override public void run() {
+            if (finished || active != CovenantScanService.this || display == null) return;
+            boolean monitoring = captureVisible && (OverlayService.shouldMonitorVisualVisibility()
+                    || !"standby".equals(activeMode));
+            long delay = OverlayVisibilityRules.loadActive(CovenantScanService.this).recoveryDelayMs;
+            if (health.needsRebind(SystemClock.elapsedRealtime(), lastReceived, delay, monitoring)) {
+                // Swap consumers without detaching a working output first. A failed bind
+                // leaves the old reader available and never reuses the consent token.
+                ImageReader replacement = null;
+                try {
+                    replacement = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2);
+                    replacement.setOnImageAvailableListener(CovenantScanService.this::onFrameAvailable, workerHandler);
+                    display.setSurface(replacement.getSurface());
+                    ImageReader old = reader;
+                    reader = replacement;
+                    replacement = null;
+                    rebindCount++;
+                    OverlayService.onVisualCaptureLost();
+                    if (old != null) {
+                        old.setOnImageAvailableListener(null, null);
+                        if (!workerHandler.post(old::close)) old.close();
+                    }
+                } catch (RuntimeException failure) {
+                    android.util.Log.w("PRTS-Capture", "Surface rebind failed; waiting for next bounded retry");
+                } finally {
+                    if (replacement != null) replacement.close();
+                }
+            }
+            mainHandler.postDelayed(this, 1000);
+        }
+    };
+
+    static String captureHealth() {
+        CovenantScanService s = active;
+        if (s == null || s.finished) return "inactive";
+        long received = s.lastReceived;
+        return "visible=" + s.captureVisible + ", frameAgeMs=" + (received == 0 ? -1 : SystemClock.elapsedRealtime()-received)
+                + ", probeMs=" + s.lastProbeCost + ", rebinds=" + s.rebindCount;
+    }
     private int sourceWidth, sourceHeight;
     private int captureWidth, captureHeight;
     private final AtomicInteger inFlightOcrTasks = new AtomicInteger(0);
@@ -231,12 +275,13 @@ public class CovenantScanService extends Service {
             projection.registerCallback(new MediaProjection.Callback() {
                 @Override public void onStop() { shutdown("系统已结束屏幕共享；可重新识别", false, true); }
                 @Override public void onCapturedContentVisibilityChanged(boolean visible) {
-                    if (finished || captureVisible == visible) return;
+                    if (finished || active != CovenantScanService.this || visible == captureVisible) return;
                     captureVisible = visible;
+                    health.reset(SystemClock.elapsedRealtime());
                     OverlayService.onSharedContentVisibility(visible);
                 }
                 @Override public void onCapturedContentResize(int width, int height) {
-                    if (display != null && !finished) {
+                    if (display != null && !finished && active == CovenantScanService.this && width > 0 && height > 0) {
                         try { resize(width, height); }
                         catch (RuntimeException error) { shutdown("屏幕尺寸已改变，请重新识别", true, true); }
                     }
@@ -256,6 +301,8 @@ public class CovenantScanService extends Service {
             stopByUser = false;
             stopAuthLost = false;
             notifiedProjectionStop.set(false);
+            health.reset(SystemClock.elapsedRealtime());
+            mainHandler.postDelayed(watchFrames, 1000);
             OverlayService.onVisualProjectionStarted(SystemClock.elapsedRealtime());
             if (alignment) {
                 alignmentRequest = "";
@@ -410,7 +457,7 @@ public class CovenantScanService extends Service {
     }
 
     private void notifyProjectionStopped() {
-        if (!notifiedProjectionStop.compareAndSet(false, true)) return;
+        if (active != this || !notifiedProjectionStop.compareAndSet(false, true)) return;
         boolean authLost = stopAuthLost || !stopByUser;
         OverlayService.onVisualProjectionStopped(stopByUser && !authLost, authLost);
     }
@@ -423,7 +470,10 @@ public class CovenantScanService extends Service {
         createReader(width, height);
         display.resize(captureWidth, captureHeight, getResources().getDisplayMetrics().densityDpi);
         display.setSurface(reader.getSurface());
+        health.reset(SystemClock.elapsedRealtime());
         if ("round".equals(activeMode)) {
+            mainHandler.removeCallbacks(roundCalibrateTimeout);
+            mainHandler.postDelayed(roundCalibrateTimeout, 30000);
             RoundScanState.set("capturing", "屏幕尺寸已改变，请重新框选回合数字");
             roundDetector.reset();
             OverlayService.hideForRound();
@@ -489,6 +539,7 @@ public class CovenantScanService extends Service {
         OverlayTextures textures = rules.textures;
         long interval = textures == OverlayTextures.EMPTY ? rules.probeIntervalMs
                 : now < fastUntil ? textures.fastMs : textures.steadyMs;
+        if (loadLevel > 0) interval = Math.max(interval, Math.min(600L, rules.probeIntervalMs * (1 + loadLevel)));
         if (now - lastDetailProbeMs < interval) return;
         lastDetailProbeMs = now;
         try {
@@ -558,6 +609,10 @@ public class CovenantScanService extends Service {
             }
         } catch (RuntimeException ignored) {
             insetStabilizer.freeze();
+        } finally {
+            lastProbeCost = SystemClock.elapsedRealtime() - now;
+            if (lastProbeCost > rules.probeBudgetMs) loadLevel = Math.min(2, loadLevel + 1);
+            else if (lastProbeCost < rules.probeBudgetMs / 2) loadLevel = Math.max(0, loadLevel - 1);
         }
     }
 
@@ -592,17 +647,22 @@ public class CovenantScanService extends Service {
         if ("standby".equals(mode)) {
             // 仅在有对局时按需取样；直接读取 RGBA，不分配整帧 Bitmap。
             try (Image frame = source.acquireLatestImage()) {
-                if (frame != null) probeBoardHudFromImage(frame, SystemClock.elapsedRealtime(), generation);
+                if (frame != null && reader == source && captureVisible) {
+                    lastReceived = SystemClock.elapsedRealtime();
+                    probeBoardHudFromImage(frame, lastReceived, generation);
+                }
             } catch (RuntimeException ignored) {}
             return;
         }
         Bitmap bitmap = null;
         try (Image frame = source.acquireLatestImage()) {
-            if (frame == null || busy) return;
+            if (frame == null || reader != source || !captureVisible) return;
             long now = SystemClock.elapsedRealtime();
+            lastReceived = now;
             if ("round".equals(mode)) {
                 probeBoardHudFromImage(frame, now, generation);
             }
+            if (busy) return;
             long minInterval = "round".equals(mode) ? 900 : 260;
             if (now - lastFrame < minInterval) return;
 
@@ -1100,6 +1160,7 @@ public class CovenantScanService extends Service {
     }
 
     private void release() {
+        mainHandler.removeCallbacks(watchFrames);
         mainHandler.removeCallbacks(covenantTimeout);
         mainHandler.removeCallbacks(roundCalibrateTimeout);
         pendingRescue = false;

@@ -82,6 +82,10 @@ function withSceneRules(script, root) {
     if (cfg.schema !== 1 || typeof cfg.enabled !== 'boolean') return script;
     const keys = ['exitRed', 'exitGlyph', 'clock', 'portraits', 'boardWest', 'boardEast', 'centerDark', 'centerPaper', 'railEdges', 'exitEdges', 'reserveEdges', 'exchangeEdges'];
     const rows = keys.map(key => cfg.regions[key]);
+    // Existing signed slots predate the ready-state anchors.
+    rows.push(cfg.regions.readyButton ?? [325,27,379,42,145,18],
+      cfg.regions.readyBanner ?? [125,194,260,210,125,12],
+      cfg.regions.readySeats ?? [338,42,370,56,125,3]);
     if (!Number.isInteger(cfg.confirmFrames) || cfg.confirmFrames < 1 || cfg.confirmFrames > 5
       || !rows.every(row => Array.isArray(row) && row.length === 6 && row.every(Number.isSafeInteger)
         && row[0] >= 0 && row[0] < row[2] && row[2] <= 384 && row[1] >= 0 && row[1] < row[3] && row[3] <= 216
@@ -1479,7 +1483,8 @@ public static class PrtsGameViewportWatcher {
   static int[] SceneRules = {
     6,5,28,24,48,30, 6,5,28,24,91,3, 340,2,384,32,130,4, 6,41,27,140,145,4,
     70,50,106,138,68,36, 290,50,346,138,68,36, 115,94,269,132,50,58, 201,94,260,130,140,55,
-    6,41,27,140,55,6, 6,5,28,24,55,3, 327,162,383,198,55,10, 2,178,55,215,55,4
+    6,41,27,140,55,6, 6,5,28,24,55,3, 327,162,383,198,55,10, 2,178,55,215,55,4,
+    325,27,379,42,145,18, 125,194,260,210,125,12, 338,42,370,56,125,3
   };
   static PrtsGameViewportWatcher() { /*scene-config*/ }
 
@@ -1490,6 +1495,8 @@ public static class PrtsGameViewportWatcher {
         int i = (384*y+x)*4, b = pixels[i], g = pixels[i+1], r = pixels[i+2];
         int light = (r+g+b)/3;
         bool hit = id == 0 ? r >= threshold && IsCrimsonExitPixel(r,g,b)
+          : id == 12 ? light >= threshold
+          : id == 13 || id == 14 ? g >= threshold && b >= threshold && g-r > 60
           : id >= 8 ? x > 0 && Math.Abs(light - (pixels[i-4]+pixels[i-3]+pixels[i-2])/3) >= threshold
           : id == 6 ? light < threshold
           : light >= threshold && (id != 7 || Math.Max(r,Math.Max(g,b))-Math.Min(r,Math.Min(g,b)) < 48);
@@ -1508,6 +1515,10 @@ public static class PrtsGameViewportWatcher {
     // During clock animation require both lower controls and a sharp rail instead.
     if (!Region(pixels,2) && !(west && east && portraits && Region(pixels,10) && Region(pixels,11))) return 0;
     if (west && east && !Region(pixels,6)) return portraits ? 3 : 2;
+    // In preparation the right flank may be dark. A visible ready control plus
+    // the cyan waiting banner or seats corroborates the rail, never a shelf.
+    if (portraits && (west || east) && !Region(pixels,6) && Region(pixels,2)
+      && Region(pixels,12) && (Region(pixels,13) || Region(pixels,14))) return 1;
     // A full-width roster replaces both board flanks, but not the shop below it.
     return !west && !east && portraits && Region(pixels,6) ? 2 : 0;
   }

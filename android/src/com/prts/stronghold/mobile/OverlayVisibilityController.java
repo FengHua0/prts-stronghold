@@ -9,9 +9,23 @@ package com.prts.stronghold.mobile;
  * - Immediate global veto when a modal dark scrim or Gaussian blur is detected.
  * - Teammate overview hides left while allowing shop independently.
  * - Safe fail-closed degradation on backgrounding, frame stall, and projection auth loss.
- * - Zero empty-ground blind drawing during calibration wireframe preview or two-point pick.
+ * - Only a non-interactive, explicit guide may bypass visual verification.
  */
 final class OverlayVisibilityController {
+    // Main-thread watchdog. Never renew a token or recreate the VirtualDisplay.
+    static final class FrameHealth {
+        private long baseline, retryAt;
+        private int attempts;
+        void reset(long now) { baseline = now; retryAt = now; attempts = 0; }
+        boolean needsRebind(long now, long lastFrame, long delay, boolean monitoring) {
+            if (!monitoring) { reset(now); return false; }
+            if (lastFrame > baseline) reset(lastFrame);
+            if (attempts >= 3 || now - baseline < delay || now < retryAt) return false;
+            retryAt = now + (delay << ++attempts);
+            return true;
+        }
+    }
+
     enum CaptureState {
         IDLE,
         ACTIVE,
@@ -101,7 +115,15 @@ final class OverlayVisibilityController {
         }
     }
 
+    // The drawer intentionally suspended visual probes. Start a new grace period,
+    // but never synthesize authorization or reuse a pre-drawer positive result.
     synchronized void markCleanFrameRequiredFrom(long nowMs) {
+        if (hasActiveCapture()) {
+            state = CaptureState.ACTIVE;
+            projectionStartedAtMs = nowMs;
+            lastEvaluatedAtMs = 0L;
+            leftVisible = shopVisible = false;
+        }
         cleanFrameFloorMs = Math.max(cleanFrameFloorMs, nowMs);
         lastVerdict = null;
         resetStreaks();
@@ -210,6 +232,7 @@ final class OverlayVisibilityController {
         boolean prevLeft = leftVisible;
         boolean prevShop = shopVisible;
         CaptureState prevState = state;
+        String previousStatus = leftStatus();
         if (state == CaptureState.STALLED) {
             state = CaptureState.ACTIVE;
         }
@@ -235,7 +258,8 @@ final class OverlayVisibilityController {
                 }
             } else {
                 leftShowStreak = 0;
-                if (++leftHideStreak >= cfg.leftHideFrames) {
+                boolean weak = "no_board_chrome".equals(verdict.leftReason) || "clock_loading".equals(verdict.leftReason);
+                if (++leftHideStreak >= (weak ? Math.max(2, cfg.leftHideFrames) : cfg.leftHideFrames)) {
                     leftVisible = false;
                 }
             }
@@ -251,7 +275,7 @@ final class OverlayVisibilityController {
                 }
             }
         }
-        boolean changed = (prevLeft != leftVisible) || (prevShop != shopVisible) || (prevState != state);
+        boolean changed = (prevLeft != leftVisible) || (prevShop != shopVisible) || (prevState != state) || !previousStatus.equals(leftStatus());
         return new UpdateResult(changed, verdict.globalVeto, leftVisible, shopVisible);
     }
 
@@ -312,6 +336,24 @@ final class OverlayVisibilityController {
         return !isLeftAllowed(nowMs, cfg);
     }
 
+    synchronized boolean stalled(long nowMs, OverlayVisibilityRules rules) {
+        checkStall(nowMs, rules);
+        return state == CaptureState.STALLED;
+    }
+
+    synchronized String leftStatus() {
+        switch (state) {
+            case IDLE: return "未授权";
+            case AUTH_LOST: return "重新授权";
+            case STALLED: return "恢复中";
+            case BACKGROUNDED: return "后台";
+            default:
+                if (leftVisible) return "藏左";
+                if (lastVerdict == null || lastVerdict.leftAllowed) return "识别中";
+                return lastVerdict.globalVeto || "board_occluded".equals(lastVerdict.leftReason) ? "已避让" : "待确认";
+        }
+    }
+
     synchronized String degradedNotice() {
         switch (state) {
             case IDLE:
@@ -325,6 +367,11 @@ final class OverlayVisibilityController {
             default:
                 return "";
         }
+    }
+
+    synchronized CalibrationPlan guidePlan(boolean usable) {
+        return usable && state != CaptureState.BACKGROUNDED ? CalibrationPlan.allow(true, true)
+                : CalibrationPlan.blocked("请返回横屏游戏画面");
     }
 
     synchronized CalibrationPlan evaluateCalibrationPlan(

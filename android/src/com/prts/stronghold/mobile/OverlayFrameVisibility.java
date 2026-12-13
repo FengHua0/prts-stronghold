@@ -215,8 +215,12 @@ final class OverlayFrameVisibility {
             h - (1080f - cfg.roiBlurBottom[3]) * baseScale,
             56, 14, edgeStep, cfg.blurEdgeGradThreshold
         );
-        if ((topEdge < cfg.blurTopEdgeMax && botEdge < cfg.blurBottomEdgeMax)
-                || Math.max(topEdge, botEdge) < cfg.blurMaxBandEdgeMax) {
+        // In combat the centered self selector survives flashes that wash out both bands.
+        // Require its dark backing, white label and separate next-player chevron.
+        boolean selector = ownCombatSelector(buf, safeLimit, w, h, rowStride, pixelStride, baseScale, cfg);
+        boolean blurred = (topEdge < cfg.blurTopEdgeMax && botEdge < cfg.blurBottomEdgeMax)
+                || Math.max(topEdge, botEdge) < cfg.blurMaxBandEdgeMax;
+        if (blurred && !selector) {
             return veto("modal_blur", topEdge, botEdge, 0f, 0f, 0f, 0f);
         }
 
@@ -291,9 +295,11 @@ final class OverlayFrameVisibility {
         PortraitResult portraits = evaluatePortraitAnchors(
             buf, safeLimit, w, h, rowStride, pixelStride, rOff, bOff,
             blackLeft, blackRight, naturalInset, Math.max(0, cutLeft), Math.max(0, cutRight),
-            effLeft, effRight, expectedUiScalePct, maxInset, cfg
+            effLeft, effRight, expectedUiScalePct, maxInset, selector || (rawShopPositive && shop.alignedPrices), cfg
         );
 
+        boolean combat = selector && !rawShopPositive && portraits.matchedSlots >= cfg.minMatchedPortraits;
+        if (blurred && !combat) return veto("modal_blur", topEdge, botEdge, centerDark, lowerDark, exitCrimson, clock.skyCyan);
         boolean boardChromeOk = (exitClear || clock.active) && !clock.loading;
         if (exitBlocked && rightClockBlocked) {
             boardChromeOk = !clock.loading;
@@ -317,7 +323,7 @@ final class OverlayFrameVisibility {
                 int r = buf.get(off+rOff)&255, g = buf.get(off+1)&255, b = buf.get(off+bOff)&255;
                 if ((r+g+b)/3 >= cfg.paperMin && Math.max(r,Math.max(g,b))-Math.min(r,Math.min(g,b)) < cfg.paperSat) pale++;
             }
-            if (pale >= 28*18*cfg.paperRatio) return veto("modal_light", topEdge, botEdge, centerDark, lowerDark, exitCrimson, clock.skyCyan);
+            if (!combat && pale >= 28*18*cfg.paperRatio) return veto("modal_light", topEdge, botEdge, centerDark, lowerDark, exitCrimson, clock.skyCyan);
             if (clock.loading) {
                 boardChromeOk = modal < cfg.scrimCenterDarkMin;
                 for (float[] area : new float[][]{cfg.roiExchange, cfg.roiReserve}) {
@@ -335,7 +341,7 @@ final class OverlayFrameVisibility {
                 }
             }
         }
-        boolean clockGateOk = !cfg.requireActiveClock || boardChromeOk;
+        boolean clockGateOk = combat || !cfg.requireActiveClock || boardChromeOk;
         boolean boardOpenOk = centerDark < cfg.boardCenterDarkMax && lowerDark < cfg.boardLowerDarkMax;
         boolean portraitsOk = portraits.matchedSlots >= cfg.minMatchedPortraits;
         boolean leftAllowed = portraitsOk && clockGateOk && boardOpenOk;
@@ -601,6 +607,27 @@ final class OverlayFrameVisibility {
         return r > 155 && g >= 85 && g <= 235 && b < 110 && (r - b) > 75;
     }
 
+    private static boolean ownCombatSelector(ByteBuffer buf, int limit, int w, int h, int stride, int pixel, float sc, OverlayVisibilityRules cfg) {
+        if (sc <= 0 || w < 400 * sc || h < 210 * sc) return false;
+        int dark = 0, label = 0, arrow = 0;
+        for (int y = 132; y <= 180; y += 3) {
+            int row = (h - Math.round(y * sc)) * stride;
+            for (int x = -60; x <= 340; x += 3) {
+                if (x > 60 && x < 276) continue;
+                int px = w/2 + Math.round(x * sc);
+                int i = row + px * pixel;
+                if (px >= w || i < 0 || i + 2 >= limit) return false;
+                int v = (buf.get(i)&255) + (buf.get(i+1)&255) + (buf.get(i+2)&255);
+                if (x <= 60 && v < 225) dark++;
+                if (v > 600) {
+                    if (Math.abs(x) <= 30) label++;
+                    if (x >= 276) arrow++;
+                }
+            }
+        }
+        return dark >= cfg.selectorDark && label >= cfg.selectorLabel && arrow >= cfg.selectorArrow;
+    }
+
     private static int shopPriceScore(
         ByteBuffer buf, int limit, int w, int h, int stride, int pixelStride, int rOff, int bOff,
         float x, float y, float sc
@@ -671,11 +698,28 @@ final class OverlayFrameVisibility {
                     }
                 }
                 if (gold < cfg.walletGoldMin || dark < cfg.walletDarkMin
-                        || grey < cfg.collapseGreyMin || bright < cfg.collapseBrightMin || bright > cfg.collapseBrightMax) {
-                    continue;
-                }
-                res.controls = true;
+                        || bright < cfg.collapseBrightMin || bright > cfg.collapseBrightMax) continue;
+                // Illustrated collapse buttons are not neutral grey. Require a strong wallet
+                // and multiple independent card headers before accepting that variant.
+                boolean illustrated = grey < cfg.collapseGreyMin;
+                if (illustrated && (grey * 4 < cfg.collapseGreyMin * 3 || gold < cfg.walletGoldMin * 4)) continue;
 
+                // Free offers have cyan zeroes on black price discs instead of gold digits.
+                int free = 0;
+                for (int slot = 0; slot < 4; slot++) {
+                    int cyan = 0, black = 0;
+                    for (int dy = -10; dy <= 10; dy += 2) for (int dx = -10; dx <= 10; dx += 2) {
+                        int px = Math.round(x + (151 + dx - slot * 220) * sc);
+                        int py = Math.round(y + (18 + dy) * sc);
+                        if (px < 0 || px >= w || py < 0 || py >= h) continue;
+                        int at = py * stride + px * pixelStride;
+                        if (at + 2 >= limit) continue;
+                        int r = buf.get(at+rOff)&255, g = buf.get(at+1)&255, b = buf.get(at+bOff)&255;
+                        if (g > 115 && g-r > 35 && b-r > 20) cyan++;
+                        if (r+g+b < 180) black++;
+                    }
+                    if (cyan >= cfg.freeCyan && black >= cfg.freeDark) free++;
+                }
                 int visSlots = 0;
                 int liveCards = 0;
                 int headers = 0;
@@ -719,6 +763,12 @@ final class OverlayFrameVisibility {
                         visSlots++;
                     }
                 }
+                if (free >= 3) {
+                    visSlots = Math.max(visSlots, free);
+                    liveCards = Math.max(liveCards, free);
+                }
+                if (illustrated && free < 3) continue;
+                res.controls = true;
                 int visScore = visSlots * 400 + liveCards * 120 + Math.min(gold, 24) + Math.min(bright, 24) + (pct % 5 == 0 ? 1 : 0);
                 if (visScore > bestVisScore) {
                     bestVisScore = visScore;
@@ -730,6 +780,7 @@ final class OverlayFrameVisibility {
                         int ps = shopPriceScore(buf, limit, w, h, stride, pixelStride, rOff, bOff, x - slot * 220f * sc, y, sc);
                         if (ps > 0) { prices++; alignment += ps; }
                     }
+                    prices = Math.max(prices, free);
                     int geomScore = (prices >= 3 ? 2000 + alignment * 20 : 0) + liveCards * 300 + headers
                         + Math.min(gold, 24) + Math.min(bright, 24) + (pct % 5 == 0 ? 1 : 0);
                     if (geomScore > bestGeomScore) {
@@ -763,15 +814,15 @@ final class OverlayFrameVisibility {
     private static PortraitResult evaluatePortraitAnchors(
         ByteBuffer buf, int limit, int w, int h, int stride, int pixelStride, int rOff, int bOff,
         int blackLeft, int blackRight, int naturalInset, int cutLeft, int cutRight,
-        int effLeft, int effRight, int expectedUiScalePct, int maxInset, OverlayVisibilityRules cfg
+        int effLeft, int effRight, int expectedUiScalePct, int maxInset, boolean strongUi, OverlayVisibilityRules cfg
     ) {
         PortraitResult result = new PortraitResult();
         int slack = Math.max(5, Math.round(w * 0.012f));
 
         // Pass 1: Strict 3-sided white square portrait scan (exact scale & origin discovery, KO-safe)
         double unit = Math.min(w / 1920.0, h / 1080.0);
-        int gap = Math.max(2, (int) Math.round(3 * unit));
-        int tol = Math.max(2, (int) Math.round(4 * unit));
+        int gap = Math.max(2, (int) Math.round((strongUi ? 4 : 3) * unit));
+        int tol = Math.max(2, (int) Math.round((strongUi ? 7 : 4) * unit));
         int step = Math.max(2, (int) Math.round(8 * unit));
         int endX = Math.min(w - gap - 1, (int) Math.round(w * 0.14 + 42 * unit));
         int bestQuality = 0;
@@ -838,20 +889,24 @@ final class OverlayFrameVisibility {
         // Pass 2: HP-bar + contrasted outer rim scan (resilient when colored PRTS overlay/wireframe sits on portrait border)
         int[] originCandidates = uniqueInts(
             bestEdgeAnchor != null ? bestEdgeAnchor.leftInset : -1,
-            effLeft, blackLeft, 0, cutLeft, naturalInset
+            effLeft, blackLeft, 0, cutLeft, naturalInset, strongUi ? (int)Math.round(5*unit) : -1
         );
-        int[] scaleCandidates = uniqueInts(
-            bestEdgeAnchor != null ? bestEdgeAnchor.uiScale : -1,
-            (expectedUiScalePct >= 90 && expectedUiScalePct <= 100) ? expectedUiScalePct : -1,
-            100, 98, 95, 93, 90
-        );
+        // Fine sampling is only safe with an independent combat or shelf anchor. Detail panels
+        // otherwise produce incidental pairs of HP-like patterns at nearby scales.
+        int edgeScale = bestEdgeAnchor == null ? -1 : bestEdgeAnchor.uiScale;
+        int[] scaleCandidates = strongUi
+                ? new int[]{expectedUiScalePct, edgeScale, 100, 98, 97, 95, 94, 93, 90}
+                : uniqueInts(edgeScale, expectedUiScalePct >= 90 && expectedUiScalePct <= 100 ? expectedUiScalePct : -1,
+                        100, 98, 95, 93, 90);
         int bestHpMatches = 0;
         for (int origin : originCandidates) {
             if (origin < 0 || origin > maxInset) continue;
             float baseSc = Math.min(Math.max(1, w - origin - Math.max(0, Math.min(maxInset, effRight))) / 1920f, h / 1080f);
             if (baseSc <= 0f) continue;
+            int tested = 0;
             for (int pct : scaleCandidates) {
-                if (pct < 90 || pct > 100) continue;
+                if (pct < 90 || pct > 100 || (tested & (1 << (pct-90))) != 0) continue;
+                tested |= 1 << (pct-90);
                 float sc = baseSc * (pct / 100f);
                 for (int count = 4; count >= 3; count--) {
                     int hits = 0;

@@ -58,6 +58,7 @@ final class SceneDiagnostics {
         boolean active = CovenantScanService.hasActiveProjection();
         try {
             JSONObject out = new JSONObject().put("width", w).put("height", h)
+                    .put("captureHealth", CovenantScanService.captureHealth())
                     .put("density", context.getResources().getDisplayMetrics().densityDpi)
                     .put("left", OverlayService.captureCutout(w, false)).put("right", OverlayService.captureCutout(w, true));
             synchronized (SceneDiagnostics.class) {

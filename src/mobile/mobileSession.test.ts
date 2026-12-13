@@ -1176,3 +1176,14 @@ test('MobileShopTargetSheet 与 buildAndroidShopTargetsPayload 支持盟约单�
     (globalThis as { localStorage?: unknown }).localStorage = origLocalStorage;
   }
 });
+
+test('Android Full/Lite 第12回合凑炎包含老鲤且不受校准共享状态影响', async () => {
+  const { buildAndroidShopTargetsPayload } = await import('./MobileShopTargetSheet');
+  const { createEmptyShopTargetUserState } = await import('../desktop/shopTargetStore');
+  for (const productMode of ['full', 'telemetry'] as const) {
+    const payload = buildAndroidShopTargetsPayload({ productMode, round: 12, enabled: true,
+      userState: { ...createEmptyShopTargetUserState(), covenants: ['炎'] }, bannedOperators: [] });
+    assert.equal(payload.covenantNames.length, 25);
+    assert.ok(payload.covenantNames.includes('老鲤'));
+  }
+});

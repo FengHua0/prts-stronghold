@@ -63,7 +63,18 @@ function CutoutControls({
 }
 
 // 两版悬浮窗的实时页和系统菜单使用相同的极简校准入口，高级屏距默认折叠。
+function useDrawerGuide(open: boolean) {
+  useEffect(() => {
+    if (!open) return;
+    const bridge = window.PRTSOverlay as { calibrationGuide?: (visible: boolean) => void } | undefined;
+    bridge?.calibrationGuide?.(true);
+    return () => bridge?.calibrationGuide?.(false);
+  }, [open]);
+}
+
 export function OverlayCutoutControls(props: MobileCalibrationProps & { onOpenCalibration?: () => void }) {
+  const [adjusting, setAdjusting] = useState(false);
+  useDrawerGuide(adjusting);
   const [previewNonce, setPreviewNonce] = useState(0);
   useEffect(() => {
     if (!previewNonce) return;
@@ -104,7 +115,7 @@ export function OverlayCutoutControls(props: MobileCalibrationProps & { onOpenCa
         <button type="button" className="m-ov-shop-lib-btn" data-testid="mobile-hud-calibration"
           onClick={props.onOpenCalibration}>框位校准</button>
       )}
-      <details className="m-ov-cutout-adv" data-testid="mobile-ov-cutout-advanced">
+      <details onToggle={event => setAdjusting(event.currentTarget.open)} className="m-ov-cutout-adv" data-testid="mobile-ov-cutout-advanced">
         <summary>屏距微调</summary>
         <div className="m-ov-cutout-adv-row">
           <CutoutControls {...props} />
@@ -332,6 +343,7 @@ export function MobileCalibrationPanel({
   const settings = { calibration, diagnostics, supportsShopPositionLock, supportsLeftPositionLock, cutoutMarginPct, onSetCutoutMarginPct };
   const adjusted = cutoutMarginPct >= 0 || (Object.keys(calibration) as (keyof typeof calibration)[])
     .some(key => calibration[key] !== DEFAULT_ANDROID_OVERLAY_CALIBRATION[key]);
+  useDrawerGuide(overlay && expanded && !!onUpdateCalibration);
   const alignment = typeof window === 'undefined' ? undefined : window.PRTSOverlay as {
     diagnostic?(): string;
     getAlignmentStatus?(): string;

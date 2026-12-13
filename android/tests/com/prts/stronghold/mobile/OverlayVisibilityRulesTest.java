@@ -25,6 +25,7 @@ public final class OverlayVisibilityRulesTest {
     }
 
     public static void main(String[] args) throws Exception {
+        testCaptureRecoveryAndGuides();
         testTextureBank();
         testHotReadRulesAndClamping();
         testFramePositiveAnchorsAndVetoes();
@@ -33,6 +34,42 @@ public final class OverlayVisibilityRulesTest {
         testOverlayServiceAuthLossTransition();
         testClickThroughAndDockedRibbonBounds();
         System.out.println("OverlayVisibilityRules: " + checks + " checks passed");
+    }
+
+    private static void testCaptureRecoveryAndGuides() {
+        OverlayVisibilityController.FrameHealth health = new OverlayVisibilityController.FrameHealth();
+        health.reset(1000);
+        check(!health.needsRebind(4999, 0, 4000, true), "first-frame grace");
+        check(health.needsRebind(5000, 0, 4000, true), "first surface rebind");
+        check(!health.needsRebind(12999, 0, 4000, true), "backoff");
+        check(health.needsRebind(13000, 0, 4000, true) && health.needsRebind(29000, 0, 4000, true), "bounded backoff");
+        check(!health.needsRebind(100000, 0, 4000, true), "stop after three attempts");
+        check(!health.needsRebind(100010, 100005, 4000, true), "new frame resets budget");
+        check(health.needsRebind(104005, 100005, 4000, true), "retry after new stall");
+        check(!health.needsRebind(150000, 100005, 4000, false), "no recovery offscreen");
+        OverlayVisibilityController c = new OverlayVisibilityController();
+        OverlayVisibilityRules rules = OverlayVisibilityRules.defaults();
+        check("未授权".equals(c.leftStatus()) && c.guidePlan(true).drawLeft && c.guidePlan(true).drawShop,
+                "explicit guide draws both without capture while business overlay stays off");
+        c.onProjectionStarted(1, 1000);
+        check("识别中".equals(c.leftStatus()), "first frame not reported as avoidance");
+        c.observeVerdict(1, verdict(true, false, false, ""), 1100, rules);
+        c.observeVerdict(1, verdict(true, false, false, ""), 1200, rules);
+        check(c.observeVerdict(1, verdict(false, false, false, "no_board_chrome"), 1300, rules).leftVisible,
+                "one uncertain sample cannot blink the strip");
+        check(!c.observeVerdict(1, verdict(false, false, true, "modal_texture"), 1400, rules).leftVisible
+                && c.guidePlan(true).drawLeft && c.guidePlan(true).drawShop, "modal veto immediate, guide independent");
+        check(c.checkStall(5000, rules) && "恢复中".equals(c.leftStatus()) && c.guidePlan(true).canStart, "stall is not a modal");
+        check(c.stalled(5001, rules), "watchdog still observes a stall consumed by the ribbon");
+        c.markCleanFrameRequiredFrom(5010);
+        check(c.evaluateCalibrationPlan(true, true, true, true, true, 5011, rules).waitForFreshFrame,
+                "drawer pause cannot reject a pick or approve a stale frame");
+        c.onProjectionAuthLost(2, 5100);
+        c.markCleanFrameRequiredFrom(5110);
+        check("重新授权".equals(c.leftStatus()) && c.guidePlan(true).canStart && !c.guidePlan(false).canStart,
+                "revoked token never required for a safe guide");
+        AndroidOverlayGeometry.ScreenLayout layout = AndroidOverlayGeometry.computeScreenLayout(2750,1260,126,0,-1,2.4f,-1,-1,1);
+        check(layout.gameLeft == 126 && layout.gameW == 2624, "asymmetric notch is not doubled");
     }
 
     private static void testTextureBank() throws Exception {

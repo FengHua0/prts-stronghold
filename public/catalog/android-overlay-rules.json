@@ -6,6 +6,8 @@
     "probeIntervalMs": 220,
     "watchdogActiveIntervalMs": 450,
     "frameStallMs": 2600,
+    "recoveryDelayMs": 4000,
+    "probeBudgetMs": 24,
     "calibrationVerifyTimeoutMs": 1400
   },
   "hysteresis": {
@@ -23,6 +25,9 @@
     "requireVisualAnchorWhenIdle": true
   },
   "globalVeto": {
+    "selectorDark": 380,
+    "selectorLabel": 12,
+    "selectorArrow": 14,
     "paperRatio": 0.55, "paperMin": 140, "paperSat": 48,
     "minCenterNonBlackRatio": 0.30,
     "nonBlackChannelMin": 12,
@@ -62,6 +67,8 @@
     "clockAmberMin": 0.25
   },
   "shopAnchor": {
+    "freeCyan": 5,
+    "freeDark": 32,
     "minSlots": 3,
     "walletGoldMin": 2,
     "walletDarkMin": 36,

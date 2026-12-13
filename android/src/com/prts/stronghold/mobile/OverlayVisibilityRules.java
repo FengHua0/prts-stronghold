@@ -34,7 +34,7 @@ final class OverlayVisibilityRules {
     // Timing
     final long probeIntervalMs;
     final long watchdogActiveIntervalMs;
-    final long frameStallMs;
+    final long frameStallMs, recoveryDelayMs, probeBudgetMs;
     final long calibrationVerifyTimeoutMs;
 
     // Hysteresis
@@ -109,13 +109,14 @@ final class OverlayVisibilityRules {
     final float[] roiClockFromRight, roiExchange, roiReserve, roiModal, roiPaper;
     final float combatEdgeMin, modalDarkMax, paperRatio;
     final int paperMin, paperSat;
+    final int selectorDark, selectorLabel, selectorArrow, freeCyan, freeDark;
 
     private OverlayVisibilityRules(
         boolean enabled, int schemaVersion,
         String source,
         long probeIntervalMs,
         long watchdogActiveIntervalMs,
-        long frameStallMs,
+        long frameStallMs, long recoveryDelayMs, long probeBudgetMs,
         long calibrationVerifyTimeoutMs,
         int leftShowFrames,
         int leftHideFrames,
@@ -175,7 +176,8 @@ final class OverlayVisibilityRules {
         float[] roiExitDoor,
         float[] roiBoardCenter,
         float[] roiBoardLower,
-        float[] roiClockFromRight, float[] exchange, float[] reserve, float[] modal, float[] paper, float combatEdgeMin, float modalDarkMax, float paperRatio, int paperMin, int paperSat
+        float[] roiClockFromRight, float[] exchange, float[] reserve, float[] modal, float[] paper, float combatEdgeMin, float modalDarkMax, float paperRatio, int paperMin, int paperSat,
+        int selectorDark, int selectorLabel, int selectorArrow, int freeCyan, int freeDark
     ) {
         this.enabled = enabled;
         this.schemaVersion = schemaVersion;
@@ -183,6 +185,8 @@ final class OverlayVisibilityRules {
         this.probeIntervalMs = probeIntervalMs;
         this.watchdogActiveIntervalMs = watchdogActiveIntervalMs;
         this.frameStallMs = frameStallMs;
+        this.recoveryDelayMs = recoveryDelayMs;
+        this.probeBudgetMs = probeBudgetMs;
         this.calibrationVerifyTimeoutMs = calibrationVerifyTimeoutMs;
         this.leftShowFrames = leftShowFrames;
         this.leftHideFrames = leftHideFrames;
@@ -250,12 +254,14 @@ final class OverlayVisibilityRules {
         this.combatEdgeMin = combatEdgeMin;
         this.modalDarkMax = modalDarkMax;
         this.paperRatio = paperRatio; this.paperMin = paperMin; this.paperSat = paperSat;
+        this.selectorDark = selectorDark; this.selectorLabel = selectorLabel; this.selectorArrow = selectorArrow;
+        this.freeCyan = freeCyan; this.freeDark = freeDark;
     }
 
     private static OverlayVisibilityRules buildDefaults() {
         return new OverlayVisibilityRules(
             true, 1, "builtin-default",
-            220L, 450L, 2600L, 1400L,
+            220L, 450L, 2600L, 4000L, 24L, 1400L,
             2, 1, 2, 1, 1,
             true, true, true, true, true,
             0.30f, 12, 34, 0.075f, 0.045f, 0.050f,
@@ -271,7 +277,8 @@ final class OverlayVisibilityRules {
             new float[]{420f, 460f, 1500f, 740f},
             new float[]{200f, 38f, 90f, 112f},
             new float[]{10, 890, 275, 1075}, new float[]{1635, 810, 1915, 990},
-            new float[]{575, 470, 1345, 660}, new float[]{1005, 470, 1300, 650}, 0.045f, 0.58f, 0.55f, 140, 48
+            new float[]{575, 470, 1345, 660}, new float[]{1005, 470, 1300, 650}, 0.045f, 0.58f, 0.55f, 140, 48,
+            380, 12, 14, 5, 32
         );
     }
 
@@ -436,6 +443,8 @@ final class OverlayVisibilityRules {
                 clampLong(timing, "probeIntervalMs", d.probeIntervalMs, 80L, 1000L),
                 clampLong(timing, "watchdogActiveIntervalMs", d.watchdogActiveIntervalMs, 150L, 2000L),
                 clampLong(timing, "frameStallMs", d.frameStallMs, 800L, 10000L),
+                clampLong(timing, "recoveryDelayMs", d.recoveryDelayMs, 2500L, 15000L),
+                clampLong(timing, "probeBudgetMs", d.probeBudgetMs, 8L, 80L),
                 clampLong(timing, "calibrationVerifyTimeoutMs", d.calibrationVerifyTimeoutMs, 400L, 5000L),
 
                 clampInt(hyst, "leftShowFrames", d.leftShowFrames, 1, 6),
@@ -507,7 +516,11 @@ final class OverlayVisibilityRules {
                 clampFloat(left, "combatEdgeMin", d.combatEdgeMin, 0.02f, 0.4f),
                 clampFloat(left, "modalDarkMax", d.modalDarkMax, 0.25f, 0.9f),
                 clampFloat(veto, "paperRatio", d.paperRatio, 0.25f, 0.9f),
-                clampInt(veto, "paperMin", d.paperMin, 100, 240), clampInt(veto, "paperSat", d.paperSat, 10, 100)
+                clampInt(veto, "paperMin", d.paperMin, 100, 240), clampInt(veto, "paperSat", d.paperSat, 10, 100),
+                clampInt(veto, "selectorDark", d.selectorDark, 250, 700),
+                clampInt(veto, "selectorLabel", d.selectorLabel, 6, 100),
+                clampInt(veto, "selectorArrow", d.selectorArrow, 6, 100),
+                clampInt(shop, "freeCyan", d.freeCyan, 3, 40), clampInt(shop, "freeDark", d.freeDark, 16, 100)
             );
         } catch (JSONException ignored) {
             return DEFAULTS;

@@ -18,11 +18,14 @@ export function diagnosticDocument(raw: unknown, mobile: boolean) {
   const lightMap = typeof data.lightMap === 'string' && /^[0-9a-f]{288}$/.test(data.lightMap) ? data.lightMap : '';
   const events = Array.isArray(data.events) ? data.events.slice(-16).filter(row => Array.isArray(row)
     && row.length === 6 && row.every(n => n === 0 || n === 1)).map(row => row.join('  ')) : [];
+  const health = mobile && typeof data.captureHealth === 'string'
+    && /^(inactive|visible=(true|false), frameAgeMs=-?\d{1,16}, probeMs=\d{1,16}, rebinds=\d{1,10})$/.test(data.captureHealth)
+    ? `<p>采集状态：${data.captureHealth}</p>` : '';
   const cells = Array.from(lightMap, n => `<i style="background:#${n.repeat(3)}"></i>`).join('');
   return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><title>浮层诊断</title>
 <style>body{font:16px/1.6 sans-serif;max-width:640px;margin:1em auto;padding:1em}div{display:grid;grid-template-columns:repeat(24,1fr)}i{aspect-ratio:1}</style>
 <h1>浮层诊断 · ${mobile ? 'Android' : 'Windows'}</h1><p>画面 ${number('width')} × ${number('height')} · ${mobile ? 'DPI' : '缩放 %'} ${number('density')} · 左右边距 ${number('left')} / ${number('right')} px</p>
-<h2>脱敏亮度图</h2>${cells ? `<div>${cells}</div>` : '暂无有效游戏帧，未保存屏幕内容。'}
+${health}<h2>脱敏亮度图</h2>${cells ? `<div>${cells}</div>` : '暂无有效游戏帧，未保存屏幕内容。'}
 <h2>最近状态（0 否 / 1 是）</h2><p>${mobile ? '投屏、全局遮挡、左框、商店、队友数据、商店数据' : '前台、拖动、左框、商店、队友数据、商店数据'}</p><pre>${events.join('\n') || '未采样'}</pre></html>`;
 }
 
