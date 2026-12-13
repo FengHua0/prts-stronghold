@@ -903,6 +903,7 @@ public final class VpnCodecAndWireTest {
         testBossMilestonesAndSceneBonds();
         testRealtimeFrames();
         testGroupCoverageAndFixedAnchors();
+        testBossCombatDurationExcludesPreSpawnAndPostKill();
         testRealtimeBoardAndEscapes();
         testLocalLeakSettlementPrecedence();
         testOwnVpnNetworkDetection();
@@ -1474,6 +1475,59 @@ public final class VpnCodecAndWireTest {
             for (BattleCaptureState.BossPlayerRow player : BattleCaptureState.buildBossSnapshot().players)
                 if (player.seat == 3) check(player.isLowerBound, "official-only player");
         }
+    }
+
+    private static byte[] buildStep348Body(int seq, int remainHp, int countdownSec, int op20Seat, int op20Ident, int op20Dmg) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        int opCount = 2 + (op20Dmg >= 0 ? 1 : 0);
+        out.writeInt(seq);
+        out.writeInt(100);
+        out.writeShort(opCount);
+        out.writeByte(8); out.writeShort(2); out.writeInt(remainHp); out.writeInt(1);
+        out.writeByte(9); out.writeShort(2); out.writeInt(countdownSec); out.writeInt(0);
+        if (op20Dmg >= 0) {
+            out.writeByte(20); out.writeShort(3); out.writeInt(op20Seat); out.writeInt(op20Ident); out.writeInt(op20Dmg);
+        }
+        return bytes.toByteArray();
+    }
+
+    private static void testBossCombatDurationExcludesPreSpawnAndPostKill() throws Exception {
+        // 1. Normal boss fight: 8s pre-spawn intro (countdown 120 -> 112), first damage at seq=80,
+        //    kill at seq=280, plus trailing post-kill settlement frames up to seq=315.
+        BattleCaptureState.resetMatch();
+        byte[] sceneBody = buildMinimalSceneBody(6, 14, 20, null, 0, 0, null, 10_000_000, null);
+        BattleCaptureState.accept(StrongholdWireDecoder.decodeMessage(1, 302, sceneBody, 0, sceneBody.length));
+        for (int seq : new int[]{1, 20, 79}) {
+            byte[] b = buildStep348Body(seq, 10_000_000, 120 - seq / 10, -1, 0, -1);
+            BattleCaptureState.accept(StrongholdWireDecoder.decodeMessage(1, 348, b, 0, b.length));
+        }
+        // Before first damage lands, elapsedSec is 0 and DPS is 0 (intro not counted)
+        BattleCaptureState.BossSnapshot preSnap = BattleCaptureState.buildBossSnapshot();
+        check(preSnap.elapsedSec == 0 && preSnap.teamDps == 0, "pre-spawn intro does not tick combat elapsedSec");
+
+        // First hit at seq=80, kill at seq=280, trailing frames at seq=300 & 315
+        for (int[] f : new int[][]{{80, 9_500_000, 112, 500_000}, {180, 5_000_000, 102, 5_000_000}, {280, 0, 92, 10_000_000}, {315, 0, 88, 10_000_000}}) {
+            byte[] b = buildStep348Body(f[0], f[1], f[2], 1, 42, f[3]);
+            BattleCaptureState.accept(StrongholdWireDecoder.decodeMessage(1, 348, b, 0, b.length));
+        }
+        BattleCaptureState.BossSnapshot killSnap = BattleCaptureState.buildBossSnapshot();
+        org.json.JSONObject r14 = new org.json.JSONObject(BattleCaptureState.json()).getJSONObject("bossRounds").getJSONObject("14");
+        check(Math.abs(r14.getDouble("boss_duration") - 20.1) < 1e-6, "Android excludes 8s pre-spawn and 3.5s post-kill tail: " + r14.getDouble("boss_duration"));
+        check(killSnap.elapsedSec == 20, "Android BossSnapshot elapsedSec matches 20s combat window: " + killSnap.elapsedSec);
+        check(killSnap.teamDps == 500_000, "Android teamDps uses true 20s combat duration: " + killSnap.teamDps);
+
+        // 2. Midstream join at seq=600 when boss already lost 60% HP -> must NOT subtract seq=600!
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.accept(StrongholdWireDecoder.decodeMessage(1, 302, sceneBody, 0, sceneBody.length));
+        byte[] mid1 = buildStep348Body(600, 4_000_000, 60, 1, 42, 6_000_000);
+        byte[] mid2 = buildStep348Body(620, 0, 58, 1, 42, 10_000_000);
+        byte[] midTail = buildStep348Body(650, 0, 55, 1, 42, 10_000_000);
+        BattleCaptureState.accept(StrongholdWireDecoder.decodeMessage(1, 348, mid1, 0, mid1.length));
+        BattleCaptureState.accept(StrongholdWireDecoder.decodeMessage(1, 348, mid2, 0, mid2.length));
+        BattleCaptureState.accept(StrongholdWireDecoder.decodeMessage(1, 348, midTail, 0, midTail.length));
+        org.json.JSONObject midRow = new org.json.JSONObject(BattleCaptureState.json()).getJSONObject("bossRounds").getJSONObject("14");
+        check(Math.abs(midRow.getDouble("boss_duration") - 62.0) < 1e-6, "Midstream join freezes at kill seq=620 without subtracting join seq: " + midRow.getDouble("boss_duration"));
     }
 
     private static void testRealtimeBoardAndEscapes() throws Exception {

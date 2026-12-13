@@ -489,6 +489,10 @@ final class BattleCaptureState {
         Integer liveHp, countdown, cleared;
         long countdownOrder = Long.MIN_VALUE, rankOrder = Long.MIN_VALUE;
         int maxStepSeq;
+        int zeroDamageSeq;
+        int preCombatMaxSeq;
+        int combatStartSeq;
+        int killSeq;
         long liveHpOrder = Long.MIN_VALUE;
         final Set<Integer> observedStepSeqs = new HashSet<>();
         final Set<Integer> uplinkSeqs = new HashSet<>();
@@ -496,6 +500,45 @@ final class BattleCaptureState {
         final Map<Integer, Set<Integer>> acks = new HashMap<>();
         final Map<Integer, Integer> uplink = new HashMap<>();
         List<Integer> official = Collections.emptyList();
+
+        void notePreCombat(int seq) {
+            if (seq <= 0 || seq > 36000) return;
+            if (zeroDamageSeq == 0 || seq < zeroDamageSeq) zeroDamageSeq = seq;
+            if (combatStartSeq == 0 || seq < combatStartSeq) {
+                if (seq > preCombatMaxSeq) preCombatMaxSeq = seq;
+            }
+        }
+
+        void noteCombatDamage(int seq) {
+            if (seq <= 0 || seq > 36000) return;
+            if (combatStartSeq == 0 || seq < combatStartSeq) {
+                combatStartSeq = seq;
+                if (preCombatMaxSeq >= seq) {
+                    preCombatMaxSeq = 0;
+                }
+            }
+        }
+
+        void noteKill(int seq) {
+            if (seq <= 0 || seq > 36000) return;
+            if (killSeq == 0 || seq < killSeq) killSeq = seq;
+        }
+
+        double combatDurationSec() {
+            if (maxStepSeq <= 0) return -1.0;
+            if (zeroDamageSeq > 0 && combatStartSeq == 0) return 0.0;
+            int endSeq = killSeq > 0 ? Math.max(killSeq, combatStartSeq) : maxStepSeq;
+            int originSeq = 0;
+            if (zeroDamageSeq > 0 && combatStartSeq > 0 && zeroDamageSeq <= combatStartSeq) {
+                if (preCombatMaxSeq > 0 && preCombatMaxSeq < combatStartSeq) {
+                    originSeq = Math.max(combatStartSeq - 15, preCombatMaxSeq);
+                } else {
+                    originSeq = Math.max(0, combatStartSeq - 1);
+                }
+            }
+            double raw = Math.round(Math.max(0, endSeq - originSeq) * 10.0) / 100.0;
+            return Math.max(1.0, raw);
+        }
     }
 
     private static BossFrames bossFrames = new BossFrames();
@@ -549,6 +592,8 @@ final class BattleCaptureState {
     private static final Map<Integer, Integer> bossMilestonePctBySeat = new HashMap<>();
     private static long bossStartMs = 0;
     private static long bossLastMs = 0;
+    private static long bossCombatStartMs = 0;
+    private static long bossCombatEndMs = 0;
 
     private static final Map<Integer, String> playerNames = new HashMap<>();
     private static final Map<Integer, Integer> hpBySeat = new HashMap<>();
@@ -971,6 +1016,8 @@ final class BattleCaptureState {
         bossMaxHp = 0;
         bossStartMs = 0;
         bossLastMs = 0;
+        bossCombatStartMs = 0;
+        bossCombatEndMs = 0;
         playerNames.clear();
         hpBySeat.clear();
         shopLevelBySeat.clear();
@@ -1125,6 +1172,8 @@ final class BattleCaptureState {
                     bossHp = -1;
                     bossStartMs = now;
                     bossLastMs = now;
+                    bossCombatStartMs = 0;
+                    bossCombatEndMs = 0;
                     bossMaxHp = 0;
                     bossDamageBySeat.clear();
                 }
@@ -1134,6 +1183,13 @@ final class BattleCaptureState {
                 if ("boss".equals(ev.phase) && bossStartMs == 0) {
                     bossStartMs = now;
                     bossLastMs = now;
+                    bossCombatStartMs = 0;
+                    bossCombatEndMs = 0;
+                }
+                if (("settle".equals(ev.phase) || "end".equals(ev.phase))
+                        && bossCombatStartMs > 0 && bossCombatEndMs == 0
+                        && (ev.round == bossRoundNumber || currentRound == bossRoundNumber)) {
+                    bossCombatEndMs = now;
                 }
                 phase = ev.phase;
                 confirmedPhaseRound = ev.round > 0 ? ev.round : currentRound;
@@ -1209,6 +1265,7 @@ final class BattleCaptureState {
                 || ev.defeatedBossRounds.contains(bossRoundNumber))) || ev.defeatedBossRounds.contains(ev.round))) bossDefeated = true;
             if (bossDefeated) {
                 bossHp = 0;
+                if (bossCombatEndMs == 0) bossCombatEndMs = now;
                 if (bossRoundNumber > 0) defeatedBossRounds.add(bossRoundNumber);
             }
         } else if ("step".equals(ev.kind) || "uplink".equals(ev.kind)) {
@@ -1230,8 +1287,10 @@ final class BattleCaptureState {
         } else if ("broadcast_milestone".equals(ev.kind)) {
             recordBroadcastMilestone(ev);
         } else if ("boss_ratio".equals(ev.kind)) {
-            for (Map.Entry<Integer, Integer> e : ev.bossMilestonePctBySeat.entrySet())
+            for (Map.Entry<Integer, Integer> e : ev.bossMilestonePctBySeat.entrySet()) {
                 bossMilestonePctBySeat.merge(e.getKey(), e.getValue(), Math::max);
+                if (e.getValue() != null && e.getValue() > 0 && bossCombatStartMs == 0) bossCombatStartMs = now;
+            }
         } else if ("preparation".equals(ev.kind)) {
             // 同席已有新棋盘时拒绝旧快照；中途入局仍可用其他席位的首包补齐本数。
             if (ev.round > 0 && ev.round < currentRound) {
@@ -1959,12 +2018,19 @@ final class BattleCaptureState {
 
     private static boolean applyBossSteps(StrongholdWireDecoder.Event ev, boolean uplink) {
         boolean changed = false;
+        long now = System.currentTimeMillis();
         for (StrongholdWireDecoder.Step step : ev.steps) {
-            if (uplink) bossFrames.uplinkSeqs.add(step.seq);
-            else if (step.seq > 0 && step.seq <= 36000) {
+            if (uplink) {
+                bossFrames.uplinkSeqs.add(step.seq);
+                if (step.seq > 0 && step.seq <= 36000) {
+                    bossFrames.maxStepSeq = Math.max(bossFrames.maxStepSeq, step.seq);
+                }
+            } else if (step.seq > 0 && step.seq <= 36000) {
                 changed |= bossFrames.observedStepSeqs.add(step.seq);
                 bossFrames.maxStepSeq = Math.max(bossFrames.maxStepSeq, step.seq);
             }
+            boolean stepHadDamage = false;
+            boolean stepProvedZeroDamage = false;
             for (int i = 0; i < step.ops.size(); i++) {
                 int op = step.ops.get(i);
                 List<Integer> p = step.params.get(i);
@@ -1975,15 +2041,29 @@ final class BattleCaptureState {
                     if (seat >= 1 && seat <= 4 && damage > 0 && damage < 20000000
                             && bossFrames.hitFrames.add(step.seq + ":" + ev.seat + ":" + i + ":" + p)) {
                         bossFrames.uplink.merge(seat, damage, Integer::sum);
+                        bossFrames.noteCombatDamage(step.seq);
+                        if (bossCombatStartMs == 0) bossCombatStartMs = now;
+                        stepHadDamage = true;
                         changed = true;
                     }
                 } else if (op == 8 && p.size() >= 2) {
                     int hp = p.get(0), group = p.get(1);
+                    if (hp >= 0 && bossMaxHp > 0) {
+                        if (hp < bossMaxHp) {
+                            stepHadDamage = true;
+                            bossFrames.noteCombatDamage(step.seq);
+                            if (bossCombatStartMs == 0) bossCombatStartMs = now;
+                        } else if (hp == bossMaxHp) {
+                            stepProvedZeroDamage = true;
+                        }
+                    }
                     if (order >= bossFrames.liveHpOrder && hp >= 0 && (bossMaxHp <= 0 || hp <= bossMaxHp)) {
                         bossFrames.liveHpOrder = order;
                         if (hp == 0) {
                             bossDefeated = true;
                             defeatedBossRounds.add(bossRoundNumber);
+                            bossFrames.noteKill(step.seq);
+                            if (bossCombatEndMs == 0) bossCombatEndMs = now;
                         }
                         bossFrames.liveHp = defeatedBossRounds.contains(bossRoundNumber) ? 0 : hp;
                         changed = true;
@@ -1996,12 +2076,29 @@ final class BattleCaptureState {
                     bossFrames.countdown = Math.max(0, p.get(0));
                     bossFrames.cleared = Math.max(0, p.get(1));
                     bossFrames.countdownOrder = order;
+                    if (bossFrames.countdown >= 115 && step.seq > 0 && step.seq <= 80) {
+                        stepProvedZeroDamage = true;
+                    }
                     changed = true;
                 } else if (op == 20 && !p.isEmpty() && p.size() % 3 == 0 && order > bossFrames.rankOrder) {
+                    for (int k = 2; k < p.size(); k += 3) {
+                        if (p.get(k) > 0) {
+                            stepHadDamage = true;
+                            bossFrames.noteCombatDamage(step.seq);
+                            if (bossCombatStartMs == 0) bossCombatStartMs = now;
+                            break;
+                        }
+                    }
                     bossFrames.official = p;
                     bossFrames.rankOrder = order;
                     changed = true;
                 }
+            }
+            if (!uplink && step.seq > 0 && step.seq <= 36000 && !stepHadDamage
+                    && (stepProvedZeroDamage
+                        || (bossFrames.combatStartSeq == 0 && step.seq <= 30)
+                        || (bossFrames.zeroDamageSeq > 0 && (bossFrames.combatStartSeq == 0 || step.seq < bossFrames.combatStartSeq)))) {
+                bossFrames.notePreCombat(step.seq);
             }
         }
         return changed;
@@ -2304,6 +2401,10 @@ final class BattleCaptureState {
                 bossStartMs = now;
                 changed = true;
             }
+            if (bossCombatStartMs == 0) {
+                bossCombatStartMs = now;
+                changed = true;
+            }
             bossLastMs = now;
             long curSec = (bossLastMs - bossStartMs) / 1000L;
             if (curSec != prevSec) changed = true;
@@ -2574,13 +2675,25 @@ final class BattleCaptureState {
             teamDmg = (int)Math.min(Integer.MAX_VALUE, (long)teamDmg + damage);
             rawSeats.add(new int[] {s, damage});
         }
-        long elapsedMs = (bossStartMs > 0 && bossLastMs >= bossStartMs) ? (bossLastMs - bossStartMs) : 0;
-        int elapsedSec = bossFrames.maxStepSeq > 0 ? Math.max(1, (int) Math.round(bossFrames.maxStepSeq * 0.1))
-            : Math.max(1, (int) Math.round(elapsedMs / 1000.0));
+        double stepDur = bossFrames.combatDurationSec();
+        int elapsedSec;
+        if (stepDur == 0.0) {
+            elapsedSec = 0;
+        } else if (stepDur > 0.0) {
+            elapsedSec = Math.max(1, (int) Math.round(stepDur));
+        } else if (bossCombatStartMs > 0) {
+            long endMs = bossCombatEndMs > 0 ? bossCombatEndMs : bossLastMs;
+            long elapsedMs = endMs >= bossCombatStartMs ? (endMs - bossCombatStartMs) : 0L;
+            elapsedSec = Math.max(1, (int) Math.round(elapsedMs / 1000.0));
+        } else {
+            long elapsedMs = (bossStartMs > 0 && bossLastMs >= bossStartMs) ? (bossLastMs - bossStartMs) : 0;
+            elapsedSec = teamDmg > 0 ? Math.max(1, (int) Math.round(elapsedMs / 1000.0)) : 0;
+        }
+        int dpsDiv = Math.max(1, elapsedSec);
         int attributed = teamDmg;
         if (bossFrames.liveHp != null && bossMaxHp > 0) teamDmg = bossMaxHp - bossFrames.liveHp;
         if (bossDefeated && bossMaxHp > 0) teamDmg = Math.max(teamDmg, bossMaxHp);
-        int teamDps = teamDmg > 0 ? Math.round((float) teamDmg / elapsedSec) : 0;
+        int teamDps = teamDmg > 0 ? Math.round((float) teamDmg / dpsDiv) : 0;
 
         int effMaxHp = bossMaxHp;
         int effectiveBossHp = bossDefeated ? 0 : bossFrames.liveHp != null ? bossFrames.liveHp : bossHp;
@@ -2598,7 +2711,7 @@ final class BattleCaptureState {
         for (int i = 0; i < rawSeats.size(); i++) {
             int s = rawSeats.get(i)[0];
             int d = rawSeats.get(i)[1];
-            int dps = d > 0 ? Math.round((float) d / elapsedSec) : 0;
+            int dps = d > 0 ? Math.round((float) d / dpsDiv) : 0;
             int bossHpPct = effMaxHp > 0 ? (int)Math.min(100, Math.max(0, Math.floor(((float)d / (float)effMaxHp) * 100.0f))) : 0;
             bossHpPct = Math.max(bossHpPct, bossMilestonePctBySeat.getOrDefault(s, 0));
             int share = effMaxHp > 0 ? bossHpPct : attributed > 0 ? (int)((long)d * 100 / attributed) : 0;
@@ -2712,12 +2825,18 @@ final class BattleCaptureState {
                 row.put("boss_plan", planObj);
             }
             Integer live = bossDefeated ? Integer.valueOf(0) : bossFrames.liveHp;
+            double reportDur = bossFrames.combatDurationSec();
+            Object bossDurationVal = reportDur > 0.0
+                ? Double.valueOf(reportDur)
+                : (reportDur == 0.0
+                    ? JSONObject.NULL
+                    : (buildBossSnapshot().elapsedSec > 0 ? Integer.valueOf(buildBossSnapshot().elapsedSec) : JSONObject.NULL));
             return row.put("boss_hp", bossMaxHp > 0 ? bossMaxHp : JSONObject.NULL)
                 .put("boss_live_hp", live == null ? JSONObject.NULL : live)
                 .put("boss_dealt_hp", live != null && bossMaxHp > 0 ? Math.max(0, bossMaxHp - live) : JSONObject.NULL)
                 .put("boss_countdown_sec", bossFrames.countdown == null ? JSONObject.NULL : bossFrames.countdown)
                 .put("boss_cleared_enemies", bossFrames.cleared == null ? JSONObject.NULL : bossFrames.cleared)
-                .put("boss_duration", bossFrames.maxStepSeq > 0 ? Math.max(1.0, Math.round(bossFrames.maxStepSeq * 10.0) / 100.0) : buildBossSnapshot().elapsedSec)
+                .put("boss_duration", bossDurationVal)
                 .put("boss_damage", seatValues(bossDamageBySeat)).put("boss_percent", seatValues(bossMilestonePctBySeat))
                 .put("boss_official", official).put("boss_uplink", seatValues(bossFrames.uplink))
                 .put("boss_group_coverage", coverage).put("boss_ended", bossDefeated || currentRound > bossRoundNumber || "settle".equals(phase) || "end".equals(phase));

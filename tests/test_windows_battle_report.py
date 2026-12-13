@@ -3304,6 +3304,97 @@ class MumuCaptureDetectionTests(unittest.TestCase):
         self.assertEqual(conn.model.battle_config.get('mode_id'), 'mode_multi_abyss')
         self.assertEqual(conn.model.resolve_boss_attacker(4, diy3_b, official=True), ('char_1050_chen3', '赤刃明霄陈'))
 
+    def test_boss_combat_duration_excludes_prespawn_intro_and_postkill_tail(self):
+        from electron.prts_battle_core.combat_meter import build_protocol_telemetry
+
+        # 1. Normal full capture: 120s countdown -> Boss spawns & first hit at ~112s (seq=80),
+        #    killed at seq=280, followed by 3.5s trailing settlement frames (seq=281..315).
+        match = MatchStats()
+        match.set_phase(14, 'boss')
+        match.rounds[14].boss_hp = 10_000_000
+        for seq in (1, 10, 40, 79):
+            match.add_step(14, seq, [(8, (10_000_000, 1)), (9, (120 - seq // 10, 0))])
+        # Before first damage lands, duration is not counted yet (does not tick 1s..8s during intro)
+        pre_snap = match.snapshot()['rounds'][14]
+        self.assertNotIn('boss_duration', pre_snap)
+
+        # First damage at seq=80 -> combat starts; Boss dies at seq=280 -> combat ends
+        match.add_step(14, 80, [(3, (200_000, 42, 0, 1))], uplink=True)
+        match.add_step(14, 80, [(8, (9_800_000, 1)), (9, (112, 0)), (20, (1, 42, 200_000))])
+        match.add_step(14, 180, [(8, (5_000_000, 1)), (9, (102, 0)), (20, (1, 42, 5_000_000))])
+        match.add_step(14, 280, [(8, (0, 1)), (9, (92, 0)), (20, (1, 42, 10_000_000))])
+        # Post-kill animation / trailing settlement frames MUST NOT inflate duration or timeline
+        for seq in (290, 305, 315):
+            match.add_step(14, seq, [(8, (0, 1)), (9, (89, 0)), (20, (1, 42, 10_000_000))])
+
+        snap = match.snapshot()
+        r14 = snap['rounds'][14]
+        self.assertEqual(r14['boss_duration'], 20.1)
+        self.assertEqual(r14['boss_timeline'][0], [0.1, 200_000.0])
+        self.assertEqual(r14['boss_timeline'][-1], [20.1, 10_000_000.0])
+        tele = build_protocol_telemetry(snap)
+        self.assertEqual(tele['logic_seconds'], 20.1)
+        self.assertEqual(tele['operators'][0]['active_seconds'], 20.1)
+        self.assertEqual(tele['operators'][0]['active_dps'], round(10_000_000 / 20.1, 1))
+
+        # 2. Sparse 1Hz downlink: seq=80 full HP -> seq=90 first damage (1.2M) -> seq=280 kill
+        sparse = MatchStats()
+        sparse.set_phase(14, 'boss')
+        sparse.rounds[14].boss_hp = 10_000_000
+        sparse.add_step(14, 10, [(8, (10_000_000, 1)), (9, (119, 0))])
+        sparse.add_step(14, 80, [(8, (10_000_000, 1)), (9, (112, 0))])
+        sparse.add_step(14, 90, [(8, (8_800_000, 1)), (20, (1, 42, 1_200_000))])
+        sparse.add_step(14, 280, [(8, (0, 1)), (20, (1, 42, 10_000_000))])
+        sp_snap = sparse.snapshot()
+        self.assertEqual(sp_snap['rounds'][14]['boss_duration'], 20.0)
+        self.assertEqual(sp_snap['rounds'][14]['boss_timeline'][0], [1.0, 1_200_000.0])
+        sp_tele = build_protocol_telemetry(sp_snap)
+        self.assertEqual(sp_tele['timeline'][0]['dps'], 1_200_000.0)
+
+        # 3. Full 120s timeout survival (seq=1..1200, first hit at seq=80) -> ~112.1s, NOT 120.0s
+        timeout = MatchStats()
+        timeout.set_phase(14, 'boss')
+        timeout.rounds[14].boss_hp = 50_000_000
+        timeout.add_step(14, 1, [(8, (50_000_000, 1)), (9, (120, 0))])
+        timeout.add_step(14, 79, [(8, (50_000_000, 1)), (9, (112, 0))])
+        timeout.add_step(14, 80, [(8, (49_000_000, 1))])
+        timeout.add_step(14, 1200, [(8, (10_000_000, 1)), (9, (0, 0))])
+        self.assertEqual(timeout.snapshot()['rounds'][14]['boss_duration'], 112.1)
+
+        # 4. Midstream join at seq=600 when Boss already lost 60% HP (no pre-combat seen):
+        #    MUST NOT subtract seq=600 (which would falsely explode DPS over 2.0s!).
+        mid = MatchStats()
+        mid.set_phase(14, 'boss')
+        mid.rounds[14].boss_hp = 10_000_000
+        mid.add_step(14, 600, [(8, (4_000_000, 1)), (20, (1, 42, 6_000_000))])
+        mid.add_step(14, 620, [(8, (0, 1)), (20, (1, 42, 10_000_000))])
+        mid.add_step(14, 650, [(8, (0, 1))])  # trailing post-kill still frozen at kill seq=620!
+        self.assertEqual(mid.snapshot()['rounds'][14]['boss_duration'], 62.0)
+
+        # 5. Reconnect merge splits pre-combat, first hit, kill, and post-kill frames across 2 models
+        m1, m2 = MatchStats(), MatchStats()
+        for m in (m1, m2):
+            m.set_phase(14, 'boss')
+            m.rounds[14].boss_hp = 10_000_000
+        m1.add_step(14, 10, [(8, (10_000_000, 1))])
+        m1.add_step(14, 79, [(8, (10_000_000, 1))])
+        m2.add_step(14, 80, [(8, (9_500_000, 1))])
+        m2.add_step(14, 280, [(8, (0, 1))])
+        m2.add_step(14, 310, [(8, (0, 1))])
+        m1.merge_reconnect(m2)
+        self.assertEqual(m1.snapshot()['rounds'][14]['boss_duration'], 20.1)
+
+        # 6. Same-tick race: downlink seq=80 still shows full HP 20ms BEFORE uplink seq=80 op=3 hit arrives
+        race = MatchStats()
+        race.set_phase(14, 'boss')
+        race.rounds[14].boss_hp = 10_000_000
+        race.add_step(14, 1, [(8, (10_000_000, 1)), (9, (120, 0))])
+        race.add_step(14, 79, [(8, (10_000_000, 1)), (9, (112, 0))])
+        race.add_step(14, 80, [(8, (10_000_000, 1)), (9, (112, 0))])
+        race.add_step(14, 80, [(3, (150_000, 42, 0, 1))], uplink=True)
+        race.add_step(14, 280, [(8, (0, 1))])
+        self.assertEqual(race.snapshot()['rounds'][14]['boss_duration'], 20.1)
+
 
 if __name__ == '__main__':
     unittest.main()

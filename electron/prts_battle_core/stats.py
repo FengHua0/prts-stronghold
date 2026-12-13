@@ -268,6 +268,10 @@ class RoundStats:
     boss_acked_seqs_by_group: dict[int, set[int]] = field(default_factory=dict)
     boss_max_step_seq: int = 0
     boss_observed_step_seqs: set[int] = field(default_factory=set)
+    boss_zero_damage_seq: int | None = None
+    boss_pre_combat_max_seq: int = 0
+    boss_combat_start_seq: int | None = None
+    boss_kill_seq: int | None = None
     boss_ratios: dict[int, float] = field(default_factory=dict)
     boss_official: list[dict[str, int]] = field(default_factory=list)
     boss_rank_sequence: tuple[int, int] = ((-1), (-1))
@@ -275,8 +279,60 @@ class RoundStats:
     boss_uplink_seen: set[tuple[int, int | None, tuple[StepAction, ...]]] = field(default_factory=set)
     boss_started_at: float | None = None
     boss_last_at: float | None = None
+    boss_combat_started_at: float | None = None
+    boss_combat_ended_at: float | None = None
     boss_timeline: list[tuple[float, float]] = field(default_factory=list)
     seat_loadouts: dict[int, dict] = field(default_factory=dict)
+
+    def note_boss_pre_combat_seq(self, seq: int) -> None:
+        if not (0 < seq <= 36000):
+            return
+        if self.boss_zero_damage_seq is None or seq < self.boss_zero_damage_seq:
+            self.boss_zero_damage_seq = seq
+        if self.boss_combat_start_seq is None or seq < self.boss_combat_start_seq:
+            if seq > self.boss_pre_combat_max_seq:
+                self.boss_pre_combat_max_seq = seq
+
+    def note_boss_combat_damage_seq(self, seq: int) -> None:
+        if not (0 < seq <= 36000):
+            return
+        if self.boss_combat_start_seq is None or seq < self.boss_combat_start_seq:
+            self.boss_combat_start_seq = seq
+            if self.boss_pre_combat_max_seq >= seq:
+                self.boss_pre_combat_max_seq = 0
+
+    def note_boss_kill_seq(self, seq: int) -> None:
+        if not (0 < seq <= 36000):
+            return
+        if self.boss_kill_seq is None or seq < self.boss_kill_seq:
+            self.boss_kill_seq = seq
+
+    def resolve_boss_combat_window(self) -> tuple[int, int, bool]:
+        if self.boss_max_step_seq <= 0:
+            return (0, 0, False)
+        if self.boss_zero_damage_seq is not None and self.boss_combat_start_seq is None:
+            return (0, 0, True)
+        if self.boss_kill_seq is not None and self.boss_kill_seq > 0:
+            end_seq = self.boss_kill_seq
+            if self.boss_combat_start_seq is not None and end_seq < self.boss_combat_start_seq:
+                end_seq = self.boss_combat_start_seq
+        else:
+            end_seq = self.boss_max_step_seq
+        pre_verified = (
+            self.boss_zero_damage_seq is not None
+            and self.boss_combat_start_seq is not None
+            and self.boss_zero_damage_seq <= self.boss_combat_start_seq
+        )
+        if pre_verified:
+            start = self.boss_combat_start_seq
+            assert start is not None
+            if 0 < self.boss_pre_combat_max_seq < start:
+                origin_seq = max(start - 15, self.boss_pre_combat_max_seq)
+            else:
+                origin_seq = max(0, start - 1)
+        else:
+            origin_seq = 0
+        return (origin_seq, end_seq, False)
 
     def observe_enemy_id(self, owner: int, instance: int, is_token: bool, enemy_id: str) -> None:
         # Typed instance evidence survives sparse refreshes of outcome and spawn lists.
@@ -537,9 +593,6 @@ class MatchStats:
         if data.boss_started_at is None:
             data.boss_started_at = now
         data.boss_last_at = now
-        wall_elapsed = max(0.0, round(now - data.boss_started_at, 2))
-        step_elapsed = round(data.boss_max_step_seq * 0.1, 2) if data.boss_max_step_seq > 0 else 0.0
-        elapsed = step_elapsed if step_elapsed > 0 else wall_elapsed
         total_official = sum(int(r.get("damage") or 0) for r in data.boss_official)
         total_uplink = sum(data.boss_uplink.values())
         total_runtime = sum(data.boss_totals.values())
@@ -548,6 +601,15 @@ class MatchStats:
         current_total = float(max(total_settle, total_runtime, total_official, total_uplink, dealt))
         if current_total <= 0:
             return
+        if data.boss_combat_started_at is None:
+            data.boss_combat_started_at = now
+        wall_end = data.boss_combat_ended_at if data.boss_combat_ended_at is not None else now
+        wall_elapsed = max(0.0, round(wall_end - data.boss_combat_started_at, 2))
+        eff_step = data.boss_max_step_seq
+        if data.boss_kill_seq is not None and data.boss_kill_seq > 0:
+            eff_step = min(eff_step, data.boss_kill_seq) if eff_step > 0 else data.boss_kill_seq
+        step_elapsed = round(eff_step * 0.1, 2) if eff_step > 0 else 0.0
+        elapsed = step_elapsed if step_elapsed > 0 else wall_elapsed
         if not data.boss_timeline:
             data.boss_timeline.append((elapsed, current_total))
         elif int(elapsed * 10) > int(data.boss_timeline[-1][0] * 10):
@@ -1034,6 +1096,16 @@ class MatchStats:
                 row.boss_acked_seqs_by_group.setdefault(group, set()).update(acks)
             row.boss_max_step_seq = max(row.boss_max_step_seq, incoming.boss_max_step_seq)
             row.boss_observed_step_seqs |= incoming.boss_observed_step_seqs
+            if incoming.boss_zero_damage_seq is not None:
+                if row.boss_zero_damage_seq is None or incoming.boss_zero_damage_seq < row.boss_zero_damage_seq:
+                    row.boss_zero_damage_seq = incoming.boss_zero_damage_seq
+            if incoming.boss_combat_start_seq is not None:
+                row.note_boss_combat_damage_seq(incoming.boss_combat_start_seq)
+            if incoming.boss_pre_combat_max_seq > 0:
+                if row.boss_combat_start_seq is None or incoming.boss_pre_combat_max_seq < row.boss_combat_start_seq:
+                    row.boss_pre_combat_max_seq = max(row.boss_pre_combat_max_seq, incoming.boss_pre_combat_max_seq)
+            if incoming.boss_kill_seq is not None:
+                row.note_boss_kill_seq(incoming.boss_kill_seq)
             if number in self.defeated_boss_rounds or 0 in (row.boss_live_hp, incoming.boss_live_hp):
                 row.boss_live_hp = 0
             elif incoming.boss_live_hp is not None and incoming.boss_live_hp_sequence >= row.boss_live_hp_sequence:
@@ -1107,6 +1179,14 @@ class MatchStats:
                 row.boss_started_at = incoming.boss_started_at
             if incoming.boss_last_at is not None and (row.boss_last_at is None or incoming.boss_last_at > row.boss_last_at):
                 row.boss_last_at = incoming.boss_last_at
+            if incoming.boss_combat_started_at is not None and (
+                row.boss_combat_started_at is None or incoming.boss_combat_started_at < row.boss_combat_started_at
+            ):
+                row.boss_combat_started_at = incoming.boss_combat_started_at
+            if incoming.boss_combat_ended_at is not None and (
+                row.boss_combat_ended_at is None or incoming.boss_combat_ended_at < row.boss_combat_ended_at
+            ):
+                row.boss_combat_ended_at = incoming.boss_combat_ended_at
             if len(incoming.boss_timeline) > len(row.boss_timeline):
                 row.boss_timeline = list(incoming.boss_timeline)
             if row.phase == 'other' or (row.phase in ('prep', 'special_prep')
@@ -1427,7 +1507,10 @@ class MatchStats:
 
     def finish_boss_round(self, round_number: int) -> None:
         self.observed_boss_rounds.add(round_number)
-        self.rounds.setdefault(round_number, RoundStats()).boss_ended = True
+        row = self.rounds.setdefault(round_number, RoundStats())
+        row.boss_ended = True
+        if row.boss_combat_ended_at is None:
+            row.boss_combat_ended_at = monotonic()
 
     def record_stack_steps(self, round_number, actions, seq=None):
         for op, params in actions:
@@ -1461,6 +1544,7 @@ class MatchStats:
                             self.set_players({player: ''})
                             recorded = True
                     if recorded:
+                        data.note_boss_combat_damage_seq(seq)
                         self.observed_boss_rounds.add(round_number)
                         data.boss_round_basis = "inferred" if inferred and data.boss_round_basis != "confirmed" else "confirmed"
                         self._note_boss_progress(data)
@@ -1469,32 +1553,61 @@ class MatchStats:
                 if 0 < seq <= 36000:
                     data.boss_observed_step_seqs.add(seq)
                     data.boss_max_step_seq = max(data.boss_max_step_seq, seq)
+                step_had_damage = False
+                step_proved_zero_damage = False
                 for index, (op, params) in enumerate(actions):
                     sequence = (seq, index)
                     if op == 8 and len(params) >= 2:
                         remain, group = params[:2]
                         if group in (1, 2) and len(params) > 2:
                             data.boss_acked_seqs_by_group.setdefault(group, set()).update(s for s in params[2:] if s >= 0)
+                        if remain >= 0 and data.boss_hp and data.boss_hp > 0:
+                            if remain < data.boss_hp:
+                                step_had_damage = True
+                                data.note_boss_combat_damage_seq(seq)
+                            elif remain == data.boss_hp:
+                                step_proved_zero_damage = True
                         if sequence >= data.boss_live_hp_sequence and remain >= 0 and (not data.boss_hp or remain <= data.boss_hp):
                             data.boss_live_hp_sequence = sequence
                             data.boss_live_hp = 0 if round_number in self.defeated_boss_rounds else remain
                             if remain == 0:
                                 data.boss_ended = True
                                 self.defeated_boss_rounds.add(round_number)
+                                data.note_boss_kill_seq(seq)
+                                if data.boss_combat_ended_at is None:
+                                    data.boss_combat_ended_at = monotonic()
                             self._note_boss_progress(data)
                     if op == 9 and len(params) >= 2 and sequence > data.boss_countdown_sequence:
                         data.boss_countdown_sec = max(0, params[0])
                         data.boss_cleared_enemies = max(0, params[1])
                         data.boss_countdown_sequence = sequence
+                        if data.boss_countdown_sec >= 115 and 0 < seq <= 80:
+                            step_proved_zero_damage = True
                     if op != 20 or not params or len(params) % 3 or (sequence <= data.boss_rank_sequence):
                         continue
                     else:
+                        if any(damage > 0 for damage in params[2::3]):
+                            step_had_damage = True
+                            data.note_boss_combat_damage_seq(seq)
                         self.observed_boss_rounds.add(round_number)
                         data.boss_official = [{'player': player, 'identifier': identifier, 'damage': damage} for player, identifier, damage in zip(params[::3], params[1::3], params[2::3])]
                         data.boss_rank_sequence = sequence
                         data.boss_round_basis = "inferred" if inferred and data.boss_round_basis != "confirmed" else "confirmed"
                         self._note_boss_progress(data)
                         self.set_players(dict.fromkeys(params[::3], ''))
+                if (
+                    0 < seq <= 36000
+                    and not step_had_damage
+                    and (
+                        step_proved_zero_damage
+                        or (data.boss_combat_start_seq is None and seq <= 30)
+                        or (
+                            data.boss_zero_damage_seq is not None
+                            and (data.boss_combat_start_seq is None or seq < data.boss_combat_start_seq)
+                        )
+                    )
+                ):
+                    data.note_boss_pre_combat_seq(seq)
     def _resolve_banned_operators(self, self_seat: int | None = None) -> tuple[list[str], list[str], dict[str, list[str]]]:
         seen_char_ids: set[str] = set()
         banned_operators: list[str] = []
@@ -2148,13 +2261,31 @@ class MatchStats:
             result["boss_round_basis"] = data.boss_round_basis
             result["boss_hp"] = data.boss_hp
             result["boss_ratios"] = dict(data.boss_ratios)
-            step_duration = round(data.boss_max_step_seq * 0.1, 2) if data.boss_max_step_seq > 0 else 0.0
-            if step_duration > 0:
-                result["boss_duration"] = round(max(1.0, step_duration), 2)
+            origin_seq, end_seq, pre_waiting = data.resolve_boss_combat_window()
+            if data.boss_max_step_seq > 0:
+                if not pre_waiting and end_seq > 0:
+                    step_duration = round(max(0.0, (end_seq - origin_seq) * 0.1), 2)
+                    result["boss_duration"] = round(max(1.0, step_duration), 2)
+            elif data.boss_combat_started_at is not None:
+                end_ts = data.boss_combat_ended_at if data.boss_combat_ended_at is not None else (data.boss_last_at or data.boss_combat_started_at)
+                result["boss_duration"] = round(max(1.0, end_ts - data.boss_combat_started_at), 2)
             elif data.boss_started_at is not None and data.boss_last_at is not None:
                 result["boss_duration"] = round(max(1.0, data.boss_last_at - data.boss_started_at), 2)
             if data.boss_timeline:
-                result["boss_timeline"] = [[t, d] for t, d in data.boss_timeline]
+                if data.boss_max_step_seq > 0 and (origin_seq > 0 or (data.boss_kill_seq is not None and data.boss_kill_seq > 0)):
+                    origin_sec = origin_seq * 0.1
+                    max_rel = round(max(0.1, (end_seq - origin_seq) * 0.1), 2) if end_seq > origin_seq else 0.1
+                    shifted: list[list[float]] = []
+                    for t, d in data.boss_timeline:
+                        t_rel = round(min(max_rel, max(0.1, t - origin_sec)), 2) if origin_seq > 0 else round(min(max_rel, t), 2)
+                        if shifted and int(t_rel * 10) <= int(shifted[-1][0] * 10):
+                            if d > shifted[-1][1]:
+                                shifted[-1][1] = d
+                        else:
+                            shifted.append([t_rel, d])
+                    result["boss_timeline"] = shifted
+                else:
+                    result["boss_timeline"] = [[t, d] for t, d in data.boss_timeline]
             damage, usable_settlement = boss_player_damage(result)
             result["boss_damage"] = damage
             ratios = dict(data.boss_ratios)
