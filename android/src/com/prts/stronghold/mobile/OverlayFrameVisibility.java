@@ -273,7 +273,7 @@ final class OverlayFrameVisibility {
         // 7. Shop positive strong anchors (evaluated independently; still subject to global modal veto)
         ShopAnchorResult shop = evaluateShopAnchors(
             buf, safeLimit, w, h, rowStride, pixelStride, rOff, bOff,
-            blackLeft, uniqueInts(effRight, blackRight, 0, naturalInset, Math.max(0, cutRight)),
+            blackLeft, blackRight, effLeft, uniqueInts(effRight, blackRight, 0, naturalInset, Math.max(0, cutRight)),
             maxInset, cfg
         );
         boolean rawShopPositive = shop.controls && shop.matchedSlots >= cfg.shopMinSlots;
@@ -656,14 +656,15 @@ final class OverlayFrameVisibility {
 
     private static ShopAnchorResult evaluateShopAnchors(
         ByteBuffer buf, int limit, int w, int h, int stride, int pixelStride, int rOff, int bOff,
-        int blackLeft, int[] rightCandidates, int maxInset, OverlayVisibilityRules cfg
+        int blackLeft, int blackRight, int effLeft, int[] rightCandidates, int maxInset, OverlayVisibilityRules cfg
     ) {
         ShopAnchorResult res = new ShopAnchorResult();
         int bestVisScore = 0;
         int bestGeomScore = 0;
         for (int right : rightCandidates) {
             if (right < 0 || right > maxInset) continue;
-            float base = Math.min(Math.max(1, w - blackLeft - right) / 1920f, h / 1080f);
+            int left = blackLeft == 0 && blackRight == 0 && effLeft == right ? effLeft : blackLeft;
+            float base = Math.min(Math.max(1, w - left - right) / 1920f, h / 1080f);
             if (base <= 0f) continue;
             for (int pct = 100; pct >= 90; pct--) {
                 float sc = base * pct / 90f;
@@ -790,7 +791,7 @@ final class OverlayFrameVisibility {
                     if (geomScore > bestGeomScore) {
                         bestGeomScore = geomScore;
                         res.alignedPrices = prices >= 3;
-                        res.anchor = new AndroidOverlayGeometry.HorizontalInsets(blackLeft, right, pct, blackLeft);
+                        res.anchor = new AndroidOverlayGeometry.HorizontalInsets(left, right, pct, left);
                     }
                 }
             }
@@ -843,7 +844,8 @@ final class OverlayFrameVisibility {
             if (votes < 9) continue;
             for (int pct = 100; pct >= 90; pct--) {
                 int origin = Math.max(0, (int) Math.round(x - 34.5 * unit * pct / 100.0));
-                double sc = Math.min((w - origin - blackRight) / 1920.0, unit) * pct / 100.0;
+                int right = AndroidOverlayGeometry.resolveVisualRight(origin, blackLeft, blackRight, maxInset, cutLeft, cutRight, slack);
+                double sc = Math.min((w - origin - right) / 1920.0, unit) * pct / 100.0;
                 origin = Math.max(0, (int) Math.round(x - 34.5 * sc));
                 if (origin <= Math.max(2, 4 * unit)) origin = 0;
                 if (origin > maxInset || sc <= 0) continue;
@@ -881,8 +883,8 @@ final class OverlayFrameVisibility {
                     if (matches >= 2 && quality > bestQuality && origin + slack >= blackLeft) {
                         bestQuality = quality;
                         bestEdgeMatches = matches;
-                        int right = AndroidOverlayGeometry.resolveVisualRight(origin, blackLeft, blackRight, naturalInset, cutLeft, cutRight, slack);
-                        bestEdgeAnchor = new AndroidOverlayGeometry.HorizontalInsets(origin, right, pct, blackLeft);
+                        bestEdgeAnchor = AndroidOverlayGeometry.visualInsets(origin, pct, blackLeft, blackRight,
+                                maxInset, cutLeft, cutRight, slack);
                     }
                 }
             }

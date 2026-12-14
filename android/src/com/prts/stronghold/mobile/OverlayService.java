@@ -394,9 +394,8 @@ public class OverlayService extends Service {
     private int lastLeftCompanionSlotPitchPx = 0;
     private boolean foregroundPromoted = false;
     private volatile boolean calibrationPreviewActive = false;
-    private final OverlayCalibrationTimer calibrationTimer = new OverlayCalibrationTimer();
-    private final Runnable calibrationHideTask = () -> endCalibration(pickTimeoutNotice());
     private volatile PickLayer pickLayer;
+    private volatile PendingCalibration pendingCalibrationAfterAlignment;
 
     private static boolean hudPrefsLoaded = false;
     private static String hudDock = "center";
@@ -585,7 +584,9 @@ public class OverlayService extends Service {
     private volatile boolean portraitBallCollapsed = true;
     private boolean stripManualStepped = false;
     private boolean panelFocusable = false;
-    private final Runnable dismissDrawerTask = () -> { if (expanded && !panelFocusable && pickLayer == null) collapseDrawer(); };
+    private final Runnable dismissDrawerTask = () -> {
+        if (expanded && !panelFocusable && pickLayer == null && pendingCalibrationAfterAlignment == null) collapseDrawer();
+    };
     private int usableWidth;
     private int usableHeight;
     private int screenInsetLeft;
@@ -713,8 +714,12 @@ public class OverlayService extends Service {
     }
 
     private boolean calibrationReady() {
+        return frames.visible() && manualWindowReady();
+    }
+
+    private boolean manualWindowReady() {
         OverlayCalibrationState.Screen screen = measuredScreen;
-        return shouldShowFloatingChrome() && frames.visible() && screen != null && screen.usable()
+        return shouldShowFloatingChrome() && screen != null && screen.usable()
                 && !disposed && manager != null && displayInteractive;
     }
 
@@ -918,7 +923,7 @@ public class OverlayService extends Service {
         mainHandler().post(() -> {
             OverlayService s = active;
             if (s == null) return;
-            if (!visible) {
+            if (!visible && s.pickLayer == null && s.pendingCalibrationAfterAlignment == null) {
                 s.endCalibration("游戏已切后台，校准已取消");
             }
             if (visible) s.restoreDrawerGuide();
@@ -982,7 +987,7 @@ public class OverlayService extends Service {
         mainHandler().post(() -> {
             OverlayService s = active;
             if (s == null) return;
-            if (!frames.visible()) {
+            if (!frames.visible() && s.pickLayer == null && s.pendingCalibrationAfterAlignment == null) {
                 s.endCalibration("显示已中断，校准已取消");
             }
             s.refreshStripAndBallContent();
@@ -1456,7 +1461,9 @@ public class OverlayService extends Service {
                 calibration.writePrefs(obj, service != null && service.calibrationReady());
                 PickLayer layer = service == null ? null : service.pickLayer;
                 obj.put("manualPointPick", true);
-                obj.put("calibrationPick", layer == null ? "" : layer.draft.left ? "left" : "shop");
+                PendingCalibration pending = service == null ? null : service.pendingCalibrationAfterAlignment;
+                obj.put("calibrationPick", layer != null ? (layer.draft.left ? "left" : "shop")
+                        : pending == null ? "" : pending.left ? "left" : "shop");
                 obj.put("dock", hudDock);
                 obj.put("leftMode", hudLeftMode);
                 obj.put("leftStyle", hudLeftStyle);
@@ -3472,7 +3479,6 @@ public class OverlayService extends Service {
             OverlayService s = active;
             if (s == null) return;
             if (edited && s.pickLayer != null) s.endCalibration("设置已改变，请重新取点");
-            if (edited && s.calibrationPreviewActive) s.armPreview();
             s.refreshLeftCompanion();
             s.refreshShopOverlay();
             s.refreshCalibrationPreview();
@@ -3578,8 +3584,9 @@ public class OverlayService extends Service {
                 OverlayService owner = active;
                 if (overlay && owner != null && ("left".equals(target) || "shop".equals(target))) {
                     String expected = obj.optString("expectedScreen", null);
-                    mainHandler().post(() -> { if (active == owner) owner.beginPointPick("left".equals(target), expected); });
-                } else synchronized (HUD_PREFS_LOCK) { calibration.notice = "请在游戏悬浮窗中取点"; }
+                    boolean align = obj.optBoolean("alignBeforePick");
+                    mainHandler().post(() -> { if (active == owner) owner.requestPointPick("left".equals(target), expected, align); });
+                } else synchronized (HUD_PREFS_LOCK) { calibration.notice = "请在游戏悬浮窗内点「校准框位」"; }
                 return;
             }
             boolean edited;
@@ -3606,7 +3613,7 @@ public class OverlayService extends Service {
         mainHandler().post(() -> {
             if (owner != active) return;
             if (durationMs <= 0) owner.endCalibration("已取消校准");
-            else owner.beginPreview();
+            else if (owner.expanded) owner.requestPointPick(false, null, true);
         });
     }
 
@@ -3666,20 +3673,7 @@ public class OverlayService extends Service {
         return AndroidOverlayGeometry.previewRows(rows);
     }
 
-    private String pickTimeoutNotice() { return pickLayer == null ? "" : "取点超时，已取消"; }
-
-    private void scheduleCalibrationEnd() {
-        mainHandler().removeCallbacks(calibrationHideTask);
-        if (!drawerGuide) mainHandler().postDelayed(calibrationHideTask, calibrationTimer.remaining(SystemClock.elapsedRealtime()));
-    }
-
-    private void armPreview() {
-        calibrationTimer.start(SystemClock.elapsedRealtime(), pickLayer != null);
-        scheduleCalibrationEnd();
-    }
-
-    // Drawer/8-second guides are always pass-through. Only a direct command from the
-    // visible overlay drawer can create a separate, touchable manual picker.
+    // Older drawers can still request a pass-through guide, never a touch layer.
     private boolean drawerGuide, drawerGuideRequested;
     static void setDrawerGuide(boolean open) {
         OverlayService owner = active;
@@ -3690,7 +3684,7 @@ public class OverlayService extends Service {
             if (open) owner.restoreDrawerGuide();
             else {
                 owner.guideRows = owner.guideSlots = 0;
-                if (owner.drawerGuide || owner.pickLayer != null) owner.endCalibration("");
+                if (owner.drawerGuide) owner.endCalibration("");
             }
         });
     }
@@ -3710,7 +3704,6 @@ public class OverlayService extends Service {
         calibrationPreviewActive = true;
         safeRemoveView(leftCompanionView);
         detachShopOverlay();
-        armPreview();
         refreshCalibrationPreview();
     }
 
@@ -3740,18 +3733,73 @@ public class OverlayService extends Service {
         return keyguard != null && !keyguard.isKeyguardLocked();
     }
 
-    private void beginPointPick(boolean left, String expected) {
-        if (pickLayer != null) return;
+    private static final class PendingCalibration {
+        final String id, screen;
+        final boolean left;
+        PendingCalibration(String id, String screen, boolean left) {
+            this.id = id; this.screen = screen; this.left = left;
+        }
+    }
+
+    private void requestPointPick(boolean left, String expected, boolean align) {
+        if (pendingCalibrationAfterAlignment != null || !canStartPick(expected)) return;
+        String status = CovenantScanService.alignmentStatus();
+        if ("active".equals(status) || "shared".equals(status)) {
+            beginPointPick(left, expected, true);
+            return;
+        }
+        String id = align ? CovenantScanService.beginAlignment() : "";
+        if (id.isEmpty()) {
+            beginPointPick(left, expected, false);
+            return;
+        }
+        cancelOutsideDismiss();
+        pendingCalibrationAfterAlignment = new PendingCalibration(id, measuredScreen.key(), left);
+        notifyWebHudPrefsChanged();
+        CovenantScanService.requestAlignment(this, id);
+    }
+
+    static boolean onCalibrationAlignmentResult(String id, boolean granted) {
+        OverlayService owner = active;
+        PendingCalibration pending = owner == null ? null : owner.pendingCalibrationAfterAlignment;
+        if (pending == null || !pending.id.equals(id)) return false;
+        mainHandler().post(() -> {
+            if (owner != active || owner.pendingCalibrationAfterAlignment != pending) return;
+            owner.pendingCalibrationAfterAlignment = null;
+            owner.beginPointPick(pending.left, pending.screen, granted);
+        });
+        return true;
+    }
+
+    private boolean canStartPick(String expected) {
+        if (pickLayer != null || disposed) return false;
         measureScreen();
         boolean sameScreen;
         synchronized (HUD_PREFS_LOCK) { sameScreen = calibration.matches(expected); }
-        if (!sameScreen) { notifyWebHudPrefsChanged(); return; }
-        boolean fromDrawer = expanded && drawerGuideRequested && visiblePickWindow(panel);
+        if (!sameScreen) { notifyWebHudPrefsChanged(); return false; }
+        boolean fromDrawer = expanded && visiblePickWindow(panel);
         if (!visibility.canPick(calibrationReady(), fromDrawer, currentRules(this))
                 || !unlockedDisplay() || !Settings.canDrawOverlays(this)) {
-            calibrationNotice("当前不能选点，请检查悬浮窗权限并返回横屏校准面板");
-            return;
+            calibrationNotice("请返回横屏游戏悬浮窗校准");
+            return false;
         }
+        return true;
+    }
+
+    private OverlayPointPick makeDraft(boolean left, int count, boolean reset) {
+        AndroidOverlayGeometry.Position position = left ? calibration.left : calibration.shop;
+        // 未确认的临时识别值不能变成永久锁。
+        AndroidOverlayGeometry.Position source = !reset && position.fitScale() > 0
+                ? position : new AndroidOverlayGeometry.Position();
+        AndroidOverlayGeometry.ShopLayout layout = source.resolve(fullScreenWidth, fullScreenHeight,
+                cutoutInsetLeft, cutoutInsetRight, reset ? -1 : calibration.margin, measuredScreen.density,
+                reset ? AndroidOverlayGeometry.OverlayCalibration.DEFAULT : calibration.cal);
+        return new OverlayPointPick(left, count, layout,
+                source.fit() != null ? source.fit() : AndroidOverlayGeometry.Position.STANDARD, calibration.revision);
+    }
+
+    private void beginPointPick(boolean left, String expected, boolean granted) {
+        if (!canStartPick(expected)) return;
         cancelOutsideDismiss();
         dismissLeftModeMenu();
         setPanelFocusable(false);
@@ -3759,29 +3807,23 @@ public class OverlayService extends Service {
         endCalibration("");
         // The drawer stays mounted and expanded. Do not wait for a frame from
         // MediaProjection: manual geometry does not establish any live HUD evidence.
-        OverlayPointPick draft;
+        OverlayPointPick board, shelf;
         synchronized (HUD_PREFS_LOCK) {
-            AndroidOverlayGeometry.Position position = left ? calibration.left : calibration.shop;
-            // Never turn a provisional visual hint into a permanent pin.
-            AndroidOverlayGeometry.Position source = position.fitScale() > 0 ? position : new AndroidOverlayGeometry.Position();
-            AndroidOverlayGeometry.ShopLayout layout = source.resolve(fullScreenWidth, fullScreenHeight,
-                    cutoutInsetLeft, cutoutInsetRight, calibration.margin, measuredScreen.density, calibration.cal);
-            draft = new OverlayPointPick(left, guideCount(left), layout,
-                    source.fit() != null ? source.fit() : AndroidOverlayGeometry.Position.STANDARD, calibration.revision);
+            board = makeDraft(true, guideCount(true), false);
+            shelf = makeDraft(false, guideCount(false), false);
             calibration.notice = "";
         }
         calibrationPreviewActive = true;
         safeRemoveView(leftCompanionView);
         detachShopOverlay();
         try {
-            pickLayer = new PickLayer(draft);
+            pickLayer = new PickLayer(board, shelf, left, granted);
             WindowManager.LayoutParams lp = params(fullScreenWidth, fullScreenHeight, true, true);
             lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
             lp.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
             lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
                     | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN;
             applyFullscreenCutoutMode(lp);
-            armPreview();
             addOrUpdateOverlayWindow(pickLayer, lp);
             notifyWebHudPrefsChanged();
             refreshRibbonContent();
@@ -3792,13 +3834,19 @@ public class OverlayService extends Service {
         return view != null && view.isAttachedToWindow() && view.isShown() && view.getWindowVisibility() == View.VISIBLE;
     }
 
+    private void cancelPendingCalibration() {
+        PendingCalibration pending = pendingCalibrationAfterAlignment;
+        pendingCalibrationAfterAlignment = null;
+        if (pending != null) CovenantScanService.cancelAlignment(pending.id);
+    }
+
     private void endCalibration(String notice) {
+        cancelPendingCalibration();
         if (!calibrationPreviewActive && pickLayer == null) return;
         PickLayer closing = pickLayer;
         pickLayer = null;
         drawerGuide = false;
         calibrationPreviewActive = false;
-        mainHandler().removeCallbacks(calibrationHideTask);
         if (closing != null) {
             cancelOutsideDismiss();
             if (panel != null && expanded) panel.setVisibility(View.VISIBLE);
@@ -3821,19 +3869,23 @@ public class OverlayService extends Service {
 
     /** A single window owns the toolbar, grid and touch surface for the entire session. */
     private final class PickLayer extends FrameLayout {
-        private final OverlayPointPick draft;
+        private OverlayPointPick board, shelf;
+        private volatile OverlayPointPick draft;
+        private boolean reset;
         private final OverlayPointPick.Gesture gesture;
         private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private final TextView prompt, count, confirm;
+        private final TextView prompt, count, confirm, shopTab, leftTab;
         private final long attachDeadline;
         private long focusDeadline;
         private boolean drawn;
         private final int[] origin = new int[2];
         private Runnable unregisterBack;
 
-        PickLayer(OverlayPointPick draft) {
+        PickLayer(OverlayPointPick board, OverlayPointPick shelf, boolean left, boolean granted) {
             super(OverlayService.this);
-            this.draft = draft;
+            this.board = board;
+            this.shelf = shelf;
+            draft = left ? board : shelf;
             attachDeadline = SystemClock.elapsedRealtime() + currentRules(OverlayService.this).calibrationVerifyTimeoutMs;
             gesture = new OverlayPointPick.Gesture(ViewConfiguration.get(getContext()).getScaledTouchSlop());
             setWillNotDraw(false);
@@ -3843,17 +3895,58 @@ public class OverlayService extends Service {
             bar.setClickable(true);
             bar.setBackground(background(pal.solidBg, 2, pal.accent));
             bar.setPadding(dp(3), dp(3), dp(3), dp(3));
-            prompt = button(bar, "", null);
+            shopTab = button(bar, "商店框", () -> select(false));
+            leftTab = button(bar, "左框", () -> select(true));
             count = button(bar, "", () -> { draft.cycleCount(); updatePrompt(); });
-            button(bar, "重来", () -> { draft.retry(); updatePrompt(); });
-            button(bar, "取消", () -> endCalibration("已取消取点"));
-            confirm = button(bar, "确认", this::applyDraft);
+            confirm = button(bar, "完成锁定", this::applyDraft);
+            button(bar, "重置默认", this::resetDrafts);
+            button(bar, "取消", () -> endCalibration(""));
             int width = Math.min(dp(408), usableWidth - dp(8));
-            FrameLayout.LayoutParams box = new FrameLayout.LayoutParams(width, dp(48), Gravity.TOP | Gravity.LEFT);
-            box.leftMargin = cutoutInsetLeft + (draft.left ? usableWidth - width - dp(4) : (usableWidth - width) / 2);
-            box.topMargin = Math.max(measuredScreen.top, dp(36));
+            FrameLayout.LayoutParams box = new FrameLayout.LayoutParams(width, dp(44), Gravity.TOP | Gravity.LEFT);
+            box.leftMargin = cutoutInsetLeft + (usableWidth - width) / 2;
+            box.topMargin = Math.max(measuredScreen.top, dp(4));
             addView(bar, box);
+            prompt = new TextView(getContext());
+            prompt.setGravity(Gravity.CENTER);
+            prompt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            prompt.setTextColor(pal.text);
+            prompt.setTypeface(prtsSans(true));
+            prompt.setBackground(background(pal.solidBg, 2, pal.border));
+            FrameLayout.LayoutParams hint = new FrameLayout.LayoutParams(width, dp(24), Gravity.TOP | Gravity.LEFT);
+            hint.leftMargin = box.leftMargin;
+            hint.topMargin = box.topMargin + box.height;
+            addView(prompt, hint);
             updatePrompt();
+            if (!granted) flash("未授权画面，可直接两点重定");
+            if (board.pulledBack || shelf.pulledBack) {
+                if (granted) flash("已拉回屏内，可直接两点重定");
+                else postDelayed(() -> { if (pickLayer == this) flash("已拉回屏内，可直接两点重定"); }, 2200);
+            }
+        }
+
+        private void flash(String message) {
+            prompt.setText(message);
+            postDelayed(() -> {
+                if (pickLayer == this && message.contentEquals(prompt.getText())) updatePrompt();
+            }, 2100);
+        }
+
+        private void select(boolean left) {
+            draft.retry();
+            draft = left ? board : shelf;
+            updatePrompt();
+            notifyWebHudPrefsChanged();
+        }
+
+        private void resetDrafts() {
+            synchronized (HUD_PREFS_LOCK) {
+                if (board.revision != calibration.revision) { endCalibration("设置已改变，请重新校准"); return; }
+                board = makeDraft(true, board.count(), true);
+                shelf = makeDraft(false, shelf.count(), true);
+            }
+            reset = true;
+            select(draft.left);
+            flash("已恢复默认框位");
         }
 
         private TextView button(LinearLayout bar, String text, Runnable action) {
@@ -3869,18 +3962,23 @@ public class OverlayService extends Service {
                 button.setBackground(background(pal.cardBg, 2, pal.border));
                 button.setOnClickListener(v -> { if (pickLayer == this) action.run(); });
             }
-            bar.addView(button, new LinearLayout.LayoutParams(action == null ? 0 : dp(48), -1, action == null ? 1 : 0));
+            button.setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_DIP);
+            bar.addView(button, new LinearLayout.LayoutParams(0, -1, text.length() >= 4 ? 1.4f : 1f));
             return button;
         }
 
         private void updatePrompt() {
             prompt.setText(draft.prompt());
             count.setText(draft.count() + (draft.left ? "人 ▸" : "槽 ▸"));
-            boolean ready = draft.preview() != null;
+            boolean ready = !draft.hasFirst();
             HudThemePalette pal = currentPalette();
+            shopTab.setBackground(background(draft.left ? pal.cardBg : pal.trackBg, 2, draft.left ? pal.border : pal.accent));
+            leftTab.setBackground(background(draft.left ? pal.trackBg : pal.cardBg, 2, draft.left ? pal.sec : pal.border));
+            leftTab.setTextColor(pal.sec);
             confirm.setEnabled(ready);
             confirm.setTextColor(ready ? pal.accentFg : pal.muted);
             confirm.setBackground(ready ? background(pal.accent, 2, pal.accent) : background(pal.cardBg, 2, pal.border));
+            updateExclusion();
             invalidate();
         }
 
@@ -3924,13 +4022,18 @@ public class OverlayService extends Service {
 
         @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
             super.onLayout(changed, l, t, r, b);
-            if (Build.VERSION.SDK_INT < 29 || draft.left) return;
-            AndroidOverlayGeometry.RectInt last = AndroidOverlayGeometry.computeShopSlotRect(draft.layout, 5, draft.original);
+            updateExclusion();
+        }
+
+        private void updateExclusion() {
+            if (Build.VERSION.SDK_INT < 29 || getWidth() <= 0 || getHeight() <= 0) return;
+            if (draft.left) { setSystemGestureExclusionRects(Collections.emptyList()); return; }
+            AndroidOverlayGeometry.RectInt last = AndroidOverlayGeometry.computeShopSlotRect(draft.layout, 5, draft.current());
             getLocationOnScreen(origin);
-            int corner = Math.min(getWidth(), last.x + last.width - origin[0]);
             // 仅为末槽右下角留出侧滑避让区，底部强制系统手势仍由系统决定。
-            setSystemGestureExclusionRects(Collections.singletonList(new Rect(Math.max(0, corner - dp(96)),
-                    Math.max(0, getHeight() - dp(120)), getWidth(), getHeight())));
+            AndroidOverlayGeometry.RectInt r = AndroidOverlayGeometry.shopGestureExclusion(getWidth(), getHeight(),
+                    last.x + last.width - origin[0], dp(96), dp(120));
+            setSystemGestureExclusionRects(Collections.singletonList(new Rect(r.x, r.y, r.x + r.width, r.y + r.height)));
         }
 
         private boolean coversDisplay() {
@@ -3941,13 +4044,13 @@ public class OverlayService extends Service {
         }
 
         boolean healthy(long now) {
-            if (!calibrationReady() || !expanded || !unlockedDisplay() || calibrationTimer.remaining(now) == 0) return false;
+            if (!manualWindowReady() || !expanded || !unlockedDisplay()) return false;
             if (!drawn) return now < attachDeadline;
             return visiblePickWindow(this) && coversDisplay() && (hasWindowFocus() || now < focusDeadline);
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
-            if (pickLayer != this || !drawn || !hasWindowFocus() || draft.preview() != null) return true;
+            if (pickLayer != this || !drawn || !hasWindowFocus()) return true;
             float x = event.getRawX(), y = event.getRawY();
             if (gesture.accept(event.getActionMasked(), event.getPointerCount(), x, y)) {
                 if (!healthy(SystemClock.elapsedRealtime())) { endCalibration("取点已中断"); return true; }
@@ -3988,11 +4091,9 @@ public class OverlayService extends Service {
                 canvas.save();
                 canvas.translate(-origin[0], -origin[1]);
             }
-            AndroidOverlayGeometry.OverlayCalibration preview = draft.preview();
-            AndroidOverlayGeometry.OverlayCalibration cal = preview == null ? draft.original : preview;
-            drawGuideFrames(canvas, paint, draft.layout, cal, draft.left ? draft.count() : 0,
-                    draft.layout, cal, draft.left ? 0 : draft.count());
-            if (preview == null) {
+            drawGuideFrames(canvas, paint, board.layout, board.current(), board.count(),
+                    shelf.layout, shelf.current(), shelf.count());
+            if (draft.preview() == null || draft.hasFirst()) {
                 if (draft.hasFirst()) marker(canvas, draft.firstX(), draft.firstY(), pal.ok, true);
                 marker(canvas, draft.hintX(), draft.hintY(), draft.left ? pal.sec : pal.accent, false);
             }
@@ -4018,14 +4119,15 @@ public class OverlayService extends Service {
         }
 
         private void applyDraft() {
-            if (pickLayer != this || !drawn || !hasWindowFocus() || draft.preview() == null || measureScreen() || pickLayer != this) return;
+            if (pickLayer != this || !drawn || !hasWindowFocus() || draft.hasFirst() || measureScreen() || pickLayer != this) return;
             if (!healthy(SystemClock.elapsedRealtime()) || !Settings.canDrawOverlays(OverlayService.this)) {
                 endCalibration("选点已中断，未保存"); return;
             }
             synchronized (HUD_PREFS_LOCK) {
-                if (calibration.confirmPick(draft)) {
+                if (calibration.confirmSession(board, shelf, reset)) {
                     // Keep the chosen count in this drawer only. The live shop always uses telemetry.
-                    if (draft.left) guideRows = draft.count(); else guideSlots = draft.count();
+                    guideRows = board.count();
+                    guideSlots = shelf.count();
                     saveCalibration(OverlayService.this);
                 } else calibration.notice = "设置已改变，请重新取点";
             }
@@ -4082,8 +4184,8 @@ public class OverlayService extends Service {
 
     private void refreshCalibrationPreview() {
         if (!calibrationPreviewActive) return;
-        if (!calibrationReady()) { endCalibration("显示已中断，校准已取消"); return; }
         if (pickLayer != null) return; // Never turn the touch layer into a pass-through guide.
+        if (!calibrationReady()) { endCalibration("显示已中断，校准已取消"); return; }
         try {
             AndroidOverlayGeometry.ShopLayout board = resolvedLayout(true), shelf = resolvedLayout(false);
             if (calibrationPreviewView == null) calibrationPreviewView = new CalibrationWireframeOverlayView();
@@ -4231,15 +4333,14 @@ public class OverlayService extends Service {
             AndroidOverlayGeometry.OverlayCalibration c = cal != null ? cal : AndroidOverlayGeometry.OverlayCalibration.DEFAULT;
             drawGuideFrames(canvas, paint, layout, c, rows, shelfLayout, shelfCal, slots);
             if (drawerGuide) return;
-            if (calibrationTimer.drawn(SystemClock.elapsedRealtime())) scheduleCalibrationEnd();
             // Player-facing alignment guide card placed cleanly below the top floating ribbon.
             String modeLabel = calibration.margin >= 0
                 ? ("手动" + calibration.margin + "%")
                 : (c.cutoutMode == 0 ? "无占位0%" : c.cutoutMode == 1 ? "仅挖孔侧" : c.cutoutMode == 2 ? "双侧对称" : "自动");
-            String titleLine = "对齐试框（8 秒自动关闭 · 不影响点击游戏）";
+            String titleLine = "校准框位";
             String leftLegend = rows > 0 ? "青框 = 左侧队友头像" : "左框已自动隐藏（当前未见头像）";
             String shopLegend = slots > 0 ? "金框 = 底部商店卡槽" : "商店框已自动隐藏（商店未展开）";
-            String actionLine = "套准即正常；若偏移请展开顶栏面板 →「框位校准」微调或两点校准";
+            String actionLine = "";
             String techLine = layout.fullW + "×" + layout.fullH + " · " + modeLabel
                 + " · 边距L" + layout.gameLeft + "/R" + (layout.fullW - layout.gameLeft - layout.gameW)
                 + " · 左框 " + c.uiScalePct + "%×" + c.leftScalePct + "%"
@@ -4752,6 +4853,7 @@ public class OverlayService extends Service {
     }
 
     private void releaseDrawerWeb() {
+        cancelPendingCalibration();
         drawerGuideRequested = false;
         guideRows = guideSlots = 0;
         if (drawerGuide || pickLayer != null) endCalibration("");
@@ -5145,6 +5247,7 @@ public class OverlayService extends Service {
     }
 
     private void collapseDrawer() {
+        cancelPendingCalibration();
         guideRows = guideSlots = 0;
         if (drawerGuide || pickLayer != null) endCalibration("");
         if (expanded) visibility.markCleanFrameRequiredFrom(SystemClock.elapsedRealtime());

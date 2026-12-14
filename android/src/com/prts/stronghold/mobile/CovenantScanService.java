@@ -56,6 +56,7 @@ public class CovenantScanService extends Service {
         if (!pendingAlignment(id)) return;
         alignmentRequest = "";
         alignmentCancelled = true;
+        OverlayService.onCalibrationAlignmentResult(id, false);
     }
 
     static String alignmentStatus() {
@@ -80,6 +81,11 @@ public class CovenantScanService extends Service {
     static void requestAlignment(android.content.Context context) {
         String id = beginAlignment();
         if (id.isEmpty()) return;
+        requestAlignment(context, id);
+    }
+
+    static void requestAlignment(android.content.Context context, String id) {
+        if (!pendingAlignment(id)) return;
         try {
             context.startActivity(new Intent(context, CapturePermissionActivity.class)
                     .putExtra("scanId", id).putExtra("mode", "alignment")
@@ -310,9 +316,9 @@ public class CovenantScanService extends Service {
             if (alignment) {
                 alignmentRequest = "";
                 activeMode = "standby";
-                // Expanded chrome deliberately blocks sampling. Return to the
-                // game only after consent; a rejection leaves controls intact.
-                if (OverlayService.isExpanded()) OverlayService.collapseDrawerFromBridge();
+                if (!OverlayService.onCalibrationAlignmentResult(reqScanId, true) && OverlayService.isExpanded()) {
+                    OverlayService.collapseDrawerFromBridge();
+                }
             } else if ("round".equals(reqMode)) activateRoundMode(reqScanId);
             else activateCovenantMode(reqScanId);
         } catch (RuntimeException error) {

@@ -1,4 +1,27 @@
 /* 青逝痕 Tenkinoko 制作 · both desktop products share these controls. */
+.frame-session {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--st-muted, var(--hud2-text-sec));
+}
+.st-modal-head-right .frame-entry {
+  border-left: 3px solid var(--st-accent);
+}
+.st-modal-head-right .frame-session[data-active=true] .frame-entry {
+  color: var(--st-accent);
+  padding: 5px 11px;
+  white-space: nowrap;
+}
+.st-modal-head:has(.frame-session) { flex-wrap: wrap; }
+.st-modal-head-right:has(.frame-session) { margin-left: auto; }
+.d-hud-v2-tools .frame-session { font-size: 10px; }
+.d-hud-v2-tools .frame-session[data-active=false] { flex-wrap: nowrap; white-space: nowrap; }
+.d-hud-v2-tools:has(.frame-session[data-active=true]) { max-width: 100%; flex-shrink: 1; }
+.frame-session button:disabled { cursor: default; opacity: .55; }
 .d-hud-v2-tools .frame-entry {
   border-color: var(--hud2-sec);
   color: var(--hud2-sec);

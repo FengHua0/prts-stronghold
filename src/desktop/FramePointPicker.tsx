@@ -1,121 +1,96 @@
 // 青逝痕 Tenkinoko 制作
-import React, { useState } from 'react';
-import { fitFramePoints, type FramePoint, type PickGrid } from './framePointFit';
-import { getGameOverlayBridge } from './shopTargetStore';
+import { useEffect, useState } from 'react';
+import { fitFramePoints, frameBoxes, visibleCalibration, type FramePoint, type PickGrid } from './framePointFit';
+import { DEFAULT_COMPANION_CALIBRATION, DEFAULT_SHOP_CALIBRATION, type CompanionCalibration } from './shopOverlayGeometry';
+import { getGameOverlayBridge, type CalibrationTarget, type GameOverlayPrefsPatch } from './shopTargetStore';
 import './framePicker.css';
 
 export interface FramePointPickerProps {
-  grid: PickGrid;
+  left: PickGrid;
+  shop: PickGrid;
+  initialLeft?: CompanionCalibration;
+  initialShop?: CompanionCalibration;
+  initialTarget: CalibrationTarget;
   pickId: number;
-  /** 只使用发起取点时的实时快照，避免异步读到另一回合。 */
-  countKnown: boolean;
 }
 
-/** Only the native, timed pick session can enable mouse input on this window. */
-export function FramePointPicker({ grid, pickId, countKnown }: FramePointPickerProps) {
-  const left = grid.target === 'left';
-  const minCount = left ? 2 : 4;
-  const maxCount = left ? 4 : 6;
-  const isSolo = left && grid.count === 1;
-  const initialCount = Number.isInteger(grid.count) && grid.count >= minCount && grid.count <= maxCount
-    ? grid.count
-    : (left ? 4 : 6);
-  const [manualCountOpen, setManualCountOpen] = useState(false);
-  const [count, setCount] = useState(initialCount);
-  const [points, setPoints] = useState<FramePoint[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState(
-    isSolo ? '单人模式仅 1 个头像，无需两点校准（右键或点「取消」退出）' : '',
-  );
-
-  const autoCountKnown = countKnown;
-  const showCountSelector = !autoCountKnown || manualCountOpen;
-  const fit = points.length === 2 ? fitFramePoints({ ...grid, count }, points[0], points[1]) : null;
-  const activeStep = fit ? 2 : points.length;
-  const reset = () => { setPoints([]); setMessage(''); };
-  const finish = async (save: boolean) => {
-    if (busy || (save && !fit)) return;
-    setBusy(true);
-    setMessage(save ? '正在保存并锁定对齐参数…' : '正在退出点选…');
+export function FramePointPicker({
+  left, shop, initialTarget, pickId, initialLeft = DEFAULT_COMPANION_CALIBRATION, initialShop = DEFAULT_SHOP_CALIBRATION,
+}: FramePointPickerProps) {
+  // 人数、槽数与基准按本次取点冻结，下一轮的推送不能移动已核对的草稿。
+  const [grids, setGrids] = useState({ left, shop });
+  const [target, setTarget] = useState(initialTarget);
+  const [draft, setDraft] = useState(() => ({
+    left: visibleCalibration(left, initialLeft), shop: visibleCalibration(shop, initialShop),
+  }));
+  const [first, setFirst] = useState<FramePoint | null>(null);
+  const [message, setMessage] = useState(() => draft.left !== initialLeft || draft.shop !== initialShop
+    ? '已拉回屏内，可直接两点重定' : '');
+  const grid = grids[target];
+  const isLeft = target === 'left';
+  const prompt = isLeft ? (first ? '点最下头像中心' : '点最上头像中心')
+    : (first ? `点卡槽${grid.count}右下角` : '点卡槽1左上角');
+  const send = async (patch: GameOverlayPrefsPatch) => {
     try {
-      const reply = await getGameOverlayBridge()?.updatePrefs(save && fit ? {
-        pickId, confirmStandard: true,
-        ...(left ? { companionOffsetX: fit.offsetX, companionOffsetY: fit.offsetY,
-          companionScale: fit.scale, companionPositionLocked: true }
-          : { shopOffsetX: fit.offsetX, shopOffsetY: fit.offsetY, shopScale: fit.scale, shopPositionLocked: true }),
-      } : { pickId, pickTarget: null });
-      if (!reply || (reply.pickTarget && reply.pickId === pickId)) setMessage('操作未完成，请重试或取消');
-    } catch { setMessage('操作失败，请重试或等待自动退出'); }
-    finally { setBusy(false); }
+      const reply = await getGameOverlayBridge()?.updatePrefs({ ...patch, pickId });
+      if (!reply || (patch.pickAction === 'finish' && reply.pickTarget && reply.pickId === pickId)) {
+        setMessage('未完成，请重试');
+      }
+    } catch { setMessage('校准未完成，请重试'); }
   };
-  const step = left ? ['最上方队友头像', '最下方队友头像'] : ['底部最左侧卡槽', '底部最右侧卡槽'];
-  const shortSteps = left
-    ? ['1. 点最上头像', '2. 点最下头像', '3. 确认锁定']
-    : ['1. 点最左卡槽', '2. 点最右卡槽', '3. 确认锁定'];
-  const prompt = fit
-    ? '已生成对齐预览框：核对套准后点「确认并锁定」，偏了可点「重选」'
-    : `第 ${points.length + 1}/2 步：${points.length === 0 && showCountSelector ? `先核对${left ? '头像数' : '总槽数'}，再` : ''}点击「${step[points.length]}」中心`;
+  useEffect(() => {
+    void send({
+      pickAction: 'draft', pickTarget: target, pickPartial: first !== null,
+      companionOffsetX: draft.left.offsetX, companionOffsetY: draft.left.offsetY, companionScale: draft.left.scale,
+      shopOffsetX: draft.shop.offsetX, shopOffsetY: draft.shop.offsetY, shopScale: draft.shop.scale,
+    });
+  }, [pickId, target, first, draft]);
+  useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(() => setMessage(''), 2500);
+    return () => window.clearTimeout(timer);
+  }, [message]);
+
+  const select = (next: CalibrationTarget) => {
+    setTarget(next);
+    setFirst(null);
+    setMessage('');
+  };
+  const tap = (point: FramePoint) => {
+    if (!first) { setFirst(point); setMessage(''); return; }
+    const fit = fitFramePoints(grid, first, point);
+    setFirst(null);
+    if (!fit) { setMessage('点位不符，请核对数量'); return; }
+    const safe = visibleCalibration(grid, fit);
+    setDraft({ ...draft, [target]: safe });
+    setMessage(safe === fit ? '已套准，可重新点选' : '已拉回屏内，可直接两点重定');
+  };
   return (
-    <div className="go-point-picker" data-testid="frame-picker" data-auto-count={autoCountKnown ? '1' : '0'}
-      onContextMenu={e => { e.preventDefault(); void finish(false); }}
-      onClick={event => {
-        if (busy || fit) return;
-        const point = { x: event.clientX, y: event.clientY };
-        if (points.length && !fitFramePoints({ ...grid, count }, points[0], point)) {
-          setPoints([]);
-          if (!showCountSelector) {
-            setManualCountOpen(true);
-            setMessage('两点未对齐或间距不符，已展开数量核对，请重新点选');
-          } else {
-            setMessage('两点未对齐或间距不符，请核对数量后重新点选');
-          }
-          return;
-        }
-        setMessage(''); setPoints([...points, point]);
-      }}>
+    <div className="go-point-picker" data-testid="frame-picker"
+      onContextMenu={event => { event.preventDefault(); void send({ pickTarget: null }); }}
+      onClick={event => tap({ x: event.clientX, y: event.clientY })}>
       <div className="go-pick-tools" onClick={event => event.stopPropagation()}>
-        <div className="go-pick-head">
-          <strong>{left ? '左框' : '商店框'} · 两点校准</strong>
-          <div className="go-pick-steps" aria-label="校准进度">
-            {shortSteps.map((label, idx) => (
-              <span key={label} className={`go-pick-step${idx === activeStep ? ' is-current' : idx < activeStep ? ' is-done' : ''}`}>
-                {label}
-              </span>
-            ))}
-          </div>
-          <span className="go-pick-status" role="status" data-testid="frame-picker-status">{message || prompt}</span>
-        </div>
         <div className="go-pick-actions">
-          {showCountSelector ? (
-            <div className="go-pick-count-group" role="group" aria-label={left ? '头像数量' : '商店总槽数'}>
-              {(left ? [2, 3, 4] : [4, 5, 6]).map(n => <button type="button" key={n} disabled={busy}
-                aria-pressed={n === count} onClick={() => { reset(); setCount(n); }}>{n}{left ? '人' : '槽'}</button>)}
-            </div>
-          ) : (
-            <div className="go-pick-auto-wrap">
-              <span className="go-pick-auto-badge" data-testid="frame-picker-auto-count">
-                自动识别 {count}{left ? '人' : '槽'}
-              </span>
-              <button type="button" className="go-pick-override-btn" data-testid="frame-picker-override-count"
-                disabled={busy} onClick={() => setManualCountOpen(true)}>
-                改{left ? '人数' : '槽数'}
-              </button>
-            </div>
-          )}
-          {points.length > 0 && <button type="button" disabled={busy} onClick={reset}>重选</button>}
-          {fit && <button type="button" disabled={busy} className="go-pick-save" onClick={() => void finish(true)}>确认并锁定</button>}
-          <button type="button" disabled={busy} onClick={() => void finish(false)}>取消</button>
+          <button type="button" aria-pressed={!isLeft} onClick={() => select('shop')}>商店框</button>
+          <button type="button" aria-pressed={isLeft} onClick={() => select('left')}>左框</button>
+          <button type="button" onClick={() => {
+            select(target);
+            const count = grid.count === (isLeft ? 4 : 6) ? (isLeft ? 2 : 4) : grid.count + 1;
+            setGrids({ ...grids, [target]: { ...grid, count } });
+          }}>{grid.count}{isLeft ? '人' : '槽'} ▸</button>
+          <button type="button" className="go-pick-save" disabled={!!first}
+            onClick={() => void send({ pickAction: 'finish', confirmStandard: true })}>完成锁定</button>
+          <button type="button" onClick={() => void send({ pickAction: 'reset' })}>重置默认</button>
+          <button type="button" onClick={() => void send({ pickTarget: null })}>取消</button>
         </div>
-        <small>
-          {showCountSelector
-            ? (left ? '按画面头像数选择' : '空卡槽也计入总数')
-            : `已按实时对局匹配 ${count}${left ? '人，无需手选' : '槽，无需手选'}`}
-          {' · 右键取消 · 30 秒后自动退出'}
-        </small>
+        <span className="go-pick-status" role="status">{message || prompt}</span>
       </div>
-      {points.map((point, i) => <span className="go-pick-mark" key={i} style={{ left: point.x, top: point.y }}>{i + 1}</span>)}
-      {fit?.boxes.map((box, i) => <div key={i} className="go-pick-box" style={{ left: box.x, top: box.y,
-        width: box.width, height: box.height, borderColor: left ? 'var(--go-track-accent)' : 'var(--go-key-accent)' }} />)}
+      {(['left', 'shop'] as const).map(key => frameBoxes(grids[key], draft[key]).map((box, i) => (
+        <div key={key + i} className="go-pick-box" data-frame={key}
+          style={{ left: box.x, top: box.y, width: box.width, height: box.height,
+            color: key === 'left' ? 'var(--go-comp-sec)' : 'var(--go-key-accent)' }}>{i + 1}</div>
+      )))}
+      {first && <span className="go-pick-mark" style={{ left: first.x, top: first.y }}>1</span>}
     </div>
   );
 }

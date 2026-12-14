@@ -75,8 +75,8 @@ import {
   type ShopTargetTier,
   type ShopTargetUserState,
 } from './shopTargetStore';
-import { FrameStatus, FrameTools, ShopPositionLock, useFrameEditing } from './ShopPositionLock';
-import { CalibrationGuide, hasDesktopAdjustment } from '../shared/CalibrationGuide';
+import { FrameSessionControls, useFrameEditing } from './ShopPositionLock';
+import { hasDesktopAdjustment } from '../shared/CalibrationGuide';
 import './shopOverlay.css';
 
 // ---------- Precomputed Lightweight Catalog Lists (no operatorReference.json) ----------
@@ -479,7 +479,6 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   bannedOperators: bannedOperatorsProp,
   prefs: prefsProp,
   onUpdatePrefs,
-  onTriggerCalibration,
   safeGpu = false,
   onRelaunchNormalGpu,
   productMode,
@@ -522,9 +521,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
 
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
-  const [calFeedback, setCalFeedback] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
   const [liveBridgeState, setLiveBridgeState] = useState<GameOverlayBridgeState | null>(initialBridgeState);
-  const calTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const presetInputRef = useRef<HTMLInputElement>(null);
 
   const effectivePrefs = useMemo(
@@ -591,12 +588,6 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
       presetInputRef.current?.focus();
     }
   }, [savingPreset]);
-
-  useEffect(() => {
-    return () => {
-      if (calTimerRef.current) clearTimeout(calTimerRef.current);
-    };
-  }, []);
 
   const effectiveBannedCovenants = useMemo(() => {
     const merged = new Set<string>([
@@ -856,48 +847,6 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
 
   const frameEdit = useFrameEditing(liveBridgeState, applyLegacyPatch);
   const applyPrefPatch = frameEdit.apply;
-  const isInspecting = liveBridgeState?.calibrationPreview && !liveBridgeState.pickTarget;
-  useEffect(() => {
-    setCalFeedback(null);
-  }, [open, liveBridgeState?.clientSource, isInspecting]);
-
-  const showCalActionFeedback = useCallback((fb: { tone: 'ok' | 'warn'; text: string }) => {
-    setCalFeedback(fb);
-    if (calTimerRef.current) clearTimeout(calTimerRef.current);
-    calTimerRef.current = setTimeout(() => {
-      calTimerRef.current = null;
-      setCalFeedback(null);
-    }, 5000);
-  }, []);
-
-  const handleTriggerCalibration = useCallback(async (cancel = false) => {
-    // 试框是临时图层，不更改玩家是否启用描框的选择。
-    let state: GameOverlayBridgeState | null = null;
-    try {
-      const raw = onTriggerCalibration
-        ? await onTriggerCalibration(cancel ? 0 : 8000)
-        : await getGameOverlayBridge()?.triggerCalibration(cancel ? 0 : 8000);
-      if (raw && typeof raw === 'object' && 'visible' in raw) {
-        state = raw as GameOverlayBridgeState;
-        setLiveBridgeState(state);
-      }
-    } catch {
-      state = null;
-    }
-    if (!state || Boolean(state.calibrationPreview) === cancel) {
-      setCalFeedback({ tone: 'warn', text: state?.safeGpu ? '请先恢复硬件加速。' : '未能启动试框，请重新打开悬浮窗。' });
-    } else if (cancel) {
-      setCalFeedback({ tone: 'ok', text: '已关闭对齐试框。' });
-    } else {
-      setCalFeedback(null);
-    }
-    if (calTimerRef.current) clearTimeout(calTimerRef.current);
-    calTimerRef.current = setTimeout(() => {
-      calTimerRef.current = null;
-      setCalFeedback(null);
-    }, 8000);
-  }, [onTriggerCalibration]);
-
   const handleToggleOperator = useCallback((item: CatalogOperatorItem) => {
     const normItemName = normalizeOperatorName(item.name);
     const isCurrentlyActive = activeModeByOpKey.has(item.id) || activeModeByOpKey.has(normItemName);
@@ -1059,22 +1008,17 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
           </div>
 
           <div className="st-modal-head-right">
+            {!safeGpu && !liveBridgeState?.safeGpu && (
+              <FrameSessionControls state={liveBridgeState} onState={setLiveBridgeState} />
+            )}
             <button
               type="button"
               className="st-head-btn"
+              aria-label={view === 'pick' ? '描框设置' : '返回选牌'}
+              title={view === 'pick' ? '描框设置' : '返回选牌'}
               onClick={() => setView(v => (v === 'pick' ? 'calibrate' : 'pick'))}
             >
-              {view === 'pick' ? (
-                <>
-                  <Settings2 size={14} />
-                  <span>框位校准</span>
-                </>
-              ) : (
-                <>
-                  <ArrowLeft size={14} />
-                  <span>返回选牌</span>
-                </>
-              )}
+              {view === 'pick' ? <Settings2 size={14} /> : <ArrowLeft size={14} />}
             </button>
             <button
               type="button"
@@ -1111,15 +1055,6 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
           </div>
         )}
 
-        {!safeGpu && view !== 'calibrate' && (onTriggerCalibration || getGameOverlayBridge()?.triggerCalibration) && (
-          <CalibrationGuide
-            product={effectiveMode}
-            surface="desktop"
-            adjusted={hasDesktopAdjustment(effectivePrefs) || Boolean(liveBridgeState?.companionPositionLocked || liveBridgeState?.shopPositionLocked)}
-            canPreview
-            onInspect={() => { setView('calibrate'); return handleTriggerCalibration(); }}
-          />
-        )}
         {view === 'pick' ? (
           <div className="st-modal-body">
             {/* Row 1: Quick Actions */}
@@ -1619,117 +1554,6 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                 </div>
               );
             })()}
-            <section className="st-cal-card st-cal-wizard" data-testid="modal-cal-wizard">
-              <header className="st-cal-card-head">
-                <h3>框位校准向导</h3>
-                <span className="st-cal-scale-val">基准 {Math.round(effectivePrefs.uiScale)}%</span>
-              </header>
-              <div className="st-cal-steps" aria-label="校准三步流程">
-                <span className={`st-cal-step-chip${!liveBridgeState?.pickTarget && !(liveBridgeState?.shopPositionLocked && liveBridgeState?.companionPositionLocked) ? ' is-current' : ' is-done'}`}>
-                  ① 试框核对（青=左头像 · 金=商店槽）
-                </span>
-                <span className={`st-cal-step-chip${liveBridgeState?.pickTarget ? ' is-current' : (liveBridgeState?.shopPositionLocked || liveBridgeState?.companionPositionLocked) ? ' is-done' : ''}`}>
-                  ② 偏了用两点校准
-                </span>
-                <span className={`st-cal-step-chip${liveBridgeState?.shopPositionLocked && liveBridgeState?.companionPositionLocked ? ' is-done' : ''}`}>
-                  ③ 套准锁定位置
-                </span>
-              </div>
-
-              <div className="st-cal-actions">
-                {(() => {
-                  const watcherFailed = liveBridgeState?.blockingReason === 'watcher-failed';
-                  const cancelPending = Boolean(isInspecting && liveBridgeState?.calibrationPending && !watcherFailed);
-                  return (
-                    <>
-                      <button
-                        type="button"
-                        className="st-cal-primary-btn"
-                        disabled={safeGpu || Boolean(liveBridgeState?.safeGpu)}
-                        onClick={() => void handleTriggerCalibration(cancelPending)}
-                      >
-                        <Crosshair size={14} />
-                        <span>{watcherFailed ? '重试探测' : isInspecting ? liveBridgeState?.calibrationPending ? '取消等待试框' : '续时 8 秒' : '在游戏窗口显示校准框 (8秒)'}</span>
-                      </button>
-                      {isInspecting && !liveBridgeState?.calibrationPending && !watcherFailed && (
-                        <button
-                          type="button"
-                          className="st-cal-preset-btn"
-                          onClick={() => void handleTriggerCalibration(true)}
-                        >
-                          关闭试框
-                        </button>
-                      )}
-                    </>
-                  );
-                })()}
-              </div>
-              {(isInspecting || liveBridgeState?.blockingReason === 'watcher-failed') && (() => {
-                const reason = liveBridgeState?.blockingReason;
-                const noGame = reason === 'no-game-window' || !liveBridgeState?.clientSource || liveBridgeState.clientSource === 'none';
-                const isPending = Boolean(liveBridgeState?.calibrationPending || !liveBridgeState?.visible);
-                const blockedText = reason === 'watcher-failed'
-                  ? '窗口探测服务已停止（可能被安全软件拦截）：点上方「重试探测」重新拉起，若仍失败请重启软件。'
-                  : reason === 'minimized'
-                    ? '游戏窗口已最小化：还原游戏窗口后即刻显示试框并开始 8 秒计时。'
-                    : noGame
-                      ? '未检测到游戏窗口：请先启动明日方舟或模拟器（无边框窗口化 / 窗口化），切入画面后会自动显示试框。'
-                      : isPending
-                        ? (liveBridgeState?.occluded
-                          ? '游戏画面被其他窗口遮挡：切回游戏画面后立即显示试框并开始 8 秒计时。'
-                          : '正在准备试框图层，显示在游戏画面后才开始 8 秒计时（不影响点击游戏）。')
-                        : liveBridgeState?.prtsOccluded
-                          ? '试框已在画面上显示（8 秒自动关闭 · 不影响点击游戏）：青框对左侧头像，金框对底部商店槽；移开或最小化主窗即可查看全图，微调会自动续时。'
-                          : '试框已显示（8 秒自动关闭 · 不影响点击游戏）：青框对准左侧头像，金框对准底部商店卡槽；若偏移可点下方「两点校准」或展开高级微调，套准后点「锁定位置」。';
-                const tone = (reason === 'watcher-failed' || reason === 'minimized' || noGame || (isPending && liveBridgeState?.occluded)) ? 'warn' : 'ok';
-                return (
-                  <div className="st-cal-feedback" data-tone={tone} data-testid="modal-cal-preview-status" role="status">
-                    {blockedText}
-                  </div>
-                );
-              })()}
-              {calFeedback && (
-                <div className="st-cal-feedback" data-tone={calFeedback.tone} data-testid="modal-cal-action-feedback" role="status">
-                  {calFeedback.text}
-                </div>
-              )}
-              {!isInspecting && !calFeedback && liveBridgeState?.blockingReason !== 'watcher-failed' && !safeGpu && !liveBridgeState?.safeGpu && (
-                <div className="st-cal-feedback" data-tone="info" role="status">
-                  {liveBridgeState?.pickTarget
-                    ? `正在进行${liveBridgeState.pickTarget === 'left' ? '左框' : '商店框'}两点校准：请切回游戏画面依次点选两端中心（右键可取消）。`
-                    : liveBridgeState?.shopPositionLocked && liveBridgeState?.companionPositionLocked
-                      ? '商店框与左框均已锁定基准，随时可点上方按钮试框复查或解锁。'
-                      : '点上方按钮在游戏内核对试框（不挡点击）；若偏移，直接点下方「两点校准」，套准后锁定即可。'}
-                </div>
-              )}
-
-              <div className="st-cal-quick-list">
-                <div className="st-cal-preset-row frame-actions st-cal-quick-row" data-testid="modal-cal-quick-shop">
-                  <span className="st-cal-target-tag is-shop">商店框 · 金框</span>
-                  <FrameStatus state={liveBridgeState} target="shop" />
-                  <ShopPositionLock state={liveBridgeState} target="shop" locked={liveBridgeState?.shopPositionLocked} onFeedback={showCalActionFeedback} />
-                  <FrameTools state={liveBridgeState} target="shop" primaryPick onFeedback={showCalActionFeedback} />
-                </div>
-                {(frameEdit.error('shop') || frameEdit.notice('shop')) && (
-                  <div role="status" className="st-cal-feedback" data-tone={frameEdit.error('shop') ? 'warn' : 'ok'}>
-                    {frameEdit.error('shop') || frameEdit.notice('shop')}
-                  </div>
-                )}
-
-                <div className="st-cal-preset-row frame-actions st-cal-quick-row" data-testid="modal-cal-quick-left">
-                  <span className="st-cal-target-tag is-left">左框 · 青框</span>
-                  <FrameStatus state={liveBridgeState} target="left" />
-                  <ShopPositionLock state={liveBridgeState} target="left" locked={liveBridgeState?.companionPositionLocked} onFeedback={showCalActionFeedback} />
-                  <FrameTools state={liveBridgeState} target="left" primaryPick onFeedback={showCalActionFeedback} />
-                </div>
-                {(frameEdit.error('left') || frameEdit.notice('left')) && (
-                  <div role="status" className="st-cal-feedback" data-tone={frameEdit.error('left') ? 'warn' : 'ok'}>
-                    {frameEdit.error('left') || frameEdit.notice('left')}
-                  </div>
-                )}
-              </div>
-            </section>
-
             <details className="st-cal-fold" data-testid="modal-cal-advanced-fold">
               <summary className="st-cal-fold-summary">
                 <span>高级微调参数（界面缩放 · 商店/左框 X/Y/缩放 · 预设与防闪）</span>

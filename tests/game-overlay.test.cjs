@@ -544,7 +544,7 @@ test('convertPhysicalRectToDip converts via screen.screenToDipRect and safely fa
   assert.equal(convertPhysicalRectToDip(null, scaledScreen), null);
 });
 
-test('visibility truth table, lazy BrowserWindow creation, click-through flags, bounds sync, and calibration auto-off', async () => {
+test('visibility truth table, lazy BrowserWindow creation, click-through flags, bounds sync, and persistent calibration', async () => {
   const f = createFixture({
     screenApi: {
       screenToDipRect: (_win, rect) => ({
@@ -733,7 +733,7 @@ test('visibility truth table, lazy BrowserWindow creation, click-through flags, 
     });
     assert.ok(win.calls.filter(c => c.method === 'setAlwaysOnTop').length > onTopBefore);
 
-    // 7. Empty payload without calibration -> hides; calibrationPreview turns on & auto-expires
+    // 7. Empty payload hides until an explicit preview is requested.
     f.invoke('game-overlay-payload', { shop: { slots: [] }, board: null });
     assert.equal(win.isVisible(), false);
     f.emitViewport({
@@ -752,8 +752,8 @@ test('visibility truth table, lazy BrowserWindow creation, click-through flags, 
     assert.equal(win.isVisible(), true);
 
     await new Promise(resolve => setTimeout(resolve, 110));
-    assert.equal(f.overlay.getState().calibrationPreview, false);
-    assert.equal(win.isVisible(), false);
+    assert.equal(f.overlay.getState().calibrationPreview, true);
+    assert.equal(win.isVisible(), true);
 
     // Explicit cancel with 0
     f.invoke('game-overlay-calibrate', 5000);
@@ -2770,7 +2770,7 @@ test('R5: locking at a manual scale, stale disk writes and later overrides prese
   } finally { f.cleanup(); }
 });
 
-test('R5: preview starts at actual display, adjustments renew it, and neither preview nor drag learns coordinates', t => {
+test('preview persists until explicit cancel, and neither preview nor drag learns coordinates', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const f = createFixture({ autoReady: false, readyShowFallbackMs: 15000, prefsPersistDebounceMs: 0 });
   const state = () => f.overlay.getState();
@@ -2789,7 +2789,7 @@ test('R5: preview starts at actual display, adjustments renew it, and neither pr
     const win = f.instances[0];
     assert.equal(pending.calibrationPending, true);
     t.mock.timers.tick(10000);
-    assert.equal(state().calibrationPreview, true, 'did not consume the eight seconds loading');
+    assert.equal(state().calibrationPreview, true, 'loading does not cancel the preview');
     win.webContents.emit('did-finish-load');
     assert.equal(state().visible, true);
     assert.equal(state().calibrationPending, false);
@@ -2803,7 +2803,9 @@ test('R5: preview starts at actual display, adjustments renew it, and neither pr
     f.overlay.updatePrefs({ shopScale: 105 });
     t.mock.timers.tick(7999);
     assert.equal(state().calibrationPreview, true);
-    t.mock.timers.tick(1);
+    t.mock.timers.tick(60000);
+    assert.equal(state().calibrationPreview, true);
+    f.invoke('game-overlay-calibrate', 0);
     assert.equal(state().calibrationPreview, false);
     assert.equal(win.isVisible(), false);
     assert.equal(win.calls.some(c => c.method === 'setIgnoreMouseEvents' && !c.args[0]), false);
@@ -2878,7 +2880,7 @@ test('R5: pick token guards cancellation and atomic group confirmation, with ove
   } finally { f.cleanup(); }
 });
 
-test('R5: pick waits for PRTS to uncover and renderer load; 30s hard deadline rejects even delayed callbacks', t => {
+test('pick waits for PRTS to uncover and renderer load; manual finish still works after 30s', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const f = createFixture({ autoReady: false, readyShowFallbackMs: 50 });
   const edit = patch => f.overlay.updatePrefs(patch);
@@ -2896,25 +2898,80 @@ test('R5: pick waits for PRTS to uncover and renderer load; 30s hard deadline re
     assert.equal(ignoresMouse(win), false);
     t.mock.timers.tick(28999);
     assert.equal(f.overlay.getState().pickTarget, 'shop');
-    t.mock.timers.tick(1);
-    assert.equal(f.overlay.getState().pickTarget, null);
-    assert.equal(ignoresMouse(win), true);
-    const next = edit({ pickTarget: 'shop' });
-    t.mock.timers.setTime(Date.now() + 30000);
-    const expired = edit({ pickId: next.pickId, shopOffsetX: 5, shopOffsetY: -10, shopScale: 98,
+    t.mock.timers.tick(60000);
+    assert.equal(f.overlay.getState().pickTarget, 'shop');
+    assert.equal(ignoresMouse(win), false);
+    const saved = edit({ pickId: start.pickId, shopOffsetX: 5, shopOffsetY: -10, shopScale: 98,
       shopPositionLocked: true, confirmStandard: true });
-    assert.equal(expired.pickTarget, null);
-    assert.equal(expired.shopPositionLocked, false);
-    assert.equal(expired.activeCalibration, undefined);
+    assert.equal(saved.pickTarget, null);
+    assert.equal(saved.shopPositionLocked, true);
+    assert.equal(saved.activeCalibration.shopScale, 98);
     assert.equal(ignoresMouse(win), true);
   } finally { f.cleanup(); }
 });
 
-test('R5: pick always restores pass-through on focus, occlusion, viewport, watcher and renderer failure paths', () => {
+test('persistent session suspends mouse input, restores both drafts and requires explicit confirmation', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = createFixture({ hudVisible: true, withShopCheckWatcher: true });
+  try {
+    f.emitViewport(fittedFrame);
+    const start = f.invoke('game-overlay-prefs', { pickAction: 'start', pickTarget: 'shop',
+      expectedFrame: { client: fittedFrame.client, width: fittedFrame.width, height: fittedFrame.height } }, f.hudWindow.webContents);
+    const { pickId } = start;
+    const win = f.instances[0];
+    const overlay = patch => f.invoke('game-overlay-prefs', { pickId, ...patch }, win.webContents);
+    const finish = () => f.invoke('game-overlay-prefs', { pickId, pickAction: 'finish', confirmStandard: true }, f.hudWindow.webContents);
+    assert.equal(ignoresMouse(win), true, 'never intercept input before the draft is drawn');
+    const draft = { companionOffsetX: 12, companionOffsetY: -8, companionScale: 96,
+      shopOffsetX: 19, shopOffsetY: -12, shopScale: 105 };
+    overlay({ pickAction: 'draft', pickTarget: 'shop', pickPartial: true, ...draft });
+    assert.equal(ignoresMouse(win), false);
+    assert.equal(finish().pickTarget, 'shop');
+    overlay({ pickAction: 'draft', pickTarget: 'left', pickPartial: false, ...draft });
+    const before = f.overlay.getState();
+    assert.equal(before.shopPositionLocked, false);
+    assert.equal(before.companionPositionLocked, false);
+    f.emitViewport({ ...fittedFrame, x: 23, y: 31, sceneGuard: true, companionUiVisible: false, shopUiVisible: false });
+    assert.equal(f.overlay.getState().visible, true);
+    assert.deepEqual(f.overlay.getState().pickDraft, draft);
+    assert.equal(ignoresMouse(win), false);
+    for (const patch of [{ foreground: false }, { occluded: true }, { prtsOccluded: true }, { client: 'none' }, { minimized: true }]) {
+      f.emitViewport({ ...fittedFrame, ...patch });
+      assert.equal(ignoresMouse(win), true);
+      assert.equal(f.overlay.getState().visible, false);
+      t.mock.timers.tick(65000);
+      assert.deepEqual(f.overlay.getState().pickDraft, draft);
+      f.emitViewport(fittedFrame);
+      assert.equal(ignoresMouse(win), false);
+      assert.equal(f.overlay.getState().pickTarget, 'left');
+      assert.deepEqual(f.overlay.getState().shopInsets, before.shopInsets);
+    }
+    win.emit('blur');
+    assert.equal(ignoresMouse(win), true);
+    f.emitViewport(fittedFrame);
+    assert.equal(ignoresMouse(win), false);
+    f.emitViewport({ ...fittedFrame, foreground: false, prtsFocused: true, prtsOccluded: true });
+    const saved = finish();
+    assert.equal(saved.pickTarget, null);
+    assert.deepEqual(saved.activeCalibration, draft);
+    assert.equal(saved.shopPositionLocked && saved.companionPositionLocked, true);
+    assert.equal(ignoresMouse(win), true);
+    f.emitViewport(fittedFrame);
+    const next = f.overlay.updatePrefs({ pickAction: 'start', pickTarget: 'shop' });
+    f.overlay.updatePrefs({ pickId: next.pickId, pickAction: 'draft', pickTarget: 'shop', pickPartial: false, ...draft });
+    const reset = f.overlay.updatePrefs({ pickAction: 'reset', pickId: next.pickId });
+    assert.ok(reset.pickId > next.pickId && reset.pickReset);
+    assert.equal(ignoresMouse(win), true);
+    assert.equal(f.overlay.updatePrefs({ pickId: next.pickId, pickAction: 'draft', ...draft }).pickDraft, null);
+    const cancelled = f.overlay.updatePrefs({ pickTarget: null, pickId: reset.pickId });
+    assert.deepEqual(cancelled.activeCalibration, draft, 'reset without finish cannot leak');
+    assert.equal(cancelled.calibrationPreview, false);
+  } finally { f.cleanup(); }
+});
+
+test('R5: pick always restores pass-through on viewport, watcher and renderer failure paths', () => {
   for (const interrupt of [
-    ...[{ foreground: false }, { occluded: true }, { prtsOccluded: true }, { client: 'none' }, { client: 'mumu' },
-      { x: 11 }, { width: 1800 }, { hwnd: 42 }, { minimized: true }].map(patch => f => f.emitViewport({ ...gameFrame, ...patch })),
-    (f, win) => win.emit('blur'),
+    ...[{ client: 'mumu' }, { x: 11 }, { width: 1800 }, { hwnd: 42 }].map(patch => f => f.emitViewport({ ...gameFrame, ...patch })),
     (f, win) => { win.bounds.x += 10; win.emit('move'); },
     (f, win) => { win.bounds.height -= 5; win.emit('resize'); },
     (f, win) => { win.webContents.send = () => { throw new Error('renderer unavailable'); }; f.overlay.syncPayload(null); },
@@ -3229,12 +3286,13 @@ test('R6 P2-01/03: 试框中途被挡暂停计时不静默过期，且最小化�
     await new Promise(r => setTimeout(r, 95));
     assert.equal(f.overlay.getState().calibrationPreview, true, 'hidden preview must not expire while occluded');
 
-    // Uncover game window -> overlay shows again and arms fresh 60ms countdown
+    // Uncover game window -> overlay shows again until explicitly cancelled.
     f.emitViewport({ ...fittedFrame, foreground: true, prtsFocused: false, occluded: false });
     assert.equal(f.overlay.getState().visible, true);
     assert.equal(f.overlay.getState().calibrationPending, false);
     await new Promise(r => setTimeout(r, 95));
-    assert.equal(f.overlay.getState().calibrationPreview, false, 'resumed preview finishes fresh countdown');
+    assert.equal(f.overlay.getState().calibrationPreview, true, 'resumed preview stays active');
+    f.invoke('game-overlay-calibrate', 0, f.hudWindow.webContents);
 
     // 2. minimized <-> no-game-window transition broadcasts immediately
     f.emitViewport({ client: 'pc', minimized: true, x: 0, y: 0, width: 1920, height: 1080 });
@@ -3298,7 +3356,8 @@ test('guarded two-point pick waits through focus settle, tolerates its own click
     f.emitViewport({ ...frame, dragging: true });
     assert.equal(f.overlay.getState().pickTarget, 'left');
     f.emitViewport({ ...frame, foreground: false });
-    assert.equal(f.overlay.getState().pickTarget, null);
+    assert.equal(f.overlay.getState().pickTarget, 'left');
+    assert.equal(f.overlay.getState().calibrationPending, true);
     assert.equal(ignoresMouse(win), true);
   } finally { f.cleanup(); }
 });

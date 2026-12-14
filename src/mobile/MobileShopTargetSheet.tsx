@@ -359,7 +359,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState('');
   // HUD receipts recreate the submit callback; they are not requests to reopen the drawer.
-  const startInCalibration = initialCalibrationOpen && !!calibrationProps.onUpdateCalibration;
+  const startInCalibration = !overlay && initialCalibrationOpen && !!calibrationProps.onUpdateCalibration;
   const [calDrawerOpen, setCalDrawerOpen] = useState(startInCalibration);
   const presetInputRef = useRef<HTMLInputElement>(null);
 
@@ -604,7 +604,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
 
         <div className={`m-shop-body-wrap${calDrawerOpen ? ' is-adjusting' : ''}`}>
         {(calibrationProps.onSetCutoutMarginPct || calibrationProps.onUpdateCalibration) && (
-          <MobileCalibrationPanel {...calibrationProps} product={productMode} overlay={overlay}
+          <MobileCalibrationPanel {...calibrationProps} overlay={overlay}
             expanded={calDrawerOpen} setExpanded={setCalDrawerOpen} />
         )}
         {!calDrawerOpen && (

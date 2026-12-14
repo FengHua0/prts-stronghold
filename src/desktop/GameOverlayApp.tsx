@@ -223,6 +223,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   const companionHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shopHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [calibrationState, setCalibrationState] = useState<CalibrationState>({});
+  const [pickVisible, setPickVisible] = useState(false);
   const [autoInsets, setAutoInsets] = useState<OverlayAutoInsets | null>(null);
   const [shopInsets, setShopInsets] = useState<OverlayAutoInsets | null>(null);
   const [dpiScalePct, setDpiScalePct] = useState<number>(100);
@@ -363,8 +364,9 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       }
     };
 
-    const syncCalibrationState = ({ activeCalibration, pickTarget, pickId, companionPositionLocked, shopPositionLocked }: CalibrationState) => {
-      setCalibrationState({ activeCalibration, pickTarget, pickId, companionPositionLocked, shopPositionLocked });
+    const syncCalibrationState = ({ activeCalibration, pickTarget, pickId, pickDraft, pickReset, companionPositionLocked, shopPositionLocked, visible }: CalibrationState & { visible?: boolean }) => {
+      setCalibrationState({ activeCalibration, pickTarget, pickId, pickDraft, pickReset, companionPositionLocked, shopPositionLocked });
+      setPickVisible(visible === true);
     };
     const applyBridgeState = (rawState: GameOverlayBridgeState | null | undefined) => {
       const state = rawState as GameOverlayExtendedState | null | undefined;
@@ -485,7 +487,8 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   const shopUiScale = resolveOverlayUiScale(uiScale, shopInsets);
   // GameOverlay runs in an isolated Electron session partition ('prts-game-overlay'); NEVER read localStorage here!
   // Always trust authoritative calibration & lockVisible forwarded via IPC from mainWindow / HUD 2.0.
-  const { activeCalibration: profile, pickTarget, pickId } = calibrationState;
+  const { activeCalibration, pickTarget, pickId, pickDraft, pickReset } = calibrationState;
+  const profile = pickDraft ?? activeCalibration;
   const companionCalibration: CompanionCalibration = normalizeCompanionCalibration(profile ? {
     offsetX: profile.companionOffsetX, offsetY: profile.companionOffsetY, scale: profile.companionScale,
   } : companions?.calibration ?? payload?.companionCalibration);
@@ -523,13 +526,15 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   );
 
   if (pickTarget && pickId !== undefined && calibrationPreview) {
-    const left = pickTarget === 'left';
+    if (!pickVisible && !pickDraft) return null;
     return <div className="go-root" data-theme={displayTheme}>
-      <FramePointPicker key={pickId} pickId={pickId}
-        countKnown={left ? Boolean(companions?.portraitSlots || companions?.rows?.length) : Boolean(payload?.totalSlots)} grid={{
-        target: pickTarget, ...viewport, theme: overlayTheme, count: left ? calRows : calTotalSlots,
-        uiScale: left ? effectiveUiScale : shopUiScale, insets: left ? autoInsets : shopInsets,
-      }} />
+      <FramePointPicker key={pickId} pickId={pickId} initialTarget={pickTarget}
+        left={{ ...viewport, target: 'left', theme: overlayTheme, count: Math.max(2, calRows),
+          uiScale: pickReset ? 100 : effectiveUiScale, insets: pickReset ? null : autoInsets }}
+        shop={{ ...viewport, target: 'shop', theme: overlayTheme, count: calTotalSlots, shopCorners: true,
+          uiScale: pickReset ? 100 : shopUiScale, insets: pickReset ? null : shopInsets }}
+        initialLeft={pickReset && !pickDraft ? undefined : companionCalibration}
+        initialShop={pickReset && !pickDraft ? undefined : shopCalibration} />
     </div>;
   }
 
@@ -989,15 +994,12 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
             })}
             <div className="go-cal-pill" data-testid="overlay-cal-guide">
               <div className="go-cal-pill-head">
-                <strong>对齐试框（8 秒自动关闭 · 不影响点击游戏）</strong>
+                <strong>校准框位</strong>
               </div>
               {sceneNotice ? <div role="status">{sceneNotice}</div> : <div className="go-cal-pill-legend">
                 <span className="go-cal-swatch is-left"><i aria-hidden="true" />{companionUiVisible ? '青框 = 左侧队友头像' : '请回到自己的棋盘，显示队友栏'}</span>
                 <span className="go-cal-swatch is-shop"><i aria-hidden="true" />{shopUiVisible ? '金框 = 底部商店卡槽' : '请在备战时展开商店'}</span>
               </div>}
-              <div className="go-cal-pill-action">
-                {(shopUiVisible || companionUiVisible) && '有偏移请用「两点校准」，对齐后可「锁定位置」。'}
-              </div>
               {isDemo && <div className="go-cal-pill-meta">
                 双区对齐校准预览 · {Math.round(viewport.width)}×{Math.round(viewport.height)} @{dpiScalePct}% · UI {Math.round(effectiveUiScale)}%
                 {shopUiScale !== effectiveUiScale ? ` · 商店 ${shopUiScale}%` : ''}

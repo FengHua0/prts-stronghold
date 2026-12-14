@@ -919,8 +919,12 @@ public final class OverlayRoundContinuityTest {
         check(oneSide != null && oneSide.leftInset == 62 && oneSide.rightInset == 0 && oneSide.shopLeft == 0,
             "A cutout-aligned internal margin must not be mirrored into the shop");
         java.nio.ByteBuffer title = buildSyntheticFrame(1920, 1080, 0, 0, 218, 305, false);
+        AndroidOverlayGeometry.HorizontalInsets hint = AndroidOverlayGeometry.detectHorizontalUiInsets(title, title.limit(), 1920, 1080, 1920*4, 4);
+        check(hint != null && hint.leftInset == 156 && hint.rightInset == 156 && hint.uiScale == 0,
+            "A custom in-range exit offset is a symmetric hint, never a confirmed measurement");
+        title = buildSyntheticFrame(1920, 1080, 0, 0, 340, 427, false);
         check(AndroidOverlayGeometry.detectHorizontalUiInsets(title, title.limit(), 1920, 1080, 1920*4, 4) == null,
-            "Red title at x=261 cannot lock an ordinary viewport at 156px");
+            "Red art outside the maximum inset cannot create a hint");
         AndroidOverlayGeometry.HorizontalInsetStabilizer latch = new AndroidOverlayGeometry.HorizontalInsetStabilizer();
         latch.setGeneration(1);
         for (int i = 0; i < 2; ++i) latch.update(dw, dh, oneSide);

@@ -40,7 +40,7 @@ public final class OverlayCalibrationTest {
         }
         invalidPicks();
         shopCornersAndGestures();
-        timing();
+        dualSession();
         frameContinuity();
         System.out.println("OverlayCalibration: " + checks + " checks passed");
     }
@@ -193,7 +193,7 @@ public final class OverlayCalibrationTest {
                 "first point updates the prompt without saving");
         if (left) center(pick, bottom);
         else pick.tap(bottom.x + bottom.width, bottom.y + bottom.height);
-        check(pick.preview() != null && pick.prompt().contains("点确认保存"), "preview asks for explicit confirmation: " + pick.prompt());
+        check(pick.preview() != null && pick.prompt().contains("已套准"), "preview remains editable: " + pick.prompt());
         check(before.equals(state.save()), "a preview is not a write");
         check(state.confirmPick(pick) && !state.confirmPick(pick), "single-use commit after preview");
         check((left ? state.left : state.shop).fitScale() == 93, "pin uses original unadjusted fit");
@@ -273,25 +273,25 @@ public final class OverlayCalibrationTest {
             check(!pick.hasFirst() && pick.preview() == null, "invalid height rejected");
             pick.tap(a.x, a.y);
             pick.tap(b.x + b.width, b.y + b.height - 42 * base.layout.scale);
-            check(pick.preview() != null && pick.prompt().contains("点确认保存") && before.equals(state.save()),
+            check(pick.preview() != null && pick.prompt().contains("已套准") && before.equals(state.save()),
                     "tap just above the bottom gesture area gives an unsaved preview");
             pick.retry();
-            check(!pick.hasFirst() && pick.preview() == null && !state.confirmPick(pick) && before.equals(state.save()),
-                    "retry discards the draft without confirming");
+            check(!pick.hasFirst() && pick.preview() != null && before.equals(state.save()),
+                    "retry keeps the last good draft without confirming");
             pick.tap(a.x, a.y);
             check(pick.prompt().contains("卡槽5右下角"), "second corner advances to last slot");
-            OverlayCalibrationTimer timer = new OverlayCalibrationTimer();
-            timer.start(0, true);
             for (int tick = 0; tick < rate * 10; tick++) {
                 JSONObject receipt = new JSONObject();
                 state.writePrefs(receipt, true);
-                check(!timer.drawn(tick * 100 / rate) && pick.hasFirst() && !receipt.getBoolean("shopPositionLocked"),
+                check(pick.hasFirst() && !receipt.getBoolean("shopPositionLocked"),
                         "1x/2x HUD repaints cannot cancel or write a half-finished pick");
             }
             pick.tap(b.x + b.width, b.y + b.height);
             check(pick.preview() != null && !state.shop.locked(), "valid corners create an unsaved preview");
             pick.tap(0, 0);
-            check(state.confirmPick(pick) && !state.confirmPick(pick), "preview consumes extra taps; one write");
+            check(pick.hasFirst() && !state.confirmPick(pick), "third tap starts a new pair; no partial write");
+            pick.retry();
+            check(state.confirmPick(pick) && !state.confirmPick(pick), "only one write");
             for (int slot = 1; slot <= 5; slot++) {
                 RectInt expected = AndroidOverlayGeometry.computeShopSlotRect(base.layout, slot, target);
                 RectInt actual = AndroidOverlayGeometry.computeShopSlotRect(base.layout, slot, state.cal);
@@ -307,15 +307,39 @@ public final class OverlayCalibrationTest {
         }
     }
 
-    private static void timing() {
-        OverlayCalibrationTimer timer = new OverlayCalibrationTimer();
-        timer.start(100, false);
-        check(timer.drawn(2300) && timer.remaining(2300) == 8000, "first draw starts eight seconds");
-        check(!timer.drawn(9400) && timer.remaining(9400) == 900, "snapshot redraw doesn't prolong preview");
-        timer.start(9450, false);
-        check(timer.drawn(9500) && timer.remaining(17500) == 0 && timer.remaining(17499) == 1, "tweak extends from redraw");
-        timer.start(20000, true);
-        check(!timer.drawn(27000) && timer.remaining(50000) == 0, "picker has a hard timeout");
+    private static void dualSession() throws Exception {
+        OverlayCalibrationState state = new OverlayCalibrationState();
+        state.select(PHONE);
+        HorizontalInsets fit = new HorizontalInsets(74, 19, 94, 74);
+        state.left.acceptBoard(fit);
+        state.patch(new JSONObject().put("shopOffsetYRef", 120));
+        String before = state.save();
+        ShopLayout left = state.left.resolve(2400, 1080, 80, 0, -1, 3, state.cal);
+        ShopLayout right = state.shop.resolve(2400, 1080, 80, 0, -1, 3, state.cal);
+        OverlayPointPick board = new OverlayPointPick(true, 4, left, fit, state.revision);
+        OverlayPointPick shelf = new OverlayPointPick(false, 5, right, Position.STANDARD, state.revision);
+        check(shelf.pulledBack && !board.pulledBack, "check raw groups before clamping");
+        OverlayCalibration a = left.cal.withGroup(true, 15, 10, 100);
+        center(board, AndroidOverlayGeometry.leftCompanionAvatarRect(left.layout, 0, 4, a));
+        center(board, AndroidOverlayGeometry.leftCompanionAvatarRect(left.layout, 3, 4, a));
+        board.cycleCount();
+        check(board.current().leftOffsetXRef == 15 && board.count() == 2, "size toggle retains draft");
+        OverlayCalibration b = right.cal.withGroup(false, 20, -10, 100);
+        RectInt first = AndroidOverlayGeometry.computeShopSlotRect(right.layout, 1, b);
+        RectInt last = AndroidOverlayGeometry.computeShopSlotRect(right.layout, 5, b);
+        shelf.tap(first.x, first.y);
+        check(!state.confirmSession(board, shelf, false) && before.equals(state.save()), "no partial commits");
+        shelf.tap(last.x + last.width, last.y + last.height);
+        check(before.equals(state.save()), "cancel before commit leaves both groups untouched");
+        check(state.confirmSession(board, shelf, false) && !state.confirmSession(board, shelf, false), "atomic revision guard");
+        state = restart(state);
+        check(state.cal.leftOffsetXRef == 15 && state.cal.shopOffsetXRef == 20 && state.left.fitScale() == 94
+                && state.shop.locked() && state.shop.fitScale() == 0, "independent pins and drafts persisted");
+        ShopLayout standard = new Position().resolve(2400, 1080, 80, 0, -1, 3, OverlayCalibration.DEFAULT);
+        board = new OverlayPointPick(true, 4, standard, Position.STANDARD, state.revision);
+        shelf = new OverlayPointPick(false, 5, standard, Position.STANDARD, state.revision);
+        check(state.confirmSession(board, shelf, true) && state.cal.isDefault() && state.left.fitScale() == 0
+                && state.shop.fitScale() == 0, "explicit finish after reset locks displayed defaults");
     }
 
     private static TelemetrySnapshot snapshot(long version, boolean running, int round, int level, String mode, ShopGoodSnapshot... goods) {

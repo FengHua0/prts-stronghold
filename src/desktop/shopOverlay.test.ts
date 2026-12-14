@@ -1445,7 +1445,10 @@ test('ShopTargetModal renders cleanly in Full and Lite modes without native sele
       }),
     ),
   );
-  assert.match(fullCalHtml, /在游戏窗口显示校准框 \(8秒\)/);
+  for (const html of [fullHtml, liteHtml, fullCalHtml]) {
+    assert.equal(html.match(/>校准框位</g)?.length, 1);
+    assert.doesNotMatch(html, /三步速校|试框|8\s*秒|沿用你的微调|套准锁定/);
+  }
   assert.doesNotMatch(fullCalHtml, /Alt\+S|st-shortcut-box|局内一键开关/);
   assert.match(fullCalHtml, /已精锐干员自动停标/);
   assert.doesNotMatch(fullCalHtml, /跟打阵容建议升本提示/);
@@ -1463,7 +1466,8 @@ test('ShopTargetModal renders cleanly in Full and Lite modes without native sele
       }),
     ),
   );
-  assert.match(liteCalHtml, /在游戏窗口显示校准框 \(8秒\)/);
+  assert.equal(liteCalHtml.match(/>校准框位</g)?.length, 1);
+  assert.doesNotMatch(liteCalHtml, /三步速校|试框|8\s*秒|沿用你的微调|套准锁定/);
   assert.match(liteCalHtml, /已精锐干员自动停标/);
   assert.doesNotMatch(liteCalHtml, /跟打阵容建议升本提示/);
 
@@ -2957,29 +2961,31 @@ test('visual estimates do not override explicit calibration or reuse the board f
   }
 });
 
-test('四端首次对齐只读旧校准，分产品记忆，安全模式和无桥不诱导试框', async () => {
+test('四端首次打开只显示单个校准入口，旧微调不再触发引导', async () => {
   const { MobileShopTargetSheet, DEFAULT_ANDROID_OVERLAY_CALIBRATION } = await import('../mobile/MobileShopTargetSheet');
   for (const productMode of ['full', 'telemetry'] as const) withMockBrowser((_, store) => {
     const open = { open: true, onClose: () => {}, productMode };
     const desktop = { ...open, onTriggerCalibration: () => assert.fail('cold start must not preview') };
     const mobile = { ...open, enabled: true, onToggleEnabled: () => {} };
     const guide = /data-testid="calibration-guide"/;
-    assert.match(renderToStaticMarkup(createElement(ShopTargetModal, desktop)), guide);
+    const panel = renderToStaticMarkup(createElement(ShopTargetModal, desktop));
+    assert.doesNotMatch(panel, guide);
+    assert.equal(panel.match(/>校准框位<\/button>/g)?.length, 1);
     assert.doesNotMatch(renderToStaticMarkup(createElement(ShopTargetModal, { ...desktop, safeGpu: true })), guide);
     assert.doesNotMatch(renderToStaticMarkup(createElement(MobileShopTargetSheet, mobile)), guide);
     const update = () => assert.fail('must not write calibration on mount');
     const phone = renderToStaticMarkup(createElement(MobileShopTargetSheet, { ...mobile, onUpdateCalibration: update }));
-    assert.match(phone, guide);
-    assert.match(phone, /无需授权/);
+    assert.doesNotMatch(phone, guide);
+    assert.match(phone, /校准框位/);
     const custom = renderToStaticMarkup(createElement(MobileShopTargetSheet, {
       ...mobile, overlay: true, onUpdateCalibration: update, onTriggerCalibrationPreview: update,
       calibration: { ...DEFAULT_ANDROID_OVERLAY_CALIBRATION, shopOffsetXRef: -12 },
     }));
-    assert.match(custom, /沿用你的微调/);
-    assert.match(custom, /试框 8 秒/);
+    assert.doesNotMatch(custom, /沿用你的微调|试框|三步速校|授权画面/);
+    assert.match(custom, /校准框位/);
     store.set('prts:alignment-guide:v1:' + productMode + ':pc', '1');
     assert.doesNotMatch(renderToStaticMarkup(createElement(ShopTargetModal, desktop)), guide);
-    assert.match(renderToStaticMarkup(createElement(MobileShopTargetSheet, { ...mobile, onUpdateCalibration: update })), guide);
+    assert.doesNotMatch(renderToStaticMarkup(createElement(MobileShopTargetSheet, { ...mobile, onUpdateCalibration: update })), guide);
   });
 });
 
@@ -3060,7 +3066,35 @@ test('两组锁只显示已确认状态，未识别与窗口阻断不可伪装�
   }
 });
 
-test('试框预览卡片与主窗校准面板展示清晰的青框/金框含义与无窗口提示，且校准页不重复首次引导', () => {
+test('PC 双框草稿直接使用商店外角，屏外偏移整组拉回，默认框和所有槽保持在窗口内', async () => {
+  const { fitFramePoints, frameBoxes, visibleCalibration } = await import('./framePointFit');
+  for (const [width, height] of [[320, 180], [1280, 720], [1920, 1080], [3440, 1440], [2360, 1640]]) {
+    for (const target of ['left', 'shop'] as const) {
+      const grid = { width, height, count: target === 'left' ? 4 : 6, uiScale: 100, target,
+        theme: 'closure' as const, insets: null, shopCorners: true };
+      const extreme = { offsetX: -120, offsetY: 120, scale: 115 };
+      for (const cal of [extreme, { offsetX: 0, offsetY: 0, scale: 100 }]) {
+        const safe = visibleCalibration(grid, cal);
+        assert.equal(visibleCalibration(grid, safe), safe);
+        for (const r of frameBoxes(grid, safe)) {
+          assert.ok(r.x >= 0 && r.y >= 0 && r.width > 0 && r.height > 0 && r.x + r.width <= width && r.y + r.height <= height);
+        }
+      }
+      if (target !== 'shop') continue;
+      for (const count of [4, 5, 6]) {
+        const shop = { ...grid, count };
+        const cal = { offsetX: 8, offsetY: -6, scale: 102 };
+        const boxes = frameBoxes(shop, cal);
+        const a = boxes[0], last = boxes[count - 1];
+        const b = { x: last.x + last.width, y: last.y + last.height };
+        assert.deepEqual(fitFramePoints(shop, a, b), { ...cal, boxes });
+        assert.equal(fitFramePoints(shop, a, { ...b, y: a.y }), null);
+      }
+    }
+  }
+});
+
+test('常驻双框校准保留手动锁定、重置、取消和无窗口提示，不再显示引导和倒计时', () => {
   const previewHtml = renderToStaticMarkup(createElement(GameOverlayApp, {
     initialPayload: buildDemoOverlayPayload(100),
     initialCalibrationPreview: true,
@@ -3068,11 +3102,9 @@ test('试框预览卡片与主窗校准面板展示清晰的青框/金框含义�
   }));
   assert.doesNotMatch(previewHtml, /双区对齐校准预览|左框 X|商店 X/);
   assert.match(previewHtml, /data-testid="overlay-cal-guide"/);
-  assert.match(previewHtml, /对齐试框（8 秒自动关闭 · 不影响点击游戏）/);
+  assert.doesNotMatch(previewHtml, /8 秒|倒计时|试框/);
   assert.match(previewHtml, /青框 = 左侧队友头像/);
   assert.match(previewHtml, /金框 = 底部商店卡槽/);
-  assert.match(previewHtml, /两点校准/);
-  assert.match(previewHtml, /锁定位置/);
 
   withMockBrowser(() => {
     const activeModalHtml = renderToStaticMarkup(createElement(ShopTargetModal, {
@@ -3095,16 +3127,19 @@ test('试框预览卡片与主窗校准面板展示清晰的青框/金框含义�
         hasVisibleContent: false,
         calibrationPreview: true,
         calibrationPending: false,
+        pickTarget: 'shop',
+        pickId: 1,
+        pickDraft: { companionOffsetX: 10, companionOffsetY: 4, companionScale: 100, shopOffsetX: 10, shopOffsetY: -8, shopScale: 100 },
         dragging: false,
         clientSource: 'pc',
         blockingReason: 'ready',
       },
     }));
     assert.doesNotMatch(activeModalHtml, /data-testid="calibration-guide"/, 'calibrate view hides duplicate guide banner');
-    assert.match(activeModalHtml, /data-testid="modal-cal-preview-status"/);
-    assert.match(activeModalHtml, /青框对准左侧头像/);
-    assert.match(activeModalHtml, /金框对准底部商店卡槽/);
-    assert.match(activeModalHtml, /关闭试框/);
+    assert.match(activeModalHtml, />完成锁定<\/button>/);
+    assert.match(activeModalHtml, />重置默认<\/button>/);
+    assert.match(activeModalHtml, />取消<\/button>/);
+    assert.doesNotMatch(activeModalHtml, /试框|三步|8 秒/);
 
     const noWindowModalHtml = renderToStaticMarkup(createElement(ShopTargetModal, {
       open: true,
@@ -3126,15 +3161,16 @@ test('试框预览卡片与主窗校准面板展示清晰的青框/金框含义�
         hasVisibleContent: false,
         calibrationPreview: true,
         calibrationPending: true,
+        pickTarget: 'shop',
+        pickId: 2,
         dragging: false,
         clientSource: 'none',
         blockingReason: 'no-game-window',
       },
     }));
-    assert.match(noWindowModalHtml, /未检测到游戏窗口/);
+    assert.match(noWindowModalHtml, /等待游戏窗口/);
 
-    // P2-01: When preview is ALREADY visible over PRTS main window (prtsOccluded=true, calibrationPending=false),
-    // status strip MUST accurately report active preview rather than saying countdown starts later.
+    // A visible session reports active even if the previous watcher sample saw our own window.
     const prtsCoveredActiveHtml = renderToStaticMarkup(createElement(ShopTargetModal, {
       open: true,
       initialView: 'calibrate',
@@ -3156,13 +3192,15 @@ test('试框预览卡片与主窗校准面板展示清晰的青框/金框含义�
         calibrationPreview: true,
         calibrationPending: false,
         prtsOccluded: true,
+        pickTarget: 'left',
+        pickId: 3,
         dragging: false,
         clientSource: 'pc',
         blockingReason: 'ready',
       },
     }));
-    assert.match(prtsCoveredActiveHtml, /试框已在画面上显示/);
-    assert.doesNotMatch(prtsCoveredActiveHtml, /切回画面后才开始/);
+    assert.match(prtsCoveredActiveHtml, /校准中/);
+    assert.doesNotMatch(prtsCoveredActiveHtml, /切回游戏|试框|8 秒/);
 
     // P2-02: watcher-failed shows explicit retry button ("重试探测") instead of cancel-wait
     const watcherFailedHtml = renderToStaticMarkup(createElement(ShopTargetModal, {

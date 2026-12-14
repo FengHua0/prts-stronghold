@@ -2,7 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { Lock, Unlock, ScanLine, Undo2 } from 'lucide-react';
 import { hasDetectedUiScale, resolveOverlayUiScale } from './shopOverlayGeometry';
-import { getGameOverlayBridge, type CalibrationTarget, type GameOverlayBridgeState, type ShopOverlayPrefs } from './shopTargetStore';
+import { getGameOverlayBridge, type CalibrationTarget, type GameOverlayBridgeState, type GameOverlayPrefsPatch, type ShopOverlayPrefs } from './shopTargetStore';
 import './frameControls.css';
 
 type FrameFeedback = { tone: 'ok' | 'warn'; text: string };
@@ -22,6 +22,52 @@ function frameGuard(state: FrameProps['state']) {
   return state?.clientSource && state.physicalWidth && state.physicalHeight
     ? { expectedFrame: { client: state.clientSource, width: state.physicalWidth, height: state.physicalHeight } }
     : {};
+}
+
+export function FrameSessionControls({ state, compact, onState }: FrameProps & {
+  onState: (next: GameOverlayBridgeState) => void;
+}) {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const active = Boolean(state?.pickTarget);
+  const failed = state?.blockingReason === 'watcher-failed';
+  const label = state?.blockingReason === 'minimized' ? '游戏已最小化'
+    : state?.clientSource === 'none' ? '等待游戏窗口'
+      : state?.calibrationPending ? '切回游戏' : '校准中';
+  const send = async (patch: GameOverlayPrefsPatch) => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const bridge = getGameOverlayBridge();
+      if (!bridge) { setError('悬浮窗未连接'); return; }
+      const reply = await bridge.updatePrefs(patch);
+      onState(reply);
+      if (patch.pickAction === 'finish' && reply.pickTarget) setError('请先回到游戏');
+      if (patch.pickAction === 'start' && !reply.pickTarget) setError('校准未启动');
+    } catch { setError('操作失败，请重试'); }
+    finally { setBusy(false); }
+  };
+  const cls = compact ? 'd-hud-v2-tool-btn' : 'st-head-btn';
+  return (
+    <div className="frame-session" data-active={active}>
+      {active ? <>
+        <button type="button" className={`${compact ? cls : 'st-cal-primary-btn'} frame-entry`} disabled={busy || !state?.pickDraft || !!state.pickPartial}
+          onClick={() => void send({ pickId: state?.pickId, pickAction: 'finish', confirmStandard: true })}>完成锁定</button>
+        <button type="button" className={cls} disabled={busy}
+          onClick={() => void send({ pickId: state?.pickId, pickAction: 'reset' })}>重置默认</button>
+        <button type="button" className={cls} disabled={busy}
+          onClick={() => void send({ pickId: state?.pickId, pickTarget: null })}>取消</button>
+      </> : (
+        <button type="button" className={`${cls} frame-entry`} disabled={busy}
+          data-testid={compact ? 'hud-v2-cal-btn' : 'modal-cal-btn'}
+          onClick={() => void send({ pickAction: 'start', pickTarget: 'shop', ...frameGuard(state) })}>
+          {failed ? '重试探测' : '校准框位'}
+        </button>
+      )}
+      <span role="status">{error || (active ? label : state?.companionPositionLocked || state?.shopPositionLocked ? '已锁' : '自动')}</span>
+    </div>
+  );
 }
 
 const adjustmentKeys = new Set(['companionOffsetX', 'companionOffsetY', 'companionScale', 'shopOffsetX', 'shopOffsetY', 'shopScale']);
@@ -79,7 +125,7 @@ export function useFrameEditing(state: FrameProps['state'], applyLegacy: (patch:
 export function frameStatus(state: FrameProps['state'], target: CalibrationTarget) {
   const left = target === 'left';
   if (state?.safeGpu) return '安全图形模式';
-  if (state?.blockingReason === 'watcher-failed') return '检测失败 · 点试框重试';
+  if (state?.blockingReason === 'watcher-failed') return '检测失败';
   if (state?.blockingReason === 'minimized') return '游戏已最小化';
   if (noWindow(state) || !state) return '等待游戏窗口';
   if (state.dragging) return '等待窗口稳定';
@@ -89,7 +135,7 @@ export function frameStatus(state: FrameProps['state'], target: CalibrationTarge
   if (state.prtsOccluded) return '请移开设置窗或切回游戏';
   if (state.exitCovered) return '请移开遮住左上角的浮窗';
   if (state.sceneGuard && !(left ? state.companionUiVisible : state.shopUiVisible)) {
-    if (!state.calibrationPreview && !(left ? state.hasCompanionContent : state.hasShopContent)) return '请先试框检测';
+    if (!state.calibrationPreview && !(left ? state.hasCompanionContent : state.hasShopContent)) return '等待识别';
     return left ? '请回到己方棋盘，露出队友栏' : '请展开商店后再校准';
   }
   const anchor = left ? state.autoInsets : state.shopInsets;

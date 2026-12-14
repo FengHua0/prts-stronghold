@@ -204,8 +204,8 @@ try {
 
     $srcFiles = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'android\src\com\prts\stronghold\mobile') -Filter '*.java' -File | Select-Object -ExpandProperty FullName)
     $testFiles = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'android\tests\com\prts\stronghold\mobile') -Filter '*Test.java' -File | Sort-Object Name)
-    if ($testFiles.Count -eq 0) {
-        throw '未找到任何 Android Java 测试文件。'
+    if ($testFiles.BaseName -notcontains 'DeviceScreenMatrixTest') {
+        throw 'Android Java 测试缺少 DeviceScreenMatrixTest。'
     }
 
     $cpSep = [IO.Path]::PathSeparator

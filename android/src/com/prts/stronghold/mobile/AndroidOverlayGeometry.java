@@ -420,7 +420,7 @@ final class AndroidOverlayGeometry {
 
     // Keep the two-square/pitch check in sync with the desktop watcher. No bitmap copies.
     private static HorizontalInsets detectPortraitAnchor(ByteBuffer buf, int w, int h, int stride, int pixelStride,
-            int blackLeft, int right) {
+            int blackLeft, int blackRight, int cutL, int cutR, int slack, int maxInset) {
         HorizontalInsets result = null;
         double unit = Math.min(w / 1920.0, h / 1080.0);
         int gap = Math.max(2, (int)Math.round(3 * unit));
@@ -436,6 +436,7 @@ final class AndroidOverlayGeometry {
             if (votes < 9) continue;
             for (int pct = 100; pct >= 90; pct--) {
                 int origin = Math.max(0, (int)Math.round(x - 34.5 * unit * pct / 100.0));
+                int right = resolveVisualRight(origin, blackLeft, blackRight, maxInset, cutL, cutR, slack);
                 double sc = Math.min((w - origin - right) / 1920.0, unit) * pct / 100.0;
                 origin = Math.max(0, (int)Math.round(x - 34.5 * sc));
                 if (origin <= Math.max(2, 4 * unit)) origin = 0;
@@ -486,7 +487,7 @@ final class AndroidOverlayGeometry {
      * Automatically detects the true left/right horizontal UI insets directly from a captured RGBA game frame:
      * 1. Guards against all-black loading/fade screens via center brightness sampling.
      * 2. Measures asymmetric pure-black system placeholder / notch bars on left & right independently.
-     * 3. Prefer repeated avatar edges; only accept an exit-only hint near a known screen boundary.
+     * 3. Prefer repeated avatar edges; an exit-only hint never establishes a UI scale.
      */
     static HorizontalInsets detectHorizontalUiInsets(
         ByteBuffer buf,
@@ -557,14 +558,11 @@ final class AndroidOverlayGeometry {
             else break;
         }
 
-        // Never mirror a left-only software inset to the shop. Physical black bars
-        // and the known ultrawide safe area are independent evidence on the right.
-        int natural = resolveHorizontalInset(w, h, 0, 0, -1);
         int slack = Math.max(5, Math.round(w * 0.012f));
-        HorizontalInsets portraits = detectPortraitAnchor(buf, w, h, rowStride, pixelStride, blackLeft, blackRight);
+        HorizontalInsets portraits = detectPortraitAnchor(buf, w, h, rowStride, pixelStride,
+                blackLeft, blackRight, cutoutLeft, cutoutRight, slack, maxInset);
         if (portraits != null && portraits.leftInset + slack >= blackLeft) {
-            int right = resolveVisualRight(portraits.leftInset, blackLeft, blackRight, natural, cutoutLeft, cutoutRight, slack);
-            return new HorizontalInsets(portraits.leftInset, right, portraits.uiScale, blackLeft);
+            return visualInsets(portraits.leftInset, portraits.uiScale, blackLeft, blackRight, maxInset, cutoutLeft, cutoutRight, slack);
         }
         if (exitCovered) return null;
 
@@ -621,21 +619,26 @@ final class AndroidOverlayGeometry {
         // The exit icon is only a fallback; its centre varies by client and theme.
         float doorCenter = (bestStart + bestEnd) * 0.5f;
         int rawLeft = Math.round(doorCenter - 105.6f * baseScale);
+        if (rawLeft > maxInset + stepX || rawLeft < blackLeft - slack) return null;
         int internalMargin = Math.max(0, Math.min(maxInset, rawLeft - blackLeft));
         // Snap tiny noise (<= 6px) near 0 cleanly to 0 when no black bar exists
         if (internalMargin <= 6) internalMargin = 0;
         int uiLeft = Math.min(maxInset, blackLeft + internalMargin);
-        if (internalMargin > slack && Math.abs(uiLeft - natural) > slack
-                && Math.abs(uiLeft - cutoutLeft) > slack) return null;
-        int uiRight = resolveVisualRight(uiLeft, blackLeft, blackRight, natural, cutoutLeft, cutoutRight, slack);
-        return new HorizontalInsets(uiLeft, uiRight, 0, blackLeft);
+        return visualInsets(uiLeft, 0, blackLeft, blackRight, maxInset, cutoutLeft, cutoutRight, slack);
     }
 
-    static int resolveVisualRight(int left, int blackLeft, int blackRight, int natural, int cutL, int cutR, int slack) {
-        if (blackLeft > 0 || blackRight > 0) return blackRight;
+    static HorizontalInsets visualInsets(int left, int scale, int blackLeft, int blackRight,
+            int maxInset, int cutL, int cutR, int slack) {
+        int right = resolveVisualRight(left, blackLeft, blackRight, maxInset, cutL, cutR, slack);
+        // 对称缩进也改变窄屏商店的可用宽度，单侧避孔则不影响另一侧。
+        int shopLeft = blackLeft == 0 && blackRight == 0 && right == left ? left : blackLeft;
+        return new HorizontalInsets(left, right, scale, shopLeft);
+    }
+
+    static int resolveVisualRight(int left, int blackLeft, int blackRight, int maxInset, int cutL, int cutR, int slack) {
+        if (blackLeft > 0 || blackRight > 0) return Math.min(maxInset, blackRight);
         if (cutL > 0 && cutR == 0 && Math.abs(left - cutL) <= slack) return 0;
-        if (natural > 0 && Math.abs(left - natural) <= slack) return natural;
-        return 0;
+        return Math.max(0, Math.min(maxInset, left));
     }
 
     private static boolean isShopGold(int r, int g, int b) {
@@ -753,13 +756,47 @@ final class AndroidOverlayGeometry {
 
     static int previewRows(int populated) { return populated >= 2 ? Math.min(4, populated) : 4; }
 
+    static boolean isRectInsideScreen(RectInt r, int w, int h) {
+        return r != null && r.width > 0 && r.height > 0 && r.x >= 0 && r.y >= 0
+                && r.x <= w - r.width && r.y <= h - r.height;
+    }
+
+    static RectInt clampRectToScreen(RectInt r, int w, int h) {
+        if (isRectInsideScreen(r, w, h)) return r;
+        int width = Math.min(w, Math.max(1, r.width)), height = Math.min(h, Math.max(1, r.height));
+        return new RectInt(Math.max(0, Math.min(w - width, r.x)), Math.max(0, Math.min(h - height, r.y)), width, height);
+    }
+
+    // 保留整组间距。先检查未裁剪的首尾框，只有越界组才重锚，另一组和自动识别值不变。
+    static OverlayCalibration clampCalibrationToScreen(ScreenLayout l, OverlayCalibration c, boolean left) {
+        RectInt a = left ? rawAvatar(l, 0, 4, c) : rawShopSlot(l, 0, c);
+        RectInt b = left ? rawAvatar(l, 3, 4, c) : rawShopSlot(l, 5, c);
+        if (isRectInsideScreen(a, l.fullW, l.fullH) && isRectInsideScreen(b, l.fullW, l.fullH)) return c;
+        int dx = Math.max(0, -a.x) - Math.max(0, b.x + b.width - l.fullW);
+        int dy = Math.max(0, -a.y) - Math.max(0, b.y + b.height - l.fullH);
+        int x = (left ? c.leftOffsetXRef : c.shopOffsetXRef) + Integer.signum(dx) * (int)Math.ceil(Math.abs(dx) / l.scale);
+        int y = (left ? c.leftOffsetYRef : c.shopOffsetYRef) + Integer.signum(dy) * (int)Math.ceil(Math.abs(dy) / l.scale);
+        OverlayCalibration moved = c.withGroup(left, x, y, left ? c.leftScalePct : c.shopScalePct);
+        a = left ? rawAvatar(l, 0, 4, moved) : rawShopSlot(l, 0, moved);
+        b = left ? rawAvatar(l, 3, 4, moved) : rawShopSlot(l, 5, moved);
+        return isRectInsideScreen(a, l.fullW, l.fullH) && isRectInsideScreen(b, l.fullW, l.fullH)
+                ? moved : c.withGroup(left, 0, 0, 100);
+    }
+
+    static RectInt shopGestureExclusion(int w, int h, int corner, int side, int depth) {
+        int x = Math.max(0, Math.min(w - 1, corner - side));
+        int y = Math.max(0, h - Math.max(1, depth));
+        return new RectInt(x, y, w - x, h - y);
+    }
+
     static int leftCompanionX(ScreenLayout layout) {
-        return layout.gameLeft + Math.round(150.2f * layout.scale);
+        return leftCompanionX(layout, OverlayCalibration.DEFAULT);
     }
     static int leftCompanionX(ScreenLayout layout, OverlayCalibration cal) {
-        OverlayCalibration c = cal != null ? cal : OverlayCalibration.DEFAULT;
+        OverlayCalibration c = clampCalibrationToScreen(layout, cal != null ? cal : OverlayCalibration.DEFAULT, true);
         float uiFactor = c.leftFactor();
-        return Math.max(0, layout.gameLeft + Math.round(150.2f * layout.scale * uiFactor + c.leftOffsetXRef * layout.scale));
+        return Math.max(0, Math.min(layout.fullW - 1, layout.gameLeft
+                + Math.round(150.2f * layout.scale * uiFactor + c.leftOffsetXRef * layout.scale)));
     }
     static int leftCompanionSlotY(ScreenLayout layout, int slotIndex) {
         return leftCompanionSlotY(layout, slotIndex, 4);
@@ -773,13 +810,16 @@ final class AndroidOverlayGeometry {
     }
     static int leftCompanionSlotY(ScreenLayout layout, int slotIndex, int totalSlots, OverlayCalibration cal) {
         OverlayCalibration c = cal != null ? cal : OverlayCalibration.DEFAULT;
+        return Math.max(0, Math.min(layout.fullH - 1, rawSlotY(layout, slotIndex, totalSlots, c)));
+    }
+    private static int rawSlotY(ScreenLayout layout, int slotIndex, int totalSlots, OverlayCalibration c) {
         int clampedTotal = Math.max(1, Math.min(4, totalSlots));
         int clampedSlot = Math.max(0, Math.min(clampedTotal - 1, slotIndex));
         float centerOffsetSlots = (4 - clampedTotal) * 0.5f;
         float uiFactor = c.leftFactor();
         float effScale = layout.scale * uiFactor;
         float avatarYRef = 207f + (clampedSlot + centerOffsetSlots) * 126.2f;
-        return Math.max(0, Math.round(layout.fullH * 0.5f + (avatarYRef - 540f) * effScale + c.leftOffsetYRef * layout.scale));
+        return Math.round(layout.fullH * 0.5f + (avatarYRef - 540f) * effScale + c.leftOffsetYRef * layout.scale);
     }
     static int leftCompanionSlotPitch(ScreenLayout layout) {
         return Math.max(1, Math.round(126.2f * layout.scale));
@@ -790,10 +830,13 @@ final class AndroidOverlayGeometry {
     }
     static RectInt leftCompanionAvatarRect(ScreenLayout layout, int slotIndex, int totalSlots, OverlayCalibration cal) {
         OverlayCalibration c = cal != null ? cal : OverlayCalibration.DEFAULT;
+        return clampRectToScreen(rawAvatar(layout, slotIndex, totalSlots, c), layout.fullW, layout.fullH);
+    }
+    private static RectInt rawAvatar(ScreenLayout layout, int slotIndex, int totalSlots, OverlayCalibration c) {
         float effScale = layout.scale * c.leftFactor();
         int size = Math.max(8, Math.round(109.2f * effScale));
-        int x = Math.max(0, layout.gameLeft + Math.round(32.5f * effScale + c.leftOffsetXRef * layout.scale));
-        int y = leftCompanionSlotY(layout, slotIndex, totalSlots, c);
+        int x = layout.gameLeft + Math.round(32.5f * effScale + c.leftOffsetXRef * layout.scale);
+        int y = rawSlotY(layout, slotIndex, totalSlots, c);
         return new RectInt(x, y, size, size);
     }
     static boolean isCrimsonExitPixel(int r, int g, int b) {
@@ -928,6 +971,10 @@ final class AndroidOverlayGeometry {
     }
     static RectInt computeShopSlotRect(ScreenLayout layout, int visualSlot, OverlayCalibration cal) {
         OverlayCalibration c = cal != null ? cal : OverlayCalibration.DEFAULT;
+        return clampRectToScreen(rawShopSlot(layout, visualSlot, clampCalibrationToScreen(layout, c, false)),
+                layout.fullW, layout.fullH);
+    }
+    static RectInt rawShopSlot(ScreenLayout layout, int visualSlot, OverlayCalibration c) {
         int slot = Math.max(0, Math.min(5, visualSlot));
         float k = c.uiScalePct / 90f;
         float shopMul = c.shopScalePct / 100f;

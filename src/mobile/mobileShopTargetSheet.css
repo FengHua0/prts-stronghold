@@ -769,7 +769,14 @@ html[data-font-scale="xl"] .m-shop-cutout-block { --ms-cal-size: 14px; }
   gap: 5px;
 }
 
-.m-shop-cutout-block > .m-shop-cutout-row { padding: 6px 10px; }
+.m-shop-cutout-block > .m-shop-cutout-row { padding: 4px 10px; }
+.m-shop-cutout-block .m-ov-cal-state-pill {
+  font: inherit;
+  color: var(--ms-muted);
+  background: none;
+  border: 0;
+}
+.m-shop-cutout-block .m-ov-cal-state-pill.is-locked { color: var(--ms-sec); }
 .m-shop-cutout-block .m-shop-cutout-btn {
   appearance: none;
   min-height: 34px;
@@ -784,7 +791,7 @@ html[data-font-scale="xl"] .m-shop-cutout-block { --ms-cal-size: 14px; }
   touch-action: manipulation;
 }
 
-.m-shop-cutout-btn.is-adjust {
+.m-shop-cutout-block .m-shop-cutout-btn.is-adjust {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -798,8 +805,6 @@ html[data-font-scale="xl"] .m-shop-cutout-block { --ms-cal-size: 14px; }
   color: var(--ms-sec);
 }
 
-/* 首次引导已有试框；始终保留框位入口与正在进行的共享。 */
-.calibration-guide + .m-shop-cutout-block .m-shop-cutout-row[data-compact="true"] .is-wireframe { display: none; }
 .m-shop-cutout-btn.is-active {
   border-color: var(--ms-accent);
   background: color-mix(in srgb, var(--ms-accent) 14%, var(--ms-canvas));

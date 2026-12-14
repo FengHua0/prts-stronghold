@@ -955,9 +955,12 @@ test('安卓原生契约：只发单框指令；标准锁必须确认，画面�
     { pickTarget: 'left' }, { pickTarget: 'shop' }, { resetCalibration: 'shop' }, { undoCalibration: 'left' },
   ];
   for (const patch of valid) assert.equal(send(patch), true);
+  assert.equal(sendCalibrationPatch({
+    ...bridge, getAlignmentStatus: () => 'idle', requestAlignment() { assert.fail('授权必须由原生串联'); },
+  }, prefs, true, { pickTarget: 'shop' }), true);
   live.calibrationReady = false;
   assert.equal(send({ leftPositionLocked: false }), true);
-  assert.deepEqual(sent, [...valid, { leftPositionLocked: false }]);
+  assert.deepEqual(sent, [...valid, { pickTarget: 'shop', alignBeforePick: true }, { leftPositionLocked: false }]);
   assert.deepEqual(resetCalibrationPatch(true, true), DEFAULT_ANDROID_OVERLAY_CALIBRATION);
 });
 
@@ -1012,13 +1015,14 @@ test('手动两点校准：活动取点不重发，晚到的回执不能复活�
   assert.equal(done.diagnostics.canUndoShop, true);
 });
 
-test('安卓两版描框库：首屏保留框位入口，分段页签、读屏状态和取点权限使用真实回执', async () => {
+test('安卓两版描框库与实时页只有单个校准入口，主应用保留屏距与重置', async () => {
   const { MobileShopTargetSheet } = await import('./MobileShopTargetSheet');
   const { OverlayCutoutControls } = await import('./MobileCalibrationPanel');
   const controls = renderToStaticMarkup(createElement(OverlayCutoutControls, {
     onUpdateCalibration() {}, onTriggerCalibrationPreview() {},
   }));
-  assert.match(controls, />试框 8 秒<\/button>/);
+  assert.match(controls, />校准框位<\/button>/);
+  assert.doesNotMatch(controls, /试框|8 秒|三步速校/);
   for (const productMode of ['full', 'telemetry'] as const) {
     const render = (raw: unknown, overlay: boolean, initialCalibrationOpen = true) => renderToStaticMarkup(
       createElement(MobileShopTargetSheet, {
@@ -1028,46 +1032,23 @@ test('安卓两版描框库：首屏保留框位入口，分段页签、读屏�
         onTriggerCalibrationPreview() { assert.fail('渲染不得试框'); },
       }));
     const compact = render(hudSnapshot, true, false);
-    assert.match(compact, /data-testid="mobile-shop-cal-toggle"[^>]*>框位校准/);
-    assert.doesNotMatch(compact, /mobile-shop-cal-drawer/);
-    const active = render(hudSnapshot, true);
-    assert.match(active, /role="tablist" aria-label="选择校准框位"/);
-    assert.match(active, /mobile-cal-target-left" aria-selected="true"/);
-    assert.match(active, /mobile-cal-target-shop" aria-selected="false"/);
-    assert.match(active, /自动对齐 · 95%/);
-    assert.match(active, />试框 8 秒<\/button>/);
-    assert.doesNotMatch(active, /data-testid="calibration-guide"/);
-    assert.match(render({ ...hudSnapshot, calUiScale: 93, leftFitScale: 90 }, true), /手动缩放 · 93%/);
-    assert.match(active, /增大左框缩放/);
-    assert.match(active, /mobile-cal-pick/);
-    assert.match(active, /头像中心/);
-    assert.doesNotMatch(active, /第二点后自动锁定/);
+    assert.equal(compact.match(/>校准框位<\/button>/g)?.length, 1);
+    assert.match(compact, />自动<\/em>/);
+    assert.doesNotMatch(compact, /mobile-shop-cal-drawer|试框|三步速校|calibration-guide|授权画面/);
+    assert.match(render(hudSnapshot, true), /干员 \(/);
     const manual = render({ ...hudSnapshot, manualPointPick: true, calibrationPick: 'left' }, true);
-    assert.match(manual, /第二点后自动锁定并返回/);
-    assert.match(manual, /disabled="" data-testid="mobile-cal-pick"[^>]*>正在选点/);
-    assert.match(active, /仅重置左框/);
-    assert.doesNotMatch(active, /增大商店框缩放|确认全部重置/);
+    assert.match(manual, /disabled="" data-testid="mobile-shop-cal-toggle"/);
     const main = render({ ...hudSnapshot, calibrationReady: false }, false);
-    assert.match(main, /打开悬浮窗/);
-    assert.match(main, /role="switch" aria-label="锁定位置"[^>]*disabled/);
-    assert.doesNotMatch(main, /mobile-cal-pick|is-wireframe/);
+    assert.match(main, /请在游戏悬浮窗内点「校准框位」/);
+    assert.match(main, /重置默认/);
+    assert.match(main, /<details[^>]*><summary[^>]*>屏距微调/);
+    assert.doesNotMatch(main, /确认全部重置|试框|授权画面/);
     const locked = render({ ...hudSnapshot, leftPositionLocked: true, leftFitScale: 0, calibrationReady: false }, true);
-    assert.match(locked, /role="switch" aria-label="锁定位置" aria-checked="true"[^>]*>解锁位置/);
-    assert.match(locked, /已锁定 · 100%/);
-    assert.match(locked, /disabled="" data-testid="mobile-cal-pick"/);
-    for (const raw of ['{}', '{bad', { shopPositionLocked: 'false' }, { shopPositionLocked: 1 }]) {
-      assert.doesNotMatch(render(raw, true), /role="switch"|增大左框缩放|mobile-cal-pick|mobile-cal-undo|mobile-cal-reset/);
-    }
-    for (const locked of [false, true]) {
-      const r4 = render({ shopPositionLocked: locked }, true);
-      assert.ok(r4.includes(`锁定位置 · ${locked ? '开' : '关'}`));
-      assert.match(r4, /aria-describedby="([^"]+)".*id="\1"[^>]*>只锁商店位置，不强制常显，仍可手调/);
-      assert.doesNotMatch(r4, /mobile-cal-pick|mobile-cal-undo|mobile-cal-reset/);
-    }
+    assert.match(locked, />已锁<\/em>/);
   }
 });
 
-test('画面校准由两版安卓用户在自动模式主动授权，旧壳与手动模式不显示入口', async () => {
+test('两版安卓校准不单列授权入口，渲染不触发系统授权', async () => {
   const { MobileShopTargetSheet } = await import('./MobileShopTargetSheet');
   const globals = globalThis as Record<string, unknown>;
   const prevWindow = globals.window;
@@ -1083,7 +1064,7 @@ test('画面校准由两版安卓用户在自动模式主动授权，旧壳与�
       globals.window = { location: { search: '?mobile=1&overlay=1' }, PRTSOverlay: {
         requestAlignment() { prompts++; }, getAlignmentStatus: () => 'idle',
       } };
-      assert.match(render(-1), /授权画面校准/);
+      assert.doesNotMatch(render(-1), /授权画面校准/);
       assert.doesNotMatch(render(0), /授权画面校准/);
     }
     assert.equal(prompts, 0, 'render never requests MediaProjection');

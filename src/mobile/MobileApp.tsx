@@ -1360,9 +1360,7 @@ export default function MobileApp(props: MobileAppProps) {
                   定目标
                 </button>
               </div>
-              <OverlayCutoutControls {...calibrationProps}
-                guideActive={!shopTargetSheet && !sysMenuOpen && !lanModal && !ticketModalOpen && !authModalState.open}
-                onOpenCalibration={() => setShopTargetSheet('calibration')} />
+              <OverlayCutoutControls {...calibrationProps} />
             </div>
           </div>
         )}
@@ -2484,7 +2482,6 @@ export default function MobileApp(props: MobileAppProps) {
                       磨砂卡片
                     </button>
                   </div>
-                  <OverlayCutoutControls {...calibrationProps} />
                   <div className="m-ov-comp-ctrl-group">
                     <span>折叠形态</span>
                     <button type="button" aria-pressed={!hudPrefs.legacyBall} onClick={() => { if (hudPrefs.legacyBall) handleToggleLegacyBall(); }}>
@@ -2501,10 +2498,14 @@ export default function MobileApp(props: MobileAppProps) {
             <div className="m-sysmenu-list">
               {calibrationProps.onUpdateCalibration && (
                 <button type="button" className="m-sysmenu-item" data-testid="mobile-menu-calibration"
-                  onClick={() => { setSysMenuOpen(false); setShopTargetSheet('calibration'); }}>
+                  onClick={() => {
+                    setSysMenuOpen(false);
+                    if (overlay) calibrationProps.onUpdateCalibration?.({ pickTarget: 'shop' });
+                    else setShopTargetSheet('calibration');
+                  }}>
                   <SlidersHorizontal size={14} />
-                  <span className="m-sysmenu-item-text">框位校准</span>
-                  <span className="m-sysmenu-badge">左框 / 商店框</span>
+                  <span className="m-sysmenu-item-text">校准框位</span>
+                  <span className="m-sysmenu-badge">{hudPrefs.calibration.leftPositionLocked || hudPrefs.calibration.shopPositionLocked ? '已锁' : '自动'}</span>
                 </button>
               )}
               <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setTicketModalOpen(true); }}>

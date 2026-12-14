@@ -183,11 +183,16 @@ export interface CalibrationState {
   canUndoShop?: boolean;
   pickTarget?: CalibrationTarget | null;
   pickId?: number;
+  pickDraft?: FrameAdjustments | null;
+  pickPartial?: boolean;
+  pickReset?: boolean;
 }
 
 export type GameOverlayPrefsPatch = Partial<ShopOverlayPrefs> & Pick<CalibrationState,
   'companionPositionLocked' | 'shopPositionLocked' | 'pickTarget' | 'pickId'> & {
     confirmStandard?: boolean;
+    pickAction?: 'start' | 'draft' | 'reset' | 'finish';
+    pickPartial?: boolean;
     resetCalibration?: CalibrationTarget;
     undoCalibration?: CalibrationTarget;
     seedCalibration?: FrameAdjustments;

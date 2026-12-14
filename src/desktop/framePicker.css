@@ -10,10 +10,10 @@
 }
 .go-pick-tools {
   position: absolute;
-  left: 55%;
-  top: 40%;
-  transform: translate(-50%, -50%);
-  width: min(72vw, 610px);
+  left: 50%;
+  top: 6px;
+  transform: translateX(-50%);
+  width: min(calc(100% - 12px), 520px);
   box-sizing: border-box;
   max-height: 55vh;
   overflow: auto;
@@ -21,16 +21,25 @@
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 10px 14px;
+  gap: 4px;
+  padding: 5px;
+  z-index: 1;
   cursor: default;
-  font-size: clamp(12px, 1vw, 17px);
+  font-size: 13px;
   border: 1px solid var(--go-comp-line);
   border-left: 3px solid var(--go-comp-sec);
   background: var(--go-comp-glass);
   border-radius: 2px;
 }
 .go-pick-tools strong { color: var(--go-comp-sec); }
+.go-pick-tools button:disabled { opacity: .5; cursor: default; }
+.go-pick-tools .go-pick-actions { gap: 4px; }
+.go-pick-actions button { white-space: nowrap; }
+.go-pick-box { text-shadow: 0 1px 2px var(--go-comp-glass); font-weight: 700; }
+@media (max-width: 460px) {
+  .go-pick-tools { font-size: 11px; }
+  .go-pick-actions button { padding: 4px 2px; }
+}
 .go-pick-head,
 .go-pick-actions {
   width: 100%;

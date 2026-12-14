@@ -239,6 +239,8 @@ export function calibrationFrame(state: CalibrationState, target: CalibrationTar
 
 export interface AndroidHudBridge {
   getHudPrefsJson?(): string;
+  getAlignmentStatus?(): string;
+  requestAlignment?(): void;
   setCutoutMarginPct?(pct: number): void;
   setOverlayCalibration?(json: string): void;
   triggerCalibrationPreview?(durationMs: number): void;
@@ -278,6 +280,10 @@ export function sendCalibrationPatch(
         || (dual && (frame.fit === 0) !== ('confirmStandard' in patch && patch.confirmStandard === true))) return false;
     }
   }
-  bridge.setOverlayCalibration(JSON.stringify(expectedScreen ? { ...patch, expectedScreen } : patch));
+  // 由原生串行处理授权和取点；缺少授权桥时只发手动取点请求。
+  const alignBeforePick = 'pickTarget' in patch && bridge.getAlignmentStatus && bridge.requestAlignment;
+  bridge.setOverlayCalibration(JSON.stringify({
+    ...patch, ...(expectedScreen ? { expectedScreen } : {}), ...(alignBeforePick ? { alignBeforePick: true } : {}),
+  }));
   return true;
 }

@@ -536,9 +536,7 @@ export default function TelemetryMobileApp() {
             />
             {overlay && (calibrationProps.onSetCutoutMarginPct || calibrationProps.onUpdateCalibration) && (
               <div className="mlite-panel mlite-ov-cutout-bar" data-testid="lite-overlay-cutout-bar" aria-label="去占位栏与屏距同步校准">
-                <OverlayCutoutControls {...calibrationProps}
-                  guideActive={tab === 'live' && !shopTargetSheet && !sysMenuOpen && !lanModal && !ticketModalOpen && !authModalState.open}
-                  onOpenCalibration={() => setShopTargetSheet('calibration')} />
+                <OverlayCutoutControls {...calibrationProps} />
               </div>
             )}
 
@@ -878,7 +876,6 @@ export default function TelemetryMobileApp() {
                         磨砂卡片
                       </button>
                     </div>
-                    <OverlayCutoutControls {...calibrationProps} />
                     <div className="m-ov-comp-ctrl-group">
                       <span>折叠形态</span>
                       <button
@@ -916,10 +913,14 @@ export default function TelemetryMobileApp() {
                 </button>
                 {calibrationProps.onUpdateCalibration && (
                   <button type="button" className="m-sysmenu-item" data-testid="mobile-menu-calibration"
-                    onClick={() => { setSysMenuOpen(false); setShopTargetSheet('calibration'); }}>
+                    onClick={() => {
+                      setSysMenuOpen(false);
+                      if (overlay) calibrationProps.onUpdateCalibration?.({ pickTarget: 'shop' });
+                      else setShopTargetSheet('calibration');
+                    }}>
                     <SlidersHorizontal size={14} />
-                    <span className="m-sysmenu-item-text">框位校准</span>
-                    <span className="m-sysmenu-badge">左框 / 商店框</span>
+                    <span className="m-sysmenu-item-text">校准框位</span>
+                    <span className="m-sysmenu-badge">{liteHudPrefs.calibration.leftPositionLocked || liteHudPrefs.calibration.shopPositionLocked ? '已锁' : '自动'}</span>
                   </button>
                 )}
                 <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setTicketModalOpen(true); }}>

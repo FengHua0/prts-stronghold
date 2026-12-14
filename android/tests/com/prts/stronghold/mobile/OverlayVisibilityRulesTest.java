@@ -266,7 +266,7 @@ public final class OverlayVisibilityRulesTest {
         }
     }
 
-    private static void paintPortraits(ByteBuffer buf, int stride, int w, int h, int leftInset, float sc,
+    static void paintPortraits(ByteBuffer buf, int stride, int w, int h, int leftInset, float sc,
                                        int count, int rimR, int rimG, int rimB, boolean bgra) {
         for (int i = 0; i < count; i++) {
             int top = Math.round(h * 0.5f + (207.5f + (i + (4 - count) * 0.5f) * 126.2f - 540f) * sc);
@@ -285,7 +285,7 @@ public final class OverlayVisibilityRulesTest {
         }
     }
 
-    private static void paintShopShelf(ByteBuffer buf, int stride, int w, int h, int rightInset, float base,
+    static void paintShopShelf(ByteBuffer buf, int stride, int w, int h, int rightInset, float base,
                                        int uiScalePct, int liveCards, int emptySlots, boolean bgra) {
         float sc = base * uiScalePct / 90f;
         float x = (w - rightInset) - 459f * sc - 72f * (sc - base);
