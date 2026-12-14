@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /** 端到端校验 IPv4/TCP/UDP 报文编解码、卫戍二进制帧解码（300/302/303/311/313/367）及 v3.1 聚合状态（图标/4人漏兜/Boss MMO DPS）。 */
@@ -242,8 +243,66 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.resetMatch();
     }
 
+    private static void testShopSnapshotDelivery() throws Exception {
+        // JVM 的 android.jar 不运行主线程；核实真实入口在节流前已接收该帧，不能只检查手动取出的快照。
+        java.lang.reflect.Field frames = OverlayService.class.getDeclaredField("frames");
+        frames.setAccessible(true);
+        java.lang.reflect.Field version = OverlayFrameState.class.getDeclaredField("version");
+        version.setAccessible(true);
+        StrongholdEnemyCatalog.registerCatalogForTest(9101, "chess_let_a", "char_let");
+        StrongholdEnemyCatalog.registerOperatorCovenantsForTest(9101, "烈夏", null);
+        StrongholdEnemyCatalog.registerCatalogForTest(9102, "chess_let_b", "char_let");
+        StrongholdEnemyCatalog.registerOperatorCovenantsForTest(9102, "烈夏", null);
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.setStatus(true, "running", "");
+        StrongholdWireDecoder.Event solo = new StrongholdWireDecoder.Event("phase");
+        solo.round = 1;
+        solo.phase = "prep";
+        solo.modeId = "mode_single_1";
+        BattleCaptureState.accept(solo);
+        java.util.Set<String> empty = Collections.emptySet();
+        for (int count = 1; count <= 2; count++) {
+            byte[] prep = buildPrep306(1, 1, count == 1 ? new int[]{10} : new int[]{10, 11},
+                count == 1 ? new int[]{9101} : new int[]{9101, 9101}, new int[count][0],
+                count == 1 ? new int[]{65537} : new int[]{65537, 0}, new int[0], new int[0], 9101);
+            if (count == 2) {
+                ByteArrayOutputStream purchase = new ByteArrayOutputStream();
+                purchase.write(new byte[]{0, 0, 0, 0, 0, 0, 1});
+                purchase.write(prep, 8, prep.length - 8);
+                prep = wrapFrame(354, purchase.toByteArray());
+            }
+            BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, prep));
+            BattleCaptureState.TelemetrySnapshot snap = BattleCaptureState.buildTelemetrySnapshot();
+            check(version.getLong(frames.get(null)) == snap.stateVersion, "same-level purchase reached overlay before throttle");
+            check(snap.selfSeat == 1 && snap.selfOwnedCounts.getOrDefault("烈夏", 0) == count, "solo deployed + bench");
+            String label = OverlayService.computeShopHighlights(snap, empty, empty, empty, empty, empty, true, true, true, empty).get(5);
+            check((count == 1 ? "场上未精锐" : "差1追金").equals(label), "first and second purchase labels");
+        }
+        StrongholdWireDecoder.Event runtime = new StrongholdWireDecoder.Event("runtime");
+        runtime.pieceIds.put(1, Collections.singletonMap(12, 9102));
+        BattleCaptureState.accept(runtime);
+        BattleCaptureState.TelemetrySnapshot gold = BattleCaptureState.buildTelemetrySnapshot();
+        check(version.getLong(frames.get(null)) == gold.stateVersion && gold.selfOwnedCounts.isEmpty()
+            && gold.selfGoldenNames.contains("烈夏"), "piece-only change delivers gold without normal copies");
+        runtime.pieceIds.put(1, Collections.emptyMap());
+        BattleCaptureState.accept(runtime);
+        BattleCaptureState.TelemetrySnapshot sold = BattleCaptureState.buildTelemetrySnapshot();
+        check(version.getLong(frames.get(null)) == sold.stateVersion && sold.selfGoldenNames.isEmpty()
+            && OverlayService.computeShopHighlights(sold, empty, empty, empty, empty, empty, true, true, true, empty).isEmpty(),
+            "empty piece map delivers sale and clears automatic tracking");
+        BattleCaptureState.noteGameConnectionClosed();
+        BattleCaptureState.TelemetrySnapshot ended = BattleCaptureState.buildTelemetrySnapshot();
+        OverlayService.resetGuideOnMain();
+        BattleCaptureState.TelemetrySnapshot afterReset = BattleCaptureState.buildTelemetrySnapshot();
+        check(ended.stateVersion == afterReset.stateVersion && afterReset.vpnRunning && "end".equals(afterReset.phase)
+            && afterReset.currentRound == 1 && afterReset.selfSeat == 1, "guide reset preserves the finished capture");
+        BattleCaptureState.setStatus(false, "idle", "");
+        BattleCaptureState.resetMatch();
+    }
+
     public static void main(String[] args) throws Exception {
         testSelfShopTelemetry();
+        testShopSnapshotDelivery();
         // 1. PacketCodec IPv4 + TCP (含 MSS 选项) 与 UDP 往返校验
         int clientIp = (10 << 24) | (215 << 16) | (173 << 8) | 1;
         int serverIp = (47 << 24) | (100 << 16) | (1 << 8) | 2;
@@ -1904,7 +1963,7 @@ public final class VpnCodecAndWireTest {
     private static byte[] buildPrep306(
         int seat, int round,
         int[] instIds, int[] chessIdents, int[][] attachedEquips, int[] positions,
-        int[] equipInsts, int[] equipIdents
+        int[] equipInsts, int[] equipIdents, int... shelf
     ) throws Exception {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(baos);
@@ -1913,7 +1972,10 @@ public final class VpnCodecAndWireTest {
         out.writeByte(round);
         out.writeByte(4);
         out.write(new byte[6]);
-        out.writeShort(0);
+        out.writeShort(shelf.length);
+        for (int i = 0; i < shelf.length; i++) {
+            out.writeByte(i); out.writeByte(2); out.writeShort(shelf[i]); out.writeByte(0);
+        }
         out.writeByte(1);
         out.writeShort(instIds.length);
         for (int i = 0; i < instIds.length; i++) {

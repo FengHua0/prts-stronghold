@@ -271,6 +271,19 @@ export const MobileGuide = memo(function MobileGuide({
     () => (overlayMode ? resolveMobileNextTwoWaves(liveCapture, round) : []),
     [overlayMode, liveCapture, round],
   );
+  const ended = liveCapture?.running && liveCapture.phase === 'end';
+  const resetButton = onNewMatch && (
+    <button type="button" className="m-guide-reset" onClick={onNewMatch}>
+      <RotateCcw size={13} aria-hidden="true" />
+      {ended ? '重置阵容 · 准备新局' : '重置阵容'}
+    </button>
+  );
+  const endNotice = ended && onNewMatch && (
+    <div className="m-guide-ended" role="status">
+      <strong>上局已结束</strong>
+      {resetButton}
+    </div>
+  );
 
   if (overlayMode) {
     const boardOps = phase?.fieldOperators || [];
@@ -338,6 +351,8 @@ export const MobileGuide = memo(function MobileGuide({
 
     return (
       <div className="m-ov-guide-root" data-ov-tab={overlayTab}>
+        {endNotice}
+        {!ended && overlayTab !== 'round' && resetButton}
         {overlayTab === 'round' && (
           <>
             <div className="m-ov-round-bar">
@@ -369,6 +384,7 @@ export const MobileGuide = memo(function MobileGuide({
               </div>
               <span className="m-ov-tier-pill">参考 {pace.recommendedTier} 本</span>
               <RoundSync round={round} progress={roundSyncProgress} onRound={onRound} sync={roundSync} />
+              {!ended && resetButton}
               <button type="button" className="m-ov-expand-btn" aria-label="放大本回合完整指令" title="放大指令" onClick={() => setFullAction(true)}>
                 <Expand size={12} />
               </button>
@@ -753,9 +769,15 @@ export const MobileGuide = memo(function MobileGuide({
       )}
       <div className="m-guide-tabs" aria-label="攻略内容">{guideTabs.map((label, index) => <button key={label} className="ak-skew-tag" aria-pressed={tab === label} onClick={() => selectTab(label)}><small>0{index + 1}</small>{label}</button>)}</div>
     </header>
+    {endNotice}
     <div className="m-guide-layout">
     <section className="m-guide-action m-round-card" aria-label="本回合指令">
-      <div className="m-action-heading"><strong>本回合指令</strong><span className="m-tier">参考 {pace.recommendedTier} 本</span><button aria-label="展开本回合完整指令" title="放大指令" onClick={() => setFullAction(true)}><Expand size={13} /></button></div>
+      <div className="m-action-heading">
+        <strong>本回合指令</strong>
+        <span className="m-tier">参考 {pace.recommendedTier} 本</span>
+        {!ended && resetButton}
+        <button aria-label="展开本回合完整指令" title="放大指令" onClick={() => setFullAction(true)}><Expand size={13} /></button>
+      </div>
       <p className="m-action-text round-signal" key={round}><TacticalRichText text={action} /></p>
       <MobileLiveWaveStrip capture={liveCapture} />
       <div className="m-tactical-strip-bar">

@@ -160,7 +160,8 @@ public final class OverlayRoundContinuityTest {
             BattleCaptureState.TelemetrySnapshot snap = new BattleCaptureState.TelemetrySnapshot(true, 4, phase, 1,
                 20, 0, 0, null, null, null, false, null, null, null, null, "", goods,
                 Collections.singletonMap("追金", 2), Collections.singleton("已金"), 1L);
-            java.util.Map<Integer, String> matches = OverlayService.computeShopHighlights(snap, core, transition, Collections.singleton("装备"));
+            java.util.Map<Integer, String> matches = OverlayService.computeShopHighlights(snap, core, transition,
+                Collections.emptySet(), Collections.singleton("装备"), Collections.emptySet(), true, true, true, Collections.emptySet());
             if (phase.endsWith("prep")) {
                 check(matches.size() == 4 && "差1追金".equals(matches.get(5)) && "核心必抓".equals(matches.get(4))
                     && "目标装备".equals(matches.get(3)) && "过渡推荐".equals(matches.get(2)), "highlight priority/purchase/golden");
@@ -174,7 +175,7 @@ public final class OverlayRoundContinuityTest {
                 new BattleCaptureState.ShopGoodSnapshot(0, 1, 0, false, "", "", "锅人", false)),
             Collections.emptyMap(), Collections.emptySet(), 2L);
         check(OverlayService.computeShopHighlights(yanShop, Collections.emptySet(), Collections.emptySet(),
-            Collections.emptySet(), Collections.emptySet(), Collections.singleton("老鲤"), false, true)
+            Collections.emptySet(), Collections.emptySet(), Collections.singleton("老鲤"), false, true, true, Collections.emptySet())
             .equals(Collections.singletonMap(3, "凑盟约")), "Yan: sold slots do not shift Lee from fourth visual card");
 
         // 扩展 6 档描框 + 凑盟约 + 留牌观察 + autoTriple/stopOnGold 开关校验
@@ -194,8 +195,7 @@ public final class OverlayRoundContinuityTest {
             Collections.singleton("留牌干员"),
             Collections.emptySet(),
             Collections.singleton("盟约干员"),
-            true,
-            true
+            true, true, true, Collections.emptySet()
         );
         check("差1追金".equals(extOn.get(5)), "autoTriple=true highlights triple pair");
         check("凑盟约".equals(extOn.get(4)), "covenantNames highlights covenant tier");
@@ -209,11 +209,23 @@ public final class OverlayRoundContinuityTest {
             Collections.singleton("留牌干员"),
             Collections.emptySet(),
             Collections.singleton("盟约干员"),
-            false,
-            false
+            false, false, false, Collections.emptySet()
         );
         check(!extCustom.containsKey(5), "autoTriple=false suppresses triple highlight when not in target list");
         check("核心必抓".equals(extCustom.get(2)), "stopOnGold=false keeps highlighting golden target");
+
+        java.util.Map<String, Integer> owned = new java.util.HashMap<>();
+        for (BattleCaptureState.ShopGoodSnapshot good : extGoods) owned.put(good.name, 1);
+        owned.put("追金干员", 2);
+        BattleCaptureState.TelemetrySnapshot board = new BattleCaptureState.TelemetrySnapshot(true, 5, "prep", 1,
+            20, 0, 0, null, null, null, false, null, null, null, null, "", extGoods, owned, Collections.singleton("已金干员"), 3L);
+        Set<String> empty = Collections.emptySet();
+        java.util.Map<Integer, String> tracked = OverlayService.computeShopHighlights(board,
+            Collections.singleton("盟约干员"), Collections.singleton("留牌干员"), empty, empty, empty, false, true, false, empty);
+        check("场上未精锐".equals(tracked.get(5)) && "核心必抓".equals(tracked.get(4)) && "过渡推荐".equals(tracked.get(3))
+            && !tracked.containsKey(2), "tracking is independent of triple, never overrides higher targets or tracks an existing gold");
+        check(OverlayService.computeShopHighlights(board, empty, empty, empty, empty, empty, true, false, true, empty)
+            .equals(Collections.singletonMap(5, "差1追金")), "tracking off does not disable any-pair triple");
     }
 
     private static void testRibbonWidthBudget() {
@@ -279,7 +291,17 @@ public final class OverlayRoundContinuityTest {
                 "bounded recovery leaves explicit retry");
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws ReflectiveOperationException {
+        java.lang.reflect.Method restore = OverlayService.class.getDeclaredMethod("applyShopTargetsJsonSync", String.class);
+        restore.setAccessible(true);
+        java.lang.reflect.Field autoTrack = OverlayService.class.getDeclaredField("shopAutoTrackBoardNonGold");
+        autoTrack.setAccessible(true);
+        String legacy = "{\"coreNames\":[],\"transitionNames\":[],\"holdNames\":[],\"equipNames\":[],"
+            + "\"covenantNames\":[],\"bannedNames\":[],\"autoTriple\":true,\"stopOnGold\":true,\"enabled\":true}";
+        restore.invoke(null, new JSONObject(legacy).put("autoTrackBoardNonGold", false).toString());
+        check(!autoTrack.getBoolean(null), "persisted tracking preference is restored");
+        restore.invoke(null, legacy);
+        check(autoTrack.getBoolean(null), "legacy shop preferences default to tracking");
         testOcrConsent();
         testDrawerLifecycle();
         testOverlayGeometry();
@@ -314,7 +336,7 @@ public final class OverlayRoundContinuityTest {
             "cleanDerivedPrefix keeps leading 推导： stripping");
 
         // 切阵首包携带过期 R1 时仅刷新标题，不覆盖当前 R7 的 tier/grabHint/detail
-        OverlayService.resetPendingStripForTests();
+        OverlayService.resetGuideOnMain();
         check(OverlayService.applyPendingStripUpdate(
             7, 4, 3, "旧阵容A", "干员A", "核心 2/4", "", "装备A", "R7 升四本",
             false, true, false), "seed comp A at R7");
@@ -348,6 +370,13 @@ public final class OverlayRoundContinuityTest {
         check(OverlayService.getPendingPrevTierForTests() == 4, "prevTier updated to 4");
         check("干员B7".equals(OverlayService.getPendingGrabHintForTests()), "grabHint updated to R7");
         check("R7 新阵升五本".equals(OverlayService.getPendingDetailForTests()), "detail updated to R7");
+
+        OverlayService.resetGuideOnMain();
+        check(OverlayService.getCurrentRound() == 0, "guide reset drops the manual round");
+        check(OverlayService.getPendingHeadlineForTests().isEmpty()
+            && OverlayService.getPendingProgressForTests().isEmpty()
+            && OverlayService.getPendingGrabHintForTests().isEmpty()
+            && OverlayService.getPendingDetailForTests().isEmpty(), "guide reset drops all old strip content");
 
         // ===== HUD 2.0 状态归一化与展示标签 =====
         check("center".equals(OverlayService.normalizeHudDock(null)), "dock null -> center");
@@ -916,8 +945,7 @@ public final class OverlayRoundContinuityTest {
             Collections.singleton("卡普干员"),
             Collections.emptySet(),
             Collections.emptySet(),
-            true,
-            true,
+            true, true, true,
             Collections.singleton("禁选干员")
         );
         check("留牌观察".equals(v326Matches.get(5)), "holdNames takes priority over autoTriple to prevent accidental triple");

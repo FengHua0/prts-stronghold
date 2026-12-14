@@ -276,7 +276,7 @@ export function buildMobileAutoSyncKey(next: MobileCaptureState): string {
 }
 
 export function shouldEmitMobileAutoSync(next: MobileCaptureState | null | undefined): boolean {
-  if (!next || !next.running) return false;
+  if (!next?.running || next.phase === 'end') return false;
   return Boolean(
     next.bansConfirmed
     || (next.bannedCovenants?.length ?? 0) > 0

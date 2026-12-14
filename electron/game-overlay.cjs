@@ -21,6 +21,7 @@ const DEFAULT_GAME_OVERLAY_PREFS = Object.freeze({
   shortcut: DEFAULT_GAME_OVERLAY_SHORTCUT,
   uiScale: 100,
   autoTriple: true,
+  autoTrackBoardNonGold: true,
   stopOnGold: true,
   showSubtag: true,
   suggestUpgrade: true,
@@ -1287,36 +1288,6 @@ public static class PrtsGameViewportWatcher {
     return true;
   }
 
-  public static double MeasureCrimsonExitDoorPct(byte[] bgra, int capW, int capH, int fullW, int fullH, int offsetX) {
-    if (bgra == null || capW <= 0 || capH <= 0 || fullW < 320 || fullH < 180) return 0.0;
-    if (bgra.Length < capW * capH * 4) return 0.0;
-    int gameW = Math.Max(1, fullW - Math.Max(0, offsetX) * 2);
-    double scale = Math.Min(gameW / 1920.0, fullH / 1080.0);
-    if (scale <= 0.0) return 0.0;
-    int crim = 0;
-    int total = 0;
-    for (int iy = 0; iy < 10; iy++) {
-      double yRef = 34.0 + (86.0 * (iy + 0.5) / 10.0);
-      int py = (int)Math.Round(yRef * scale);
-      if (py < 0 || py >= capH) continue;
-      int rowOff = py * capW * 4;
-      for (int ix = 0; ix < 12; ix++) {
-        double xRef = 42.0 + (102.0 * (ix + 0.5) / 12.0);
-        int px = (int)Math.Round(offsetX + xRef * scale);
-        if (px < 0 || px >= capW) continue;
-        int off = rowOff + px * 4;
-        int b = bgra[off];
-        int g = bgra[off + 1];
-        int r = bgra[off + 2];
-        if (r >= 48 && (r - g) >= 25 && (r - b) >= 25 && (10 * r) >= (18 * g) && (10 * r) >= (18 * b)) {
-          crim++;
-        }
-        total++;
-      }
-    }
-    return total > 0 ? (crim / (double)total) : 0.0;
-  }
-
   static bool IsDetailBlueBarPixel(byte[] bgra, int off) {
     int b = bgra[off];
     int g = bgra[off + 1];
@@ -1368,15 +1339,17 @@ public static class PrtsGameViewportWatcher {
       if (py < 0 || py >= stripH) continue;
       int rowOff = py * stripW * 4;
 
-      int rHit = 0;
-      int rTot = 0;
-      for (int i = 0; i < 12; i++) {
-        int px = (int)Math.Round(offsetX + (380.0 + 300.0 * (i + 0.5) / 12.0) * xScale);
-        if (px < 0 || px >= stripW) continue;
-        if (IsDetailBlueBarPixel(bgra, rowOff + px * 4)) rHit++;
-        rTot++;
+      // xRef 470..610 在左条右侧。蓝条和下方信息区都必须在这一侧成立。
+      int bottom = (int)Math.Round((yRef + 3) * yScale) - stripTopOffset;
+      int from = (int)Math.Round(offsetX + 470 * xScale);
+      int to = (int)Math.Round(offsetX + 610 * xScale);
+      if (from < 0 || to >= stripW || bottom >= stripH) continue;
+      bool solid = true;
+      for (int px = from; px <= to; px++) {
+        if (!IsDetailBlueBarPixel(bgra, rowOff + px * 4)
+          || !IsDetailBlueBarPixel(bgra, (bottom * stripW + px) * 4)) { solid = false; break; }
       }
-      if (rTot < 6 || (rHit / (double)rTot) < 0.35) continue;
+      if (!solid) continue;
 
       // The last portrait rim and the blue goal can share a scanline. Counting
       // thin disconnected pixels made the overlay trigger its own hide/show loop.
@@ -1406,7 +1379,7 @@ public static class PrtsGameViewportWatcher {
         if (pyD < 0 || pyD >= stripH) continue;
         int dRowOff = pyD * stripW * 4;
         for (int ix = 0; ix < 10; ix++) {
-          int pxD = (int)Math.Round(offsetX + (60.0 + 600.0 * (ix + 0.5) / 10.0) * xScale);
+          int pxD = (int)Math.Round(offsetX + (470.0 + 160.0 * (ix + 0.5) / 10.0) * xScale);
           if (pxD < 0 || pxD >= stripW) continue;
           int off = dRowOff + pxD * 4;
           int b = bgra[off];
@@ -1417,7 +1390,7 @@ public static class PrtsGameViewportWatcher {
           darkTot++;
         }
       }
-      if (darkTot >= 10 && (darkCnt / (double)darkTot) >= 0.45) {
+      if (darkTot >= 20 && (darkCnt / (double)darkTot) >= 0.7) {
         return true;
       }
     }
@@ -1509,7 +1482,7 @@ public static class PrtsGameViewportWatcher {
     return count > 0 && matches*100 >= count*SceneRules[k+5];
   }
 
-  // Bit 1: native player rail. Bit 2: allow the separate shelf detector to vote.
+  // Bit 1 describes the native rail for scene sampling only. Bit 2 allows a shelf probe.
   public static int SceneMask(byte[] pixels, bool detail) {
     if (SceneConfirm == 0 || detail || pixels == null || pixels.Length < 384*216*4
       || !Region(pixels,0) || !Region(pixels,1) || !Region(pixels,9) || Region(pixels,7)) return 0;
@@ -1571,39 +1544,38 @@ public static class PrtsGameViewportWatcher {
     return steadyTicks >= 2 && (locked || sceneMask == 0) ? SteadyMs : COMPANION_CHECK_INTERVAL_MS;
   }
 
-  public static bool CompanionVisible(bool enabled, int sceneMask, bool sampled, bool previous, ref int steadyTicks) {
-    bool visible = enabled && (sceneMask & 1) != 0;
-    if (sampled) steadyTicks = visible == previous ? Math.Min(10, steadyTicks + 1) : 0;
-    return visible;
-  }
+  // 协议已确认局内。只对明确遮挡投票，不让左条自身的亮度或暗倒计时参与显隐。
+  public sealed class CompanionGate {
+    bool hidden;
+    int pending;
+    public int SteadyTicks { get; private set; }
 
-  public static bool EvaluateBoardHudState(
-    bool exitRoiBlockedByPrts,
-    double crimsonPct,
-    bool detailBlueBar,
-    ref bool boardAnchorSeenOnce,
-    ref int hideStreak,
-    ref bool companionUiVisible
-  ) {
-    // 干员详情页的电光蓝血条优先判定：点击场上干员时左上角红退出门仍常驻可见，不能被红门覆盖忽略
-    if (detailBlueBar) {
-      if (!exitRoiBlockedByPrts && crimsonPct >= 0.22) {
-        boardAnchorSeenOnce = true;
-      }
-      hideStreak++;
-      if (hideStreak >= 2) {
-        companionUiVisible = false;
-      }
-      return companionUiVisible;
+    public void Reset() {
+      hidden = false;
+      pending = SteadyTicks = 0;
     }
 
-    // A missing or dim exit icon is not positive evidence of an open drawer.
-    if (!exitRoiBlockedByPrts) {
-      if (crimsonPct >= 0.22) boardAnchorSeenOnce = true;
+    void EvaluateBoardHudState(bool veto) {
+      if (veto == hidden) {
+        pending = 0;
+        SteadyTicks = Math.Min(10, SteadyTicks + 1);
+        return;
+      }
+      SteadyTicks = 0;
+      if (++pending >= 2) {
+        hidden = veto;
+        pending = 0;
+      }
     }
-    hideStreak = 0;
-    companionUiVisible = true;
-    return companionUiVisible;
+
+    public bool CompanionVisible(bool enabled, bool windowClear, bool sampled, bool exitBlocked, bool detailOrPopup) {
+      if (!enabled || !windowClear || SceneConfirm == 0) {
+        Reset();
+        return false;
+      }
+      if (sampled) EvaluateBoardHudState(exitBlocked || detailOrPopup);
+      return !hidden;
+    }
   }
 
   // Independent visual evidence: two vertically aligned neutral-white portrait
@@ -2179,11 +2151,8 @@ public static class PrtsGameViewportWatcher {
     int shopSteadyTicks = 0;
     int gdiFailStreak = 0;
 
-    bool companionUiVisible = true;
-    bool boardAnchorSeenOnce = false;
-    int companionHideStreak = 0;
-    int companionSteadyTicks = 0;
-    int companionGdiFailStreak = 0;
+    bool companionUiVisible = false;
+    CompanionGate companionGate = new CompanionGate();
     long burstUntil = -1;
     long lastCompanionCheckMs = -10000;
 
@@ -2292,11 +2261,7 @@ public static class PrtsGameViewportWatcher {
               shopSteadyTicks = 0;
               gdiFailStreak = 0;
               lastShopCheckMs = -10000;
-              companionUiVisible = true;
-              boardAnchorSeenOnce = false;
-              companionHideStreak = 0;
-              companionSteadyTicks = 0;
-              companionGdiFailStreak = 0;
+              companionGate.Reset();
               lastCompanionCheckMs = -10000;
               anchorLastW = -1;
               anchorLastH = -1;
@@ -2353,7 +2318,7 @@ public static class PrtsGameViewportWatcher {
               // Give DirectX / DWM a short settle window after Alt+Tab return so unsettled black frames
               // never flash companionUiVisible false or trigger false black-bar trimming.
               focusSettleUntilMs = nowMs + FOCUS_SETTLE_GRACE_MS;
-              companionHideStreak = 0;
+              companionGate.Reset();
               trimConfirmStreak = 0;
             }
             prevForegroundClear = foregroundClear;
@@ -2394,13 +2359,11 @@ public static class PrtsGameViewportWatcher {
 
             if (width != anchorLastW || height != anchorLastH || lastConfiguredUi != uiScale) {
               sceneMask = sceneGate.Reset();
-              companionSteadyTicks = 0;
+              companionGate.Reset();
               lastConfiguredUi = uiScale;
               shopUiVisible = false;
               shopNegStreak = shopSteadyTicks = 0;
               freezeShelfFit = true;
-              companionHideStreak = 0;
-              companionUiVisible = true;
               lastCompanionCheckMs = lastShopCheckMs = -10000;
               if (width != anchorLastW || height != anchorLastH) {
                 anchorLastW = width;
@@ -2424,14 +2387,13 @@ public static class PrtsGameViewportWatcher {
               shelf.Freeze();
               freezeShelfFit = true;
             }
-            if (!probeBoard || occluded || prtsOccluded || !foregroundClear || dragging || inFocusSettle) {
-              sceneMask = sceneGate.Reset();
-            }
+            bool windowClear = !occluded && !prtsOccluded && foregroundClear && !dragging && !inFocusSettle;
+            if (!probeBoard || !windowClear) sceneMask = sceneGate.Reset();
             if (!checkCompanionUi) sceneGate.ObserveExit(false, false);
-            bool prevCompVisible = companionUiVisible, sampledCompanion = false;
-            if (probeBoard && !occluded && !prtsOccluded && foregroundClear && !dragging && !inFocusSettle) {
-              int compIntervalMs = CompanionInterval(nowMs < burstUntil, companionSteadyTicks, board.Locked, sceneMask);
-              if (!inFocusSettle && (nowMs - lastCompanionCheckMs >= compIntervalMs)) {
+            bool sampledCompanion = false, exitBlocked = false, detailOrPopup = false;
+            if (probeBoard && windowClear) {
+              int compIntervalMs = CompanionInterval(nowMs < burstUntil, companionGate.SteadyTicks, board.Locked, sceneMask);
+              if (nowMs - lastCompanionCheckMs >= compIntervalMs) {
                 lastCompanionCheckMs = nowMs;
                 int insetX = board.Locked ? board.Left : naturalInset;
                 double bScale = Math.Min(width / 1920.0, height / 1080.0);
@@ -2442,10 +2404,7 @@ public static class PrtsGameViewportWatcher {
                 exitRoi.Top = cr.Top + (int)Math.Round(34.0 * bScale);
                 exitRoi.Right = cr.Left + insetX + (int)Math.Round(144.0 * bScale);
                 exitRoi.Bottom = cr.Top + (int)Math.Round(120.0 * bScale);
-                bool exitBlocked = IsRoiCoveredByOwnPrtsWindow(current.TopHwnd, prtsPid, cr, exitRoi);
-                sceneGate.ObserveExit(checkCompanionUi, exitBlocked);
-                double crimPct = 0.0;
-                bool detailBlue = false;
+                exitBlocked = IsRoiCoveredByOwnPrtsWindow(current.TopHwnd, prtsPid, cr, exitRoi);
                 int detL = -1, detR = -1, detUi = 0;
                 // Reuse a single left-side strip for the detail check and portrait fit.
                 int stripTop = Math.Max(0, (int)Math.Round(height * 165.0 / 1080));
@@ -2454,62 +2413,44 @@ public static class PrtsGameViewportWatcher {
                 int dStripW = Math.Min(width, Math.Max(160, (int)Math.Round(width * 0.14 + 740.0 * bScale)));
                 byte[] detailBuf;
                 if (detailCapture.Capture(cr.Left, cr.Top + stripTop, dStripW, dStripH, out detailBuf)) {
-                  detailBlue = EvaluateOperatorDetailBlueBar(detailBuf, dStripW, dStripH, width, height, stripTop, insetX);
-                  if (!detailBlue && insetX > 0) detailBlue = EvaluateOperatorDetailBlueBar(detailBuf, dStripW, dStripH, width, height, stripTop, 0);
+                  sampledCompanion = true;
                   byte[] thumb = null;
                   int right = board.Locked ? board.Right : naturalInset;
                   bool hasThumb = !exitBlocked && sceneCapture.Thumbnail(cr.Left + insetX, cr.Top, width-insetX-right, height, out thumb);
-                  int mask = hasThumb ? SceneMask(thumb, detailBlue) : 0;
-                  if (!detailBlue && (mask != 0 || sceneMask != 0) && hasThumb
-                      && TextureVeto(detailBuf,dStripW,dStripH,width,height,stripTop,insetX,thumb)) {
-                    mask = 0;
-                    detailBlue = true;
-                  }
-                  sceneMask = sceneGate.Observe(mask, detailBlue);
+                  detailOrPopup = EvaluateOperatorDetailBlueBar(detailBuf, dStripW, dStripH, width, height, stripTop, insetX)
+                    || (insetX > 0 && EvaluateOperatorDetailBlueBar(detailBuf, dStripW, dStripH, width, height, stripTop, 0))
+                    || TextureVeto(detailBuf, dStripW, dStripH, width, height, stripTop, insetX, thumb);
+                  int mask = hasThumb ? SceneMask(thumb, detailOrPopup) : 0;
+                  sceneMask = sceneGate.Observe(mask, detailOrPopup);
                   if (mask != 0 && sceneMask != 0 && (lightMap.Length == 0 || nowMs - lastMapMs >= 1000)) {
                     lightMap = LightMap(thumb);
                     lastMapMs = nowMs;
                   }
-                  freezeShelfFit = detailBlue || !foregroundClear || (mask & sceneMask & 2) == 0;
-                  if (!detailBlue && foregroundClear && !shelfInMotion) {
+                  freezeShelfFit = detailOrPopup || !foregroundClear || (mask & sceneMask & 2) == 0;
+                  if (!detailOrPopup && foregroundClear && !shelfInMotion) {
                     if (DetectPortraitAnchor(detailBuf, dStripW, dStripH, stripTop, width, height, naturalInset, out detL, out detUi)) {
                       detR = naturalInset;
                     } else if (!exitBlocked) {
                       byte[] cornerBuf;
                       if (cornerCapture.Capture(cr.Left, cr.Top, cornerW, cornerH, out cornerBuf)) {
                         if (!DetectPcHorizontalAnchor(cornerBuf, cornerW, cornerH, width, height, out detL, out detR)) detL = -1;
-                        crimPct = MeasureCrimsonExitDoorPct(cornerBuf, cornerW, cornerH, width, height, insetX);
                       }
                     }
                   }
-                  board.Observe(width, naturalInset, detL, detR, detUi, detailBlue || shelfInMotion || !foregroundClear || (exitBlocked && detUi == 0));
-                  companionGdiFailStreak = 0;
-                  EvaluateBoardHudState(exitBlocked, crimPct, detailBlue, ref boardAnchorSeenOnce, ref companionHideStreak, ref companionUiVisible);
-                  sampledCompanion = true;
+                  board.Observe(width, naturalInset, detL, detR, detUi, detailOrPopup || shelfInMotion || !foregroundClear || (exitBlocked && detUi == 0));
                 } else {
+                  sampledCompanion = exitBlocked;
                   board.Freeze();
                   freezeShelfFit = true;
-                  companionSteadyTicks = 0;
                   sceneMask = sceneGate.Observe(0);
-                  if (++companionGdiFailStreak >= 3) {
-                    companionUiVisible = true;
-                    companionHideStreak = 0;
-                  }
                 }
+                sceneGate.ObserveExit(checkCompanionUi, exitBlocked);
               }
-            } else if (!checkCompanionUi) {
-              companionUiVisible = true;
-              companionHideStreak = 0;
-              companionSteadyTicks = 0;
-              companionGdiFailStreak = 0;
-              lastCompanionCheckMs = -10000;
             } else {
-              companionHideStreak = 0;
-              companionSteadyTicks = 0;
               lastCompanionCheckMs = -10000;
             }
 
-            companionUiVisible = CompanionVisible(checkCompanionUi, sceneMask, sampledCompanion, prevCompVisible, ref companionSteadyTicks);
+            companionUiVisible = companionGate.CompanionVisible(checkCompanionUi, windowClear, sampledCompanion, exitBlocked, detailOrPopup);
             if (!checkShopUi || shelfInMotion || freezeShelfFit) shelf.Freeze();
             if (checkShopUi && (sceneMask & 2) != 0 && !occluded && !prtsOccluded) {
               bool seqChanged = (seenCfgSeq != lastCheckedSeq);
@@ -2610,11 +2551,7 @@ public static class PrtsGameViewportWatcher {
           shopNegStreak = 0;
           gdiFailStreak = 0;
           lastShopCheckMs = -10000;
-          companionUiVisible = true;
-          boardAnchorSeenOnce = false;
-          companionHideStreak = 0;
-          companionSteadyTicks = 0;
-          companionGdiFailStreak = 0;
+          companionGate.Reset();
           lastCompanionCheckMs = -10000;
           anchorLastW = -1;
           anchorLastH = -1;
@@ -2628,6 +2565,7 @@ public static class PrtsGameViewportWatcher {
 
         if (current == null || minimizedTarget || occluded || prtsOccluded || dragging) {
           sceneMask = sceneGate.Reset();
+          companionGate.Reset();
           companionUiVisible = shopUiVisible = false;
         }
         bool exitCovered = sceneGate.ExitCovered;
@@ -2863,6 +2801,8 @@ function normalizeOverlaySwitches(raw, fallback = DEFAULT_GAME_OVERLAY_PREFS) {
       || DEFAULT_GAME_OVERLAY_SHORTCUT,
     uiScale: clampUiScale(src.uiScale, clampUiScale(base.uiScale, DEFAULT_GAME_OVERLAY_PREFS.uiScale)),
     autoTriple: typeof src.autoTriple === 'boolean' ? src.autoTriple : Boolean(base.autoTriple),
+    autoTrackBoardNonGold: typeof src.autoTrackBoardNonGold === 'boolean'
+      ? src.autoTrackBoardNonGold : base.autoTrackBoardNonGold !== false,
     stopOnGold: typeof src.stopOnGold === 'boolean' ? src.stopOnGold : Boolean(base.stopOnGold),
     showSubtag: typeof src.showSubtag === 'boolean' ? src.showSubtag : Boolean(base.showSubtag),
     suggestUpgrade: typeof src.suggestUpgrade === 'boolean' ? src.suggestUpgrade : Boolean(base.suggestUpgrade),

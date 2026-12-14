@@ -585,6 +585,7 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
     onRound: () => {},
     onToggleOwned: () => {},
     onClearOwned: () => {},
+    onNewMatch: () => {},
     onBack: () => {},
     onOpenImage: () => {},
     overlayMode: true,
@@ -609,7 +610,7 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
   assert.match(boardTabHtml, /地面近战/);
   assert.match(boardTabHtml, /R01~R15 全程节奏轴/);
 
-  // 6. 非悬浮窗 MobileGuide 顶栏展示免退出「菜单」入口（已自动开新局，不堆砌手动「新局」按钮）
+  // 6. 常规攻略与抽屉四页均提供重置入口，未结束不提示准备新局。
   const normalGuideHtml = withEnv('?mobile=1', fullV2Bridge, null, () =>
     renderToStaticMarkup(createElement(MobileGuide, {
       ...baseProps,
@@ -617,7 +618,10 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
       onOpenMenu: () => {},
       hasMenuAlert: true,
     })));
-  assert.doesNotMatch(normalGuideHtml, /m-guide-restart-btn/);
+  for (const html of [normalGuideHtml, roundTabHtml, rosterTabHtml, equipTabHtml, boardTabHtml]) {
+    assert.match(html, /重置阵容/);
+    assert.doesNotMatch(html, /上局已结束|准备新局/);
+  }
   assert.match(normalGuideHtml, /打开终端菜单/);
 });
 
@@ -645,6 +649,7 @@ test('resolveCompScoreTier 与 buildAndroidShopTargetsPayload 校验', async () 
     enabled: true,
   });
   assert.equal(payload.enabled, true);
+  assert.equal(payload.autoTrackBoardNonGold, true);
   assert.ok(payload.coreNames.length > 0, 'coreNames should be non-empty');
   assert.ok(payload.equipNames.length > 0, 'equipNames should be non-empty');
   assert.equal(new Set(payload.coreNames).size, payload.coreNames.length, 'coreNames must be deduplicated');
@@ -666,6 +671,7 @@ test('resolveCompScoreTier 与 buildAndroidShopTargetsPayload 校验', async () 
     covenantNames: [],
     bannedNames: [],
     autoTriple: true,
+    autoTrackBoardNonGold: true,
     stopOnGold: true,
     enabled: false,
   });
@@ -677,7 +683,8 @@ test('resolveCompScoreTier 与 buildAndroidShopTargetsPayload 校验', async () 
     enabled: true,
     bannedCovenants: ['炎'],
     bannedOperators: ['砾'],
-    prefs: { autoTriple: false, stopOnGold: false },
+    productMode: 'full',
+    prefs: { autoTriple: false, autoTrackBoardNonGold: false, stopOnGold: false },
     userState: {
       customEntries: [
         { id: 'char_1035_wisdel', kind: 'operator', name: '维什戴尔', tier: 6, mode: 'key' },
@@ -699,6 +706,7 @@ test('resolveCompScoreTier 与 buildAndroidShopTargetsPayload 校验', async () 
   assert.ok(freestylePayload.bannedNames.length > 1, 'bannedNames expands operators blocked by bannedCovenants');
   assert.ok(freestylePayload.covenantNames.length > 0, 'unbanned custom covenant 不屈 expands into covenantNames');
   assert.equal(freestylePayload.autoTriple, false);
+  assert.equal(freestylePayload.autoTrackBoardNonGold, false);
   assert.equal(freestylePayload.stopOnGold, false);
 
   // 2c. Lite 纯净版强制忽略 comp，只响应玩家自由定目标
@@ -707,6 +715,7 @@ test('resolveCompScoreTier 与 buildAndroidShopTargetsPayload 校验', async () 
     round: 8,
     enabled: true,
     productMode: 'telemetry',
+    prefs: { autoTriple: true, autoTrackBoardNonGold: false, stopOnGold: true },
     userState: {
       customEntries: [{ id: 'char_1035_wisdel', kind: 'operator', name: '维什戴尔', tier: 6, mode: 'key' }],
       mutedIds: [],
@@ -716,6 +725,7 @@ test('resolveCompScoreTier 与 buildAndroidShopTargetsPayload 校验', async () 
     },
   });
   assert.deepEqual(litePayload.coreNames, ['维什戴尔']);
+  assert.equal(litePayload.autoTrackBoardNonGold, false);
   assert.deepEqual(litePayload.equipNames, []);
 
   // 3. parseHudPrefsJson 新增 shopHighlight / cutoutMarginPct / v3.2.6 校准与诊断字段解析
@@ -1141,7 +1151,8 @@ test('MobileShopTargetSheet 完整版与 Lite 纯净版 SSR 渲染与零攻略�
     onSetCutoutMarginPct: () => {},
   }));
   assert.match(fullHtml, /商店描框库/);
-  assert.match(fullHtml, /差1追金自动框/);
+  assert.match(fullHtml, /差1追金/);
+  assert.match(fullHtml, /aria-pressed="true"[^>]*><svg[^]*?<\/svg><span>盯场上未精锐<\/span>/);
   assert.match(fullHtml, /精锐后停框/);
   assert.match(fullHtml, /data-testid="mobile-shop-cutout-row"/);
   assert.match(fullHtml, /0%无占位/);
@@ -1161,6 +1172,7 @@ test('MobileShopTargetSheet 完整版与 Lite 纯净版 SSR 渲染与零攻略�
     round: 6,
   }));
   assert.match(liteHtml, /自由选牌/);
+  assert.match(liteHtml, /盯场上未精锐/);
   assert.doesNotMatch(liteHtml, new RegExp(seq1Comp.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'Lite mode must never leak Full comp title');
 });
 

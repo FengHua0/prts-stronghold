@@ -3441,6 +3441,14 @@ test('2-player duo and 3-player trio private rooms filter unfilled phantom seats
   }));
   assert.match(calOverrideHtml, /data-testid="overlay-left-companions"/, 'calibration preview overrides companionUiVisible auto-hide');
 
+  for (const livePhase of ['prep', 'assist', 'battle_wait', 'boss_wait']) {
+    const active = buildHudCompanionOverlayData({
+      parsed: { ...duoReport, livePhase },
+      mode: 'auto', style: 'minimal', themeId: 'closure',
+      calibration: { offsetX: 0, offsetY: 0, scale: 100 }, lockVisible: false,
+    });
+    assert.equal(active.visible, true, `${livePhase} keeps protocol companion enabled`);
+  }
   // 6. Match-end settlement (livePhase='end'/'idle'/'lobby' or latest round phase='end') immediately hides PC left companion
   const endedByLivePhase = buildHudCompanionOverlayData({
     parsed: { ...duoReport, livePhase: 'end' },

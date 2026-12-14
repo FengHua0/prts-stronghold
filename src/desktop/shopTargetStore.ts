@@ -92,8 +92,8 @@ export interface ShopOverlayPrefs {
   shopScale: number;
   shopProtocolPriority: boolean;
   keepVisibleWhenUnfocused: boolean;
-  liteAutoTripleAnyPair: boolean;
   autoTriple: boolean;
+  autoTrackBoardNonGold: boolean;
   stopOnGold: boolean;
   showSubtag: boolean;
   showSubtagProb: boolean;
@@ -213,6 +213,7 @@ export interface GameOverlayBridgeState extends CalibrationState {
   shortcut: string;
   uiScale: number;
   autoTriple: boolean;
+  autoTrackBoardNonGold?: boolean;
   stopOnGold: boolean;
   showSubtag: boolean;
   showSubtagProb?: boolean;
@@ -293,8 +294,8 @@ export const DEFAULT_SHOP_OVERLAY_PREFS: Readonly<ShopOverlayPrefs> = Object.fre
   shopScale: 100,
   shopProtocolPriority: true,
   keepVisibleWhenUnfocused: true,
-  liteAutoTripleAnyPair: true,
   autoTriple: true,
+  autoTrackBoardNonGold: true,
   stopOnGold: true,
   showSubtag: true,
   showSubtagProb: true,
@@ -595,10 +596,10 @@ export function normalizeShopOverlayPrefs(
     keepVisibleWhenUnfocused: typeof src.keepVisibleWhenUnfocused === 'boolean'
       ? src.keepVisibleWhenUnfocused
       : fallback.keepVisibleWhenUnfocused,
-    liteAutoTripleAnyPair: typeof src.liteAutoTripleAnyPair === 'boolean'
-      ? src.liteAutoTripleAnyPair
-      : fallback.liteAutoTripleAnyPair,
     autoTriple: typeof src.autoTriple === 'boolean' ? src.autoTriple : fallback.autoTriple,
+    autoTrackBoardNonGold: typeof src.autoTrackBoardNonGold === 'boolean'
+      ? src.autoTrackBoardNonGold
+      : fallback.autoTrackBoardNonGold,
     stopOnGold: typeof src.stopOnGold === 'boolean' ? src.stopOnGold : fallback.stopOnGold,
     showSubtag: typeof src.showSubtag === 'boolean' ? src.showSubtag : fallback.showSubtag,
     showSubtagProb: typeof src.showSubtagProb === 'boolean' ? src.showSubtagProb : fallback.showSubtagProb,
@@ -2670,72 +2671,21 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
     }
     const subtag = formatSubtag(ownedNormal, poolInfo?.remaining, ownedGolden, poolInfo?.totalCopies, perRollProb);
 
-    if (target) {
-      let tier: ShopOverlayMarkerTier;
-      let badge: string;
-      if (target.mode === 'hold' && ownedNormal >= 2) {
-        tier = 'hold';
-        badge = '勿合';
-      } else if (prefs.autoTriple && ownedNormal >= 2 && target.mode !== 'hold') {
-        tier = 'triple';
-        badge = '★ 差1精锐';
-      } else if (target.mode === 'key') {
-        tier = 'key';
-        badge = '★ 核心';
-      } else {
-        tier = 'track';
-        badge = trackBadge;
-      }
-      shopMarkers.push({
-        visualSlot,
-        kind: 'operator',
-        name: good.name,
-        tier,
-        badge,
-        subtag,
-      });
-      continue;
-    }
-
-    // Non-targeted, non-banned, non-excluded, non-golden operator sharing any selected covenant
-    const isCovExcluded = Boolean(
-      (good.charId && covExcludedSet.has(good.charId))
-      || (normName && covExcludedSet.has(normName)),
-    );
-    if (!isCovExcluded && ownedGolden === 0 && selectedCovenants.length > 0 && opCovenants.length > 0) {
+    // 场上追踪只随实时持有量变化，不写入攻略、自选或心仪列表。
+    const card = { visualSlot, kind: 'operator' as const, name: good.name, subtag };
+    if (target?.mode === 'hold') {
+      shopMarkers.push({ ...card, tier: 'hold', badge: ownedNormal >= 2 ? '勿合' : '留牌观察' });
+    } else if (prefs.autoTriple && ownedNormal >= 2) {
+      shopMarkers.push({ ...card, tier: 'triple', badge: '★ 差1精锐' });
+    } else if (target?.mode === 'key') {
+      shopMarkers.push({ ...card, tier: 'key', badge: '★ 核心' });
+    } else if (target) {
+      shopMarkers.push({ ...card, tier: 'track', badge: trackBadge });
+    } else if (prefs.autoTrackBoardNonGold && ownedNormal >= 1 && ownedGolden === 0) {
+      shopMarkers.push({ ...card, tier: 'track', badge: '场上追金' });
+    } else if (ownedGolden === 0 && !covExcludedSet.has(good.charId ?? '') && !covExcludedSet.has(normName)) {
       const matchedCov = selectedCovenants.find(cov => opCovenants.includes(cov));
-      if (matchedCov) {
-        const isTriple = prefs.autoTriple && ownedNormal >= 2;
-        shopMarkers.push({
-          visualSlot,
-          kind: 'operator',
-          name: good.name,
-          tier: isTriple ? 'triple' : 'covenant',
-          badge: isTriple ? '★ 差1精锐' : `凑·${matchedCov}`,
-          subtag,
-        });
-        continue;
-      }
-    }
-
-    // PC Lite (telemetry) parity with Android Lite: in no-comp freestyle mode, auto-highlight any unbanned pair (ownedNormal >= 2)
-    if (
-      input.productMode === 'telemetry'
-      && !input.hasExplicitComp
-      && prefs.autoTriple
-      && prefs.liteAutoTripleAnyPair
-      && ownedGolden === 0
-      && ownedNormal >= 2
-      && !isCovExcluded
-    ) {
-      shopMarkers.push({
-        visualSlot,
-        kind: 'operator',
-        name: good.name,
-        tier: 'triple',
-        badge: '★ 差1精锐',
-        subtag,
-      });
+      if (matchedCov) shopMarkers.push({ ...card, tier: 'covenant', badge: `凑·${matchedCov}` });
     }
   }
 

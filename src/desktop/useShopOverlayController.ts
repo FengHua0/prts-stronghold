@@ -30,6 +30,8 @@ import {
 export interface ShopOverlayBarState {
   enabled: boolean;
   onToggleEnabled: (next: boolean) => void;
+  autoTrackBoardNonGold?: boolean;
+  onToggleBoardTracking?: (next: boolean) => void;
   onOpenModal: (view?: 'pick' | 'calibrate') => void;
   targets: readonly ResolvedShopTargetEntry[];
   covenants: readonly string[];
@@ -107,6 +109,7 @@ function isSameOverlayBridgeUiState(
     && prev.shortcutAvailable === next.shortcutAvailable
     && prev.uiScale === next.uiScale
     && prev.autoTriple === next.autoTriple
+    && prev.autoTrackBoardNonGold === next.autoTrackBoardNonGold
     && prev.stopOnGold === next.stopOnGold
     && prev.showSubtag === next.showSubtag
     && prev.showSubtagProb === next.showSubtagProb
@@ -184,8 +187,11 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
       }
       const nextPrefs = normalizeShopOverlayPrefs(state.prefs ?? state, localPrefs);
       setPrefs(prev => (JSON.stringify(prev) === JSON.stringify(nextPrefs) ? prev : nextPrefs));
-      if (localPrefs.enabled !== nextPrefs.enabled || localPrefs.shortcut !== nextPrefs.shortcut) {
-        writeLocalShopOverlayPrefs({ enabled: nextPrefs.enabled, shortcut: nextPrefs.shortcut });
+      if (localPrefs.enabled !== nextPrefs.enabled || localPrefs.shortcut !== nextPrefs.shortcut
+          || localPrefs.autoTrackBoardNonGold !== nextPrefs.autoTrackBoardNonGold) {
+        writeLocalShopOverlayPrefs({
+          enabled: nextPrefs.enabled, shortcut: nextPrefs.shortcut, autoTrackBoardNonGold: nextPrefs.autoTrackBoardNonGold,
+        });
       }
     };
     const off = subscribeGameOverlayState(bridge, applyState);
@@ -212,7 +218,7 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
           && prev.shopOffsetX === nextLocal.shopOffsetX
           && prev.shopOffsetY === nextLocal.shopOffsetY
           && prev.shopScale === nextLocal.shopScale
-          && prev.liteAutoTripleAnyPair === nextLocal.liteAutoTripleAnyPair
+          && prev.autoTrackBoardNonGold === nextLocal.autoTrackBoardNonGold
             ? prev
             : {
                 ...prev,
@@ -224,7 +230,7 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
                 shopOffsetX: nextLocal.shopOffsetX,
                 shopOffsetY: nextLocal.shopOffsetY,
                 shopScale: nextLocal.shopScale,
-                liteAutoTripleAnyPair: nextLocal.liteAutoTripleAnyPair,
+                autoTrackBoardNonGold: nextLocal.autoTrackBoardNonGold,
               }
         ));
       }
@@ -429,6 +435,7 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
         patch.enabled !== undefined
         || patch.uiScale !== undefined
         || patch.autoTriple !== undefined
+        || patch.autoTrackBoardNonGold !== undefined
         || patch.stopOnGold !== undefined
         || patch.showSubtag !== undefined
         || patch.suggestUpgrade !== undefined
@@ -465,6 +472,8 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
     () => ({
       enabled: prefs.enabled,
       onToggleEnabled: toggleEnabled,
+      autoTrackBoardNonGold: prefs.autoTrackBoardNonGold,
+      onToggleBoardTracking: next => { void updatePrefs({ autoTrackBoardNonGold: next }); },
       onOpenModal: openModal,
       targets: resolvedTargets,
       covenants: visibleCovenants,
@@ -473,7 +482,7 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
       syncRound,
       compTargetIds,
     }),
-    [prefs.enabled, prefs.shortcut, toggleEnabled, openModal, resolvedTargets, visibleCovenants, safeGpu, syncRound, compTargetIds],
+    [prefs.enabled, prefs.autoTrackBoardNonGold, prefs.shortcut, toggleEnabled, updatePrefs, openModal, resolvedTargets, visibleCovenants, safeGpu, syncRound, compTargetIds],
   );
 
   return {

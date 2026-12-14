@@ -516,6 +516,23 @@
 .m-action-heading { display:flex; align-items:center; gap:6px; color:var(--accent-endfield); font-size:11px; line-height:1.2; }
 .m-action-heading button { display:grid; place-items:center; width:23px; height:22px; margin-left:auto; color:var(--accent-endfield); }
 .m-action-heading .m-tier { color:var(--text-secondary); }
+.mobile-app button.m-guide-reset {
+  display:inline-flex; align-items:center; justify-content:center; flex:none; gap:4px;
+  width:auto; height:auto; min-height:28px; padding:4px 7px; border-radius:2px;
+  background:var(--bg-elevated); border:1px solid var(--m-line); color:var(--text-primary);
+  font-size:11px; font-weight:700; white-space:nowrap;
+}
+.m-action-heading .m-guide-reset + button { margin-left:0; }
+.m-ov-guide-root > .m-guide-reset { align-self:flex-end; }
+.m-guide-ended {
+  display:flex; flex:none; align-items:center; flex-wrap:wrap; justify-content:space-between;
+  gap:4px 8px; padding:4px 7px; border-left:3px solid var(--accent-endfield); border-radius:2px;
+  color:var(--text-primary); background:var(--bg-surface); font-size:12px;
+}
+.m-ov-guide-root .m-guide-ended { position:sticky; top:0; z-index:3; }
+.m-guide-ended button.m-guide-reset {
+  background:var(--accent-endfield); color:var(--accent-endfield-fg); border-color:transparent;
+}
 .m-guide-action .m-action-text { display:block; margin:3px 0 5px; color:var(--text-primary); font-size:12px; line-height:1.45; white-space:normal; overflow-wrap:anywhere; }
 .m-guide-action .hazard-stripe { margin-bottom:5px; }
 .m-turn-operators,.m-guide-info .m-operators { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); align-items:stretch; gap:5px; padding:0; overflow:visible; }

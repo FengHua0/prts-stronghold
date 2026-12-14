@@ -614,6 +614,7 @@
   white-space: nowrap;
 }
 .lite-link-btn:hover { text-decoration: underline; }
+.lite-pool-head { flex-wrap: wrap; }
 .lite-chip-btn {
   display: inline-flex;
   align-items: center;
@@ -627,6 +628,7 @@
   border-radius: 2px;
   white-space: nowrap;
 }
+.lite-chip-btn[aria-pressed="false"] { background: transparent; color: var(--lite-muted); border-color: var(--lite-line-soft); }
 .lite-chip-btn:hover { background: rgba(245, 208, 0, 0.18); }
 .lite-chip-btn:active { transform: translateY(1px); background: rgba(245, 208, 0, 0.26); }
 

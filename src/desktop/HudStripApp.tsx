@@ -121,7 +121,6 @@ import {
   SHOP_TARGETS_STORAGE_KEY,
   toggleShopTargetCovenantExclusion,
   toggleShopTargetEntry,
-  trackBoardNonGoldenOperators,
   writeLocalShopOverlayPrefs,
   subscribeGameOverlayState,
   type GameOverlayBridgeState,
@@ -2225,14 +2224,13 @@ export default function HudStripApp({
     }
   };
 
+  const boardTracking = gameOverlayState?.prefs?.autoTrackBoardNonGold
+    ?? gameOverlayState?.autoTrackBoardNonGold ?? readLocalShopOverlayPrefs().autoTrackBoardNonGold;
   const handleTrackBoardNonGolden = () => {
-    if (previewState || boardTrackableOps.length === 0) return;
-    trackBoardNonGoldenOperators(parsed, {
-      matchKey,
-      nonGoldenOnly: true,
-      compId: activeRibbonComp?.id,
-      existingCompEntries: compShopTargets,
-    });
+    if (previewState) return;
+    const patch = { autoTrackBoardNonGold: !boardTracking };
+    writeLocalShopOverlayPrefs(patch);
+    void gameOverlayApi?.updatePrefs(patch).catch(() => {});
     setStorageTick(t => t + 1);
   };
 
@@ -2615,13 +2613,13 @@ export default function HudStripApp({
             )}
             <button
               type="button"
-              className="d-hud-v2-tool-btn"
-              disabled={boardTrackableOps.length === 0}
-              title={boardTrackableOps.length > 0 ? `一键追踪场上 ${boardTrackableOps.length} 名未精锐干员` : '进入对局且场上有未精锐干员时可用'}
+              className={`d-hud-v2-tool-btn${boardTracking ? ' is-active' : ''}`}
+              aria-pressed={boardTracking}
+              title="自动追踪场上及整备区的未精锐干员"
               onClick={handleTrackBoardNonGolden}
             >
               <Zap size={10} aria-hidden="true" />
-              <span>盯场上未精锐{boardTrackableOps.length > 0 ? ` (${boardTrackableOps.length})` : ''}</span>
+              <span>盯场上未精锐{boardTracking ? ` (${boardTrackableOps.length})` : ''}</span>
             </button>
             <button
               type="button"

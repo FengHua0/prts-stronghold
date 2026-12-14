@@ -81,7 +81,9 @@ export function readBestNativeLiveRound(eventDetail?: unknown): number | null {
   try {
     const rawCap = window.PRTSCapture?.getState?.();
     if (rawCap) {
-      const cap = JSON.parse(rawCap) as { running?: boolean; round?: number };
+      const cap = JSON.parse(rawCap) as { running?: boolean; round?: number; phase?: string };
+      // 局末展开事件和悬浮条仍可能携带同一局的末回合。
+      if (cap?.running && cap.phase === 'end') return null;
       if (cap?.running && typeof cap.round === 'number' && cap.round >= 1) {
         pushValid(cap.round);
       }

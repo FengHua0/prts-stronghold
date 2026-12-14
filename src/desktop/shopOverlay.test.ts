@@ -1089,7 +1089,7 @@ test('buildGameOverlayPayload enforces prep gate, autoTriple, stopOnGold, hold, 
   assert.equal(litePayload.upgradeTargetLevel, null);
 });
 
-test('buildGameOverlayPayload NEVER highlights unrelated non-target 2-copy operators (星源) via autoTriple while upgrading targeted/covenant pairs', () => {
+test('Full 跟打下目标外、目标内和盟约对子均优先差1精锐', () => {
   resetSlotLayoutHintCache();
   const prepReport = makeLiveReport({
     livePhase: 'prep',
@@ -1129,14 +1129,58 @@ test('buildGameOverlayPayload NEVER highlights unrelated non-target 2-copy opera
   });
 
   const byName = new Map(payload.shopMarkers.map(m => [m.name, m]));
-  // Unrelated 2-copy transitional operator 星源 MUST NEVER be boxed!
-  assert.equal(byName.has('星源'), false, 'Non-target 2-copy 星源 must NOT be highlighted by autoTriple');
+  assert.equal(byName.get('星源')?.tier, 'triple');
+  assert.equal(byName.get('星源')?.badge, '★ 差1精锐');
   // Targeted 2-copy 风絮 IS upgraded to triple!
   assert.equal(byName.get('风絮')?.tier, 'triple');
   assert.equal(byName.get('风絮')?.badge, '★ 差1精锐');
   // Selected-covenant 2-copy 幽灵鲨 IS upgraded to triple!
   assert.equal(byName.get('幽灵鲨')?.tier, 'triple');
   assert.equal(byName.get('幽灵鲨')?.badge, '★ 差1精锐');
+});
+
+test('Full / Lite 场上和整备区动态追踪，独立开关不改自选，禁选、勿合、升金和卖出优先', () => {
+  const unit = { char_id: 'char_237_gravel', name: '砾', tier: 2 };
+  const golden = { ...unit, is_golden: true };
+  const shopGoods = [{ ...unit, kind: 'operator', slot: 0, price: 2, frozen: false }];
+  const single = makeLiveReport({ shopGoods, bench: [unit] });
+  const pair = makeLiveReport({ shopGoods, deployed: [unit], bench: [unit] });
+  const mixed = makeLiveReport({ shopGoods, deployed: [golden], bench: [unit] });
+  const sold = makeLiveReport({ shopGoods });
+  withMockBrowser(() => {
+    assert.equal(readLocalShopOverlayPrefs().autoTrackBoardNonGold, true);
+    writeLocalShopOverlayPrefs({ autoTrackBoardNonGold: false });
+    assert.equal(normalizeShopOverlayPrefs({ autoTriple: true }, readLocalShopOverlayPrefs()).autoTrackBoardNonGold, false);
+    const prefs = writeLocalShopOverlayPrefs({ autoTrackBoardNonGold: true });
+    const before = readShopTargetUserState();
+    for (const productMode of ['full', 'telemetry'] as const) {
+      const base = {
+        productMode, live: true, sessionKey: 'r5', round: 5, hasExplicitComp: false,
+        targets: [], covenants: [], bannedCovenants: [], bannedOperators: [], covenantExcludedIds: [unit.char_id],
+        prefs, report: single,
+      };
+      const first = buildGameOverlayPayload(base).shopMarkers[0];
+      assert.equal(first.tier, 'track');
+      assert.equal(first.badge, '场上追金');
+      assert.match(first.subtag, /^已有1 · 余8\/14/);
+      const off = { ...prefs, autoTrackBoardNonGold: false };
+      assert.equal(buildGameOverlayPayload({ ...base, prefs: off }).active, false);
+      assert.equal(buildGameOverlayPayload({ ...base, report: pair, prefs: off }).shopMarkers[0].tier, 'triple');
+      assert.equal(buildGameOverlayPayload({ ...base, report: pair, prefs: { ...prefs, autoTriple: false } }).shopMarkers[0].badge, '场上追金');
+      assert.equal(buildGameOverlayPayload({ ...base, report: pair, bannedOperators: ['砾'] }).active, false);
+      assert.equal(buildGameOverlayPayload({ ...base, report: pair, prefs: { ...off, autoTriple: false } }).active, false);
+      assert.equal(buildGameOverlayPayload({ ...base, report: mixed, prefs: { ...prefs, stopOnGold: false } }).active, false);
+      assert.equal(buildGameOverlayPayload({ ...base, report: sold }).active, false);
+      for (const mode of ['key', 'track', 'hold'] as const) {
+        const targets: ShopTargetEntry[] = [{ id: unit.char_id, kind: 'operator', name: unit.name, tier: unit.tier, mode }];
+        const explicit = buildGameOverlayPayload({ ...base, targets }).shopMarkers[0];
+        assert.equal(explicit.tier, mode);
+        assert.notEqual(explicit.badge, '场上追金');
+        assert.equal(buildGameOverlayPayload({ ...base, targets, report: pair }).shopMarkers[0].tier, mode === 'hold' ? 'hold' : 'triple');
+      }
+    }
+    assert.deepEqual(readShopTargetUserState(), before);
+  });
 });
 
 test('comp-scoped overrides isolate comp targets from freestyle/wishlist and reset cleanly on comp enter/switch/re-select', () => {
@@ -1424,6 +1468,7 @@ test('ShopTargetModal renders cleanly in Full and Lite modes without native sele
     ),
   );
   assert.match(fullHtml, /商店抓牌描框/);
+  assert.match(fullHtml, /aria-pressed="true"[^>]*>[^]*?盯场上未精锐 · 已开 \(0\)/);
   assert.match(fullHtml, /已自动同步「炎国重锤测试阵」本阶段目标/);
   assert.match(fullHtml, /\/assets\/bonds\//);
   assert.doesNotMatch(fullHtml, /<select[\s>]/);
@@ -1443,6 +1488,7 @@ test('ShopTargetModal renders cleanly in Full and Lite modes without native sele
     ),
   );
   assert.match(liteHtml, /商店抓牌描框/);
+  assert.match(liteHtml, /盯场上未精锐 · 已开 \(0\)/);
   assert.doesNotMatch(liteHtml, /\/assets\/bonds\//);
   assert.doesNotMatch(liteHtml, /已自动同步/);
   assert.doesNotMatch(liteHtml, /<select[\s>]/);

@@ -492,6 +492,18 @@ final class GuideWebView {
         @JavascriptInterface public void setOverlayCalibration(String json) { OverlayService.setOverlayCalibrationFromBridge(appContext, json, overlay); refreshMainPrefs(); }
         @JavascriptInterface public String diagnostic() { return SceneDiagnostics.export(appContext); }
         @JavascriptInterface public int getCurrentRound() { return OverlayService.getCurrentRound(); }
+        @JavascriptInterface public void resetGuide() {
+            CovenantScanState.reset();
+            // 主界面与抽屉各有一份已挂载的攻略状态，发起端由点击回调自行重置。
+            new Handler(Looper.getMainLooper()).post(() -> {
+                OverlayService.resetGuideOnMain();
+                List<WebView> snapshot;
+                synchronized (activeViews) { snapshot = new ArrayList<>(activeViews); }
+                for (WebView other : snapshot) {
+                    if (other != view) other.evaluateJavascript("window.dispatchEvent(new Event('prts-guide-reset'));", null);
+                }
+            });
+        }
         @JavascriptInterface public void updateStrip(int round, String headline, String detail) {
             OverlayService.updateStripFromBridge(round, 0, headline, "", detail);
         }

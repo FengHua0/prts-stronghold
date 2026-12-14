@@ -4,8 +4,10 @@ import { register } from 'node:module';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { META_COMPS } from '../data/strongholdData';
 import enemyPortraitsJson from '../desktop/enemyPortraits.json';
 import { MOBILE_SESSION_KEY } from './mobileSession';
+import { readBestNativeLiveRound } from './RoundSync';
 
 // Register a minimal loader hook so .webp/.css/asset imports resolve cleanly in Node tsx tests.
 const assetHook = `
@@ -41,6 +43,7 @@ const { computeMobilePrepReadyState } = await import('../desktop/hudTelemetryVie
 const { MobileSecondScreen } = await import('./MobileSecondScreen');
 const { default: TelemetryMobileApp } = await import('./TelemetryMobileApp');
 const { default: MobileApp } = await import('./MobileApp');
+const { MobileGuide } = await import('./MobileGuide');
 const { syncManualReportOverlayStrip } = await import('./MatchReport');
 
 function buildTestCaptureState(): MobileCaptureState {
@@ -440,6 +443,33 @@ test('Mobile R0 auto-sync key includes bannedOperators and triggers at round 0',
   const k2 = buildMobileAutoSyncKey({ ...cap, bannedOperators: ['空弦', '华法琳', '锏'] });
   assert.notEqual(k1, k2);
   assert.match(k1, /空弦,华法琳$/);
+});
+
+test('终局保留战报数据，但不将上局禁选和抽屉末回合回填给新阵容', () => {
+  const cap = { ...buildTestCaptureState(), phase: 'end', round: 15, bannedOperators: ['空弦'] };
+  const before = JSON.stringify(cap);
+  assert.equal(shouldEmitMobileAutoSync(cap), false);
+  assert.equal(withMockBrowser(cap, null, () => readBestNativeLiveRound({ round: 15, stripTab: 'guide' })), null);
+  const next = { ...cap, matchSerial: cap.matchSerial + 1, phase: 'prep', round: 1 };
+  assert.equal(shouldEmitMobileAutoSync(next), true);
+  assert.equal(withMockBrowser(next, null, () => readBestNativeLiveRound()), 1);
+  for (const overlayMode of [false, true]) {
+    const render = (liveCapture: MobileCaptureState) => withMockBrowser(liveCapture, null, () =>
+      renderToStaticMarkup(createElement(MobileGuide, {
+        comp: META_COMPS[0], round: 15, overlayMode, overlayTab: 'round',
+        bans: { bannedCovenants: cap.bannedCovenants, bannedOperators: cap.bannedOperators },
+        ownedMap: {}, liveCapture,
+        roundSyncProgress: { current: { id: '', handled: '', synchronized: false, pending: null } },
+        onRound() {}, onToggleOwned() {}, onClearOwned() {}, onNewMatch() {}, onBack() {}, onOpenImage() {},
+      })));
+    const html = render(cap);
+    assert.match(html, /上局已结束.*重置阵容 · 准备新局/);
+    assert.equal(html.match(/重置阵容/g)?.length, 1);
+    assert.doesNotMatch(render({ ...cap, running: false }), /上局已结束/);
+    assert.doesNotMatch(render({ ...cap, phase: 'settle' }), /上局已结束/);
+    assert.doesNotMatch(render(next), /上局已结束/);
+  }
+  assert.equal(JSON.stringify(cap), before);
 });
 
 test('MobileSeatCards and MobileSecondScreen render 4-state prep badges only in live prep and exit on combat/ended', () => {

@@ -28,7 +28,6 @@ import {
   hasPersistedWishlist,
   readPersistedWishlist,
   WISHLIST_STORAGE_PREFIX,
-  writePersistedWishlist,
 } from './BattleReportDeckPool';
 import { reportPhase, seatDisplayText } from './BattleReportPanels';
 import { SeatTelemetryStrip } from './SeatTelemetryStrip';
@@ -50,7 +49,6 @@ import type { ReportRecord, ReportSeat, ReportStatus } from './battleReports';
 import { ShopTargetInlineBar } from './ShopTargetModal';
 import {
   collectBoardTrackableOperators,
-  onDeckPoolToggleWish,
   readShopTargetUserState,
   SHOP_TARGETS_STORAGE_KEY,
 } from './shopTargetStore';
@@ -173,6 +171,7 @@ export function LiteCockpitView({
     return { curRound: liveRound, curSpawns, nextRound, nextSpawns };
   }, [report, liveRound]);
 
+  const boardTracking = shopOverlay?.autoTrackBoardNonGold ?? true;
   const boardNonGold = useMemo(
     () => collectBoardTrackableOperators(report, { nonGoldenOnly: true }),
     [report],
@@ -211,7 +210,7 @@ export function LiteCockpitView({
       if (ops.length > 0 || equips.length > 0) return { ops, equips, source: 'wishlist' };
     }
     // Auto-track own non-golden deployed + bench operators (highest tier first; never falls back to golden units)
-    if (boardNonGold.length > 0) {
+    if (boardTracking && boardNonGold.length > 0) {
       const sortedBoard = [...boardNonGold].sort((a, b) => b.tier - a.tier);
       const matched: DeckPoolOperator[] = [];
       const seen = new Set<string>();
@@ -236,7 +235,7 @@ export function LiteCockpitView({
       })
       .slice(0, 5);
     return { ops: hot, equips: [], source: 'hot' };
-  }, [boardNonGold, liveShopLevel, matchKey, report, selfSeat, wishTick]);
+  }, [boardNonGold, boardTracking, liveShopLevel, matchKey, report, selfSeat, wishTick]);
 
   // 4. Live Boss cut-through or Top DPS operators
   const bossRoundNo = useMemo(() => {
@@ -311,29 +310,6 @@ export function LiteCockpitView({
     () => (report ? [...report.rounds].sort((a, b) => b.number - a.number).slice(0, 5) : []),
     [report],
   );
-
-  const trackOwnBoard = () => {
-    if (!report?.deckPool || !boardNonGold.length) return;
-    const ids: string[] = [];
-    const seen = new Set<string>();
-    for (const entry of boardNonGold) {
-      const matched = report.deckPool.operators.find(o => o.charId === entry.id || o.name === entry.name);
-      const id = matched?.charId ?? entry.id;
-      if (id && !seen.has(id)) {
-        seen.add(id);
-        ids.push(id);
-      }
-    }
-    if (ids.length === 0) return;
-    const prev = readPersistedWishlist(matchKey, true);
-    for (const charId of ids) {
-      const op = report.deckPool.operators.find(o => o.charId === charId);
-      onDeckPoolToggleWish('operator', charId, op?.name ?? charId, op?.tier ?? 1, true, { matchKey });
-    }
-    const nextChars = [...new Set([...prev.chars, ...ids])];
-    writePersistedWishlist(matchKey, { chars: nextChars, traps: prev.traps, ...(prev.modes ? { modes: prev.modes } : {}) });
-    setWishTick(t => t + 1);
-  };
 
   // Standby / Pre-match Panel
   if (!report) {
@@ -553,7 +529,7 @@ export function LiteCockpitView({
         {/* Right Column: Tracked Deck Pool + Live DPS / Boss Bar */}
         <div className="lite-cockpit-col">
           <section className="lite-card" aria-label="牌池余量">
-            <header className="lite-card-head">
+            <header className="lite-card-head lite-pool-head">
               <span>
                 <b className="lite-slash">//</b>
                 <Layers size={13} />
@@ -565,9 +541,10 @@ export function LiteCockpitView({
                 <small className="lite-head-pill">{liveShopLevel}本</small>
               </span>
               <div className="lite-head-actions">
-                {trackedDeck.source !== 'wishlist' && boardNonGold.length > 0 && (
-                  <button type="button" className="lite-chip-btn" onClick={trackOwnBoard} title="把当前场上及整备区未精锐干员加入心仪追踪">
-                    <Sparkles size={11} />盯住场上
+                {shopOverlay?.onToggleBoardTracking && (
+                  <button type="button" className="lite-chip-btn" aria-pressed={boardTracking}
+                    onClick={() => shopOverlay.onToggleBoardTracking?.(!boardTracking)} title="自动追踪场上及整备区的未精锐干员">
+                    <Sparkles size={11} />盯场上未精锐
                   </button>
                 )}
                 <button type="button" className="lite-link-btn" onClick={() => onJumpTab('deck')}>

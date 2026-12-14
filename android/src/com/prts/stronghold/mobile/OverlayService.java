@@ -374,6 +374,7 @@ public class OverlayService extends Service {
     private static final Object HUD_PREFS_LOCK = new Object();
     private static volatile boolean shopHighlight = true;
     private static volatile boolean shopAutoTriple = true;
+    private static volatile boolean shopAutoTrackBoardNonGold = true;
     private static volatile boolean shopStopOnGold = true;
     private static OverlayCalibrationState calibration = new OverlayCalibrationState();
     private static final OverlayFrameState frames = new OverlayFrameState();
@@ -1752,7 +1753,7 @@ public class OverlayService extends Service {
         return (round >= 1 && round <= 15) ? round : current;
     }
 
-    static void resetPendingStripForTests() {
+    static void resetGuideOnMain() {
         pendingRound = 0;
         pendingTier = 0;
         pendingPrevTier = 0;
@@ -1762,6 +1763,10 @@ public class OverlayService extends Service {
         pendingBanWarning = "";
         pendingLoadoutHint = "";
         pendingDetail = "";
+        if (active != null) {
+            active.stripManualStepped = false;
+            active.refreshStripAndBallContent();
+        }
     }
 
     static int getPendingTierForTests() { return pendingTier; }
@@ -3516,6 +3521,7 @@ public class OverlayService extends Service {
             covenantNames = readTargetNames(obj, "covenantNames", false);
             bannedNames = readTargetNames(obj, "bannedNames", false);
             if (obj.has("autoTriple")) shopAutoTriple = obj.optBoolean("autoTriple", shopAutoTriple);
+            shopAutoTrackBoardNonGold = obj.optBoolean("autoTrackBoardNonGold", true);
             if (obj.has("stopOnGold")) shopStopOnGold = obj.optBoolean("stopOnGold", shopStopOnGold);
             if (obj.has("enabled")) shopHighlight = obj.optBoolean("enabled", shopHighlight);
         } catch (org.json.JSONException ignored) {}
@@ -3537,6 +3543,7 @@ public class OverlayService extends Service {
             Set<String> banned = readTargetNames(obj, "bannedNames", false);
             boolean hasAutoTriple = obj.has("autoTriple");
             boolean nextAutoTriple = obj.optBoolean("autoTriple", shopAutoTriple);
+            boolean nextAutoTrackBoardNonGold = obj.optBoolean("autoTrackBoardNonGold", true);
             boolean hasStopOnGold = obj.has("stopOnGold");
             boolean nextStopOnGold = obj.optBoolean("stopOnGold", shopStopOnGold);
             boolean hasEnabled = obj.has("enabled");
@@ -3552,6 +3559,7 @@ public class OverlayService extends Service {
                 covenantNames = covenants;
                 bannedNames = banned;
                 if (hasAutoTriple) shopAutoTriple = nextAutoTriple;
+                shopAutoTrackBoardNonGold = nextAutoTrackBoardNonGold;
                 if (hasStopOnGold) shopStopOnGold = nextStopOnGold;
                 if (hasEnabled) updateShopHighlight(nextEnabled);
                 if (active != null) active.refreshShopOverlay();
@@ -3596,19 +3604,9 @@ public class OverlayService extends Service {
     }
 
     static Map<Integer, String> computeShopHighlights(BattleCaptureState.TelemetrySnapshot snap,
-            Set<String> core, Set<String> transition, Set<String> equips) {
-        return computeShopHighlights(snap, core, transition, Collections.emptySet(), equips, Collections.emptySet(), true, true, Collections.emptySet());
-    }
-
-    static Map<Integer, String> computeShopHighlights(BattleCaptureState.TelemetrySnapshot snap,
             Set<String> core, Set<String> transition, Set<String> hold,
-            Set<String> equips, Set<String> covenants, boolean autoTriple, boolean stopOnGold) {
-        return computeShopHighlights(snap, core, transition, hold, equips, covenants, autoTriple, stopOnGold, Collections.emptySet());
-    }
-
-    static Map<Integer, String> computeShopHighlights(BattleCaptureState.TelemetrySnapshot snap,
-            Set<String> core, Set<String> transition, Set<String> hold,
-            Set<String> equips, Set<String> covenants, boolean autoTriple, boolean stopOnGold, Set<String> banned) {
+            Set<String> equips, Set<String> covenants, boolean autoTriple, boolean autoTrackBoardNonGold,
+            boolean stopOnGold, Set<String> banned) {
         Map<Integer, String> matches = new HashMap<>();
         if (snap == null || !snap.vpnRunning || snap.currentRound <= 0
                 || !("prep".equals(snap.phase) || "special_prep".equals(snap.phase))) return matches;
@@ -3624,14 +3622,16 @@ public class OverlayService extends Service {
                 continue;
             }
             String name = StrongholdEnemyCatalog.normalizeOperatorName(good.name);
-            if (name.isEmpty() || (banned != null && banned.contains(name))
-                    || (stopOnGold && snap.selfGoldenNames.contains(name))) continue;
+            boolean golden = snap.selfGoldenNames.contains(name);
+            if (name.isEmpty() || banned.contains(name) || (stopOnGold && golden)) continue;
+            int owned = snap.selfOwnedCounts.getOrDefault(name, 0);
             String label;
             if (hold.contains(name)) label = "留牌观察";
-            else if (autoTriple && snap.selfOwnedCounts.getOrDefault(name, 0) >= 2) label = "差1追金";
+            else if (autoTriple && owned >= 2) label = "差1追金";
             else if (core.contains(name)) label = "核心必抓";
             else if (transition.contains(name)) label = "过渡推荐";
-            else if (covenants.contains(name)) label = "凑盟约";
+            else if (autoTrackBoardNonGold && !golden && owned >= 1) label = "场上未精锐";
+            else if (!golden && covenants.contains(name)) label = "凑盟约";
             else continue;
             matches.put(AndroidOverlayGeometry.resolveVisualShopSlot(good.slot), label);
         }
@@ -4153,7 +4153,8 @@ public class OverlayService extends Service {
             return;
         }
         Map<Integer, String> matches = computeShopHighlights(
-            liveTelemetry, coreNames, transitionNames, holdNames, equipNames, covenantNames, shopAutoTriple, shopStopOnGold, bannedNames);
+            liveTelemetry, coreNames, transitionNames, holdNames, equipNames, covenantNames,
+            shopAutoTriple, shopAutoTrackBoardNonGold, shopStopOnGold, bannedNames);
         if (matches.isEmpty()) {
             detachShopOverlay();
             return;
@@ -4244,6 +4245,7 @@ public class OverlayService extends Service {
                     : "核心必抓".equals(label) ? palette.accent
                     : "目标装备".equals(label) ? palette.sec
                     : "过渡推荐".equals(label) ? 0xff34d399
+                    : "场上未精锐".equals(label) ? palette.sec
                     : "凑盟约".equals(label) ? 0xffc4b5fd
                     : "留牌观察".equals(label) ? 0xff7dd3fc
                     : palette.textSec;
@@ -4702,7 +4704,8 @@ public class OverlayService extends Service {
     // instance. An event at loadUrl/onResume can precede listener registration.
     private void syncReadyDrawer() {
         boolean hasComp = !pendingHeadline.isEmpty() && !isBrandPlaceholderHeadline(pendingHeadline);
-        String tab = (liveTelemetry != null && liveTelemetry.currentRound >= 14) ? "dps" : "guide";
+        String tab = (liveTelemetry != null && liveTelemetry.currentRound >= 14
+            && (isLiteTelemetryMode() || !"end".equals(liveTelemetry.phase))) ? "dps" : "guide";
         dispatchJsEvent("prts-overlay-expanded", "{\"round\":" + effectiveCurrentRound()
             + ",\"manualStepped\":" + stripManualStepped + ",\"stripTab\":\"" + tab
             + "\",\"hasComp\":" + hasComp + "}");

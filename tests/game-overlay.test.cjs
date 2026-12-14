@@ -331,6 +331,7 @@ test('prefs normalization clamps uiScale to 90..100, validates flags/shortcut/sl
     shortcut: 'Alt+S',
     uiScale: 100,
     autoTriple: true,
+    autoTrackBoardNonGold: true,
     stopOnGold: true,
     showSubtag: true,
     suggestUpgrade: true,
@@ -374,6 +375,7 @@ test('prefs normalization clamps uiScale to 90..100, validates flags/shortcut/sl
     shortcut: 'F9',
     uiScale: 90,
     autoTriple: false,
+    autoTrackBoardNonGold: true,
     stopOnGold: false,
     showSubtag: false,
     suggestUpgrade: false,
@@ -412,6 +414,7 @@ test('installGameOverlay debounces disk writes on rapid updatePrefs, flushes on 
       enabled: true,
       uiScale: 84,
       autoTriple: false,
+      autoTrackBoardNonGold: false,
       stopOnGold: false,
       showSubtag: false,
       suggestUpgrade: false,
@@ -420,6 +423,7 @@ test('installGameOverlay debounces disk writes on rapid updatePrefs, flushes on 
     });
     assert.equal(updated.uiScale, 90);
     assert.equal(updated.autoTriple, false);
+    assert.equal(updated.prefs.autoTrackBoardNonGold, false);
     assert.equal(updated.stopOnGold, false);
     assert.equal(updated.showSubtag, false);
     assert.equal(updated.suggestUpgrade, false);
@@ -464,6 +468,7 @@ test('installGameOverlay debounces disk writes on rapid updatePrefs, flushes on 
     const state = reloaded.getState();
     assert.equal(state.uiScale, 95);
     assert.equal(state.autoTriple, false);
+    assert.equal(state.autoTrackBoardNonGold, false);
     assert.equal(state.slotOrderMode, 'reverse');
     assert.equal(state.shortcut, 'Alt+O');
   } finally {
@@ -2111,17 +2116,14 @@ test('companionUiVisible auto-hides left companion strip when operator detail dr
     f.overlay.syncCompanions({ visible: false, view: 'off', rows: [] });
     assert.equal(f.shopConfigWrites.at(-1).checkCompanionUi, false);
 
-    // Ensure watcher C# script includes board-HUD & detail-panel evaluators with red-door-visible priority & yRef=430..735 scan
-    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /MeasureCrimsonExitDoorPct/);
+    // The last assignment in the watcher must not overwrite the veto with a pixel vote.
+    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /companionUiVisible = companionGate\.CompanionVisible\(checkCompanionUi, windowClear, sampledCompanion, exitBlocked, detailOrPopup\)/);
+    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /bool windowClear = !occluded && !prtsOccluded && foregroundClear && !dragging && !inFocusSettle;/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /EvaluateOperatorDetailBlueBar/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /EvaluateBoardHudState/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /IsRoiCoveredByOwnPrtsWindow/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /for \(int yRef = 430; yRef <= 735; yRef \+= 3\)/);
-    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /if \(detailBlueBar\)/);
-    assert.ok(
-      PS_VIEWPORT_WATCHER_SCRIPT.indexOf('if (detailBlueBar)') < PS_VIEWPORT_WATCHER_SCRIPT.indexOf('if (!exitRoiBlockedByPrts)'),
-      'detailBlueBar must take priority over red exit door check when clicking an operator on board',
-    );
+    assert.doesNotMatch(PS_VIEWPORT_WATCHER_SCRIPT, /CompanionVisible\([^)]*sceneMask|SetWindowDisplayAffinity/);
   } finally {
     f.cleanup();
   }
@@ -3008,7 +3010,11 @@ test('R5: pick always restores pass-through on viewport, watcher and renderer fa
 
 test('native watcher: 2/3/4-seat portrait grids, scale selection, red title, detail, evidence retention and independent shelf',
   { skip: process.platform !== 'win32' }, () => {
-    const source = PS_VIEWPORT_WATCHER_SCRIPT.match(/\$cs = @'\r?\n([\s\S]*?)\r?\n'@/)[1];
+    const { withSceneRules } = require('../electron/game-overlay.cjs');
+    const script = withSceneRules(PS_VIEWPORT_WATCHER_SCRIPT, path.resolve(__dirname, '../public'));
+    const source = script.match(/\$cs = @'\r?\n([\s\S]*?)\r?\n'@/)[1];
+    const [mode, x, y, width, height, step, , , , texture] = require('../public/catalog/overlay-textures.json').templates.find(t => t[0] === 1);
+    assert.equal(mode, 1);
     const harness = `
 public static class OverlayRegression {
   static void Require(bool ok, string name) { if (!ok) throw new Exception(name); }
@@ -3123,14 +3129,43 @@ public static class OverlayRegression {
     gate.ObserveExit(true,true);
     gate.Reset();
     Require(!gate.ExitCovered,"leaving the target clears the warning");
-    int steady=0;
-    bool last=true;
-    for(int i=0;i<3;i++) last=PrtsGameViewportWatcher.CompanionVisible(true,0,true,last,ref steady);
-    Require(!last && steady==2,"non-board samples accumulate on the final hidden state");
+    var companion=new PrtsGameViewportWatcher.CompanionGate();
+    byte[] waiting=(byte[])scene.Clone(), rail=new byte[1010*640*4];
+    Fill(waiting,384,70,50,36,88,15,23,40);
+    Fill(waiting,384,340,2,44,30,29,30,31);
+    Fill(waiting,384,125,194,135,16,74,74,74);
+    Fill(rail,1010,150,390,315,48,15,23,40);
+    Fill(rail,1010,150,390,315,6,0,159,255);
+    for(int i=0;i<120;i++) {
+      byte[] frame=i%8<5 ? waiting : scene;
+      int vote=PrtsGameViewportWatcher.SceneMask(frame,false);
+      if(frame==waiting) Require(vote==0,"waiting and darkened board fail the old positive vote");
+      gate.Observe(vote);
+      bool veto=PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(rail,1010,640,1920,1080,165,0)
+        || PrtsGameViewportWatcher.TextureVeto(rail,1010,640,1920,1080,165,0,frame);
+      Require(!veto && companion.CompanionVisible(true,true,true,false,veto),"own PRTS strip or waiting flickered at "+i);
+    }
+    int steady=companion.SteadyTicks;
     int interval=PrtsGameViewportWatcher.CompanionInterval(false,steady,false,0);
     Require(interval>PrtsGameViewportWatcher.CompanionInterval(false,0,false,0),"idle scene slows down before board lock");
     Require(interval>PrtsGameViewportWatcher.CompanionInterval(true,steady,false,0),"click still requests fast sampling");
-    Require(PrtsGameViewportWatcher.CompanionVisible(true,3,true,last,ref steady) && steady==0,"visibility transition resets steady ticks");
+    Require(companion.CompanionVisible(true,true,true,true,false) && companion.SteadyTicks==0,"one covered exit waits for confirmation");
+    Require(companion.CompanionVisible(true,true,false,false,false),"unsampled ticks cannot vote");
+    Require(!companion.CompanionVisible(true,true,true,true,false),"confirmed exit coverage");
+    Require(!companion.CompanionVisible(true,true,false,false,false)
+      && !companion.CompanionVisible(true,true,false,false,false),"capture failures cannot dismiss a confirmed veto");
+    Require(!companion.CompanionVisible(true,false,false,false,false),"obscured window resets evidence");
+    Require(companion.CompanionVisible(true,true,true,false,false),"restored window uses protocol");
+    Require(!companion.CompanionVisible(false,true,true,false,false),"no match/no companion");
+    byte[] popup=(byte[])waiting.Clone(), patch=Convert.FromBase64String("${texture}");
+    for(int j=0;j<${height};j++) for(int i=0;i<${width};i++) {
+      int v=patch[j*${width}+i];
+      Fill(popup,384,${x}+i*${step},${y}+j*${step},1,1,v,v,v);
+    }
+    bool textureVeto=PrtsGameViewportWatcher.TextureVeto(rail,1010,640,1920,1080,165,0,popup);
+    Require(textureVeto && companion.CompanionVisible(true,true,true,false,textureVeto)
+      && !companion.CompanionVisible(true,true,true,false,textureVeto),"popup veto even without board votes");
+    companion.Reset();
     byte[] prep=(byte[])scene.Clone();
     Fill(prep,384,290,50,56,88,30,30,30);
     Fill(prep,384,325,27,54,15,180,180,180);
@@ -3207,12 +3242,22 @@ public static class OverlayRegression {
     Fill(thinRimGoal,1010,32,390,110,3,0,159,255);
     Fill(thinRimGoal,1010,468,390,210,11,0,159,255);
     Require(!PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(thinRimGoal,1010,640,1920,1080,165,0),"thin portrait rim + goal cannot false-trigger");
-    bool seen=true, visible=true; int streak=0;
-    for(int i=0;i<6;i++) PrtsGameViewportWatcher.EvaluateBoardHudState(false,0,false,ref seen,ref streak,ref visible);
-    Require(visible,"missing exit alone cannot hide the board");
-    for(int i=0;i<2;i++) PrtsGameViewportWatcher.EvaluateBoardHudState(false,0.8,true,ref seen,ref streak,ref visible);
-    Require(!visible,"drawer hides board even with the exit visible");
-    Require(PrtsGameViewportWatcher.EvaluateBoardHudState(false,0,false,ref seen,ref streak,ref visible),"drawer dismissal");
+    byte[] skill=(byte[])detail.Clone();
+    Fill(skill,1010,520,411,16,6,80,80,80);
+    Require(!PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(skill,1010,640,1920,1080,165,0),"broken skill streak");
+    Fill(skill,1010,120,411,495,6,0,159,255);
+    Fill(skill,1010,470,427,180,50,206,217,225);
+    Require(!PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(skill,1010,640,1920,1080,165,0),"blue beam without dark panel");
+    Fill(detail,1010,0,390,678,11,0,159,255);
+    Fill(detail,1010,0,408,678,65,19,23,36);
+    for(int i=0;i<6;i++) {
+      byte[] sample=i<2 ? occludedDetail : i<4 ? detail : rail;
+      bool veto=PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(sample,1010,640,1920,1080,165,0);
+      bool visible=companion.CompanionVisible(true,true,true,false,veto);
+      Require(visible==(i==0 || i==5),"drawer transition at "+i);
+    }
+    Require(companion.CompanionVisible(true,true,true,false,true)
+      && companion.CompanionVisible(true,true,true,false,false),"isolated skill flash cannot hide");
   }
 }`;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'overlay-fit-'));

@@ -1315,7 +1315,7 @@ final class BattleCaptureState {
                 }
                 if (ev.hp >= 0 && (ev.round >= currentRound || !hpBySeat.containsKey(ev.seat))) hpBySeat.put(ev.seat, ev.hp);
             }
-            updateShopLevels(ev);
+            shouldPushOverlay |= updateShopLevels(ev);
         } else if ("runtime".equals(ev.kind)) {
             shouldPushOverlay = updateRuntimeMaps(ev, now);
         } else if ("spawn_plan".equals(ev.kind)) {
@@ -2115,12 +2115,19 @@ final class BattleCaptureState {
     private static boolean updateShopLevels(StrongholdWireDecoder.Event ev) {
         positions.putAll(ev.positions);
         posMeta.putAll(ev.posMeta);
-        pieceIds.putAll(ev.pieceIds);
+        // 仅已确认的单人模式可回退到 1P；多人局首个 306 可能来自队友。
+        if (selfSeat == 0 && ev.pieceIds.containsKey(1) && (modeId.startsWith("mode_single_")
+                || "mode_solo_stage".equals(modeId) || "mode_training_2".equals(modeId))) {
+            assignSelfSeat(1);
+        }
+        boolean changed = false;
         for (Map.Entry<Integer, Map<Integer, Integer>> se : ev.pieceIds.entrySet()) {
             int seat = se.getKey();
-            if (seat >= 1 && seat <= 4 && se.getValue() != null && !se.getValue().isEmpty()) {
-                pieceHistoryBySeat.computeIfAbsent(seat, k -> new HashMap<>()).putAll(se.getValue());
-            }
+            Map<Integer, Integer> next = se.getValue();
+            if (seat < 1 || seat > 4 || next == null || next.equals(pieceIds.get(seat))) continue;
+            pieceIds.put(seat, new HashMap<>(next));
+            changed = true;
+            if (!next.isEmpty()) pieceHistoryBySeat.computeIfAbsent(seat, k -> new HashMap<>()).putAll(next);
         }
         pieceEquipsBySeat.putAll(ev.pieceEquipsBySeat);
         equipInstToIdentBySeat.putAll(ev.equipInstToIdentBySeat);
@@ -2133,7 +2140,6 @@ final class BattleCaptureState {
             if (level.getValue() > 0) ev.shopLevelBySeat.put(level.getKey(), level.getValue());
         long now = System.currentTimeMillis();
         int r = ev.round > 0 ? ev.round : Math.max(1, currentRound);
-        boolean changed = false;
         for (Map.Entry<Integer, Integer> e : ev.shopLevelBySeat.entrySet()) {
             int s = e.getKey();
             int lv = e.getValue() != null ? e.getValue() : 0;

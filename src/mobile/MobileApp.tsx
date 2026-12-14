@@ -17,6 +17,7 @@ import {
   MessageSquarePlus,
   MessageSquareWarning,
   Palette,
+  RotateCcw,
   Search,
   ShieldBan,
   SlidersHorizontal,
@@ -85,6 +86,7 @@ import {
   MobileSeatCards,
   resolveMobileLeakEnemies,
   resolveMobileNextTwoWaves,
+  shouldEmitMobileAutoSync,
   useMobileCaptureSync,
 } from './MobileCapturePanel';
 import { buildMobileReportMetrics, MobileLeakPills, MobileReportMatrix } from './MobileReportMatrix';
@@ -223,6 +225,7 @@ type PlanPoolTab = 's1' | 's0' | 'local';
 type OverlayDrawerTab = 'round' | 'roster' | 'equip' | 'board' | 'telem';
 interface PrtsOverlayHudV2Bridge extends AndroidHudBridge {
   getCurrentRound?(): number;
+  resetGuide?(): void;
   updateStrip?(round: number, headline: string, detail: string): void;
   updateStripFull?(round: number, tier: number, headline: string, grabHint: string, detail: string): void;
   updateStripV2?(
@@ -755,6 +758,30 @@ export default function MobileApp(props: MobileAppProps) {
     window.PRTSRound?.stop();
     roundSyncProgress.current = { id: '', handled: '', synchronized: false, pending: null };
   }, []);
+  const resetGuide = useCallback(() => {
+    resetRoundSync();
+    lastManualStepAtRef.current = 0;
+    bootRoundCaughtUpRef.current = false;
+    setSysMenuOpen(false);
+    setCorrecting(false);
+    setImage(null);
+    if (overlay) {
+      setOvPickerPool('s1');
+      setOvPickerQuery('');
+      setOvTab('round');
+      setOvPickerOpen(true);
+    }
+    dispatch({ type: 'newMatch' });
+  }, [overlay, resetRoundSync]);
+  const handleNewMatch = useCallback(() => {
+    // PRTSScan.reset() 还会重置抓包对局；这里只清攻略与悬浮条。
+    getOverlayBridge()?.resetGuide?.();
+    resetGuide();
+  }, [resetGuide]);
+  useEffect(() => {
+    window.addEventListener('prts-guide-reset', resetGuide);
+    return () => window.removeEventListener('prts-guide-reset', resetGuide);
+  }, [resetGuide]);
   const applyScan = useCallback((scan: CovenantScan) => {
     if (scan.status === 'ready') {
       resetRoundSync();
@@ -1002,7 +1029,7 @@ export default function MobileApp(props: MobileAppProps) {
   const lastCaptureOpsSigRef = useRef<string>('');
   useEffect(() => {
     const cap = captureSync.capture;
-    if (!cap) return;
+    if (!cap || !shouldEmitMobileAutoSync(cap)) return;
     const rawOps = (cap as { bannedOperators?: unknown }).bannedOperators;
     if (!Array.isArray(rawOps)) return;
     const ops = rawOps.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, 160);
@@ -1669,6 +1696,7 @@ export default function MobileApp(props: MobileAppProps) {
                 onToggleOwned={handleToggleOwned}
                 onClearOwned={handleClearOwned}
                 onBack={() => setOvPickerOpen(true)}
+                onNewMatch={handleNewMatch}
                 onOpenImage={openImage}
                 onStartCapture={captureSync.start}
                 captureSupported={captureSync.supported}
@@ -2141,6 +2169,7 @@ export default function MobileApp(props: MobileAppProps) {
                 onToggleOwned={handleToggleOwned}
                 onClearOwned={handleClearOwned}
                 onBack={handleGuideBack}
+                onNewMatch={handleNewMatch}
                 onOpenImage={openImage}
                 onOpenMenu={() => setSysMenuOpen(true)}
                 hasMenuAlert={Boolean(adminOpenTickets > 0 || hotUpdateSummary?.hasUpdate)}
@@ -2492,6 +2521,12 @@ export default function MobileApp(props: MobileAppProps) {
             )}
             <TelemetryPrivacyToggle variant="mobile" />
             <div className="m-sysmenu-list">
+              {session.compId && (
+                <button type="button" className="m-sysmenu-item" onClick={handleNewMatch}>
+                  <RotateCcw size={14} />
+                  <span className="m-sysmenu-item-text">重置阵容</span>
+                </button>
+              )}
               {calibrationProps.onUpdateCalibration && (
                 <button type="button" className="m-sysmenu-item" data-testid="mobile-menu-calibration"
                   onClick={() => {

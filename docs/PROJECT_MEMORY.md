@@ -40,9 +40,9 @@
 - **正确模式**：长连接空闲阈值放宽至 `>= 600s` + 启用 `SO_KEEPALIVE` 且空闲清理不粗暴砸 `RST`；上游 socket `protect()` 后在可用时绑定当前稳定物理网络；修复序号比较器回绕与窗口处理（若未来仍遇极端兼容问题，评估替换为 Apache-2.0/BSD 成熟用户态栈如 `lwIP`/`smoltcp`，注意 `zdtun` 为 GPLv3 不可直接闭源合入）。
 
 ### 3.2 备战帧更新 `pieceIds` 必须无条件触发浮层快照推送
-- **历史踩坑**：`BattleCaptureState.java` 处理 `preparation` 时调用 `updateShopLevels(ev)` 既丢弃返回值，内部 `changed` 又未检测 `pieceIds` 变化，导致玩家买到第 2 只同干员（如烈夏）但本数/盟约未变时，`selfOwnedCounts` 未刷新、商店第 3 只不亮「差1追金」。
+- **历史踩坑**：买到第 2 只同干员（如烈夏）后商店第 3 只未亮「差1追金」。`updateShopLevels` 旧逻辑未检测 `pieceIds` 变化，`runtime` 仅更新棋子时可能漏推。`preparation` 虽丢弃返回值，但 `shouldPushOverlay` 初值为 `true`，仅凭此不能断定实局漏推；还须核对自席、货架和持有量。
 - **涉事文件**：`android/.../BattleCaptureState.java`。
-- **正确模式**：任何涉及 `selfSeat` 的 `pieceIds`（买牌/卖牌/合成）或商店货架变化，必须标脏并立即 `pushToOverlay()`。
+- **正确模式**：按有效席位比较棋子实例与棋子 ID（含卖空），变化时标脏，备战帧保留 `|=`，与货架变化一起推送。只在明确单人模式下用 1P 兜底，多人局不能凭首个 306 认自席。验证要看浮层入口收到的版本，不能只手动构造快照。
 
 ---
 

@@ -65,7 +65,6 @@ import {
   toggleShopTargetCovenant,
   toggleShopTargetCovenantExclusion,
   toggleShopTargetEntry,
-  trackBoardNonGoldenOperators,
   writeLocalShopOverlayPrefs,
   subscribeGameOverlayState,
   type GameOverlayBridgeState,
@@ -865,12 +864,6 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   const hasAnyClearable = userState.customEntries.length > 0 || userState.covenants.length > 0 || wishlistCount > 0;
   const canSavePreset = userState.presets.length < MAX_SHOP_TARGET_PRESETS
     && (resolvedTargets.length > 0 || activeCovenants.length > 0);
-  const hasQuickRowContent = showCompSync
-    || boardNonGoldCount > 0
-    || userState.presets.length > 0
-    || canSavePreset
-    || hasAnyClearable;
-
   const applyLegacyPatch = useCallback((patch: Partial<ShopOverlayPrefs>) => {
     if (onUpdatePrefs) {
       setLocalPrefs(prev => normalizeShopOverlayPrefs({ ...prev, ...patch }, prev));
@@ -1098,8 +1091,16 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
         {view === 'pick' ? (
           <div className="st-modal-body">
             {/* Row 1: Quick Actions */}
-            {hasQuickRowContent && (
             <div className="st-quick-row">
+              <button
+                type="button"
+                className={`st-action-chip${effectivePrefs.autoTrackBoardNonGold ? ' is-accent' : ''}`}
+                aria-pressed={effectivePrefs.autoTrackBoardNonGold}
+                onClick={() => applyPrefPatch({ autoTrackBoardNonGold: !effectivePrefs.autoTrackBoardNonGold })}
+              >
+                <Zap size={12} />
+                <span>盯场上未精锐{effectivePrefs.autoTrackBoardNonGold ? ` · 已开 (${boardNonGoldCount})` : ''}</span>
+              </button>
               {showCompSync && comp ? (
                 <>
                   <span className="st-comp-sync-badge">
@@ -1115,38 +1116,9 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                       <span>恢复默认</span>
                     </button>
                   )}
-                  {boardNonGoldCount > 0 && (
-                    <button
-                      type="button"
-                      className="st-action-chip is-accent"
-                      onClick={() => setUserState(trackBoardNonGoldenOperators(report, {
-                        matchKey,
-                        nonGoldenOnly: true,
-                        compId: activeCompId,
-                        existingCompEntries: compTargets,
-                      }))}
-                    >
-                      <Zap size={12} />
-                      <span>盯场上未精锐 ({boardNonGoldCount})</span>
-                    </button>
-                  )}
                 </>
               ) : (
                 <>
-                  {boardNonGoldCount > 0 && (
-                    <button
-                      type="button"
-                      className="st-action-chip is-accent"
-                      onClick={() => setUserState(trackBoardNonGoldenOperators(report, {
-                        matchKey,
-                        nonGoldenOnly: true,
-                      }))}
-                    >
-                      <Zap size={12} />
-                      <span>盯场上未精锐 ({boardNonGoldCount})</span>
-                    </button>
-                  )}
-
                   {userState.presets.map(preset => (
                     <span key={preset.id} className="st-preset-pill">
                       <button
@@ -1219,7 +1191,6 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                 </>
               )}
             </div>
-            )}
 
             {/* Row 2: Active Targets + Covenant Filter */}
             <div className="st-active-panel">
@@ -1733,24 +1704,13 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                       <span>双屏点击副屏保持显示（游戏未被其他窗口遮挡时，切去副屏聊天/查攻略不隐藏覆层）</span>
                     </label>
 
-                    {!isFullMode && (
-                      <label className="st-check-item" data-testid="lite-auto-triple-any-toggle">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(effectivePrefs.liteAutoTripleAnyPair)}
-                          onChange={e => applyPrefPatch({ liteAutoTripleAnyPair: e.target.checked })}
-                        />
-                        <span>无预选目标时自动高亮场上已有 2 张的干员（差1精锐）</span>
-                      </label>
-                    )}
-
                     <label className="st-check-item">
                       <input
                         type="checkbox"
                         checked={effectivePrefs.autoTriple}
                         onChange={e => applyPrefPatch({ autoTriple: e.target.checked })}
                       />
-                      <span>目标干员场上已有 2 张普通卡时自动升格金框「差1精锐」</span>
+                      <span>差1追金 · 场上和整备区合计已有 2 张普通卡时高亮金框</span>
                     </label>
 
                     <label className="st-check-item">

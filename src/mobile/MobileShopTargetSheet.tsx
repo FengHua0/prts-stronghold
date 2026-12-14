@@ -79,6 +79,7 @@ export interface AndroidShopTargetsPayload {
   covenantNames: string[];
   bannedNames: string[];
   autoTriple: boolean;
+  autoTrackBoardNonGold: boolean;
   stopOnGold: boolean;
   enabled: boolean;
 }
@@ -91,7 +92,7 @@ export interface BuildAndroidShopTargetsInput {
   bannedOperators?: readonly string[];
   enabled: boolean;
   userState?: ShopTargetUserState | null;
-  prefs?: Pick<ShopOverlayPrefs, 'autoTriple' | 'stopOnGold'> | null;
+  prefs?: Pick<ShopOverlayPrefs, 'autoTriple' | 'autoTrackBoardNonGold' | 'stopOnGold'> | null;
   productMode?: 'full' | 'telemetry';
 }
 
@@ -100,6 +101,7 @@ export function buildAndroidShopTargetsPayload(input: BuildAndroidShopTargetsInp
   const activeComp = isFull ? (input.comp ?? null) : null;
   const userState = input.userState ?? createEmptyShopTargetUserState();
   const autoTriple = input.prefs?.autoTriple ?? true;
+  const autoTrackBoardNonGold = input.prefs?.autoTrackBoardNonGold ?? true;
   const stopOnGold = input.prefs?.stopOnGold ?? true;
 
   const compTargets = activeComp
@@ -217,6 +219,7 @@ export function buildAndroidShopTargetsPayload(input: BuildAndroidShopTargetsInp
     covenantNames,
     bannedNames,
     autoTriple,
+    autoTrackBoardNonGold,
     stopOnGold,
     enabled: input.enabled,
   };
@@ -487,7 +490,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
     });
   }, [allEquips, query, tierFilter]);
 
-  const handleToggleRule = (key: 'autoTriple' | 'stopOnGold') => {
+  const handleToggleRule = (key: 'autoTriple' | 'autoTrackBoardNonGold' | 'stopOnGold') => {
     const next = writeLocalShopOverlayPrefs({ [key]: !localPrefs[key] });
     setLocalPrefs(next);
   };
@@ -650,7 +653,16 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
             onClick={() => handleToggleRule('autoTriple')}
           >
             {localPrefs.autoTriple && <Check size={11} aria-hidden="true" />}
-            <span>差1追金自动框</span>
+            <span>差1追金</span>
+          </button>
+          <button
+            type="button"
+            className={`m-shop-rule-chip${localPrefs.autoTrackBoardNonGold ? ' is-active' : ''}`}
+            aria-pressed={localPrefs.autoTrackBoardNonGold}
+            onClick={() => handleToggleRule('autoTrackBoardNonGold')}
+          >
+            {localPrefs.autoTrackBoardNonGold && <Check size={11} aria-hidden="true" />}
+            <span>盯场上未精锐</span>
           </button>
           <button
             type="button"
