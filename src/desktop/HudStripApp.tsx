@@ -12,6 +12,7 @@ import { META_COMPS, type MetaCompGuide } from '../data/strongholdData';
 import { getPrimaryOperatorAvatar, resolveOperatorAvatars } from '../data/prtsAvatars';
 import { CURRENT_SEQUENCE_ID, resolveCompSequence } from '../data/seasonMeta';
 import { getActiveSeasonCatalog, subscribeSeasonCatalog } from '../data/seasonCatalog';
+import { roundGuideTargets } from '../mobile/guideContent';
 import { buildPlazaGuidesAndMaps, EMPTY_PLAZA_CACHE, loadCachedPlazaState, type PlazaCacheState } from '../shared/plazaSyncStore';
 import { evaluateCompUnderBans, getRecommendedPaceForRound } from '../utils/tacticalLogic';
 import {
@@ -27,7 +28,7 @@ import { buildDeckMatchKey, readPersistedWishlist, WISHLIST_STORAGE_PREFIX } fro
 import { seatDisplayText } from './BattleReportPanels';
 import { EnemyAvatar } from './BattleReportSpawns';
 import { CompactOperatorBadge } from './BattleReportTelemetry';
-import { buildStaticCompGuideTacticalBrief } from './compGuideTacticalBrief';
+import { buildStaticCompGuideTacticalBrief, transferRecipientLabel } from './compGuideTacticalBrief';
 import { EquipIcon } from './EquipIcon';
 import { workshopLineupToMetaCompGuide, type WorkshopLineup } from './lineupWorkshopModel';
 import { loadSavedWorkshopLineups } from './lineupWorkshopStorage';
@@ -1905,19 +1906,11 @@ export default function HudStripApp({
   );
 
   const roundPickOps = useMemo(() => {
-    if (!activeRibbonComp) return [] as string[];
-    const finalPhase = activeRibbonComp.phases[activeRibbonComp.phases.length - 1] ?? activeCompPhase;
-    const curPhase = activeCompPhase ?? finalPhase;
-    const seen = new Set<string>();
-    const picks: string[] = [];
-    for (const op of [...(curPhase?.fieldOperators ?? []), ...(curPhase?.benchOperators ?? []), ...(finalPhase?.fieldOperators ?? [])]) {
-      const clean = normalizeOpName(op.name);
-      if (!clean || seen.has(clean)) continue;
-      seen.add(clean);
-      picks.push(clean);
-    }
-    return picks;
-  }, [activeCompPhase, activeRibbonComp]);
+    if (!activeRibbonComp || !activeCompPace) return null;
+    const { field, bench } = roundGuideTargets(activeRibbonComp, activeCompPhase ?? undefined,
+      activeCompPace.currentAction || state.guide.paceTip || activeRibbonComp.strategistTip, activeCompPace.recommendedTier);
+    return [...new Set([...field, ...bench].map(op => normalizeOpName(op.name)).filter(Boolean))];
+  }, [activeCompPhase, activeCompPace, activeRibbonComp, state.guide.paceTip]);
 
   const effectiveBannedCovs = useMemo(() => {
     const merged = new Set<string>([
@@ -2466,8 +2459,8 @@ export default function HudStripApp({
 
   const ribbonOpChips = useMemo(() => {
     if (isLiteBrand) return [];
-    const fromRound = roundPickOps.slice(0, 3);
-    if (fromRound.length > 0) return fromRound;
+    // 已锁定攻略时，空名单也不能回填未限阶的终盘推荐或热门卡。
+    if (roundPickOps) return roundPickOps.slice(0, 3);
     const fromGuide = (state.guide.suggestedOperators ?? []).map(normalizeOpName).filter(Boolean).slice(0, 3);
     if (fromGuide.length > 0) return fromGuide;
     return trackedOps.slice(0, 3).map(o => o.name);
@@ -4421,7 +4414,7 @@ export default function HudStripApp({
                                   <div className="d-hud-v2-loadout-right">
                                     {recAvatar && <img src={recAvatar} alt={recName} className="d-hud-v2-mini-av" />}
                                     <div className="d-hud-v2-loadout-meta">
-                                      <span>{item.recipients.length > 0 ? `给 ${item.recipients.slice(0, 2).join('/')}` : '凑盟约转职'}</span>
+                                      <span>{transferRecipientLabel(item.recipients)}</span>
                                     </div>
                                   </div>
                                 </div>

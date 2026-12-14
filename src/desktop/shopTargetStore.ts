@@ -2215,12 +2215,12 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
     );
 
     let idx = 0;
-    const selectedLoadouts = resolvedFeaturedLoadouts.filter((item, i) => item.stageBound || i < 3);
-    const candidateLoadouts = isAutoBrief ? resolvedFeaturedLoadouts : selectedLoadouts;
     let acceptedCompLevel = 0;
 
-    for (const item of candidateLoadouts) {
-      if (!item.stageBound && acceptedCompLevel >= 3 && !isAutoBrief) continue;
+    for (const item of resolvedFeaturedLoadouts) {
+      if (!item.stageBound && acceptedCompLevel >= 3 && (!isAutoBrief || item.kind === 'equip')) continue;
+      // 超阶、隐藏或已入选的装备不占全局配装名额。
+      const previousCount = matchedEquips.length;
       if (item.kind === 'transfer') {
         const cleanBase = cleanEquipName(item.baseEquipName);
         const explicitTransfer = !isAutoBrief
@@ -2247,7 +2247,7 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
           if (superHit) {
             const superExplicit = currentStageEquipKeys.has(weaponKeyOf(superHit.weapon));
             pushEquip(superHit.weapon.trapId || superHit.weapon.name, superExplicit ? 0 : 2, superHit.pos, superExplicit);
-            if (!item.stageBound) acceptedCompLevel++;
+            if (!item.stageBound && matchedEquips.length > previousCount) acceptedCompLevel++;
           }
           continue;
         }
@@ -2258,10 +2258,8 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
         if (explicitTransfer) {
           pushEquip('变形同构体', morphStageExplicit ? 0 : 2, order + 0.5, morphStageExplicit);
         }
-        if (!item.stageBound) acceptedCompLevel++;
       } else {
         const cleanName = cleanEquipName(item.name);
-        if (!item.stageBound && acceptedCompLevel >= 3) continue;
         const eqWeapon = resolveCatalogWeapon(item.trapId || item.name);
         const eqStageExplicit = Boolean(
           item.stageBound && (
@@ -2275,8 +2273,8 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
           ? longestCompPosByClean.get(cleanName)!
           : idx++;
         pushEquip(item.trapId || item.name, priority, order, eqStageExplicit);
-        if (!item.stageBound) acceptedCompLevel++;
       }
+      if (!item.stageBound && matchedEquips.length > previousCount) acceptedCompLevel++;
     }
   }
 

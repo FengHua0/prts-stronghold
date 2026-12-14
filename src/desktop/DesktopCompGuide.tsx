@@ -5,7 +5,7 @@ import { ALL_CORE_COVENANT_NAMES, TRANSFER_ITEM_RECIPES, type MetaCompGuide, typ
 import { CURRENT_SEQUENCE_ID, resolveCompSequence } from '../data/seasonCatalog';
 import { evaluateCompUnderBans, getRecommendedPaceForRound, matchesCovenantQuery, normalizeBanOperatorName, type BanPickState, type CompBanEvaluation } from '../utils/tacticalLogic';
 import { OperatorAvatar } from '../components/OperatorAvatar';
-import { equipmentNames, isCorrection, mentionedOperators, type GuideOperator } from '../mobile/guideContent';
+import { equipmentNames, isCorrection, mentionedOperators, roundGuideTargets, type GuideOperator } from '../mobile/guideContent';
 import { StrategyBadge } from '../components/StrategyBadge';
 import { CovenantEmblemSvg, TransferEquipmentSvg } from '../components/StrongholdSvgIcons';
 import { DesktopDialog } from './DesktopDialog';
@@ -19,7 +19,7 @@ import { prefetchCompComments, type PlazaSession } from '../shared/plazaApi';
 import { createPreferredShareCode } from '../shared/lineupShareCode';
 import { ESCAPE_PRIORITY, hasBlockingEscapeLayer, useEscapeLayer } from '../shared/escapeStack';
 import type { BattleReport } from './battleReportData';
-import { buildCompGuideTransitionCard, buildStaticCompGuideTacticalBrief, computeFittingLoadoutCount } from './compGuideTacticalBrief';
+import { buildCompGuideTransitionCard, buildStaticCompGuideTacticalBrief, computeFittingLoadoutCount, transferRecipientLabel } from './compGuideTacticalBrief';
 import { metaCompGuideToWorkshopLineup, type WorkshopFormation } from './lineupWorkshopModel';
 import { getConfiguredWorkshopMaps, WorkshopMapPreview } from './WorkshopMapPreview';
 import { useResolvedLineupImage } from './lineupImageStore';
@@ -100,7 +100,8 @@ function parsePhaseRoundBounds(roundsText: string): { start: number; end: number
   return { start, end };
 }
 
-function TransferRecipeModalCard({ recipe: r, matched }: { recipe: TransferItemRecipe; matched: boolean }) {
+function TransferRecipeModalCard({ recipe: r, recipients }: { recipe: TransferItemRecipe; recipients?: string[] }) {
+  const matched = recipients !== undefined;
   return (
     <article className={`d-transfer-modal-card${matched ? ' is-matched' : ''}`}>
       <div className="d-transfer-modal-head">
@@ -125,7 +126,7 @@ function TransferRecipeModalCard({ recipe: r, matched }: { recipe: TransferItemR
       </div>
       <div className="d-transfer-modal-meta">
         <span>白嫖干员：{r.freeSourceOperators.join(' / ') || '商店购买'}</span>
-        <span>推荐给：{r.bestRecipients.join(' / ')}</span>
+        <span>{matched ? transferRecipientLabel(recipients) : `通用推荐：${r.bestRecipients.join(' / ')}`}</span>
       </div>
       <p className="d-transfer-modal-note">{r.tacticalNote}</p>
     </article>
@@ -222,16 +223,17 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
     () => ({ ...staticBrief, transitionCard }),
     [staticBrief, transitionCard],
   );
-  const matchedTransferSet = useMemo(() => new Set(brief.matchedTransferRecipeIds), [brief.matchedTransferRecipeIds]);
+  const transferRecipients = useMemo(() => new Map(brief.allFeaturedLoadouts
+    .filter(item => item.kind === 'transfer').map(item => [item.id, item.recipients])), [brief.allFeaturedLoadouts]);
   const transferRecipeGroups = useMemo(() => {
     const matched: TransferItemRecipe[] = [];
     const others: TransferItemRecipe[] = [];
     for (const r of TRANSFER_ITEM_RECIPES) {
-      if (matchedTransferSet.has(r.id)) matched.push(r);
+      if (transferRecipients.has(r.id)) matched.push(r);
       else others.push(r);
     }
     return { matched, others };
-  }, [matchedTransferSet]);
+  }, [transferRecipients]);
   const hasBanConflict = evaluation.status === 'blocked' || evaluation.blockedReasons.length > 0;
   const configuredMaps = useMemo(() => getConfiguredWorkshopMaps(customMapPositions), [customMapPositions]);
   const hasCustomMaps = configuredMaps.length > 0;
@@ -513,8 +515,8 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
   const subtitleText = cleanMd(comp.subtitle);
   const strategistText = comp.strategist.trim();
   const focused = useMemo(
-    () => (phaseOverride === null ? mentionedOperators(action) : []),
-    [action, phaseOverride],
+    () => phaseOverride === null ? roundGuideTargets(comp, phase, action, pace.recommendedTier).focused : null,
+    [comp, phase, action, pace.recommendedTier, phaseOverride],
   );
   const dialogTitle = operator?.name || ({ strategy: '全局思路与运营详情', equipment: '核心装备与技能', transfers: '盟约转职合成速查', mapPositions: '站位预览' }[dialog || 'strategy']);
   const handleCopyShareCode = async () => {
@@ -767,7 +769,7 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
             <div className="d-section-head d-phase-name"><h3>{phase.phaseName} <small>上场 {phase.fieldOperators.length} 人</small></h3>{phaseOverride !== null ? <button className="d-text-button" onClick={() => setPhaseOverride(null)}>返回 R{round} 对应阶段</button> : <span className="d-muted">{phase.shopTier}</span>}</div>
             <div className="d-field-ops">{phase.fieldOperators.length > 0
               ? phase.fieldOperators.map((op, index) => <TacticalOperatorCard key={`${op.name}-${index}`} compId={comp.id} operator={op}
-                  className="d-deploy-card" focused={focused.some(name => op.name.includes(name))} isBanned={isGuideOpBanned(op.name)} eager onSelect={setOperator} />)
+                  className="d-deploy-card" focused={focused?.has(op)} isBanned={isGuideOpBanned(op.name)} eager onSelect={setOperator} />)
               : <div className="d-field-ops-empty">暂未配置本阶段上阵干员</div>}</div>
             <div className="d-tactical-brief">
               <section className="d-brief-card d-brief-ops-card">
@@ -921,7 +923,7 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
                             key={item.id}
                             className={`d-brief-loadout-row is-transfer${isHidden ? ' is-overflow-hidden' : ''}`}
                             aria-hidden={isHidden || undefined}
-                            title={`变形同构体 + ${item.baseEquipName}（${item.equipTier}阶）→ ${item.targetCovenant}转 · 推荐给：${item.recipients.join(' / ')}${item.freeSources.length ? ` · 抓${item.freeSources.join('/')}白送` : ''}`}
+                            title={`变形同构体 + ${item.baseEquipName}（${item.equipTier}阶）→ ${item.targetCovenant}转 · ${item.recipients.length ? `推荐给：${item.recipients.join(' / ')}` : '凑盟约转职'}${item.freeSources.length ? ` · 抓${item.freeSources.join('/')}白送` : ''}`}
                           >
                             <div className="d-brief-formula-row">
                               <TransferEquipmentSvg itemKey="变形同构体" size={22} />
@@ -936,7 +938,7 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
                               </span>
                             </div>
                             <span className="d-brief-loadout-desc">
-                              给 {item.recipients.slice(0, 2).join('/')}
+                              {transferRecipientLabel(item.recipients)}
                               {item.freeSources.length ? ` · ${item.freeSources[0]}送` : ''}
                             </span>
                           </div>
@@ -1301,7 +1303,7 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
                       </span>
                     </div>
                     <span className="d-brief-loadout-desc">
-                      给 {item.recipients.slice(0, 2).join('/')}
+                      {transferRecipientLabel(item.recipients)}
                       {item.freeSources.length ? ` · ${item.freeSources[0]}送` : ''}
                     </span>
                   </div>
@@ -1361,7 +1363,7 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
               </div>
               <div className="d-transfers-grid">
                 {transferRecipeGroups.matched.map(r => (
-                  <TransferRecipeModalCard key={r.id} recipe={r} matched />
+                  <TransferRecipeModalCard key={r.id} recipe={r} recipients={transferRecipients.get(r.id)} />
                 ))}
               </div>
             </section>
@@ -1372,7 +1374,7 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
             </div>
             <div className="d-transfers-grid">
               {transferRecipeGroups.others.map(r => (
-                <TransferRecipeModalCard key={r.id} recipe={r} matched={false} />
+                <TransferRecipeModalCard key={r.id} recipe={r} />
               ))}
             </div>
           </section>

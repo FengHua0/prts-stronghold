@@ -61,7 +61,7 @@ import {
 } from './MobileShopTargetSheet';
 export { parseHudPrefsJson, buildAndroidShopTargetsPayload, type AndroidShopTargetsPayload };
 import { resolveOperatorAvatars } from '../data/prtsAvatars';
-import { mentionedOperators, roundOperators } from './guideContent';
+import { roundGuideTargets } from './guideContent';
 import {
   buildLanJournalImportPayload,
   isSecondScreenActive,
@@ -789,11 +789,7 @@ export default function MobileApp(props: MobileAppProps) {
     const activePhase = phases[automaticPhaseIndex] || phases[0];
     const rawAction = pace.currentAction || comp.strategistTip || '按当前经济与来牌节奏稳步过渡。';
     const action = rawAction.replace(/(?:【推导】|\[推导\]|（推导）|\(推导\))\s*/g, '').trim();
-    const relevant = activePhase ? roundOperators(comp, activePhase, action) : [];
-    const named = mentionedOperators(action);
-    const operators = activePhase
-      ? [...(named.length ? relevant : []), ...(activePhase.fieldOperators || []).filter(op => !named.includes(op.name))].slice(0, 4)
-      : [];
+    const { operators, field } = roundGuideTargets(comp, activePhase, action, pace.recommendedTier);
     const currentRoundSet = new Set<string>();
     for (const op of operators) currentRoundSet.add(canonicalOpName(op.name));
     const currentRoundNames = [...currentRoundSet];
@@ -806,12 +802,12 @@ export default function MobileApp(props: MobileAppProps) {
       phaseTargets.push(clean);
     }
     const ownedCount = phaseTargets.filter(name => Boolean(ownedMapForComp[name])).length;
-    const missingPhaseOps = phaseTargets.filter(name => !ownedMapForComp[name]);
+    const missingPhaseOps = field.map(op => canonicalOpName(op.name)).filter(name => !ownedMapForComp[name]);
     const priorityMissing = currentRoundNames.filter(n => !ownedMapForComp[n]);
     const pool = priorityMissing.length > 0 ? priorityMissing : missingPhaseOps;
     const grabHint = pool.length > 0
       ? pool.slice(0, 4).join(' · ')
-      : phaseTargets.length > 0
+      : phaseTargets.length > 0 && ownedCount === phaseTargets.length
         ? '本阶段核心已齐 · 追精锐'
         : '';
     const progressText = phaseTargets.length > 0

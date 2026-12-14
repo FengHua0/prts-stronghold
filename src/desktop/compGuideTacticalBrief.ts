@@ -1,8 +1,8 @@
-import { TRANSFER_ITEM_RECIPES, ALL_CORE_COVENANT_NAMES, type MetaCompGuide } from '../data/strongholdData';
+import { TRANSFER_ITEM_RECIPES, ALL_CORE_COVENANT_NAMES, type MetaCompGuide, type TransferItemRecipe } from '../data/strongholdData';
 import { getActiveSeasonCatalog, type SeasonCatalog } from '../data/seasonCatalog';
-import { computeLineupAlliances, metaCompGuideToWorkshopLineup } from './lineupWorkshopModel';
+import { computeLineupAlliances, metaCompGuideToWorkshopLineup, SHAPESHIFTER_EQUIP_NAME } from './lineupWorkshopModel';
 import { loadoutSummary } from '../components/guidePresentation';
-import { isCorrection } from '../mobile/guideContent';
+import { isCorrection, operatorMentionsInClause, tierRank } from '../mobile/guideContent';
 import type { BanPickState, CompBanEvaluation } from '../utils/tacticalLogic';
 import type { BattleReport } from './battleReportData';
 
@@ -86,6 +86,10 @@ export interface CompGuideTacticalBrief {
 
 export type StaticCompGuideTacticalBrief = Omit<CompGuideTacticalBrief, 'transitionCard'>;
 
+export function transferRecipientLabel(recipients: readonly string[]) {
+  return recipients.length ? `给 ${recipients.slice(0, 2).join('/')}` : '凑盟约转职';
+}
+
 const STAGE_TIP_PREFIX_RE = /^\s*(?:阶段\s*([1-9])|第\s*([1-9])\s*阶段|([1-9])\s*·\s*(?:\d+\s*[-~～至]\s*\d+\s*回合|R\d+|前|中|后|终|过渡|成型|启动|决战))/i;
 const PREP_WARNING_ANY_RE = /【错题本】|错题本|卸模组|下掉模组|拆模组|进图前|带[123]技能|切[123]技能|卡普通|切忌|千万别|千万不|千万|避坑|否则|严禁|翻车|禁给|不要把|不要给|别急着/;
 const PREP_WARNING_CORE_RE = /【错题本】|错题本|切忌|千万|避坑|否则|严禁|翻车|禁给|不要把|不要给|别急着|纠错/;
@@ -135,8 +139,6 @@ type Phase = MetaCompGuide['phases'][number];
 const coreCovenants = new Set<string>(ALL_CORE_COVENANT_NAMES);
 const normalizeName = (name: string) => name.replace(/["'“”「」\s]/g, '');
 const uniqueLines = (lines: string[]) => [...new Set(lines.map(line => line.trim()).filter(Boolean))];
-const romanTiers = ['I', 'II', 'III', 'IV', 'V', 'VI'];
-const tierRank = (tier?: string) => /^[1-6]$/.test(tier ?? '') ? Number(tier) : romanTiers.indexOf(tier ?? '') + 1;
 const coreFirst = (a: GuideIncomingOpChip, b: GuideIncomingOpChip) =>
   Number(b.isCore) - Number(a.isCore) || tierRank(b.tier) - tierRank(a.tier);
 
@@ -225,60 +227,140 @@ function transition(input: BuildCompGuideBriefInput, index: number): GuideTransi
   };
 }
 
-function loadouts(comp: MetaCompGuide, phase: Phase, catalog: SeasonCatalog) {
-  const fields = comp.phases.flatMap(p => p.fieldOperators);
-  const operators = comp.phases.flatMap(p => [...p.fieldOperators, ...p.benchOperators]);
-  const names = [...new Set(operators.map(o => o.name))];
-  const stageText = [phase.covenantTarget, ...phase.keyActions, ...phase.fieldOperators.map(o => `${o.name}：${o.note ?? ''}`)].join('\n');
-  const compText = [loadoutSummary(comp), comp.coreHighlight, ...comp.equipmentTips, ...comp.covenants, ...fields.map(o => o.note ?? '')].join('\n');
-  const cleanName = (name: string) => name.replace(/★$/, '').trim();
-  const stageFirst = (a: { stageBound: boolean }, b: { stageBound: boolean }) => Number(b.stageBound) - Number(a.stageBound);
-  const recipes = [...TRANSFER_ITEM_RECIPES].sort((a, b) => b.baseEquipmentName.length - a.baseEquipmentName.length);
-  const transfers = recipes.flatMap(recipe => {
-    const keywords = [recipe.baseEquipmentName, `${recipe.targetCovenant}转`, `转${recipe.targetCovenant}`];
-    const matches = (text: string) => keywords.some(word => text.includes(word));
-    const stageBound = matches(stageText);
-    if (!stageBound && !matches(compText)) return [];
-    const notes = operators.flatMap(o => (o.note ?? '').split('\n').filter(matches).map(text => ({ owner: o.name, text })));
-    const tips = comp.equipmentTips.flatMap(tip => tip.split('\n')).filter(matches);
-    const recipients = names.filter(name => {
-      const owned = notes.some(note => note.owner === name);
-      if (recipe.freeSourceOperators.includes(name)) {
-        const equipped = (text: string) => ['给', '交给', '装给'].some(verb => text.includes(verb + name) || text.includes(verb + '【' + name + '】'))
-          || ['装备', '携带', '佩戴'].some(verb => text.includes(name + verb));
-        return tips.some(equipped) || notes.some(note => equipped(note.text)
-          || (note.owner === name && /装备|携带|佩戴/.test(note.text)));
+interface LoadoutEvidence {
+  text: string;
+  equips: Set<string>;
+  stageBound: boolean;
+  source: 'workshop' | 'note' | 'tip' | 'general';
+  owner?: string;
+}
+
+const cleanEquipName = (name: string) => name.replace(/★$/, '').trim();
+const stageFirst = (a: { stageBound: boolean }, b: { stageBound: boolean }) => Number(b.stageBound) - Number(a.stageBound);
+
+function equipmentClauses(line: string) {
+  // 主方案与括号内的备选方案不能拼配方，也不能互借佩戴者。
+  const alternatives: string[] = [];
+  const main = line.replace(/[（(]([^（）()]*)[）)]/g, (_, part: string) => {
+    alternatives.push(part);
+    return '';
+  });
+  return [main, ...alternatives].flatMap(s => s.split(/[。；;！!？?，,\n]/)).map(s => s.trim()).filter(Boolean);
+}
+
+function loadoutEvidence(comp: MetaCompGuide, phase: Phase, catalog: SeasonCatalog, equipNames: string[]) {
+  const rows: LoadoutEvidence[] = [];
+  const tips = new Set(comp.equipmentTips);
+  const names = new Map<string, string>();
+  const pattern = new RegExp(equipNames.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+  const add = (line: string, source: LoadoutEvidence['source'], stageBound: boolean, owner?: string) => {
+    for (const text of equipmentClauses(line)) {
+      const equips = new Set<string>();
+      for (const match of text.matchAll(pattern)) {
+        if (!/(?:没有|不带|不要|无|缺|零)[「【\s]*$/.test(text.slice(0, match.index))) equips.add(match[0]);
       }
-      return owned || recipe.bestRecipients.includes(name) || tips.some(line => line.includes(name)) || notes.some(note => note.text.includes(name));
-    });
+      if (equips.size || text.includes('转')) rows.push({ text, equips, source, stageBound, owner });
+    }
+  };
+  for (const p of [phase, ...comp.phases.filter(p => p !== phase)]) {
+    const current = p === phase;
+    for (const op of [...p.fieldOperators, ...p.benchOperators]) {
+      names.set(normalizeName(op.name), op.name);
+      const [header, ...notes] = (op.note ?? '').split('\n');
+      // 工坊和广场都将 equips 同时写入备注首行与「阶段 · 干员：装备列表」，不依赖攻略 ID。
+      const prefix = `${p.phaseName} · ${op.name}：`;
+      const loadout = header.split(' · ').find(part => tips.has(prefix + part));
+      if (loadout) {
+        const equips = loadout.split('、').map(item => catalog.equips.find(eq => eq.id === item)?.name ?? item);
+        rows.push({ text: loadout, source: 'workshop', owner: op.name, stageBound: current, equips: new Set(equips.map(cleanEquipName)) });
+        tips.delete(prefix + loadout);
+      } else {
+        add(header, 'note', current, op.name);
+      }
+      for (const note of notes) add(note, 'note', current, op.name);
+    }
+    for (const line of [p.covenantTarget, ...p.keyActions]) add(line, 'general', current);
+  }
+  for (const tip of tips) {
+    const p = comp.phases.find(p => tip.startsWith(`${p.phaseName}：`));
+    add(p ? tip.slice(p.phaseName.length + 1) : tip, 'tip', p === phase);
+  }
+  for (const line of [loadoutSummary(comp), comp.coreHighlight, comp.strategistTip, ...comp.covenants]) add(line, 'general', false);
+  return { rows: rows.sort(stageFirst), names };
+}
+
+function assignedOperators(text: string, equipName: string, target?: string) {
+  if (/不要给|禁给|别给|不要把|严禁|不带|不给/.test(text)) return [];
+  const clean = (part: string) => normalizeName(part).replace(/[【】]/g, '');
+  const keys = target ? [equipName, `${target}转`, `转${target}`] : [equipName];
+  return [...operatorMentionsInClause(text)].filter(mention => {
+    if (mention.nonShop) return false;
+    const before = clean(mention.before);
+    const after = clean(mention.after);
+    if (after.startsWith('转')) return !!target && after.startsWith(`转${target}`);
+    if (/^(?:优先)?(?:装备|携带|佩戴|配|带|合成|[:：])/.test(after)) return keys.some(key => after.includes(key));
+    if (!before.endsWith('给')) return false;
+    const previous = before.slice(0, -1).split('给').at(-1)!;
+    return keys.some(key => previous.includes(key) || after.startsWith(key));
+  }).map(mention => mention.name);
+}
+
+function loadoutHolders(rows: LoadoutEvidence[], names: Map<string, string>, catalog: SeasonCatalog, equipName: string, recipe?: TransferItemRecipe) {
+  const equipped = rows.filter(row => row.source === 'workshop').map(row => row.owner!);
+  if (equipped.length) return uniqueLines(equipped);
+  const personal = rows.flatMap(({ owner, source, text, equips }) => {
+    if (source !== 'note' || !owner || /提供|白送|送给|交给|不要|严禁|禁给|不带/.test(text)) return [];
+    if (recipe) {
+      if (!equips.has(SHAPESHIFTER_EQUIP_NAME)) return [];
+      const name = normalizeName(owner);
+      const native = recipe.freeSourceOperators.includes(name)
+        || catalog.operatorByName.get(name)?.covenants.includes(recipe.targetCovenant);
+      if (native && !/装备|携带|佩戴|带上/.test(text)) return [];
+    }
+    const assigned = assignedOperators(text, equipName, recipe?.targetCovenant);
+    return assigned.length && !assigned.includes(normalizeName(owner)) ? [] : [owner];
+  });
+  if (personal.length) return uniqueLines(personal);
+  const assigned = rows.flatMap(row => row.source === 'tip' ? assignedOperators(row.text, equipName, recipe?.targetCovenant) : []);
+  return uniqueLines(assigned.flatMap(name => names.get(name) ?? []));
+}
+
+function loadouts(comp: MetaCompGuide, phase: Phase, catalog: SeasonCatalog) {
+  const byName = new Map<string, SeasonCatalog['equips'][number]>();
+  for (const eq of catalog.equips) {
+    const name = cleanEquipName(eq.name);
+    if (name && (!byName.has(name) || byName.get(name)!.name.endsWith('★') && !eq.name.endsWith('★'))) byName.set(name, eq);
+  }
+  const recipes = [...TRANSFER_ITEM_RECIPES].sort((a, b) => b.baseEquipmentName.length - a.baseEquipmentName.length);
+  const equipNames = [...new Set([...byName.keys(), ...recipes.map(r => r.baseEquipmentName), SHAPESHIFTER_EQUIP_NAME])]
+    .sort((a, b) => b.length - a.length);
+  const { rows, names } = loadoutEvidence(comp, phase, catalog, equipNames);
+  const transfers = recipes.flatMap(recipe => {
+    const target = recipe.targetCovenant;
+    const explicit = new RegExp(`(?<!无|不|缺|没有|无需)(?:${target}转(?!型|场|移|交|为)|转${target})`);
+    const matches = rows.filter(({ text, equips }) => explicit.test(text)
+      || (equips.has(SHAPESHIFTER_EQUIP_NAME) && equips.has(recipe.baseEquipmentName)));
+    if (!matches.length) return [];
     return [{
       kind: 'transfer' as const, id: recipe.id, baseEquipName: recipe.baseEquipmentName,
-      baseTrapId: catalog.equips.find(eq => cleanName(eq.name) === recipe.baseEquipmentName)?.trapId ?? '',
-      equipTier: recipe.equipmentTier, targetCovenant: recipe.targetCovenant, freeSources: recipe.freeSourceOperators,
-      recipients: recipients.length ? recipients.slice(0, 3) : recipe.bestRecipients.slice(0, 2), stageBound,
+      baseTrapId: byName.get(recipe.baseEquipmentName)?.trapId ?? '',
+      equipTier: recipe.equipmentTier, targetCovenant: target, freeSources: recipe.freeSourceOperators,
+      recipients: loadoutHolders(matches, names, catalog, recipe.baseEquipmentName, recipe).slice(0, 3), stageBound: matches.some(row => row.stageBound),
     }];
   }).sort(stageFirst);
 
   const represented = new Set(transfers.map(t => t.baseEquipName));
-  if (transfers.length) represented.add('变形同构体');
-  const byName = new Map<string, SeasonCatalog['equips'][number]>();
-  for (const eq of catalog.equips) {
-    const name = cleanName(eq.name);
-    if (name && (!byName.has(name) || byName.get(name)!.name.endsWith('★') && !eq.name.endsWith('★'))) byName.set(name, eq);
-  }
-  let remStage = stageText;
-  let remComp = compText;
+  if (transfers.length) represented.add(SHAPESHIFTER_EQUIP_NAME);
   const equips: GuideFeaturedLoadoutItem[] = [];
-  for (const [name, eq] of [...byName].sort(([a], [b]) => b.length - a.length)) {
-    const stageBound = remStage.includes(name);
-    if (!stageBound && !remComp.includes(name)) continue;
-    // 即使该装备已有转职卡，也先消耗完整词条，避免短词误命中。
-    remStage = remStage.replaceAll(name, ' ');
-    remComp = remComp.replaceAll(name, ' ');
-    if (represented.has(name)) continue;
-    const holds = (o: Phase['fieldOperators'][number]) => o.note?.includes(name);
-    const holderOp = phase.fieldOperators.find(holds)?.name ?? fields.find(holds)?.name
-      ?? names.find(op => comp.equipmentTips.some(line => line.includes(op) && line.includes(name)));
+  // 最长词优先用于识别；展示与商店优先级仍按攻略原文顺序。
+  for (const name of new Set(rows.flatMap(row => [...row.equips]))) {
+    const eq = byName.get(name);
+    if (!eq) continue;
+    const matches = rows.filter(row => row.equips.has(name) && (!represented.has(name)
+      || (row.source === 'workshop' && !row.equips.has(SHAPESHIFTER_EQUIP_NAME))));
+    if (!matches.length) continue;
+    const stageBound = matches.some(row => row.stageBound);
+    const holderOp = loadoutHolders(matches, names, catalog, name)[0];
     equips.push({ kind: 'equip', trapId: eq.trapId, name, tier: eq.tier, category: eq.category,
       covenant: eq.covenant ?? '', holderOp, summary: eq.normalDesc.split(/[。；\n]/)[0].trim(), stageBound });
   }

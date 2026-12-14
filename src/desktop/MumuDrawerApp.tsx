@@ -45,7 +45,7 @@ import {
 } from '../data/strongholdData';
 import { CURRENT_SEQUENCE_ID, resolveCompSequence } from '../data/seasonCatalog';
 import { resolveOperatorAvatars } from '../data/prtsAvatars';
-import { isCorrection, mentionedOperators } from '../mobile/guideContent';
+import { isCorrection, roundGuideTargets } from '../mobile/guideContent';
 import { matchesOperatorQuery } from '../data/operatorSearchAlias';
 import {
   classifyBannedOperators,
@@ -488,7 +488,7 @@ export default function MumuDrawerApp({
   const phaseIndex = phaseOverride ?? automaticPhaseIdx;
   const activePhase = activeComp.phases[phaseIndex] || activeComp.phases[0];
   const paceActionText = pace.currentAction || activeComp.strategistTip;
-  const focusedOps = phaseOverride === null ? mentionedOperators(paceActionText) : [];
+  const focusedOps = phaseOverride === null ? roundGuideTargets(activeComp, activePhase, paceActionText, pace.recommendedTier).focused : null;
   const handleSelectPhasePill = useCallback((idx: number, roundsText: string) => {
     const nums = roundsText.match(/\d+/g)?.map(n => Number(n)).filter(n => Number.isFinite(n) && n >= 1 && n <= 15) ?? [];
     if (nums.length > 0) {
@@ -1630,7 +1630,7 @@ export default function MumuDrawerApp({
                       return (
                         <div
                           key={`${op.name}-${idx}`}
-                          className={`mumu-op-box${focusedOps.some(n => op.name.includes(n)) ? ' is-focused' : ''}${isBanned ? ' is-banned' : ''}`}
+                          className={`mumu-op-box${focusedOps?.has(op) ? ' is-focused' : ''}${isBanned ? ' is-banned' : ''}`}
                           title={`${op.note || op.role}${isBanned ? '（本局已禁用）' : ''}`}
                         >
                           <OperatorAvatar name={cleanOpLabel(op.name)} tier={op.tier} size="sm" eager />

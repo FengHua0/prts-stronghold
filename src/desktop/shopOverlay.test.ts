@@ -6,6 +6,8 @@ import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { MetaCompGuide } from '../data/strongholdData';
 import { PACT_WEAPONS } from '../data/pactEncyclopedia';
+import { evaluateCompUnderBans } from '../utils/tacticalLogic';
+import { buildStaticCompGuideTacticalBrief } from './compGuideTacticalBrief';
 import type { WorkshopLineup } from '../shared/lineupSchema';
 import { readBattleReport, type BattleReport } from './battleReportData';
 import type { ShopGood } from './combatTelemetry';
@@ -629,6 +631,17 @@ test('deriveCompShopTargets derives key/track/hold ops, lookahead cores, bans, a
   assert.equal(byName.get('精准狙击镜')?.mode, 'key');
   assert.equal(byName.get('萨尔贡浓茶')?.mode, 'track');
   assert.ok(targets.filter(t => t.kind === 'equip').length <= 4);
+
+  // HUD 直接传入配装简报时，超本重锤同样不占名额；散件不能额外推导出同构体。
+  const bans = { bannedCovenants: ['乌萨斯', '不屈'], bannedOperators: ['拜松'] };
+  const { featuredLoadouts } = buildStaticCompGuideTacticalBrief({
+    comp, phaseIndex: 0, bans, evaluation: evaluateCompUnderBans(comp, bans),
+  });
+  const hudTargets = deriveCompShopTargets({
+    comp, hasExplicitComp: true, round: 3, liveShopLevel: 2, workshopLineup, featuredLoadouts, ...bans,
+  });
+  assert.deepEqual(hudTargets.filter(t => t.kind === 'equip'), targets.filter(t => t.kind === 'equip'));
+  assert.ok(featuredLoadouts.every(item => item.kind === 'equip'));
 
   // At Phase 2 / Round 5 (4本 -> lookaheadMaxTier=6), longest-name-first equip matching pulls 终极维式重锤 without 维式重锤
   const phase2Targets = deriveCompShopTargets({

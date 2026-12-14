@@ -6,7 +6,7 @@ import type { CompPhase, MetaCompGuide } from '../data/strongholdData';
 import { resolveOperatorAvatars } from '../data/prtsAvatars';
 import { evaluateCompUnderBans, getRecommendedPaceForRound, normalizeBanOperatorName, type BanPickState } from '../utils/tacticalLogic';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
-import { equipmentNames, isCorrection, mentionedOperators, roundOperators, type GuideOperator } from './guideContent';
+import { equipmentNames, isCorrection, mentionedOperators, roundGuideTargets, type GuideOperator } from './guideContent';
 import { StrategyBadge } from '../components/StrategyBadge';
 import { RoundSync, type RoundScannerController, type RoundSyncProgress } from './RoundSync';
 import { TacticalRichText } from '../components/TacticalRichText';
@@ -27,7 +27,7 @@ import { CompCommentsPanel } from '../components/CompCommentsPanel';
 import type { PlazaSession } from '../shared/plazaApi';
 import { CovenantEmblemSvg, TransferEquipmentSvg } from '../components/StrongholdSvgIcons';
 import { EquipIcon } from '../desktop/EquipIcon';
-import { buildStaticCompGuideTacticalBrief } from '../desktop/compGuideTacticalBrief';
+import { buildStaticCompGuideTacticalBrief, transferRecipientLabel } from '../desktop/compGuideTacticalBrief';
 
 const OperatorDetails = lazy(() =>
   import('../components/OperatorDetails').then(m => ({ default: m.OperatorDetails })),
@@ -196,11 +196,7 @@ export const MobileGuide = memo(function MobileGuide({
   });
   const activePhase = phases[automaticPhaseIndex] || phases[0];
   const action = pace.currentAction || comp.strategistTip || '按当前经济与来牌节奏稳步过渡。';
-  const relevant = activePhase ? roundOperators(comp, activePhase, action) : [];
-  const named = mentionedOperators(action);
-  const operators = activePhase
-    ? [...(named.length ? relevant : []), ...(activePhase.fieldOperators || []).filter(op => !named.includes(op.name))].slice(0, 4)
-    : [];
+  const { mentioned: named, operators } = roundGuideTargets(comp, activePhase, action, pace.recommendedTier);
 
   // 当前阶段核心去重清单（用于已抓进度与缺卡清单）
   const phaseTargets = useMemo<string[]>(() => {
@@ -277,7 +273,6 @@ export const MobileGuide = memo(function MobileGuide({
   );
 
   if (overlayMode) {
-    const roundFocusOps = operators.length > 0 ? operators : (activePhase?.fieldOperators || []).slice(0, 6);
     const boardOps = phase?.fieldOperators || [];
     const highGroundOps = boardOps.filter(op => inferOperatorElevation(op, activeCatalog) === 'high');
     const groundOps = boardOps.filter(op => inferOperatorElevation(op, activeCatalog) !== 'high');
@@ -405,7 +400,7 @@ export const MobileGuide = memo(function MobileGuide({
             </div>
 
             <div className="m-ov-op-grid" aria-label="本回合重点搜牌">
-              {roundFocusOps.map((op, idx) => renderOverlayOpCard(op, idx, 'ov-round'))}
+              {operators.map((op, idx) => renderOverlayOpCard(op, idx, 'ov-round'))}
             </div>
 
             <div className="m-ov-sec-head">
@@ -557,7 +552,7 @@ export const MobileGuide = memo(function MobileGuide({
                           </span>
                         </div>
                         <div className="m-ov-loadout-meta">
-                          <span>给 {item.recipients.slice(0, 2).join('/')}</span>
+                          <span>{transferRecipientLabel(item.recipients)}</span>
                           {item.freeSources.length > 0 && <small>{item.freeSources[0]}白送</small>}
                         </div>
                       </div>

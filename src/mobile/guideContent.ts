@@ -1,32 +1,90 @@
 // 青逝痕 Tenkinoko 制作
 import { PRTS_OPERATOR_TIERS, resolveOperatorAvatars } from '../data/prtsAvatars';
+import { PACT_OPERATORS } from '../data/pactEncyclopedia';
+import { romanTiers } from '../data/seasonCatalog';
 import { TRANSFER_ITEM_RECIPES, type CompPhase, type MetaCompGuide } from '../data/strongholdData';
 
 export type GuideOperator = CompPhase['fieldOperators'][number];
-const aliases: Record<string, string> = { 小羊: '艾雅法拉', 奶羊: '纯烬艾雅法拉', 塞爹: '塞雷娅', 罗比: '罗比菈塔', 火陈: '赤刃明霄陈' };
+const aliases: Record<string, string> = { 小羊: '艾雅法拉', 奶羊: '纯烬艾雅法拉', 塞爹: '塞雷娅', 罗比: '罗比菈塔', 火陈: '赤刃明霄陈', 大丑: '暴躁铁皮' };
+const canonicalName = (name: string) => resolveOperatorAvatars(name)[0]?.cleanName || name;
+const strategyUnits = new Map(PACT_OPERATORS.filter(op => op.isHidden).flatMap(op => {
+  const name = op.name.replace(/[“”]/g, '');
+  return [name, canonicalName(name)].map(key => [key, romanTiers[op.tier - 1]] as const);
+}));
+const operatorPattern = new RegExp([...new Set([...Object.keys(PRTS_OPERATOR_TIERS), ...Object.keys(aliases), ...strategyUnits.keys()])]
+  .sort((a, b) => b.length - a.length).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+const singleLeft = /(?:^|[^\p{L}\p{N}_]|[抓找搜补买拿给换留追上挂选出与和或]|拿到|补齐|搜到|精锐)$/u;
+const singleRight = /^(?:$|[^\p{L}\p{N}_]|[与和或]|再[抓找搜补买拿]|[123一二三]?技能|带|装备|佩戴|携带|配|转|合成|精锐|对子|过渡|稳血|守线|上场|到手|站位|补位)/u;
+const nonShopPrefix = /(?:外援\s*(?:锁|必带|选)|(?:锁定?|自选|自带)外援|策略技能|预设技能|技能预设|技能(?:套)?给)[^抓买拿搜找补]*$/;
+const nonShopSuffix = /^\s*(?:(?:特勤)?策略|预设技能|技能预设|外援锁)/;
 
-// 先匹配完整姓名，避免把“纯烬艾雅法拉”再次当成“艾雅法拉”。
-export function mentionedOperators(text: string): string[] {
-  let remaining = text;
-  const found: { name: string; index: number }[] = [];
-  const names = [...Object.keys(PRTS_OPERATOR_TIERS), ...Object.keys(aliases)].sort((a, b) => b.length - a.length);
-  for (const name of names) {
-    const index = remaining.indexOf(name);
-    if (index < 0 || (name === '余' && !/[抓找补给换]余|【余】|余[123一二三技与和]/.test(remaining))) continue;
-    found.push({ name: aliases[name] || name, index });
-    remaining = remaining.replaceAll(name, ' '.repeat(name.length));
+// 保留每次命中的原文位置，避免从「阿戈尔转给阿」倒查姓名时错取第一个「阿」。
+export function* operatorMentionsInClause(clause: string) {
+  for (const match of clause.matchAll(operatorPattern)) {
+    const raw = match[0];
+    const before = clause.slice(0, match.index);
+    const after = clause.slice(match.index + raw.length);
+    const prefix = nonShopPrefix.test(before);
+    const suffix = nonShopSuffix.test(after);
+    if (raw.length === 1 && ((!singleLeft.test(before) && !prefix) || (!singleRight.test(after) && !suffix))) continue;
+    yield { name: aliases[raw] || raw, before, after, nonShop: prefix || suffix };
   }
-  return [...new Set(found.sort((a, b) => a.index - b.index).map(item => item.name))];
 }
 
-export function roundOperators(comp: MetaCompGuide, phase: CompPhase | undefined, action: string): GuideOperator[] {
-  const all = [...(phase?.fieldOperators || []), ...(phase?.benchOperators || []), ...comp.phases.flatMap(p => p.fieldOperators)];
-  const names = mentionedOperators(action);
-  if (!names.length) return (phase?.fieldOperators || []).slice(0, 3);
-  return names.map(name => {
-    const known = all.find(op => resolveOperatorAvatars(op.name).some(item => item.cleanName === name));
-    return { name, tier: PRTS_OPERATOR_TIERS[name] || known?.tier || '', role: known && 'role' in known ? known.role : '本回合提及', note: known?.note };
+function scanOperatorMentions(text: string) {
+  const names = new Set<string>();
+  const excluded = new Set<string>();
+  for (const clause of text.split(/[，,。；;！!？?\n]/)) {
+    for (const { name, nonShop } of operatorMentionsInClause(clause)) {
+      if (nonShop) excluded.add(canonicalName(name));
+      else names.add(name);
+    }
+  }
+  for (const name of names) excluded.delete(canonicalName(name));
+  return { names: [...names], excluded };
+}
+
+export function mentionedOperators(text: string): string[] {
+  return scanOperatorMentions(text).names;
+}
+
+export function tierRank(tier = ''): number {
+  const label = String(tier).trim().normalize('NFKC').toUpperCase();
+  return /^[1-6]$/.test(label) ? Number(label) : romanTiers.findIndex(value => value === label) + 1;
+}
+
+export function roundGuideTargets(comp: MetaCompGuide, phase: CompPhase | undefined, action: string, recommendedTier?: number) {
+  const { names, excluded } = scanOperatorMentions(action);
+  const maxTier = recommendedTier === 1 ? 1 : Math.min(6, (recommendedTier ?? 6) + 1);
+  const eligible = (op: { name: string; tier: string }) => {
+    const clean = canonicalName(op.name);
+    if (excluded.has(clean)) return false;
+    if (recommendedTier === undefined || strategyUnits.has(clean)) return true;
+    const tier = tierRank(PRTS_OPERATOR_TIERS[clean] || op.tier);
+    return tier > 0 && tier <= maxTier;
+  };
+  const field = (phase?.fieldOperators ?? []).filter(eligible);
+  const bench = (phase?.benchOperators ?? []).filter(eligible);
+  const all = [...(phase?.fieldOperators ?? []), ...(phase?.benchOperators ?? []), ...comp.phases.flatMap(p => p.fieldOperators)];
+  const seen = new Set<string>();
+  const mentioned = names.flatMap(name => {
+    const clean = canonicalName(name);
+    const known = all.find(op => resolveOperatorAvatars(op.name).some(item => item.cleanName === clean));
+    const op = { name: known && strategyUnits.has(known.name) ? known.name : name,
+      tier: PRTS_OPERATOR_TIERS[name] || strategyUnits.get(name) || known?.tier || '',
+      role: known && 'role' in known ? known.role : '本回合提及', note: known?.note };
+    if (seen.has(clean) || !eligible(op)) return [];
+    seen.add(clean);
+    return [op];
   });
+  const focused = new Set(field.filter(op => resolveOperatorAvatars(op.name).some(item => seen.has(item.cleanName))));
+  const operators = [...mentioned, ...field.filter(op => !focused.has(op))].slice(0, 4);
+  return { mentioned, focused, operators, field, bench };
+}
+
+export function roundOperators(comp: MetaCompGuide, phase: CompPhase | undefined, action: string, recommendedTier?: number): GuideOperator[] {
+  const { mentioned, field } = roundGuideTargets(comp, phase, action, recommendedTier);
+  return mentioned.length ? mentioned : field.slice(0, 3);
 }
 
 export function loadoutTags(op: GuideOperator): string[] {

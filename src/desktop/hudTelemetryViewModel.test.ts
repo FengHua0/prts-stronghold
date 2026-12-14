@@ -3133,6 +3133,26 @@ test('HUD v2 guide font size helpers clamp cleanly and persist in storage', () =
   assert.equal(writeHudV2GuideFontPx(14, brokenStorage), 14);
 });
 
+test('HUD 收起时 R1 只显示本阶段可拿的干员，空位不从终盘或建议名单补超本牌', async () => {
+  const { default: HudStripApp } = await import('./HudStripApp');
+  const picks = (id: string) => {
+    const comp = META_COMPS.find(c => c.id === id)!;
+    const html = renderToStaticMarkup(createElement(HudStripApp, {
+      previewState: {
+        open: true, locked: false, scale: 'md', dock: 'center', leftMode: 'auto', collapsed: true,
+        shortcut: '', shortcutAvailable: false, status: 'listening', report: null,
+        guide: { round: 1, selectedCompId: comp.id, compTitle: comp.title, paceTip: '', suggestedOperators: ['魔王', '锏'] },
+      },
+      ribbonV2: true, initialExpanded: false, initialRibbonTab: 'round',
+    }));
+    assert.match(html, /R01·1本/);
+    return [...html.matchAll(/title="本回合优先拿牌：([^"]+)"/g)].map(m => m[1]);
+  };
+  assert.deepEqual(picks('aegir-clemencia-erosion'), ['幽灵鲨']);
+  assert.deepEqual(picks('ursus-gravel-machine'), ['野鬃', '折桠', '暴躁铁皮']);
+  assert.deepEqual(picks('fuzou-tier1-leithanien'), []);
+});
+
 test('HudStripApp v2 renders Plan-B guide font stepper and locked inner-scroll layout for global & round tabs', async () => {
   const { default: HudStripApp } = await import('./HudStripApp');
   const lockedGuidePreview = {

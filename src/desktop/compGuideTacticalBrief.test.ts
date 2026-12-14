@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getActiveSeasonCatalog, type SeasonEquipEntry } from '../data/seasonCatalog';
-import type { CompPhase, MetaCompGuide } from '../data/strongholdData';
+import { META_COMPS, TRANSFER_ITEM_RECIPES, type CompPhase, type MetaCompGuide } from '../data/strongholdData';
+import { evaluateCompUnderBans } from '../utils/tacticalLogic';
+import { createDefaultWorkshopLineup, workshopLineupToMetaCompGuide } from './lineupWorkshopModel';
 import { readBattleReport } from './battleReportData';
 import {
   buildCompGuideTacticalBrief,
   computeFittingLoadoutCount,
   filterSupplementalEquipmentTips,
   isRedundantEquipmentTip,
+  transferRecipientLabel,
   type BuildCompGuideBriefInput,
 } from './compGuideTacticalBrief';
 
@@ -51,13 +54,13 @@ test('中期合并目标盟约，保留完整配装说明，按核心优先列�
   assert.deepEqual(brief.actionBullets, ['【推导】保留变形同构体']);
   assert.deepEqual(brief.equipmentBullets, comp.equipmentTips);
   assert.equal(brief.isSynthesizedEquipmentFallback, false);
-  assert.deepEqual(brief.matchedTransferRecipeIds, ['trans-kjerag', 'trans-ursus']);
-  assert.equal(brief.featuredLoadouts.length, 2);
-  const item = brief.featuredLoadouts[0];
-  assert.equal(item.kind, 'transfer');
+  assert.deepEqual(brief.matchedTransferRecipeIds, []);
+  assert.equal(brief.featuredLoadouts.length, 3);
+  const item = brief.featuredLoadouts.find(i => i.kind === 'equip' && i.name === '谢拉格不融冰')!;
+  assert.equal(item.kind, 'equip');
   assert.equal(item.stageBound, true);
-  assert.ok(item.baseTrapId);
-  assert.deepEqual(item.recipients, ['霍尔海雅', '空弦']);
+  assert.ok(item.trapId);
+  assert.equal(item.holderOp, '空弦');
   const card = brief.transitionCard;
   assert.equal(card.kind, 'next-phase');
   assert.equal(card.nextPhaseIndex, 2);
@@ -67,6 +70,120 @@ test('中期合并目标盟约，保留完整配装说明，按核心优先列�
     { name: '空弦', tier: 'IV', isCore: true, poolRemaining: 0, inShop: false },
     { name: '霍尔海雅', tier: 'VI', isCore: false, poolRemaining: null, inShop: false },
   ]);
+});
+
+test('所有转职底材单穿均为普通装备，同构体分在其他人或其他句也不能凑配方', () => {
+  for (const recipe of TRANSFER_ITEM_RECIPES) {
+    const base = recipe.baseEquipmentName;
+    const comp = guide([phase({ fieldOperators: [op('砾', 'II', '', `带${base}`), op('空弦', 'III', '', '变形同构体')] })],
+      { equipmentTips: [`保留变形同构体。${base}给砾。`], coreHighlight: '零转职' });
+    const brief = buildCompGuideTacticalBrief(input(comp));
+    assert.deepEqual(brief.matchedTransferRecipeIds, [], base);
+    const item = brief.allFeaturedLoadouts.find(i => i.kind === 'equip' && i.name === base)!;
+    assert.equal(item.kind, 'equip');
+    assert.equal(item.holderOp, '砾');
+  }
+  const comp = guide([phase({ fieldOperators: [op('砾', 'II', '', '没有变形同构体+维式重锤')] })],
+    { equipmentTips: ['变形同构体+坚固维式重锤', '不转精准，单带精准狙击镜'] });
+  assert.deepEqual(buildCompGuideTacticalBrief(input(comp)).matchedTransferRecipeIds, []);
+});
+
+test('零转职配装保留六件普通散件及各自佩戴者，不按全局推荐人分配', () => {
+  const pairs = [
+    ['玛恩纳', '精准狙击镜'], ['瑕光', '灵巧涡轮手套'], ['锏', '维式重锤'],
+    ['砾', '伊比利亚骨刺刀'], ['史尔特尔', '坚守盾牌'], ['耀骑士临光', '叙拉古正装'],
+  ];
+  const catalog = getActiveSeasonCatalog();
+  const lineup = createDefaultWorkshopLineup(catalog);
+  lineup.stages[0].units = pairs.map(([opId, equip]) => ({
+    opId, tier: catalog.operatorByName.get(opId)!.tier, skill: 1, isCore: true, equips: [equip], note: '',
+  }));
+  const comp = workshopLineupToMetaCompGuide(lineup, catalog);
+  const brief = buildCompGuideTacticalBrief(input(comp));
+  assert.deepEqual(brief.matchedTransferRecipeIds, []);
+  assert.deepEqual(new Map(brief.allFeaturedLoadouts.filter(i => i.kind === 'equip').map(i => [i.holderOp, i.name])), new Map(pairs.map(([name, equip]) => [name, equip])));
+});
+
+test('大嘴莫布六卡和 Pith 阿戈尔：按工坊实际双持者配转职，优先于同名散件、文本及推荐人', () => {
+  const catalog = getActiveSeasonCatalog();
+  const cases = [
+    { strategist: '大嘴莫布', target: '不屈', base: '不屈弹射器', holder: '耀骑士临光', single: '砾',
+      others: ['玛恩纳', '风丸', '史尔特尔', '瑕光'], tip: '不屈转给玛恩纳' },
+    { strategist: 'Pith', target: '阿戈尔', base: '阿戈尔重刃', holder: '帕拉斯', single: '斯卡蒂',
+      others: ['盟约·辅助干员', '锏', '浊心斯卡蒂', '幽灵鲨'], tip: '阿戈尔转给锏' },
+    { strategist: 'Pith', target: '维多利亚', base: '维式重锤', holder: '锏', single: '哈洛德',
+      others: ['灵知', '塞雷娅', '魔王', '佩佩'], tip: '维多利亚转给塞雷娅' },
+  ];
+  for (const c of cases) {
+    const lineup = createDefaultWorkshopLineup(catalog);
+    lineup.strategist = c.strategist;
+    lineup.summary.gear = c.tip;
+    lineup.stages[0].units = [c.single, ...c.others, c.holder].map(opId => ({
+      opId, tier: catalog.operatorByName.get(opId)!.tier, skill: 1, isCore: opId === c.holder,
+      equips: opId === c.holder ? [c.base, '变形同构体'] : opId === c.single ? [c.base] : [],
+      note: opId === c.others[1] ? `备选变形同构体 + ${c.base}` : '',
+    }));
+    const comp = { ...workshopLineupToMetaCompGuide(lineup, catalog), sourceKind: 'plaza' as const, id: 'plaza-lineup' };
+    const bans = { bannedCovenants: [], bannedOperators: [] };
+    const brief = buildCompGuideTacticalBrief({ comp, bans, evaluation: evaluateCompUnderBans(comp, bans), phaseIndex: 0, round: 1, catalog });
+    const transfers = brief.allFeaturedLoadouts.filter(i => i.kind === 'transfer');
+    assert.deepEqual(transfers.map(t => [t.targetCovenant, t.recipients]), [[c.target, [c.holder]]]);
+    const single = brief.allFeaturedLoadouts.find(i => i.kind === 'equip' && i.name === c.base);
+    assert.ok(single?.kind === 'equip' && single.holderOp === c.single);
+  }
+});
+
+test('转职必须有明确佩戴依据：备注、整备区指定、原生盟约及赠送者、空态', () => {
+  const comp = guide([phase({
+    fieldOperators: [op('耶拉', 'III', '', '提供谢拉格不融冰'), op('灵知', 'IV', '', '变形同构体+谢拉格不融冰'), op('霍尔海雅', 'IV')],
+    benchOperators: [{ name: '空弦', tier: 'III', note: '整备区' }],
+  })], { equipmentTips: ['谢拉格转给逻各斯；霍尔海雅过渡，凑谢拉格转。'] });
+  const recipients = () => buildCompGuideTacticalBrief(input(comp)).allFeaturedLoadouts
+    .find(i => i.kind === 'transfer')!.recipients;
+  assert.deepEqual(recipients(), []);
+  assert.equal(transferRecipientLabel(recipients()), '凑盟约转职');
+  comp.equipmentTips = ['变形同构体 + 谢拉格不融冰交给【空弦】'];
+  assert.deepEqual(recipients(), ['空弦']);
+  comp.equipmentTips = ['谢拉格转给耶拉'];
+  assert.deepEqual(recipients(), ['耶拉']);
+  comp.phases[0].fieldOperators[2].note = '装备变形同构体+谢拉格不融冰';
+  assert.deepEqual(recipients(), ['霍尔海雅']);
+  assert.equal(transferRecipientLabel(recipients()), '给 霍尔海雅');
+});
+
+test('全部内置阵容的配装佩戴者均在该阵容上阵或整备名单中', () => {
+  for (const comp of META_COMPS) {
+    const roster = new Set(comp.phases.flatMap(p => [...p.fieldOperators, ...p.benchOperators].map(o => o.name)));
+    for (const item of buildCompGuideTacticalBrief(input(comp)).allFeaturedLoadouts) {
+      const names = item.kind === 'transfer' ? item.recipients : item.holderOp ? [item.holderOp] : [];
+      for (const name of names) assert.ok(roster.has(name), `${comp.title}: ${name}`);
+    }
+  }
+});
+
+test('同句盟约和底材中的阿不遮挡真正的单字佩戴者', () => {
+  const comp = guide([phase({ fieldOperators: [op('阿', 'V')] })], { equipmentTips: ['阿戈尔转给【阿】'] });
+  const first = () => buildCompGuideTacticalBrief(input(comp)).allFeaturedLoadouts[0];
+  const transfer = first();
+  assert.ok(transfer.kind === 'transfer');
+  assert.deepEqual(transfer.recipients, ['阿']);
+  comp.equipmentTips = ['阿戈尔重刃给阿'];
+  const equip = first();
+  assert.ok(equip.kind === 'equip');
+  assert.equal(equip.holderOp, '阿');
+});
+
+test('括号内备选分支不借用主配方的同构体和佩戴者，多个转职目标各自归属', () => {
+  const comp = guide([phase({ fieldOperators: [op('陨星', 'I'), op('溯光星源', 'V'), op('温蒂', 'IV')] })], {
+    equipmentTips: ['奥术法阵配变形同构体交给陨星（Ban 陨星则换灵巧涡轮手套给溯光星源）', '可把精准转给温蒂或转伊比利亚开 6 伊保命'],
+  });
+  const items = buildCompGuideTacticalBrief(input(comp)).allFeaturedLoadouts;
+  const recipients = new Map(items.filter(i => i.kind === 'transfer').map(i => [i.targetCovenant, i.recipients]));
+  assert.deepEqual(recipients.get('奥术'), ['陨星']);
+  assert.deepEqual(recipients.get('精准'), ['温蒂']);
+  assert.deepEqual(recipients.get('伊比利亚'), []);
+  assert.equal(recipients.has('灵巧'), false);
+  assert.ok(items.some(i => i.kind === 'equip' && i.name === '灵巧涡轮手套' && i.holderOp === '溯光星源'));
 });
 
 test('终局展示当前席位卡池、禁选、替补与首领提示', () => {
