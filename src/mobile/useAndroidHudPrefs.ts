@@ -66,11 +66,6 @@ export function useAndroidHudPrefs(
     bridge.setCutoutMarginPct(cutoutMarginPct);
     return true;
   });
-  const preview = (durationMs = 8000) => submit(() => {
-    if (!overlay || !bridge?.triggerCalibrationPreview) return false;
-    bridge.triggerCalibrationPreview(durationMs);
-    return true;
-  });
 
   return {
     hudPrefs, setHudPrefs,
@@ -83,7 +78,6 @@ export function useAndroidHudPrefs(
       diagnostics: hudPrefs.diagnostics,
       calibrationError,
       onUpdateCalibration,
-      onTriggerCalibrationPreview: overlay && bridge?.triggerCalibrationPreview ? preview : undefined,
     },
   };
 }

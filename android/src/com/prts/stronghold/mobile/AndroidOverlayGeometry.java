@@ -167,7 +167,10 @@ final class AndroidOverlayGeometry {
         boolean locked() { return pinned != null; }
         HorizontalInsets pin() { return pinned; }
         HorizontalInsets fit() { return locked() ? (pinned == STANDARD ? null : pinned) : anchor; }
-        int fitScale() { return (locked() || confirmed) && fit() != null ? fit().uiScale : 0; }
+        int fitScale() {
+            HorizontalInsets fit = fit();
+            return (locked() || confirmed) && fit != null ? fit.uiScale : 0;
+        }
 
         boolean hasAutomatic() { return anchor != null; }
         void resetAutomatic() { anchor = null; confirmed = false; }
@@ -178,7 +181,7 @@ final class AndroidOverlayGeometry {
             // A delayed confirm for the standard grid cannot silently pin a
             // newly accepted fit (or vice versa).
             if ((fitScale() == 0) != confirmStandard) return false;
-            restore(fitScale() > 0 ? anchor : STANDARD);
+            restore(confirmStandard ? STANDARD : anchor);
             return true;
         }
 
@@ -793,7 +796,7 @@ final class AndroidOverlayGeometry {
         return leftCompanionX(layout, OverlayCalibration.DEFAULT);
     }
     static int leftCompanionX(ScreenLayout layout, OverlayCalibration cal) {
-        OverlayCalibration c = clampCalibrationToScreen(layout, cal != null ? cal : OverlayCalibration.DEFAULT, true);
+        OverlayCalibration c = clampCalibrationToScreen(layout, cal, true);
         float uiFactor = c.leftFactor();
         return Math.max(0, Math.min(layout.fullW - 1, layout.gameLeft
                 + Math.round(150.2f * layout.scale * uiFactor + c.leftOffsetXRef * layout.scale)));
@@ -809,8 +812,7 @@ final class AndroidOverlayGeometry {
         return Math.round(excessY * 0.5f + (207f + (clampedSlot + centerOffsetSlots) * 126.2f) * layout.scale);
     }
     static int leftCompanionSlotY(ScreenLayout layout, int slotIndex, int totalSlots, OverlayCalibration cal) {
-        OverlayCalibration c = cal != null ? cal : OverlayCalibration.DEFAULT;
-        return Math.max(0, Math.min(layout.fullH - 1, rawSlotY(layout, slotIndex, totalSlots, c)));
+        return Math.max(0, Math.min(layout.fullH - 1, rawSlotY(layout, slotIndex, totalSlots, cal)));
     }
     private static int rawSlotY(ScreenLayout layout, int slotIndex, int totalSlots, OverlayCalibration c) {
         int clampedTotal = Math.max(1, Math.min(4, totalSlots));
@@ -822,15 +824,13 @@ final class AndroidOverlayGeometry {
         return Math.round(layout.fullH * 0.5f + (avatarYRef - 540f) * effScale + c.leftOffsetYRef * layout.scale);
     }
     static int leftCompanionSlotPitch(ScreenLayout layout) {
-        return Math.max(1, Math.round(126.2f * layout.scale));
+        return leftCompanionSlotPitch(layout, OverlayCalibration.DEFAULT);
     }
     static int leftCompanionSlotPitch(ScreenLayout layout, OverlayCalibration cal) {
-        OverlayCalibration c = cal != null ? cal : OverlayCalibration.DEFAULT;
-        return Math.max(1, Math.round(126.2f * layout.scale * c.leftFactor()));
+        return Math.max(1, Math.round(126.2f * layout.scale * cal.leftFactor()));
     }
     static RectInt leftCompanionAvatarRect(ScreenLayout layout, int slotIndex, int totalSlots, OverlayCalibration cal) {
-        OverlayCalibration c = cal != null ? cal : OverlayCalibration.DEFAULT;
-        return clampRectToScreen(rawAvatar(layout, slotIndex, totalSlots, c), layout.fullW, layout.fullH);
+        return clampRectToScreen(rawAvatar(layout, slotIndex, totalSlots, cal), layout.fullW, layout.fullH);
     }
     private static RectInt rawAvatar(ScreenLayout layout, int slotIndex, int totalSlots, OverlayCalibration c) {
         float effScale = layout.scale * c.leftFactor();
@@ -970,8 +970,7 @@ final class AndroidOverlayGeometry {
         return computeShopSlotRect(layout, visualSlot, OverlayCalibration.DEFAULT);
     }
     static RectInt computeShopSlotRect(ScreenLayout layout, int visualSlot, OverlayCalibration cal) {
-        OverlayCalibration c = cal != null ? cal : OverlayCalibration.DEFAULT;
-        return clampRectToScreen(rawShopSlot(layout, visualSlot, clampCalibrationToScreen(layout, c, false)),
+        return clampRectToScreen(rawShopSlot(layout, visualSlot, clampCalibrationToScreen(layout, cal, false)),
                 layout.fullW, layout.fullH);
     }
     static RectInt rawShopSlot(ScreenLayout layout, int visualSlot, OverlayCalibration c) {

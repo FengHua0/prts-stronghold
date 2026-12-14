@@ -1019,7 +1019,7 @@ test('安卓两版描框库与实时页只有单个校准入口，主应用保�
   const { MobileShopTargetSheet } = await import('./MobileShopTargetSheet');
   const { OverlayCutoutControls } = await import('./MobileCalibrationPanel');
   const controls = renderToStaticMarkup(createElement(OverlayCutoutControls, {
-    onUpdateCalibration() {}, onTriggerCalibrationPreview() {},
+    onUpdateCalibration() {},
   }));
   assert.match(controls, />校准框位<\/button>/);
   assert.doesNotMatch(controls, /试框|8 秒|三步速校/);
@@ -1029,7 +1029,6 @@ test('安卓两版描框库与实时页只有单个校准入口，主应用保�
         ...parseHudPrefsJson(raw), open: true, initialCalibrationOpen, productMode, overlay, enabled: true,
         onToggleEnabled() {}, onClose() {}, onSetCutoutMarginPct() { assert.fail('渲染不得写入屏距'); },
         onUpdateCalibration() { assert.fail('渲染不得写入校准'); },
-        onTriggerCalibrationPreview() { assert.fail('渲染不得试框'); },
       }));
     const compact = render(hudSnapshot, true, false);
     assert.equal(compact.match(/>校准框位<\/button>/g)?.length, 1);

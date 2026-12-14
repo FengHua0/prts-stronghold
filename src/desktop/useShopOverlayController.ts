@@ -69,7 +69,6 @@ export interface ShopOverlayController {
   openModal: (view?: 'pick' | 'calibrate') => void;
   closeModal: () => void;
   updatePrefs: (patch: Partial<ShopOverlayPrefs>) => Promise<GameOverlayBridgeState | null>;
-  triggerCalibration: (durationMs?: number) => Promise<GameOverlayBridgeState | null>;
   barState: ShopOverlayBarState;
 }
 
@@ -120,7 +119,6 @@ function isSameOverlayBridgeUiState(
     && JSON.stringify(prev.activeCalibration) === JSON.stringify(next.activeCalibration)
     && prev.shopProtocolPriority === next.shopProtocolPriority
     && prev.keepVisibleWhenUnfocused === next.keepVisibleWhenUnfocused
-    && prev.calibrationPreview === next.calibrationPreview
     && prev.calibrationPending === next.calibrationPending
     && prev.visible === next.visible
     && prev.clientSource === next.clientSource
@@ -453,22 +451,6 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
     [bridge],
   );
 
-  const triggerCalibration = useCallback(
-    async (durationMs = 8000): Promise<GameOverlayBridgeState | null> => {
-      if (!bridge) return null;
-      try {
-        const nextState = await bridge.triggerCalibration(durationMs);
-        if (nextState) {
-          setBridgeState(prev => (isSameOverlayBridgeUiState(prev, nextState) ? prev : nextState));
-        }
-        return nextState ?? null;
-      } catch {
-        return null;
-      }
-    },
-    [bridge],
-  );
-
   const toggleEnabled = useCallback(
     (next: boolean) => {
       void updatePrefs({ enabled: next });
@@ -509,7 +491,6 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
     openModal,
     closeModal,
     updatePrefs,
-    triggerCalibration,
     barState,
   };
 }

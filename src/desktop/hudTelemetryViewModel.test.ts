@@ -3415,6 +3415,7 @@ test('2-player duo and 3-player trio private rooms filter unfilled phantom seats
     initialCompanions: duoComp,
     initialShopUiVisible: false,
     initialCompanionUiVisible: false,
+    demoMode: true,
     initialCalibrationPreview: true,
     initialViewport: { width: 1920, height: 1080 },
   }));
@@ -3641,7 +3642,7 @@ test('左栏只用当席有效人数：层数、库存、同名更正、清空�
   assert.match(html, /投资1\/3/);
   assert.doesNotMatch(html, /叙拉2\/3/);
   const preview = renderToStaticMarkup(createElement(GameOverlayApp, {
-    initialCompanions: hud, initialCalibrationPreview: true,
+    initialCompanions: hud, demoMode: true, initialCalibrationPreview: true,
     initialPayload: { matchKey: 'preview', active: false, totalSlots: 4, shopMarkers: [], uiScale: 100, upgradeTargetLevel: null },
   }));
   assert.equal((preview.match(/data-testid="overlay-cal-comp-/g) ?? []).length, 2);

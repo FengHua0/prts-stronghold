@@ -1279,7 +1279,6 @@ export default function TelemetryApp({
           bannedCovenants={liveReport?.bannedCovenants}
           prefs={shopOverlay.prefs}
           onUpdatePrefs={shopOverlay.updatePrefs}
-          onTriggerCalibration={shopOverlay.triggerCalibration}
           safeGpu={shopOverlay.safeGpu}
           productMode="telemetry"
           initialView={shopOverlay.modalInitialView}

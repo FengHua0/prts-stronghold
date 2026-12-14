@@ -138,7 +138,7 @@ export function parseHudPrefsJson(
   const shopHighlight = typeof obj.shopHighlight === 'boolean' ? obj.shopHighlight : defaults.shopHighlight;
   const rawCutout = obj.cutoutMarginPct;
   const cutoutMarginPct = typeof rawCutout === 'number' && Number.isFinite(rawCutout)
-    ? (rawCutout < 0 ? -1 : Math.max(0, Math.min(12, Math.trunc(rawCutout))))
+    ? (rawCutout < 0 ? -1 : Math.min(12, Math.trunc(rawCutout)))
     : defaults.cutoutMarginPct;
   const clampInt = (val: unknown, min: number, max: number, fallback: number): number =>
     typeof val === 'number' && Number.isFinite(val) ? Math.max(min, Math.min(max, Math.trunc(val))) : fallback;
@@ -201,7 +201,7 @@ export function parseHudPrefsJson(
   };
 }
 
-export function resetCalibrationPatch(supportsShopPositionLock: boolean, supportsLeftPositionLock = false): Partial<AndroidOverlayCalibration> {
+export function resetCalibrationPatch(supportsShopPositionLock = false, supportsLeftPositionLock = false): Partial<AndroidOverlayCalibration> {
   const patch: Partial<AndroidOverlayCalibration> = { ...DEFAULT_ANDROID_OVERLAY_CALIBRATION };
   if (!supportsShopPositionLock) delete patch.shopPositionLocked;
   if (!supportsLeftPositionLock) {
@@ -224,7 +224,7 @@ export function calibrationFrame(state: CalibrationState, target: CalibrationTar
   // 与原生 withDetectedScale 一致：手动 UI 缩放优先。单框微调不计入基准，锁定确认仍看原始 fit。
   const manual = calibration.uiScalePct !== 100;
   const hint = (left ? diagnostics.leftHintScale : diagnostics.shopHintScale) ?? 0;
-  const detected = fit >= 90 && fit <= 100;
+  const detected = fit > 0;
   const baseScale = !manual && detected ? fit : calibration.uiScalePct;
   const status = locked ? `已锁定 · ${baseScale}%`
     : !ready ? (overlay ? '等待游戏' : '打开悬浮窗')
@@ -243,7 +243,6 @@ export interface AndroidHudBridge {
   requestAlignment?(): void;
   setCutoutMarginPct?(pct: number): void;
   setOverlayCalibration?(json: string): void;
-  triggerCalibrationPreview?(durationMs: number): void;
 }
 
 // 通知可能是增量，也可能是延迟送达的旧快照。冲突字段以此刻的原生读数为准。

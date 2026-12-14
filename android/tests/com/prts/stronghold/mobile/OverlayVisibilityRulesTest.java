@@ -25,7 +25,7 @@ public final class OverlayVisibilityRulesTest {
     }
 
     public static void main(String[] args) throws Exception {
-        testCaptureRecoveryAndGuides();
+        testCaptureRecoveryAndPicking();
         testTextureBank();
         testHotReadRulesAndClamping();
         testClockCandidatesAndAsymmetricSelector();
@@ -37,7 +37,7 @@ public final class OverlayVisibilityRulesTest {
         System.out.println("OverlayVisibilityRules: " + checks + " checks passed");
     }
 
-    private static void testCaptureRecoveryAndGuides() {
+    private static void testCaptureRecoveryAndPicking() {
         OverlayVisibilityController.FrameHealth health = new OverlayVisibilityController.FrameHealth();
         health.reset(1000);
         check(!health.needsRebind(4999, 0, 4000, true), "first-frame grace");
@@ -50,8 +50,8 @@ public final class OverlayVisibilityRulesTest {
         check(!health.needsRebind(150000, 100005, 4000, false), "no recovery offscreen");
         OverlayVisibilityController c = new OverlayVisibilityController();
         OverlayVisibilityRules rules = OverlayVisibilityRules.defaults();
-        check("未授权".equals(c.leftStatus()) && c.canShowGuide(true),
-                "explicit guide draws both without capture while business overlay stays off");
+        check("未授权".equals(c.leftStatus()) && c.canPick(true, true, rules),
+                "manual picking works without capture while business overlay stays off");
         c.onProjectionStarted(1, 1000);
         check("识别中".equals(c.leftStatus()), "first frame not reported as avoidance");
         c.observeVerdict(1, verdict(true, false, false, ""), 1100, rules);
@@ -59,16 +59,16 @@ public final class OverlayVisibilityRulesTest {
         check(c.observeVerdict(1, verdict(false, false, false, "no_board_chrome"), 1300, rules).leftVisible,
                 "one uncertain sample cannot blink the strip");
         check(!c.observeVerdict(1, verdict(false, false, true, "modal_texture"), 1400, rules).leftVisible
-                && c.canShowGuide(true), "modal veto immediate, guide independent");
-        check(c.checkStall(5000, rules) && "恢复中".equals(c.leftStatus()) && c.canShowGuide(true), "stall is not a modal");
+                && c.canPick(true, true, rules), "modal veto immediate, picking independent");
+        check(c.checkStall(5000, rules) && "恢复中".equals(c.leftStatus()) && c.canPick(true, true, rules), "stall is not a modal");
         check(c.stalled(5001, rules), "an existing stall remains observable");
         c.markCleanFrameRequiredFrom(5010);
         check(c.canPick(true, true, rules) && !c.isLeftAllowed(5011, rules) && !c.isShopAllowed(5011, rules),
                 "drawer pause cannot reject a manual pick or approve an old frame");
         c.onProjectionAuthLost(2, 5100);
         c.markCleanFrameRequiredFrom(5110);
-        check("重新授权".equals(c.leftStatus()) && c.canShowGuide(true) && !c.canShowGuide(false),
-                "revoked token never required for a safe guide");
+        check("重新授权".equals(c.leftStatus()) && c.canPick(true, true, rules) && !c.canPick(false, true, rules),
+                "manual picking after revocation still requires a usable screen");
         AndroidOverlayGeometry.ScreenLayout layout = AndroidOverlayGeometry.computeScreenLayout(2750,1260,126,0,-1,2.4f,-1,-1,1);
         check(layout.gameLeft == 126 && layout.gameW == 2624, "asymmetric notch is not doubled");
     }
@@ -617,11 +617,11 @@ public final class OverlayVisibilityRulesTest {
         check(!ctrl.isLeftAllowed(2800, rules) && ctrl.isShopAllowed(2800, rules), "overview permits only ordinary shop");
         ctrl.observeVerdict(1, verdict(false, false, true, "modal_dark_scrim"), 3000, rules);
         check(!ctrl.isLeftAllowed(3000, rules) && !ctrl.isShopAllowed(3000, rules), "modal still vetoes both business regions");
-        check(ctrl.canShowGuide(true) && ctrl.canPick(true, true, rules), "modal cannot abort a manual session");
+        check(ctrl.canPick(true, true, rules), "modal cannot abort a manual session");
         check(ctrl.checkStall(3100 + rules.frameStallMs, rules) && ctrl.canPick(true, true, rules),
                 "stalled capture cannot drop the touch layer");
         ctrl.onBackgrounded(2, 7000);
-        check(!ctrl.canShowGuide(true) && !ctrl.canPick(true, true, rules), "background never draws or intercepts");
+        check(!ctrl.canPick(true, true, rules), "background never draws or intercepts");
         ctrl.onProjectionAuthLost(3, 7200);
         check(ctrl.canPick(true, true, rules) && !ctrl.isLeftAllowed(7250, rules) && !ctrl.isShopAllowed(7250, rules),
                 "revoked consent allows manual alignment only, not automatic data");
@@ -643,8 +643,8 @@ public final class OverlayVisibilityRulesTest {
                 && !ctrl.isLeftAllowed(1500L, rules) && !ctrl.isShopAllowed(1500L, rules),
             "system revocation after background degrades to AUTH_LOST without falsely restoring visibility");
 
-        check("revoked".equals(CovenantScanService.alignmentStatus()) && ctrl.canShowGuide(true),
-            "the calibration panel reports lost consent without disabling manual guides");
+        check("revoked".equals(CovenantScanService.alignmentStatus()) && ctrl.canPick(true, true, rules),
+            "the calibration panel reports lost consent without disabling manual picking");
 
         // Explicit user stop resets to IDLE
         OverlayService.onVisualProjectionStarted(2000L);
@@ -663,13 +663,13 @@ public final class OverlayVisibilityRulesTest {
         check(centerR != null && centerR.x == 108 + (2400 - 108 - 420) / 2, "center-docked ribbon centers within usable width");
         check(rightR != null && rightR.x == 2400 - 40 - 420, "right-docked ribbon aligns flush right");
 
-        // 2. Overlap budget across 4 pass-through windows (left + shop + locked ribbon + calibration preview)
-        AndroidOverlayGeometry.RectInt fullCal = new AndroidOverlayGeometry.RectInt(0, 0, 2400, 1080);
+        // 2. Overlap budget across live pass-through windows (left + shop + locked ribbon)
         AndroidOverlayGeometry.RectInt leftBox = new AndroidOverlayGeometry.RectInt(150, 20, 380, 620);
         AndroidOverlayGeometry.RectInt shopBox = new AndroidOverlayGeometry.RectInt(150, 560, 1200, 320);
-        AndroidOverlayGeometry.RectInt[] all4 = new AndroidOverlayGeometry.RectInt[]{ leftBox, shopBox, leftR, fullCal };
-        int maxDepth = AndroidOverlayGeometry.maxOverlapDepthForIndex(all4, 0);
-        check(maxDepth == 3, "triple overlap detected accurately with left-docked ribbon");
+        AndroidOverlayGeometry.RectInt[] windows = { leftBox, shopBox, leftR };
+        check(AndroidOverlayGeometry.maxOverlapDepthForIndex(windows, 0) == 2, "disjoint overlaps are not cumulative");
+        windows[2] = AndroidOverlayGeometry.computeDockedRibbonBounds("left", 30, 560, 420, 72, 2400, 108, 0);
+        check(AndroidOverlayGeometry.maxOverlapDepthForIndex(windows, 0) == 3, "triple overlap detected with moved ribbon");
 
         final int NOT_TOUCHABLE = 16, NOT_FOCUSABLE = 8, NOT_TOUCH_MODAL = 32;
         int validFlags = NOT_TOUCHABLE | NOT_FOCUSABLE | NOT_TOUCH_MODAL;

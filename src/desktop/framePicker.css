@@ -31,47 +31,20 @@
   background: var(--go-comp-glass);
   border-radius: 2px;
 }
-.go-pick-tools strong { color: var(--go-comp-sec); }
 .go-pick-tools button:disabled { opacity: .5; cursor: default; }
-.go-pick-tools .go-pick-actions { gap: 4px; }
 .go-pick-actions button { white-space: nowrap; }
 .go-pick-box { text-shadow: 0 1px 2px var(--go-comp-glass); font-weight: 700; }
 @media (max-width: 460px) {
   .go-pick-tools { font-size: 11px; }
   .go-pick-actions button { padding: 4px 2px; }
 }
-.go-pick-head,
 .go-pick-actions {
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 8px;
-}
-.go-pick-steps {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
   gap: 4px;
-}
-.go-pick-step {
-  padding: 2px 6px;
-  border-radius: 2px;
-  border: 1px solid var(--go-comp-line);
-  background: color-mix(in srgb, var(--go-comp-glass) 88%, transparent);
-  color: var(--go-comp-muted);
-  font-size: 0.85em;
-  font-weight: 700;
-}
-.go-pick-step.is-current {
-  border-color: var(--go-comp-sec);
-  background: color-mix(in srgb, var(--go-comp-sec) 18%, var(--go-comp-glass));
-  color: var(--go-comp-sec);
-}
-.go-pick-step.is-done {
-  border-color: color-mix(in srgb, var(--go-comp-ok) 65%, transparent);
-  color: var(--go-comp-ok);
 }
 .go-pick-status {
   flex: 1 0 100%;
@@ -79,28 +52,6 @@
   font-weight: 700;
   color: var(--go-comp-text);
 }
-.go-pick-count-group,
-.go-pick-auto-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.go-pick-auto-badge {
-  padding: 4px 8px;
-  border-radius: 2px;
-  border: 1px solid color-mix(in srgb, var(--go-comp-sec) 55%, var(--go-comp-line));
-  border-left: 3px solid var(--go-comp-sec);
-  background: color-mix(in srgb, var(--go-comp-sec) 12%, var(--go-comp-glass));
-  color: var(--go-comp-text);
-  font-weight: 700;
-}
-.go-pick-tools .go-pick-override-btn {
-  padding: 4px 7px;
-  font-size: 0.85em;
-  border-color: var(--go-comp-line);
-  color: var(--go-comp-text-sec);
-}
-.go-pick-tools small { width: 100%; text-align: center; color: var(--go-comp-text-sec); }
 .go-pick-tools button {
   cursor: pointer;
   background: var(--go-comp-glass);
@@ -130,4 +81,3 @@
   background: var(--go-comp-glass);
 }
 .go-pick-box { border: 2px solid; outline: 1px solid var(--go-comp-glass); }
-.go-root .go-cal-pill { max-width: calc(100% - 36px); border-radius: 2px; white-space: normal; }

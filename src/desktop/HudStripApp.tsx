@@ -128,7 +128,7 @@ import {
   type ShopTargetEntry,
   type ShopTargetTier,
 } from './shopTargetStore';
-import { FrameSessionControls, FrameStatus, FrameTools, useFrameEditing } from './ShopPositionLock';
+import { FrameSessionControls, FrameStatus, FrameUndo, getFrameEditing } from './ShopPositionLock';
 import './desktop.css';
 import './battleReports.css';
 import './closureTheme.css';
@@ -708,7 +708,7 @@ export default function HudStripApp({
   const [paceTipExpanded, setPaceTipExpanded] = useState(false);
   const [expandedBondSeat, setExpandedBondSeat] = useState<number | null>(null);
   const [companionCalOpen, setCompanionCalOpen] = useState(initialCalibrationOpen);
-  const [calActionFeedback, setCalActionFeedback] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
+  const [calActionFeedback, setCalActionFeedback] = useState('');
   const [calTarget, setCalTarget] = useState<'left' | 'shop'>('left');
   const [storageTick, setStorageTick] = useState(0);
   const [localCollapsed, setLocalCollapsed] = useState<boolean>(() =>
@@ -2438,7 +2438,7 @@ export default function HudStripApp({
     () => normalizeShopOverlayPrefs(gameOverlayState?.activeCalibration, readLocalShopOverlayPrefs()),
     [storageTick, gameOverlayState?.activeCalibration],
   );
-  const frameEdit = useFrameEditing(gameOverlayState, patch => {
+  const frameEdit = getFrameEditing(gameOverlayState, patch => {
     writeLocalShopOverlayPrefs(patch);
     setStorageTick(t => t + 1);
   });
@@ -2448,13 +2448,9 @@ export default function HudStripApp({
   }, [gameOverlayState?.pickTarget]);
   const leftFrame = calTarget === 'left';
   const frameLocked = leftFrame ? gameOverlayState?.companionPositionLocked : gameOverlayState?.shopPositionLocked;
-  const hasLeftAdjustment = liveCompanionOverlayPrefs.companionOffsetX !== 0
-    || liveCompanionOverlayPrefs.companionOffsetY !== 0 || liveCompanionOverlayPrefs.companionScale !== 100;
-  const hasShopAdjustment = liveCompanionOverlayPrefs.shopOffsetX !== 0
-    || liveCompanionOverlayPrefs.shopOffsetY !== 0 || liveCompanionOverlayPrefs.shopScale !== 100;
   useEffect(() => {
     if (!calActionFeedback) return;
-    const timer = window.setTimeout(() => setCalActionFeedback(null), 4500);
+    const timer = window.setTimeout(() => setCalActionFeedback(''), 4500);
     return () => window.clearTimeout(timer);
   }, [calActionFeedback]);
   const handleSelectDock = (nextDock: HudDockPosition) => {
@@ -4018,7 +4014,7 @@ export default function HudStripApp({
                 const curX = leftFrame ? liveCompanionOverlayPrefs.companionOffsetX : liveCompanionOverlayPrefs.shopOffsetX;
                 const curY = leftFrame ? liveCompanionOverlayPrefs.companionOffsetY : liveCompanionOverlayPrefs.shopOffsetY;
                 const curScale = leftFrame ? liveCompanionOverlayPrefs.companionScale : liveCompanionOverlayPrefs.shopScale;
-                const curAdjusted = leftFrame ? hasLeftAdjustment : hasShopAdjustment;
+                const curAdjusted = curX !== 0 || curY !== 0 || curScale !== 100;
                 const advSummaryBadge = curAdjusted
                   ? `X${curX > 0 ? `+${curX}` : curX} Y${curY > 0 ? `+${curY}` : curY} ${curScale}%`
                   : leftFrame && liveCompanionOverlayPrefs.companionLockVisible
@@ -4040,7 +4036,7 @@ export default function HudStripApp({
                     </div>
                     <FrameStatus state={gameOverlayState} target={calTarget} />
                   </div>
-                  {calActionFeedback && <div role="status">{calActionFeedback.text}</div>}
+                  {calActionFeedback && <div role="status">{calActionFeedback}</div>}
                   <details className="d-hud-v2-cal-adv" data-testid="hud-v2-cal-advanced">
                     <summary className="d-hud-v2-cal-adv-summary">
                       <span>高级微调（X/Y/缩放 · {leftFrame ? '预设/防闪 · ' : ''}撤销重置）</span>
@@ -4074,12 +4070,12 @@ export default function HudStripApp({
                             onClick={() => {
                               const next = !liveCompanionOverlayPrefs.companionLockVisible;
                               patchHudCompanionPrefs({ companionLockVisible: next });
-                              setCalActionFeedback({ tone: 'ok', text: next ? '已开启左框防闪（忽略短暂暗场）' : '已关闭左框防闪' });
+                              setCalActionFeedback(next ? '已开启左框防闪（忽略短暂暗场）' : '已关闭左框防闪');
                             }}>
                             防闪 · {liveCompanionOverlayPrefs.companionLockVisible ? '开' : '关'}
                           </button>
                         </>}
-                        <FrameTools state={gameOverlayState} target={calTarget} compact showPick={false} onFeedback={setCalActionFeedback} />
+                        <FrameUndo state={gameOverlayState} target={calTarget} onFeedback={setCalActionFeedback} />
                       </div>
                       <div className="d-hud-v2-cal-row frame-row-steps">
                         {(['x', 'y', 'scale'] as const).map(axis => {
@@ -4110,7 +4106,7 @@ export default function HudStripApp({
                           </div>;
                         })}
                         <button type="button" className="d-hud-v2-cal-btn" title="仅重置这一组的微调并解除位置锁"
-                          disabled={frameEdit.disabled || (!frameLocked && !(leftFrame ? hasLeftAdjustment : hasShopAdjustment))}
+                          disabled={frameEdit.disabled || (!frameLocked && !curAdjusted)}
                           onClick={() => frameEdit.reset(calTarget)}>
                           {leftFrame ? '重置左框' : '重置商店'}
                         </button>

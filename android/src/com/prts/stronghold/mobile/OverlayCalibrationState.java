@@ -217,13 +217,6 @@ final class OverlayCalibrationState {
         return before != revision;
     }
 
-    boolean confirmPick(OverlayPointPick pick) {
-        if (pick == null || pick.hasFirst() || pick.preview() == null || revision != pick.revision) return false;
-        applyPick(pick);
-        notice = (pick.left ? "左框" : "商店") + "已校准并锁定";
-        return true;
-    }
-
     boolean confirmSession(OverlayPointPick board, OverlayPointPick shelf, boolean reset) {
         if (!board.left || shelf.left || board.revision != revision || shelf.revision != revision
                 || board.hasFirst() || shelf.hasFirst()) return false;
@@ -249,9 +242,10 @@ final class OverlayCalibrationState {
     }
 
     void writePrefs(JSONObject obj, boolean ready) throws JSONException {
+        AndroidOverlayGeometry.HorizontalInsets leftFit = left.fit(), shopFit = shop.fit();
         obj.put("calibrationScreen", screen)
-                .put("leftHintScale", left.fit() == null ? 0 : left.fit().uiScale)
-                .put("shopHintScale", shop.fit() == null ? 0 : shop.fit().uiScale)
+                .put("leftHintScale", leftFit == null ? 0 : leftFit.uiScale)
+                .put("shopHintScale", shopFit == null ? 0 : shopFit.uiScale)
                 .put("calUiScale", cal.uiScalePct).put("calCutoutMode", cal.cutoutMode).put("cutoutMarginPct", margin)
                 .put("calLeftX", cal.leftOffsetXRef).put("calLeftY", cal.leftOffsetYRef).put("calLeftScale", cal.leftScalePct)
                 .put("calShopX", cal.shopOffsetXRef).put("calShopY", cal.shopOffsetYRef).put("calShopScale", cal.shopScalePct)
@@ -259,7 +253,7 @@ final class OverlayCalibrationState {
                 .put("canUndoLeft", undoLeft != null).put("canUndoShop", undoShop != null)
                 .put("leftFitScale", left.fitScale()).put("shopFitScale", shop.fitScale())
                 .put("calibrationReady", ready).put("calibrationNotice", notice);
-        AndroidOverlayGeometry.HorizontalInsets fit = left.fit() != null ? left.fit() : shop.fit();
+        AndroidOverlayGeometry.HorizontalInsets fit = leftFit != null ? leftFit : shopFit;
         obj.put("autoInsetLocked", fit != null && cal.uiScalePct == 100);
         obj.put("autoInsetLeft", fit != null ? fit.leftInset : -1);
         obj.put("autoInsetRight", fit != null ? fit.rightInset : -1);

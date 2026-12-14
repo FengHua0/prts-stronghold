@@ -175,6 +175,11 @@ export function frameAdjustments(prefs: ShopOverlayPrefs): FrameAdjustments {
   return { companionOffsetX, companionOffsetY, companionScale, shopOffsetX, shopOffsetY, shopScale };
 }
 
+export function hasDesktopAdjustment(prefs: ShopOverlayPrefs): boolean {
+  return prefs.uiScale !== 100 || prefs.companionOffsetX !== 0 || prefs.companionOffsetY !== 0
+    || prefs.companionScale !== 100 || prefs.shopOffsetX !== 0 || prefs.shopOffsetY !== 0 || prefs.shopScale !== 100;
+}
+
 export interface CalibrationState {
   companionPositionLocked?: boolean;
   shopPositionLocked?: boolean;
@@ -221,7 +226,6 @@ export interface GameOverlayBridgeState extends CalibrationState {
   hasVisibleContent: boolean;
   hasShopContent?: boolean;
   hasCompanionContent?: boolean;
-  calibrationPreview: boolean;
   dragging: boolean;
   foreground?: boolean;
   prtsFocused?: boolean;
@@ -258,7 +262,6 @@ export interface GameOverlayPayloadPush extends CalibrationState {
   shopInsets?: OverlayAutoInsets | null;
   prefs?: ShopOverlayPrefs;
   dragging?: boolean;
-  calibrationPreview?: boolean;
   visible?: boolean;
   updatedAt?: number;
 }
@@ -267,7 +270,6 @@ export interface GameOverlayBridge {
   getState(): Promise<GameOverlayBridgeState>;
   updatePrefs(patch: GameOverlayPrefsPatch): Promise<GameOverlayBridgeState>;
   syncPayload(payload: GameOverlayRenderPayload | null): Promise<GameOverlayBridgeState>;
-  triggerCalibration(durationMs?: number | boolean): Promise<GameOverlayBridgeState>;
   onState(callback: (state: GameOverlayBridgeState) => void): () => void;
   onPayload(callback: (push: GameOverlayPayloadPush | GameOverlayRenderPayload | null) => void): () => void;
 }

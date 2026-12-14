@@ -1909,16 +1909,6 @@ html[data-theme] .mlite-seat-card.is-prep-solo,
   cursor: not-allowed;
 }
 
-.mlite-root .m-ov-cutout-val {
-  min-width: 34px;
-  text-align: center;
-  font-family: var(--font-mono, monospace);
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--ov-text, var(--rp-text, #f1f5f9));
-  font-variant-numeric: tabular-nums;
-}
-
 .mlite-ov-cutout-bar {
   padding: 6px 8px;
 }
@@ -1935,33 +1925,6 @@ html[data-theme] .mlite-seat-card.is-prep-solo,
 .mlite-root .m-ov-cal-state-pill.is-locked {
   border-color: var(--ov-accent, var(--rp-accent-2, #22d3ee));
   color: var(--ov-accent, var(--rp-accent-2, #22d3ee));
-}
-.mlite-root .m-ov-cutout-adv {
-  display: inline-block;
-}
-.mlite-root .m-ov-cutout-adv > summary {
-  cursor: pointer;
-  list-style: none;
-  padding: 2px 7px;
-  border-radius: 2px;
-  border: 1px solid var(--ov-line, var(--border-hairline, #2b3b54));
-  background: var(--ov-track, var(--rp-track-bg, #0b1220));
-  color: var(--ov-muted, var(--d-muted, #9eb0c7));
-  font-size: 10.5px;
-  font-weight: 700;
-  user-select: none;
-}
-.mlite-root .m-ov-cutout-adv > summary::-webkit-details-marker { display: none; }
-.mlite-root .m-ov-cutout-adv[open] {
-  flex: 1 0 100%;
-  margin-top: 2px;
-}
-.mlite-root .m-ov-cutout-adv-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding-top: 4px;
 }
 .mlite-root .m-ov-cutout-hint {
   flex: 1 0 100%;

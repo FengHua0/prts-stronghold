@@ -1269,12 +1269,11 @@ test('GameOverlayApp renders board+shop layers, all 5 marker tiers, upgrade box,
 
   for (const hide of [{ initialShopEnabled: false }, { initialShopUiVisible: false }]) {
     const preview = renderToStaticMarkup(createElement(GameOverlayApp, {
-      ...hide, initialPayload: buildDemoOverlayPayload(95), initialCalibrationPreview: true,
+      ...hide, initialPayload: buildDemoOverlayPayload(95), demoMode: true, initialCalibrationPreview: true,
       initialViewport: { width: 1440, height: 900 },
     }));
     if (hide.initialShopUiVisible === false) {
       assert.doesNotMatch(preview, /卡槽 [1-6]/);
-      assert.match(preview, /请在备战时展开商店/);
     } else assert.match(preview, /卡槽 5/);
     assert.doesNotMatch(preview, /go-callout|go-corner /);
   }
@@ -1283,6 +1282,7 @@ test('GameOverlayApp renders board+shop layers, all 5 marker tiers, upgrade box,
   const standbyCalHtml = renderToStaticMarkup(
     createElement(GameOverlayApp, {
       initialPayload: null,
+      demoMode: true,
       initialCalibrationPreview: true,
       initialViewport: { width: 1920, height: 1080 },
     }),
@@ -1857,7 +1857,6 @@ test('HudStripApp shows compact shop overlay toggle pill when gameOverlay bridge
         getState: async () => ({ available: true, safeGpu: false, enabled: true, shortcut: '' }),
         updatePrefs: async () => ({ available: true, safeGpu: false, enabled: false, shortcut: '' }),
         syncPayload: async () => ({ available: true, safeGpu: false, enabled: true, shortcut: '' }),
-        triggerCalibration: async () => ({ available: true, safeGpu: false, enabled: true, shortcut: '' }),
         onState: () => () => {},
         onPayload: () => () => {},
       },
@@ -2932,17 +2931,27 @@ test('原生锁定、实框和卸载优先于延迟返回的冷启动快照', as
   }
 });
 
-test('商店位置锁跟随原生状态，旧壳不显示无效开关，挂载不写偏好', async () => {
-  const { ShopPositionLock } = await import('./ShopPositionLock');
+test('设置窗和 HUD 跟随原生锁定回执，取点未完成时仍可重置或取消', async () => {
+  const { FrameSessionControls } = await import('./ShopPositionLock');
+  const base = { ...DEFAULT_SHOP_OVERLAY_PREFS, available: true, safeGpu: false, visible: true,
+    hasVisibleContent: false, dragging: false, clientSource: 'pc' as const };
   for (const compact of [true, false]) {
-    assert.equal(renderToStaticMarkup(createElement(ShopPositionLock, { compact })), '');
-    for (const locked of [false, true]) {
-      const html = renderToStaticMarkup(createElement(ShopPositionLock, { locked, compact }));
-      assert.ok(html.includes(compact ? 'd-hud-v2-cal-btn' : 'st-cal-preset-btn'));
-      assert.ok(html.includes('aria-pressed="' + locked + '"'));
-      assert.ok(html.includes(locked ? '解除锁定' : '锁定位置'));
-      assert.equal(html.includes(' is-active'), locked);
+    const render = (state: GameOverlayBridgeState) => renderToStaticMarkup(createElement(FrameSessionControls, {
+      state, compact, onState: () => assert.fail('mount must not edit calibration'),
+    }));
+    assert.match(render(base), />自动</);
+    assert.match(render({ ...base, shopPositionLocked: true }), />已锁</);
+    const active = { ...base, pickTarget: 'shop' as const, pickId: 1, pickDraft: {
+      companionOffsetX: 0, companionOffsetY: 0, companionScale: 100, shopOffsetX: 2, shopOffsetY: -6, shopScale: 98,
+    } };
+    for (const state of [{ ...active, pickDraft: null }, { ...active, pickPartial: true }]) {
+      const html = render(state);
+      assert.match(html, /disabled="">完成锁定/);
+      assert.equal(html.match(/disabled=""/g)?.length, 1);
+      assert.match(html, />重置默认</);
+      assert.match(html, />取消</);
     }
+    assert.doesNotMatch(render(active), /disabled=""/);
   }
 });
 
@@ -2964,9 +2973,8 @@ test('visual estimates do not override explicit calibration or reuse the board f
 test('四端首次打开只显示单个校准入口，旧微调不再触发引导', async () => {
   const { MobileShopTargetSheet, DEFAULT_ANDROID_OVERLAY_CALIBRATION } = await import('../mobile/MobileShopTargetSheet');
   for (const productMode of ['full', 'telemetry'] as const) withMockBrowser((_, store) => {
-    const open = { open: true, onClose: () => {}, productMode };
-    const desktop = { ...open, onTriggerCalibration: () => assert.fail('cold start must not preview') };
-    const mobile = { ...open, enabled: true, onToggleEnabled: () => {} };
+    const desktop = { open: true, onClose: () => {}, productMode };
+    const mobile = { ...desktop, enabled: true, onToggleEnabled: () => {} };
     const guide = /data-testid="calibration-guide"/;
     const panel = renderToStaticMarkup(createElement(ShopTargetModal, desktop));
     assert.doesNotMatch(panel, guide);
@@ -2978,7 +2986,7 @@ test('四端首次打开只显示单个校准入口，旧微调不再触发引�
     assert.doesNotMatch(phone, guide);
     assert.match(phone, /校准框位/);
     const custom = renderToStaticMarkup(createElement(MobileShopTargetSheet, {
-      ...mobile, overlay: true, onUpdateCalibration: update, onTriggerCalibrationPreview: update,
+      ...mobile, overlay: true, onUpdateCalibration: update,
       calibration: { ...DEFAULT_ANDROID_OVERLAY_CALIBRATION, shopOffsetXRef: -12 },
     }));
     assert.doesNotMatch(custom, /沿用你的微调|试框|三步速校|授权画面/);
@@ -2990,7 +2998,7 @@ test('四端首次打开只显示单个校准入口，旧微调不再触发引�
 });
 
 
-test('关闭左标仍按本局人数试框，离开对局不复用旧席位', async () => {
+test('关闭左标仍按本局人数绘制校准网格，离开对局不复用旧席位', async () => {
   const { buildHudCompanionOverlayData } = await import('./hudTelemetryViewModel');
   for (const count of [2, 3, 4]) {
     const parsed = readBattleReport({
@@ -3004,7 +3012,7 @@ test('关闭左标仍按本局人数试框，离开对局不复用旧席位', as
     assert.equal(hidden.rows.length, 0);
     assert.equal(hidden.portraitSlots, count);
     const html = renderToStaticMarkup(createElement(GameOverlayApp, {
-      initialCompanions: hidden, initialCalibrationPreview: true, initialViewport: { width: 1440, height: 810 },
+      initialCompanions: hidden, demoMode: true, initialCalibrationPreview: true, initialViewport: { width: 1440, height: 810 },
     }));
     assert.equal(html.match(/data-testid="overlay-cal-comp-/g)?.length, count);
     assert.doesNotMatch(html, /data-testid="overlay-left-companions"/);
@@ -3026,11 +3034,13 @@ test('两点校准反解与最终绘制同源，含 2–4 人、4–6 槽、中�
           const boxes = Array.from({ length: count }, (_, i) => target === 'left'
             ? computeCompanionSlotGeometry(i, width, height, uiScale, count, cal, insets).avatar
             : computeShopSlotRect(i + 6 - count, width, height, uiScale, 'closure', cal, insets));
-          const points = boxes.map(b => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 }));
-          if (points.some(p => p.x < 0 || p.y < 0 || p.x >= width || p.y >= height)) continue;
+          const first = boxes[0], last = boxes[count - 1];
+          const a = target === 'left' ? { x: first.x + first.width / 2, y: first.y + first.height / 2 } : first;
+          const b = target === 'left' ? { x: last.x + last.width / 2, y: last.y + last.height / 2 }
+            : { x: last.x + last.width, y: last.y + last.height };
+          if ([a, b].some(p => p.x < 0 || p.y < 0 || p.x >= width || p.y >= height)) continue;
           const grid = { width, height, count, uiScale, target, theme: 'closure' as const, insets };
-          const a = points[0], b = points[count - 1];
-          assert.deepEqual(fitFramePoints(grid, a, b), { ...cal, boxes });
+          assert.deepEqual(fitFramePoints(grid, a, b), cal);
           assert.equal(fitFramePoints(grid, b, a), null);
           assert.equal(fitFramePoints(grid, a, { x: NaN, y: 0 }), null);
           assert.equal(fitFramePoints({ ...grid, count: 1 }, a, b), null);
@@ -3041,7 +3051,7 @@ test('两点校准反解与最终绘制同源，含 2–4 人、4–6 槽、中�
 });
 
 test('两组锁只显示已确认状态，未识别与窗口阻断不可伪装成自动对齐', async () => {
-  const { frameStatus, ShopPositionLock, FrameTools } = await import('./ShopPositionLock');
+  const { frameStatus, FrameUndo } = await import('./ShopPositionLock');
   const state = { available: true, clientSource: 'pc', uiScale: 100, companionPositionLocked: true,
     shopPositionLocked: false, autoInsets: { left: 0, right: 0, uiScale: 96, locked: true },
     shopInsets: { left: 0, right: 0, uiScale: 91, locked: true } } as GameOverlayBridgeState;
@@ -3050,19 +3060,19 @@ test('两组锁只显示已确认状态，未识别与窗口阻断不可伪装�
   assert.equal(frameStatus({ ...state, shopInsets: null }, 'shop'), '标准对齐 · 100%');
   assert.equal(frameStatus({ ...state, clientSource: 'none' }, 'shop'), '等待游戏窗口');
   assert.equal(frameStatus({ ...state, uiScale: 95 }, 'shop'), '手动缩放 · 95%');
-  assert.equal(renderToStaticMarkup(createElement(FrameTools, { state: null })), '');
   for (const [locked, uiScale] of [[false, 93], [true, 89], [true, 94.5], [true, 101]] as const) {
     assert.equal(frameStatus({ ...state, shopInsets: { left: 0, right: 0, locked, uiScale } }, 'shop'), '标准对齐 · 100%');
   }
-  const picking = { ...state, pickTarget: 'left' as const };
-  const other = renderToStaticMarkup(createElement(FrameTools, { state: picking, target: 'shop' }));
-  assert.doesNotMatch(other, /取消点选/);
-  assert.match(other, /disabled=""/);
-  assert.match(renderToStaticMarkup(createElement(FrameTools, { state: picking, target: 'left' })), /取消点选/);
-  for (const compact of [true, false]) for (const target of ['shop', 'left'] as const) {
-    const props = { compact, target, state: { ...state, clientSource: 'none' as const } };
-    assert.match(renderToStaticMarkup(createElement(ShopPositionLock, { ...props, locked: false })), /disabled=""/);
-    assert.match(renderToStaticMarkup(createElement(FrameTools, props)), /disabled=""/);
+  const ready = { ...state, canUndoLeft: true, canUndoShop: true };
+  for (const target of ['shop', 'left'] as const) {
+    const undo = (state: GameOverlayBridgeState | null) =>
+      renderToStaticMarkup(createElement(FrameUndo, { state, target, onFeedback: () => {} }));
+    assert.equal(undo(null), '');
+    assert.match(undo(ready), /撤销/);
+    assert.doesNotMatch(undo(ready), /disabled=""/);
+    assert.match(undo({ ...ready, pickTarget: 'left' }), /disabled=""/);
+    assert.match(undo({ ...ready, clientSource: 'none' }), /disabled=""/);
+    assert.match(undo(state), /disabled=""/);
   }
 });
 
@@ -3071,7 +3081,7 @@ test('PC 双框草稿直接使用商店外角，屏外偏移整组拉回，默�
   for (const [width, height] of [[320, 180], [1280, 720], [1920, 1080], [3440, 1440], [2360, 1640]]) {
     for (const target of ['left', 'shop'] as const) {
       const grid = { width, height, count: target === 'left' ? 4 : 6, uiScale: 100, target,
-        theme: 'closure' as const, insets: null, shopCorners: true };
+        theme: 'closure' as const, insets: null };
       const extreme = { offsetX: -120, offsetY: 120, scale: 115 };
       for (const cal of [extreme, { offsetX: 0, offsetY: 0, scale: 100 }]) {
         const safe = visibleCalibration(grid, cal);
@@ -3087,24 +3097,31 @@ test('PC 双框草稿直接使用商店外角，屏外偏移整组拉回，默�
         const boxes = frameBoxes(shop, cal);
         const a = boxes[0], last = boxes[count - 1];
         const b = { x: last.x + last.width, y: last.y + last.height };
-        assert.deepEqual(fitFramePoints(shop, a, b), { ...cal, boxes });
+        assert.deepEqual(fitFramePoints(shop, a, b), cal);
         assert.equal(fitFramePoints(shop, a, { ...b, y: a.y }), null);
       }
     }
   }
 });
 
-test('常驻双框校准保留手动锁定、重置、取消和无窗口提示，不再显示引导和倒计时', () => {
+test('常驻双框校准保留手动锁定、重置、取消和无窗口提示，不再显示引导和倒计时', async () => {
   const previewHtml = renderToStaticMarkup(createElement(GameOverlayApp, {
     initialPayload: buildDemoOverlayPayload(100),
     initialCalibrationPreview: true,
     initialViewport: { width: 1920, height: 1080 },
   }));
-  assert.doesNotMatch(previewHtml, /双区对齐校准预览|左框 X|商店 X/);
-  assert.match(previewHtml, /data-testid="overlay-cal-guide"/);
-  assert.doesNotMatch(previewHtml, /8 秒|倒计时|试框/);
-  assert.match(previewHtml, /青框 = 左侧队友头像/);
-  assert.match(previewHtml, /金框 = 底部商店卡槽/);
+  assert.doesNotMatch(previewHtml, /双区对齐校准预览|左框 X|商店 X|overlay-cal-guide|overlay-calibration|8 秒|倒计时|试框/);
+  const { FramePointPicker } = await import('./FramePointPicker');
+  const grid = { width: 1920, height: 1080, uiScale: 100, theme: 'closure' as const, insets: null };
+  for (const initialTarget of ['shop', 'left'] as const) {
+    const picker = renderToStaticMarkup(createElement(FramePointPicker, {
+      initialTarget, pickId: 1, left: { ...grid, target: 'left', count: 3 }, shop: { ...grid, target: 'shop', count: 5 },
+    }));
+    assert.equal(picker.match(/data-frame="left"/g)?.length, 3);
+    assert.equal(picker.match(/data-frame="shop"/g)?.length, 5);
+    assert.match(picker, initialTarget === 'shop' ? /点卡槽1左上角/ : /点最上头像中心/);
+    assert.match(picker, />完成锁定<.*>重置默认<.*>取消</);
+  }
 
   withMockBrowser(() => {
     const activeModalHtml = renderToStaticMarkup(createElement(ShopTargetModal, {
@@ -3125,7 +3142,6 @@ test('常驻双框校准保留手动锁定、重置、取消和无窗口提示�
         slotOrderMode: 'auto',
         visible: true,
         hasVisibleContent: false,
-        calibrationPreview: true,
         calibrationPending: false,
         pickTarget: 'shop',
         pickId: 1,
@@ -3159,7 +3175,6 @@ test('常驻双框校准保留手动锁定、重置、取消和无窗口提示�
         slotOrderMode: 'auto',
         visible: false,
         hasVisibleContent: false,
-        calibrationPreview: true,
         calibrationPending: true,
         pickTarget: 'shop',
         pickId: 2,
@@ -3189,7 +3204,6 @@ test('常驻双框校准保留手动锁定、重置、取消和无窗口提示�
         slotOrderMode: 'auto',
         visible: true,
         hasVisibleContent: false,
-        calibrationPreview: true,
         calibrationPending: false,
         prtsOccluded: true,
         pickTarget: 'left',
@@ -3221,8 +3235,7 @@ test('常驻双框校准保留手动锁定、重置、取消和无窗口提示�
         slotOrderMode: 'auto',
         visible: false,
         hasVisibleContent: false,
-        calibrationPreview: true,
-        calibrationPending: true,
+        calibrationPending: false,
         dragging: false,
         clientSource: 'none',
         blockingReason: 'watcher-failed',
@@ -3251,7 +3264,6 @@ test('常驻双框校准保留手动锁定、重置、取消和无窗口提示�
         slotOrderMode: 'auto',
         visible: false,
         hasVisibleContent: false,
-        calibrationPreview: false,
         calibrationPending: false,
         dragging: false,
         clientSource: 'none',

@@ -2029,7 +2029,6 @@ export default function App() {
           bannedOperators={banState.bannedOperators}
           prefs={shopOverlay.prefs}
           onUpdatePrefs={shopOverlay.updatePrefs}
-          onTriggerCalibration={shopOverlay.triggerCalibration}
           safeGpu={shopOverlay.safeGpu}
           productMode="full"
           initialView={shopOverlay.modalInitialView}

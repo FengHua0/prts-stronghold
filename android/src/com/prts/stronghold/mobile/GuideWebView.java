@@ -493,10 +493,6 @@ final class GuideWebView {
         @JavascriptInterface public void stopAlignment() {
             new Handler(Looper.getMainLooper()).post(CovenantScanService::stopAlignment);
         }
-        @JavascriptInterface public void calibrationGuide(boolean visible) {
-            if (overlay) OverlayService.setDrawerGuide(visible);
-        }
-        @JavascriptInterface public void triggerCalibrationPreview(int durationMs) { if (overlay) OverlayService.triggerCalibrationPreviewFromBridge(durationMs); }
         @JavascriptInterface public int getCurrentRound() { return OverlayService.getCurrentRound(); }
         @JavascriptInterface public void updateStrip(int round, String headline, String detail) {
             OverlayService.updateStripFromBridge(round, 0, headline, "", detail);

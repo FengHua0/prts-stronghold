@@ -185,24 +185,28 @@ public final class OverlayCalibrationTest {
         RectInt bottom = left ? AndroidOverlayGeometry.leftCompanionAvatarRect(l, n - 1, n, expected)
                 : AndroidOverlayGeometry.computeShopSlotRect(l, 5, expected);
         OverlayPointPick pick = new OverlayPointPick(left, n, base, fit, state.revision);
+        ShopLayout other = (left ? state.shop : state.left).resolve(s.w, s.h, s.left, s.right, -1, s.density, state.cal);
+        OverlayPointPick board = left ? pick : new OverlayPointPick(true, 4, other, Position.STANDARD, state.revision);
+        OverlayPointPick shelf = left ? new OverlayPointPick(false, 5, other, Position.STANDARD, state.revision) : pick;
         String before = state.save();
         check(!pick.hasFirst() && pick.prompt().contains("1/2"), "clear first step");
         if (left) center(pick, top);
         else pick.tap(top.x, top.y);
-        check(pick.hasFirst() && pick.prompt().contains("2/2") && pick.preview() == null && !state.confirmPick(pick),
+        check(pick.hasFirst() && pick.prompt().contains("2/2") && pick.preview() == null && !state.confirmSession(board, shelf, false),
                 "first point updates the prompt without saving");
         if (left) center(pick, bottom);
         else pick.tap(bottom.x + bottom.width, bottom.y + bottom.height);
         check(pick.preview() != null && pick.prompt().contains("已套准"), "preview remains editable: " + pick.prompt());
         check(before.equals(state.save()), "a preview is not a write");
-        check(state.confirmPick(pick) && !state.confirmPick(pick), "single-use commit after preview");
+        check(state.confirmSession(board, shelf, false) && !state.confirmSession(board, shelf, false), "single-use commit after preview");
         check((left ? state.left : state.shop).fitScale() == 93, "pin uses original unadjusted fit");
         OverlayCalibration actual = pos.resolve(s.w, s.h, s.left, s.right, -1, s.density, state.cal).cal;
         RectInt drawn = left ? AndroidOverlayGeometry.leftCompanionAvatarRect(l, n - 1, n, actual)
                 : AndroidOverlayGeometry.computeShopSlotRect(l, 5, actual);
         check(Math.abs(drawn.x - bottom.x) <= 2 && Math.abs(drawn.y - bottom.y) <= 2 && Math.abs(drawn.width - bottom.width) <= 2,
                 "preview/live agree " + s.key() + " " + n);
-        check(left ? state.cal.shopOffsetYRef == 9 : state.cal.leftOffsetXRef == 11, "other group not touched");
+        check(state.left.locked() && state.shop.locked() && (left ? state.cal.shopOffsetYRef == 9 : state.cal.leftOffsetXRef == 11),
+                "other group locked with original adjustments");
         state.patch(new JSONObject().put("undoCalibration", left ? "left" : "shop"));
         check(state.cal.leftOffsetXRef == 11 && state.cal.shopOffsetYRef == 9 && pos.locked(), "undo pick");
     }
@@ -212,10 +216,11 @@ public final class OverlayCalibrationTest {
         state.select(PHONE);
         ShopLayout base = state.left.resolve(2400, 1080, 80, 0, -1, 3, state.cal);
         OverlayPointPick pick = new OverlayPointPick(true, 4, base, Position.STANDARD, state.revision);
+        OverlayPointPick shelf = new OverlayPointPick(false, 5, base, Position.STANDARD, state.revision);
         String before = state.save();
         for (float[] pair : new float[][]{{170, 264, 170, 545}, {170, 264, 225, 642}, {170, 264, 170, 100}}) {
             pick.tap(pair[0], pair[1]); pick.tap(pair[2], pair[3]);
-            check(pick.preview() == null && pick.prompt().contains("重来") && !state.confirmPick(pick), "invalid first/last points");
+            check(pick.preview() == null && pick.prompt().contains("重来") && before.equals(state.save()), "invalid first/last points");
             pick.retry();
         }
         pick.tap(Float.NaN, 264);
@@ -226,7 +231,7 @@ public final class OverlayCalibrationTest {
         center(pick, AndroidOverlayGeometry.leftCompanionAvatarRect(base.layout, 1, 2, base.cal));
         check(pick.preview() != null, "retry works after errors");
         state.select(FOLD);
-        check(!state.confirmPick(pick) && !state.left.locked(), "screen change invalidates stale draft");
+        check(!state.confirmSession(pick, shelf, false) && !state.left.locked() && !state.shop.locked(), "screen change invalidates stale draft");
     }
 
     private static void shopCornersAndGestures() throws Exception {
@@ -259,6 +264,7 @@ public final class OverlayCalibrationTest {
             state.select(PHONE);
             ShopLayout base = state.shop.resolve(2400, 1080, 80, 0, -1, 3, state.cal);
             OverlayPointPick pick = new OverlayPointPick(false, 5, base, Position.STANDARD, state.revision);
+            OverlayPointPick board = new OverlayPointPick(true, 4, base, Position.STANDARD, state.revision);
             String before = state.save();
             check(pick.prompt().contains("卡槽1左上角"), "shop asks for outer corner");
             pick.tap(20, 20);
@@ -289,9 +295,9 @@ public final class OverlayCalibrationTest {
             pick.tap(b.x + b.width, b.y + b.height);
             check(pick.preview() != null && !state.shop.locked(), "valid corners create an unsaved preview");
             pick.tap(0, 0);
-            check(pick.hasFirst() && !state.confirmPick(pick), "third tap starts a new pair; no partial write");
+            check(pick.hasFirst() && !state.confirmSession(board, pick, false), "third tap starts a new pair; no partial write");
             pick.retry();
-            check(state.confirmPick(pick) && !state.confirmPick(pick), "only one write");
+            check(state.confirmSession(board, pick, false) && !state.confirmSession(board, pick, false), "only one write");
             for (int slot = 1; slot <= 5; slot++) {
                 RectInt expected = AndroidOverlayGeometry.computeShopSlotRect(base.layout, slot, target);
                 RectInt actual = AndroidOverlayGeometry.computeShopSlotRect(base.layout, slot, state.cal);
@@ -301,9 +307,10 @@ public final class OverlayCalibrationTest {
             state.patch(new JSONObject().put("undoCalibration", "shop"));
             check(!state.shop.locked() && state.cal.isDefault(), "undo restores both geometry and lock");
             OverlayPointPick stale = new OverlayPointPick(false, 5, base, Position.STANDARD, state.revision);
+            board = new OverlayPointPick(true, 4, base, Position.STANDARD, state.revision);
             stale.tap(a.x, a.y); stale.tap(b.x + b.width, b.y + b.height);
             state.patch(new JSONObject().put("shopOffsetXRef", 7));
-            check(!state.confirmPick(stale) && state.cal.shopOffsetXRef == 7, "late save cannot overwrite a newer edit");
+            check(!state.confirmSession(board, stale, false) && state.cal.shopOffsetXRef == 7, "late save cannot overwrite a newer edit");
         }
     }
 

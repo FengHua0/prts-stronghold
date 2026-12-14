@@ -9,7 +9,7 @@ final class OverlayPointPick {
     final AndroidOverlayGeometry.ScreenLayout layout;
     final AndroidOverlayGeometry.HorizontalInsets base;
     final long revision;
-    final AndroidOverlayGeometry.OverlayCalibration original;
+    private final AndroidOverlayGeometry.OverlayCalibration original;
     final boolean pulledBack;
     private int count;
     private float x1, y1;
@@ -20,7 +20,7 @@ final class OverlayPointPick {
     OverlayPointPick(boolean left, int count, AndroidOverlayGeometry.ShopLayout resolved,
             AndroidOverlayGeometry.HorizontalInsets base, long revision) {
         this.left = left;
-        this.count = count >= (left ? 2 : 4) && count <= (left ? 4 : 6) ? count : left ? 4 : 5;
+        this.count = count;
         this.layout = resolved.layout;
         this.original = AndroidOverlayGeometry.clampCalibrationToScreen(layout, resolved.cal, left);
         this.pulledBack = original != resolved.cal;
@@ -73,7 +73,7 @@ final class OverlayPointPick {
         float reference = left ? anchorY(b, true) - anchorY(a, false) : anchorX(b, true) - anchorX(a, false);
         float scale = span * 100 / reference;
         if (!(scale >= 84 && scale <= 116)) { reject("间距不符，检查数量"); return; }
-        int pct = Math.max(85, Math.min(115, Math.round(scale)));
+        int pct = Math.round(scale);
         AndroidOverlayGeometry.OverlayCalibration sized = original.withGroup(left, 0, 0, pct);
         a = rect(false, sized); b = rect(true, sized);
         int dx = Math.round((x1 + x - anchorX(a, false) - anchorX(b, true)) / (2 * layout.scale));

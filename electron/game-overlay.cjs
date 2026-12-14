@@ -8,7 +8,6 @@ const { BrowserWindow, screen } = electron && typeof electron === 'object' ? ele
 const { isNoSandboxMode, isSafeGpuMode } = require('./startup-guard.cjs');
 
 const DEFAULT_GAME_OVERLAY_SHORTCUT = 'Alt+S';
-const DEFAULT_CALIBRATION_MS = 8000;
 const MAX_WATCHER_STDOUT_BUF = 64 * 1024;
 const MAX_WATCHER_STDERR_CHARS = 1024;
 const WATCHER_SCRIPT_FILENAME = 'game-viewport-watcher-v2.ps1';
@@ -3049,19 +3048,15 @@ function computeGameOverlayShouldShow({
   keepVisibleWhenUnfocused = false,
   shopProtocolPriority = false,
   shopVisualDegraded = false,
-  calibrationPreview = false,
+  picking = false,
 } = {}) {
   if (disposed || safeGpu || tempHidden) return false;
   if (!viewport || viewport.client === 'none' || !viewport.dipRect) return false;
   if (viewport.dipRect.width < 160 || viewport.dipRect.height < 90) return false;
-  if (viewport.occluded) return false;
-  if (viewport.prtsOccluded && !calibrationPreview) return false;
-  const focusedOk = Boolean(viewport.foreground)
-    || Boolean(keepVisibleWhenUnfocused && !viewport.occluded)
-    || Boolean(calibrationPreview && viewport.prtsFocused);
-  if (!focusedOk) return false;
+  if (viewport.occluded || viewport.prtsOccluded) return false;
+  if (picking) return Boolean((viewport.foreground || viewport.prtsFocused) && !viewport.scenePaused && !viewport.dragging);
+  if (!viewport.foreground && !keepVisibleWhenUnfocused) return false;
   if (viewport.sceneGuard && viewport.dragging) return false;
-  if (calibrationPreview) return true;
   const resolvedShopContent = typeof hasShopContent === 'boolean' ? hasShopContent : Boolean(hasVisibleContent);
   const effectiveShopVisible = viewport.shopUiVisible !== false || Boolean(!viewport.sceneGuard && shopProtocolPriority && shopVisualDegraded);
   const showShop = Boolean(enabled) && resolvedShopContent && effectiveShopVisible;
@@ -3448,7 +3443,6 @@ function installGameOverlay({
   let prefsWriteVersion = 0;
   let lastFlushedVersion = 0;
   let persistChain = Promise.resolve();
-  let calibrationPreview = false;
   let tempHidden = false;
   let finishTimer = null;
   let finishedKey = '';
@@ -3615,16 +3609,12 @@ function installGameOverlay({
   }
 
   function computeCheckShopUi() {
-    return Boolean(!disposed && !safeGpu && !tempHidden && ((prefs.enabled && hasShopContent && !calibrationPreview) || (calibrationPreview && currentViewport?.sceneGuard)));
-  }
-
-  function computeCheckCompanionUi() {
-    return Boolean(!disposed && !safeGpu && !tempHidden && ((hasCompanionContent && !calibrationPreview) || (calibrationPreview && currentViewport?.sceneGuard)));
+    return Boolean(!disposed && !safeGpu && !tempHidden && (pick ? currentViewport?.sceneGuard : prefs.enabled && hasShopContent));
   }
 
   function syncWatcherShopConfig({ forceGate = false } = {}) {
     const nextCheckShopUi = computeCheckShopUi();
-    const nextCheckCompanionUi = computeCheckCompanionUi();
+    const nextCheckCompanionUi = pick ? nextCheckShopUi : !disposed && !safeGpu && !tempHidden && hasCompanionContent;
     const prevCheckShopUi = lastCheckShopUi;
     lastCheckShopUi = nextCheckShopUi;
 
@@ -3639,7 +3629,7 @@ function installGameOverlay({
     const result = watcher.setShopCheckConfig({
       checkShopUi: nextCheckShopUi,
       checkCompanionUi: nextCheckCompanionUi,
-      allowUnfocused: Boolean(prefs.keepVisibleWhenUnfocused && !calibrationPreview),
+      allowUnfocused: Boolean(prefs.keepVisibleWhenUnfocused && !pick),
       uiScale: prefs.uiScale,
       totalSlots: extractPayloadTotalSlots(latestPayload),
       preferredClient,
@@ -3667,14 +3657,12 @@ function installGameOverlay({
       return lastRawMinimized ? 'minimized' : 'no-game-window';
     }
     if (currentViewport.occluded) return 'occluded';
-    if (currentViewport.prtsOccluded && (!calibrationPreview || pick)) return 'prts-occluded';
-    const focusedOk = Boolean(currentViewport.foreground)
-      || Boolean(prefs.keepVisibleWhenUnfocused && !currentViewport.occluded)
-      || Boolean(calibrationPreview && currentViewport.prtsFocused);
-    if (!focusedOk) return 'unfocused';
-    if (!prefs.enabled && !hasCompanionContent && !calibrationPreview) return 'shop-disabled';
-    if (prefs.enabled && !hasShopContent && !hasCompanionContent && !calibrationPreview) return 'no-shop-targets';
-    if (prefs.enabled && hasShopContent && currentViewport.shopUiVisible === false && !(!currentViewport.sceneGuard && prefs.shopProtocolPriority && shopVisualDegraded) && !calibrationPreview) {
+    if (currentViewport.prtsOccluded) return 'prts-occluded';
+    if (!currentViewport.foreground && !(pick ? currentViewport.prtsFocused : prefs.keepVisibleWhenUnfocused)) return 'unfocused';
+    if (pick) return 'ready';
+    if (!prefs.enabled && !hasCompanionContent) return 'shop-disabled';
+    if (prefs.enabled && !hasShopContent && !hasCompanionContent) return 'no-shop-targets';
+    if (prefs.enabled && hasShopContent && currentViewport.shopUiVisible === false && !(!currentViewport.sceneGuard && prefs.shopProtocolPriority && shopVisualDegraded)) {
       return 'shop-visual-hidden';
     }
     return 'ready';
@@ -3702,7 +3690,7 @@ function installGameOverlay({
       canUndoShop: Boolean(profile?.undo.shop),
       pickTarget: pick?.target ?? null,
       pickId,
-      ...(pick?.session ? {
+      ...(pick ? {
         pickDraft: pick.draft ? { ...pick.draft } : null,
         pickPartial: pick.partial,
         pickReset: pick.reset,
@@ -3723,7 +3711,6 @@ function installGameOverlay({
     const dipW = currentViewport?.dipRect?.width || 0;
     const dipH = currentViewport?.dipRect?.height || 0;
     const dpiScalePct = (physW > 0 && dipW > 0) ? Math.round((physW / dipW) * 100) : 100;
-    const calibrationPending = calibrationPreview && (!overlayVisible || !rendererLoaded || Boolean(pick && !pick.interactive));
     return {
       available,
       reason,
@@ -3732,11 +3719,10 @@ function installGameOverlay({
       ...calibration.prefs,
       ...calibration,
       visible: Boolean(overlayVisible),
-      calibrationPending,
+      calibrationPending: Boolean(pick && pick.phase !== 'interactive'),
       hasVisibleContent: Boolean(hasVisibleContent),
       hasShopContent: Boolean(hasShopContent),
       hasCompanionContent: Boolean(hasCompanionContent),
-      calibrationPreview: Boolean(calibrationPreview),
       dragging: Boolean(currentViewport?.dragging),
       foreground: Boolean(currentViewport?.foreground),
       prtsFocused: Boolean(currentViewport?.prtsFocused),
@@ -3804,7 +3790,6 @@ function installGameOverlay({
       shopInsets: currentViewport?.shopInsets ? { ...currentViewport.shopInsets } : null,
       ...calibrationState(),
       dragging: Boolean(currentViewport?.dragging),
-      calibrationPreview: Boolean(calibrationPreview),
       visible: Boolean(overlayVisible),
       updatedAt: payloadUpdatedAt,
     };
@@ -3816,7 +3801,7 @@ function installGameOverlay({
       overlayWindow.webContents.send('game-overlay-payload-push', buildPayloadPush());
     } catch {
       // A clickable overlay without its pick UI would block the whole game.
-      if (pick?.interactive) triggerCalibration(0);
+      if (pick?.phase === 'interactive') cancelCalibration();
     }
   }
 
@@ -4023,17 +4008,17 @@ function installGameOverlay({
     // The watcher must still identify our own surface while it is clickable.
     win.on?.('page-title-updated', event => event.preventDefault());
     const cancelPick = () => {
-      if (!disposed && pick && overlayWindow === win) triggerCalibration(0);
+      if (!disposed && pick && overlayWindow === win) cancelCalibration();
     };
     win.on?.('blur', () => {
-      if (!pick?.interactive || overlayWindow !== win) return;
+      if (pick?.phase !== 'interactive' || overlayWindow !== win) return;
       suspendPick();
       reconcileWindow();
       broadcastState();
     });
-    win.on?.('hide', () => { if (pick?.interactive && overlayWindow === win) suspendPick(); });
+    win.on?.('hide', () => { if (pick?.phase === 'interactive' && overlayWindow === win) suspendPick(); });
     const checkPickBounds = () => {
-      if (pick?.interactive && overlayWindow === win && !win.isDestroyed()
+      if (pick?.phase === 'interactive' && overlayWindow === win && !win.isDestroyed()
         && hasBoundsDrift(win.getBounds(), currentViewport?.dipRect)) cancelPick();
     };
     win.on?.('move', checkPickBounds);
@@ -4118,9 +4103,9 @@ function installGameOverlay({
       rendererLoaded = true;
       overlayWindowReady = true;
       clearReadyShowTimer();
-      reconcileWindow({ raiseForCalibration: calibrationPreview });
+      reconcileWindow({ raiseForCalibration: Boolean(pick) });
       pushPayloadToOverlay();
-      broadcastState({ force: calibrationPreview });
+      broadcastState({ force: Boolean(pick) });
     });
 
     clearReadyShowTimer();
@@ -4155,26 +4140,25 @@ function installGameOverlay({
 
   function reconcileWindow({ regainedFocus = false, broadcastIfVisibilityChanged = false, suppressHudRaise = false, raiseForCalibration = false } = {}) {
     const prevVisible = overlayVisible;
-    const shouldShow = !pick?.waiting && !(pick && currentViewport?.prtsOccluded) && computeGameOverlayShouldShow({
+    const shouldShow = pick ? pick.phase !== 'waiting' && canPickHere() : computeGameOverlayShouldShow({
       disposed,
       safeGpu,
-      tempHidden: tempHidden || Boolean(finishTimer && !pick),
+      tempHidden: tempHidden || Boolean(finishTimer),
       enabled: prefs.enabled,
       viewport: currentViewport,
       hasVisibleContent,
       hasShopContent,
       hasCompanionContent,
       companionLockVisible: Boolean(latestCompanions?.lockVisible),
-      keepVisibleWhenUnfocused: Boolean(!calibrationPreview && prefs.keepVisibleWhenUnfocused),
+      keepVisibleWhenUnfocused: prefs.keepVisibleWhenUnfocused,
       shopProtocolPriority: Boolean(prefs.shopProtocolPriority),
       shopVisualDegraded,
-      calibrationPreview,
     });
 
     if (!shouldShow) {
       clearReadyShowTimer();
       clearDpiSettleTimer();
-      if (pick?.interactive) suspendPick();
+      if (pick?.phase === 'interactive') suspendPick();
       if (overlayWindow && !overlayWindow.isDestroyed()) {
         const isVis = typeof overlayWindow.isVisible === 'function' ? overlayWindow.isVisible() : overlayVisible;
         if (isVis) {
@@ -4202,7 +4186,7 @@ function installGameOverlay({
 
     if (overlayWindowReady) {
       const wasVisible = typeof win.isVisible === 'function' ? win.isVisible() : overlayVisible;
-      const shouldMoveOverlayTop = !(currentViewport.prtsFocused && !calibrationPreview);
+      const shouldMoveOverlayTop = Boolean(pick) || !currentViewport.prtsFocused;
       if (!wasVisible) {
         if (!requirePassThrough(win)) return false;
         try { win.setAlwaysOnTop(true, 'screen-saver'); } catch {}
@@ -4222,9 +4206,6 @@ function installGameOverlay({
           raiseHudAboveOverlay();
         }
       } else if (regainedFocus || raiseForCalibration) {
-        if (raiseForCalibration && !pick) {
-          if (!requirePassThrough(win)) return false;
-        }
         try { win.setAlwaysOnTop(true, 'screen-saver'); } catch {}
         if (shouldMoveOverlayTop) {
           try { win.moveTop?.(); } catch {}
@@ -4350,9 +4331,10 @@ function installGameOverlay({
 
   // A group is a single undo unit: its three adjustments AND its physical pin.
   // A failed lock cannot partially apply the adjustments sent alongside it.
-  function editCalibration(patch, onlyTarget = patch.resetCalibration ?? patch.undoCalibration) {
+  function editCalibration(patch) {
     const env = currentViewport?.env;
     if (!env || currentViewport.dragging || (patch.resetCalibration && patch.undoCalibration)) return false;
+    const onlyTarget = patch.resetCalibration ?? patch.undoCalibration;
     const existing = findProfile(env);
     const profile = existing ? { ...existing, undo: { ...existing.undo } } : calibrationProfile(env);
     let changed = false;
@@ -4375,13 +4357,13 @@ function installGameOverlay({
         if (!adjusting && typeof locking !== 'boolean') continue;
         let pin = before.pin;
         if (locking === false) pin = null;
-        if (locking === true && pick?.reset && patch.pickId === pickId) {
+        if (locking === true && pick?.reset) {
           pin = STANDARD_PIN;
         } else if (locking === true && !pin) {
           const detected = currentViewport.detected[target];
           // A title-only inset has no measured scale. A late standard confirmation
           // may not pin a different grid that arrived between the two clicks.
-          if (patch.pickId === undefined && (!validScale(detected?.uiScale)) !== (patch.confirmStandard === true)) continue;
+          if (!pick && !validScale(detected?.uiScale) !== (patch.confirmStandard === true)) continue;
           // Capture the scale visible when locking. Later global overrides are
           // temporary and cannot mutate this pin or its undo snapshot.
           pin = detected ? { ...detected, ...(prefs.uiScale !== 100 ? { uiScale: prefs.uiScale } : {}) } : STANDARD_PIN;
@@ -4506,61 +4488,42 @@ function installGameOverlay({
   }
 
   function suspendPick() {
-    if (!pick) return;
-    const interactive = pick.interactive;
-    pick.interactive = false;
-    pick.waiting = true;
+    const interactive = pick.phase === 'interactive';
+    pick.phase = 'waiting';
     if (interactive && overlayWindow && !overlayWindow.isDestroyed()) requirePassThrough(overlayWindow);
   }
 
   function endCalibration() {
-    calibrationPreview = false;
-    const interactive = pick?.interactive;
+    const interactive = pick?.phase === 'interactive';
     pick = null;
     if (interactive && overlayWindow && !overlayWindow.isDestroyed()) {
-      // Restore pass-through before hiding, reconfiguring the watcher or
-      // sending IPC. Never leave a broken input surface over the game.
-      try { overlayWindow.setIgnoreMouseEvents(true); } catch {
-        try { overlayWindow.destroy(); } catch {}
-      }
+      requirePassThrough(overlayWindow);
       raiseHudAboveOverlay();
     }
   }
 
-  function refreshCalibration({ forceBroadcast = false, raiseOverlay = false } = {}) {
-    if (watcherFailed && calibrationPreview) maybeRecoverFailedWatcher();
+  function refreshCalibration({ starting = false } = {}) {
+    if (watcherFailed && starting) maybeRecoverFailedWatcher();
     else syncWatcherShopConfig();
-    reconcileWindow({ raiseForCalibration: raiseOverlay });
+    reconcileWindow({ raiseForCalibration: starting });
     pushPayloadToOverlay();
-    return broadcastState({ force: forceBroadcast });
+    return broadcastState();
   }
 
-  function triggerCalibration(durationMs = DEFAULT_CALIBRATION_MS) {
-    if (disposed) return getState();
+  function cancelCalibration() {
     endCalibration();
-    const ms = Number(durationMs ?? DEFAULT_CALIBRATION_MS);
-    if (!safeGpu && Number.isFinite(ms) && ms > 0) {
-      calibrationPreview = true;
-    }
-    return refreshCalibration({ forceBroadcast: true, raiseOverlay: calibrationPreview });
+    return refreshCalibration();
   }
 
   function changedPickBounds(prev, next) {
-    if (!prev || !next) return true;
     return ['x', 'y', 'width', 'height'].some(k => prev.physicalRect[k] !== next.physicalRect[k]
       || prev.dipRect[k] !== next.dipRect[k]);
   }
 
-  function canPickHere(target = pick?.target) {
-    const view = currentViewport;
-    if (view?.scenePaused || view?.dragging) return false;
-    // 手动双框不依赖自动检测命中；游戏身份、前台和遮挡条件仍必须满足。
-    if (!pick?.session && view?.sceneGuard && target && !pick?.interactive && !view.prtsOccluded
-      && !(target === 'left' ? view.companionUiVisible : view.shopUiVisible)) return false;
-    return !disposed && !safeGpu && !watcherFailed && !tempHidden && view?.env
-      && (view.foreground || view.prtsFocused) && !view.occluded
-      // A covering settings window may initiate but never intercept a pick.
-      && (!view.prtsOccluded || (view.prtsFocused && (!pick || pick.waiting)));
+  function canPickHere() {
+    return !watcherFailed && currentViewport?.env && computeGameOverlayShouldShow({
+      disposed, safeGpu, tempHidden, viewport: currentViewport, picking: true,
+    });
   }
 
   function bindPickFrame(view) {
@@ -4569,84 +4532,62 @@ function installGameOverlay({
   }
 
   function updatePick(patch) {
-    const hasId = Object.hasOwn(patch, 'pickId');
-    if (hasId && (!pick || patch.pickId !== pickId)) return getState();
-    if (patch.pickTarget === null) return pick ? triggerCalibration(0) : getState();
-    if (hasId) {
-      if (pick.session) {
-        if (patch.pickAction === 'reset') {
-          // 换令牌使重置前在途的点选回执失效，默认位仍是草稿。
-          if (pick.interactive && !requirePassThrough(overlayWindow)) return getState();
-          pick.interactive = false;
-          pickId++;
-          pick.reset = true;
-          pick.partial = false;
-          pick.draft = null;
-          return refreshCalibration();
-        }
-        if (!currentViewport?.env || currentViewport.dragging || !pick.frame
-            || !sameEnv(pick.frame.env, currentViewport.env) || pick.frame.hwnd !== currentViewport.hwnd) return getState();
-        if (patch.pickAction === 'draft') {
-          if (pick.waiting || !overlayVisible || !rendererLoaded
-              || !CALIBRATION_TARGETS.every(target => completeCalibration(target, patch))) return getState();
-          pick.draft = { ...calibrationValues('left', patch), ...calibrationValues('shop', patch) };
-          pick.partial = patch.pickPartial === true;
-          if (CALIBRATION_TARGETS.includes(patch.pickTarget)) pick.target = patch.pickTarget;
-          return refreshCalibration();
-        }
-        if (patch.pickAction !== 'finish' || !pick.draft || pick.partial || patch.confirmStandard !== true) return getState();
-        const scaleChanged = pick.reset && prefs.uiScale !== 100;
-        if (scaleChanged) prefs.uiScale = 100;
-        const changed = editCalibration({ ...pick.draft, pickId, companionPositionLocked: true, shopPositionLocked: true });
-        endCalibration();
-        resolvePositions(currentViewport);
-        if (changed || scaleChanged) schedulePersistPrefs();
-        return refreshCalibration();
+    if (patch.pickAction === 'start') {
+      if (pick || safeGpu || Object.hasOwn(patch, 'pickId') || !CALIBRATION_TARGETS.includes(patch.pickTarget)) return getState();
+      pickId++;
+      pick = {
+        target: patch.pickTarget, draft: null, partial: false, reset: false,
+        phase: canPickHere() ? 'ready' : 'waiting',
+      };
+      bindPickFrame(currentViewport);
+      return refreshCalibration({ starting: true });
+    }
+    if (!pick || patch.pickId !== pickId) return getState();
+    if (patch.pickTarget === null) return cancelCalibration();
+    if (patch.pickAction === 'reset') {
+      // 换令牌使重置前在途的点选回执失效，默认位仍是草稿。
+      if (pick.phase === 'interactive') {
+        pick.phase = 'ready';
+        if (!requirePassThrough(overlayWindow)) return cancelCalibration();
       }
-      if (!canPickHere()) return getState();
-      const { target } = pick;
-      if (!pick.interactive || !overlayVisible || currentViewport.dragging || patch.pickTarget !== undefined
-        || patch[LOCK_FIELD[target]] !== true || patch.confirmStandard !== true
-        || !completeCalibration(target, patch) || patch.resetCalibration || patch.undoCalibration) return getState();
-      // Detection is frozen throughout the pick. Commit only this group,
-      // including its displayed baseline, before notifying any renderer.
-      const changed = editCalibration(patch, target);
-      endCalibration();
-      resolvePositions(currentViewport);
-      if (changed) schedulePersistPrefs();
+      pickId++;
+      pick.reset = true;
+      pick.partial = false;
+      pick.draft = null;
       return refreshCalibration();
     }
-    const session = patch.pickAction === 'start';
-    if (safeGpu || !CALIBRATION_TARGETS.includes(patch.pickTarget)
-        || (!session && !canPickHere(patch.pickTarget))) return getState();
-    if (pick?.session) return getState();
+    if (!currentViewport?.env || currentViewport.dragging || !pick.frame
+        || !sameEnv(pick.frame.env, currentViewport.env) || pick.frame.hwnd !== currentViewport.hwnd) return getState();
+    if (patch.pickAction === 'draft') {
+      if (pick.phase === 'waiting' || !overlayVisible || !rendererLoaded || !CALIBRATION_TARGETS.includes(patch.pickTarget)
+          || !CALIBRATION_TARGETS.every(target => completeCalibration(target, patch))) return getState();
+      pick.draft = { ...calibrationValues('left', patch), ...calibrationValues('shop', patch) };
+      pick.partial = patch.pickPartial === true;
+      pick.target = patch.pickTarget;
+      return refreshCalibration();
+    }
+    if (patch.pickAction !== 'finish' || !pick.draft || pick.partial || patch.confirmStandard !== true) return getState();
+    const scaleChanged = pick.reset && prefs.uiScale !== 100;
+    if (scaleChanged) prefs.uiScale = 100;
+    const changed = editCalibration({ ...pick.draft, companionPositionLocked: true, shopPositionLocked: true });
     endCalibration();
-    pickId++;
-    pick = {
-      target: patch.pickTarget, session, draft: null, partial: false, reset: false,
-      waiting: true, interactive: false,
-    };
-    bindPickFrame(currentViewport);
-    pick.waiting = !canPickHere() || currentViewport.prtsOccluded;
-    calibrationPreview = true;
-    return refreshCalibration({ forceBroadcast: true, raiseOverlay: true });
+    resolvePositions(currentViewport);
+    if (changed || scaleChanged) schedulePersistPrefs();
+    return refreshCalibration();
   }
 
   function onOverlayShown(win) {
-    if (!calibrationPreview || !overlayVisible || !rendererLoaded) return;
-    // The new renderer acknowledges its painted grid before acquiring mouse input.
-    if (!pick || pick.interactive || (pick.session && !pick.draft)) return;
-    if (!canPickHere() || hasBoundsDrift(win.getBounds?.(), currentViewport.dipRect)) {
-      return triggerCalibration(0);
-    }
+    // 收到渲染端完整双框草稿后，才允许全屏窗口接管点击。
+    if (pick?.phase !== 'ready' || !pick.draft || !overlayVisible || !rendererLoaded) return;
+    if (!canPickHere() || hasBoundsDrift(win.getBounds?.(), currentViewport.dipRect)) return cancelCalibration();
     try {
       win.setAlwaysOnTop(true, 'screen-saver');
       win.moveTop?.();
-      pick.interactive = true;
+      pick.phase = 'interactive';
       win.setIgnoreMouseEvents(false);
-      if (pick.session) raiseHudAboveOverlay();
+      raiseHudAboveOverlay();
     } catch {
-      triggerCalibration(0);
+      cancelCalibration();
     }
   }
 
@@ -4711,7 +4652,7 @@ function installGameOverlay({
         const detected = pick?.frame && env && sameEnv(pick.frame.env, env) && pick.frame.hwnd === lastRawHwnd
           ? { ...pick.frame.detected }
           : !targetChanged && prevViewport ? { ...prevViewport.detected } : { left: null, shop: null };
-        const canLearn = !calibrationPreview && !tempHidden && !raw.dragging && !raw.occluded && !raw.prtsOccluded
+        const canLearn = !pick && !tempHidden && !raw.dragging && !raw.occluded && !raw.prtsOccluded
           && (raw.foreground || raw.prtsFocused);
         if (canLearn && raw.autoAnchorLocked === true && raw.companionUiVisible !== false
           && (raw.boardUiScale === undefined || raw.boardUiScale === 0 || validScale(raw.boardUiScale))) {
@@ -4743,7 +4684,7 @@ function installGameOverlay({
           shopColdPause: Boolean(raw.shopColdPause),
           companionUiVisible: rawCompanionUiVisible,
           shopCheckSeq: incomingSeq,
-          dragging: Boolean(raw.dragging && !(pick?.interactive && raw.sceneGuard)),
+          dragging: Boolean(raw.dragging && !(pick?.phase === 'interactive' && raw.sceneGuard)),
           hwnd: lastRawHwnd,
         };
         if (env && !initialEnv && !raw.dragging) {
@@ -4796,19 +4737,18 @@ function installGameOverlay({
         +resolvedShopUiVisible, +hasCompanionContent, +hasShopContent]);
       if (recentScenes.length > 16) recentScenes.shift();
     }
-    if (calibrationPreview && nextViewport?.sceneGuard && !prevViewport?.sceneGuard) syncWatcherShopConfig();
-    const moved = pick && prevViewport && nextViewport && changedPickBounds(prevViewport, nextViewport);
+    if (pick && nextViewport?.sceneGuard && !prevViewport?.sceneGuard) syncWatcherShopConfig();
     const cancelled = pick?.frame && nextViewport && (!nextViewport.env || !sameEnv(pick.frame.env, nextViewport.env)
       || pick.frame.hwnd !== nextViewport.hwnd || pick.frame.dipRect.width !== nextViewport.dipRect.width
-      || pick.frame.dipRect.height !== nextViewport.dipRect.height || (!pick.session && moved));
+      || pick.frame.dipRect.height !== nextViewport.dipRect.height);
     if (cancelled) {
       endCalibration();
       syncWatcherShopConfig();
     } else if (pick) {
       bindPickFrame(nextViewport);
-      if (moved) suspendPick();
-      if (!canPickHere() || nextViewport.prtsOccluded) suspendPick();
-      else pick.waiting = false;
+      const ready = canPickHere();
+      if (!ready || (prevViewport && changedPickBounds(prevViewport, nextViewport))) suspendPick();
+      if (ready && pick.phase === 'waiting') pick.phase = 'ready';
     }
     syncShopFallbackTimer();
     reconcileWindow({ regainedFocus, suppressHudRaise: regainedFocus });
@@ -4830,7 +4770,7 @@ function installGameOverlay({
     if (disposed) return false;
     const nextHidden = Boolean(flag);
     if (nextHidden) {
-      if (pick) triggerCalibration(0);
+      if (pick) cancelCalibration();
       if (overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible()) {
         tempHidden = true;
         clearReadyShowTimer();
@@ -4905,16 +4845,10 @@ function installGameOverlay({
     },
     'game-overlay-prefs': (event, patch) => {
       if (patch?.seedCalibration !== undefined && event.sender !== mainWindow?.webContents) return getState();
-      // A closing overlay may still submit a delayed cancel. Only the HUD
-      // and settings window can cancel without knowing the current token.
-      if (patch?.pickTarget === null && event.sender === overlayWindow?.webContents && !Object.hasOwn(patch, 'pickId')) {
-        return getState();
-      }
       return updatePrefs(patch);
     },
     'game-overlay-payload': (_event, payload) => syncPayload(payload),
     'game-overlay-companions': (_event, companions) => syncCompanions(companions),
-    'game-overlay-calibrate': (_event, durationMs) => triggerCalibration(durationMs),
   };
 
   if (ipcMain && typeof ipcMain.handle === 'function') {
@@ -4976,7 +4910,6 @@ function installGameOverlay({
     updatePrefs,
     syncPayload,
     syncCompanions,
-    triggerCalibration,
     setPreferredClient,
     handleViewportUpdate,
     observeRoundFinish,
@@ -5024,7 +4957,6 @@ function installGameOverlay({
 module.exports = {
   withSceneRules,
   DEFAULT_GAME_OVERLAY_SHORTCUT,
-  DEFAULT_CALIBRATION_MS,
   DEFAULT_GAME_OVERLAY_PREFS,
   ALLOWED_SLOT_ORDER_MODES,
   WATCHER_SCRIPT_FILENAME,

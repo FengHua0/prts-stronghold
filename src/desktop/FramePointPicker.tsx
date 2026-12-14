@@ -51,7 +51,7 @@ export function FramePointPicker({
     return () => window.clearTimeout(timer);
   }, [message]);
 
-  const select = (next: CalibrationTarget) => {
+  const select = (next: CalibrationTarget = target) => {
     setTarget(next);
     setFirst(null);
     setMessage('');
@@ -74,7 +74,7 @@ export function FramePointPicker({
           <button type="button" aria-pressed={!isLeft} onClick={() => select('shop')}>商店框</button>
           <button type="button" aria-pressed={isLeft} onClick={() => select('left')}>左框</button>
           <button type="button" onClick={() => {
-            select(target);
+            select();
             const count = grid.count === (isLeft ? 4 : 6) ? (isLeft ? 2 : 4) : grid.count + 1;
             setGrids({ ...grids, [target]: { ...grid, count } });
           }}>{grid.count}{isLeft ? '人' : '槽'} ▸</button>

@@ -39,7 +39,6 @@ import {
   clampCompanionScalePercent,
   clampShopOffset,
   clampShopScalePercent,
-  clampUiScalePercent,
   type ShopSlotOrderMode,
 } from './shopOverlayGeometry';
 import {
@@ -50,6 +49,7 @@ import {
   deleteShopTargetPreset,
   deriveCompShopTargets,
   getGameOverlayBridge,
+  hasDesktopAdjustment,
   isOperatorBlockedByBans,
   MAX_SHOP_TARGET_PRESETS,
   mergeShopTargets,
@@ -75,8 +75,7 @@ import {
   type ShopTargetTier,
   type ShopTargetUserState,
 } from './shopTargetStore';
-import { FrameSessionControls, useFrameEditing } from './ShopPositionLock';
-import { hasDesktopAdjustment } from '../shared/CalibrationGuide';
+import { FrameSessionControls, getFrameEditing } from './ShopPositionLock';
 import './shopOverlay.css';
 
 // ---------- Precomputed Lightweight Catalog Lists (no operatorReference.json) ----------
@@ -438,6 +437,49 @@ export const ShopTargetInlineBar: React.FC<ShopTargetInlineBarProps> = ({
 
 // ---------- Main One-Screen Centered Modal ----------
 
+function FrameSliders({ group, prefs, apply }: {
+  group: 'shop' | 'companion';
+  prefs: ShopOverlayPrefs;
+  apply: (patch: Partial<ShopOverlayPrefs>) => void;
+}) {
+  const shop = group === 'shop';
+  const frame = shop ? '商店框' : '左框';
+  const clampOffset = shop ? clampShopOffset : clampCompanionOffset;
+  const clampScale = shop ? clampShopScalePercent : clampCompanionScalePercent;
+  const scaleKey = `${group}Scale` as const;
+  const scaleLabel = shop ? '商店独立缩放' : '左框独立缩放';
+  return <>
+    {(['X', 'Y'] as const).map(axis => {
+      const key = `${group}Offset${axis}` as const;
+      const value = prefs[key];
+      const direction = axis === 'X' ? '左右' : '上下';
+      const update = (next: number) => apply({ [key]: clampOffset(next) });
+      return (
+        <div key={axis} className="st-slider-row">
+          <span className="st-slider-label">{shop ? `商店${direction}` : `${direction}偏移`} {axis}</span>
+          <button type="button" className="st-cal-step-btn" aria-label={`${frame}${direction[0]}移2`}
+            onClick={() => update(value - 2)}>-2</button>
+          <input type="range" min={-120} max={120} step={1} value={value} aria-label={`${frame}${direction}偏移`}
+            onChange={e => update(e.target.valueAsNumber)} />
+          <button type="button" className="st-cal-step-btn" aria-label={`${frame}${direction[1]}移2`}
+            onClick={() => update(value + 2)}>+2</button>
+          <span className="st-cal-num-val" data-testid={`${group}-offset-${axis.toLowerCase()}-val`}>
+            {value > 0 ? `+${value}` : value}
+          </span>
+        </div>
+      );
+    })}
+    <div className="st-slider-row">
+      <span className="st-slider-label">{scaleLabel}</span>
+      <span className="st-slider-bound">85%</span>
+      <input type="range" min={85} max={115} step={1} value={prefs[scaleKey]} aria-label={scaleLabel}
+        onChange={e => apply({ [scaleKey]: clampScale(e.target.valueAsNumber) })} />
+      <span className="st-slider-bound">115%</span>
+      <span className="st-cal-num-val" data-testid={`${group}-scale-val`}>{prefs[scaleKey]}%</span>
+    </div>
+  </>;
+}
+
 export interface ShopTargetModalProps {
   open: boolean;
   onClose: () => void;
@@ -452,7 +494,6 @@ export interface ShopTargetModalProps {
   bannedOperators?: readonly string[];
   prefs?: ShopOverlayPrefs;
   onUpdatePrefs?: (patch: Partial<ShopOverlayPrefs>) => void | Promise<unknown>;
-  onTriggerCalibration?: (durationMs?: number) => void | Promise<unknown>;
   safeGpu?: boolean;
   onRelaunchNormalGpu?: () => void | Promise<unknown>;
   productMode?: 'full' | 'telemetry';
@@ -525,8 +566,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   const presetInputRef = useRef<HTMLInputElement>(null);
 
   const effectivePrefs = useMemo(
-    () => normalizeShopOverlayPrefs(liveBridgeState?.activeCalibration,
-      normalizeShopOverlayPrefs(prefsProp ?? localPrefs, readLocalShopOverlayPrefs())),
+    () => normalizeShopOverlayPrefs(liveBridgeState?.activeCalibration, prefsProp ?? localPrefs),
     [prefsProp, localPrefs, liveBridgeState?.activeCalibration],
   );
 
@@ -845,7 +885,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
     }
   }, [onUpdatePrefs]);
 
-  const frameEdit = useFrameEditing(liveBridgeState, applyLegacyPatch);
+  const frameEdit = getFrameEditing(liveBridgeState, applyLegacyPatch);
   const applyPrefPatch = frameEdit.apply;
   const handleToggleOperator = useCallback((item: CatalogOperatorItem) => {
     const normItemName = normalizeOperatorName(item.name);
@@ -1558,7 +1598,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
               <summary className="st-cal-fold-summary">
                 <span>高级微调参数（界面缩放 · 商店/左框 X/Y/缩放 · 预设与防闪）</span>
                 <span className="st-cal-fold-meta">
-                  <em>{hasDesktopAdjustment(effectivePrefs) ? `已微调 · ${Math.round(effectivePrefs.uiScale)}%` : `标准默认 · ${Math.round(effectivePrefs.uiScale)}%`}</em>
+                  <em>{hasDesktopAdjustment(effectivePrefs) ? '已微调' : '标准默认'} · {effectivePrefs.uiScale}%</em>
                   <ChevronDown size={14} className="st-cal-fold-chevron" aria-hidden="true" />
                 </span>
               </summary>
@@ -1567,7 +1607,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                 <section className="st-cal-card">
                   <header className="st-cal-card-head">
                     <h3>全局游戏内界面缩放</h3>
-                    <span className="st-cal-scale-val">{Math.round(effectivePrefs.uiScale)}%</span>
+                    <span className="st-cal-scale-val">{effectivePrefs.uiScale}%</span>
                   </header>
                   <p className="st-cal-desc">
                     100% 自动匹配，调低则两框共用手动缩放。锁定基准后仍可单独微调偏移与缩放。
@@ -1580,7 +1620,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                       min={90}
                       max={100}
                       step={1}
-                      value={clampUiScalePercent(effectivePrefs.uiScale)}
+                      value={effectivePrefs.uiScale}
                       aria-label="游戏内界面缩放"
                       disabled={safeGpu || Boolean(liveBridgeState?.safeGpu || liveBridgeState?.pickTarget)}
                       onChange={e => applyPrefPatch({ uiScale: Number(e.target.value) })}
@@ -1594,107 +1634,15 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                     <h3>商店描框独立微调</h3>
                     <button type="button" className="st-cal-reset-btn" title="仅重置本组微调并解除位置锁"
                       disabled={frameEdit.disabled || (!liveBridgeState?.shopPositionLocked
-                        && clampShopOffset(effectivePrefs.shopOffsetX) === 0
-                        && clampShopOffset(effectivePrefs.shopOffsetY) === 0
-                        && clampShopScalePercent(effectivePrefs.shopScale) === 100)}
+                        && effectivePrefs.shopOffsetX === 0
+                        && effectivePrefs.shopOffsetY === 0
+                        && effectivePrefs.shopScale === 100)}
                       onClick={() => frameEdit.reset('shop')}>
                       <RotateCcw size={12} />重置商店
                     </button>
                   </header>
                   <fieldset disabled={frameEdit.disabled} className="frame-fields" aria-label="商店卡槽微调">
-                    <div className="st-slider-row">
-                      <span className="st-slider-label">商店左右 X</span>
-                      <button
-                        type="button"
-                        className="st-cal-step-btn"
-                        aria-label="商店框左移2"
-                        onClick={() => applyPrefPatch({
-                          shopOffsetX: clampShopOffset(effectivePrefs.shopOffsetX - 2),
-                        })}
-                      >
-                        -2
-                      </button>
-                      <input
-                        type="range"
-                        min={-120}
-                        max={120}
-                        step={1}
-                        value={clampShopOffset(effectivePrefs.shopOffsetX)}
-                        aria-label="商店框左右偏移"
-                        onChange={e => applyPrefPatch({ shopOffsetX: clampShopOffset(Number(e.target.value)) })}
-                      />
-                      <button
-                        type="button"
-                        className="st-cal-step-btn"
-                        aria-label="商店框右移2"
-                        onClick={() => applyPrefPatch({
-                          shopOffsetX: clampShopOffset(effectivePrefs.shopOffsetX + 2),
-                        })}
-                      >
-                        +2
-                      </button>
-                      <span className="st-cal-num-val" data-testid="shop-offset-x-val">
-                        {clampShopOffset(effectivePrefs.shopOffsetX) > 0
-                          ? `+${clampShopOffset(effectivePrefs.shopOffsetX)}`
-                          : `${clampShopOffset(effectivePrefs.shopOffsetX)}`}
-                      </span>
-                    </div>
-
-                    <div className="st-slider-row">
-                      <span className="st-slider-label">商店上下 Y</span>
-                      <button
-                        type="button"
-                        className="st-cal-step-btn"
-                        aria-label="商店框上移2"
-                        onClick={() => applyPrefPatch({
-                          shopOffsetY: clampShopOffset(effectivePrefs.shopOffsetY - 2),
-                        })}
-                      >
-                        -2
-                      </button>
-                      <input
-                        type="range"
-                        min={-120}
-                        max={120}
-                        step={1}
-                        value={clampShopOffset(effectivePrefs.shopOffsetY)}
-                        aria-label="商店框上下偏移"
-                        onChange={e => applyPrefPatch({ shopOffsetY: clampShopOffset(Number(e.target.value)) })}
-                      />
-                      <button
-                        type="button"
-                        className="st-cal-step-btn"
-                        aria-label="商店框下移2"
-                        onClick={() => applyPrefPatch({
-                          shopOffsetY: clampShopOffset(effectivePrefs.shopOffsetY + 2),
-                        })}
-                      >
-                        +2
-                      </button>
-                      <span className="st-cal-num-val" data-testid="shop-offset-y-val">
-                        {clampShopOffset(effectivePrefs.shopOffsetY) > 0
-                          ? `+${clampShopOffset(effectivePrefs.shopOffsetY)}`
-                          : `${clampShopOffset(effectivePrefs.shopOffsetY)}`}
-                      </span>
-                    </div>
-
-                    <div className="st-slider-row">
-                      <span className="st-slider-label">商店独立缩放</span>
-                      <span className="st-slider-bound">85%</span>
-                      <input
-                        type="range"
-                        min={85}
-                        max={115}
-                        step={1}
-                        value={clampShopScalePercent(effectivePrefs.shopScale)}
-                        aria-label="商店独立缩放"
-                        onChange={e => applyPrefPatch({ shopScale: clampShopScalePercent(Number(e.target.value)) })}
-                      />
-                      <span className="st-slider-bound">115%</span>
-                      <span className="st-cal-num-val" data-testid="shop-scale-val">
-                        {clampShopScalePercent(effectivePrefs.shopScale)}%
-                      </span>
-                    </div>
+                    <FrameSliders group="shop" prefs={effectivePrefs} apply={applyPrefPatch} />
                   </fieldset>
                 </section>
 
@@ -1703,9 +1651,9 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                     <h3>左侧队友伴生框微调</h3>
                     <button type="button" className="st-cal-reset-btn" title="仅重置本组微调并解除位置锁"
                       disabled={frameEdit.disabled || (!liveBridgeState?.companionPositionLocked
-                        && clampCompanionOffset(effectivePrefs.companionOffsetX) === 0
-                        && clampCompanionOffset(effectivePrefs.companionOffsetY) === 0
-                        && clampCompanionScalePercent(effectivePrefs.companionScale) === 100)}
+                        && effectivePrefs.companionOffsetX === 0
+                        && effectivePrefs.companionOffsetY === 0
+                        && effectivePrefs.companionScale === 100)}
                       onClick={() => frameEdit.reset('left')}>
                       <RotateCcw size={12} />重置左框
                     </button>
@@ -1714,9 +1662,9 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                     <div className="st-cal-preset-row" role="group" aria-label="常见窗口左框一键纠偏">
                       <span className="st-cal-preset-label">快捷纠偏</span>
                       {COMPANION_CALIBRATION_PRESETS.map((preset) => {
-                        const isActive = clampCompanionOffset(effectivePrefs.companionOffsetX) === preset.calibration.offsetX
-                          && clampCompanionOffset(effectivePrefs.companionOffsetY) === preset.calibration.offsetY
-                          && clampCompanionScalePercent(effectivePrefs.companionScale) === preset.calibration.scale;
+                        const isActive = effectivePrefs.companionOffsetX === preset.calibration.offsetX
+                          && effectivePrefs.companionOffsetY === preset.calibration.offsetY
+                          && effectivePrefs.companionScale === preset.calibration.scale;
                         return (
                           <button
                             key={preset.id}
@@ -1736,100 +1684,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                         );
                       })}
                     </div>
-
-                    <div className="st-slider-row">
-                      <span className="st-slider-label">左右偏移 X</span>
-                      <button
-                        type="button"
-                        className="st-cal-step-btn"
-                        aria-label="左框左移2"
-                        onClick={() => applyPrefPatch({
-                          companionOffsetX: clampCompanionOffset(effectivePrefs.companionOffsetX - 2),
-                        })}
-                      >
-                        -2
-                      </button>
-                      <input
-                        type="range"
-                        min={-120}
-                        max={120}
-                        step={1}
-                        value={clampCompanionOffset(effectivePrefs.companionOffsetX)}
-                        aria-label="左框左右偏移"
-                        onChange={e => applyPrefPatch({ companionOffsetX: clampCompanionOffset(Number(e.target.value)) })}
-                      />
-                      <button
-                        type="button"
-                        className="st-cal-step-btn"
-                        aria-label="左框右移2"
-                        onClick={() => applyPrefPatch({
-                          companionOffsetX: clampCompanionOffset(effectivePrefs.companionOffsetX + 2),
-                        })}
-                      >
-                        +2
-                      </button>
-                      <span className="st-cal-num-val" data-testid="companion-offset-x-val">
-                        {clampCompanionOffset(effectivePrefs.companionOffsetX) > 0
-                          ? `+${clampCompanionOffset(effectivePrefs.companionOffsetX)}`
-                          : `${clampCompanionOffset(effectivePrefs.companionOffsetX)}`}
-                      </span>
-                    </div>
-
-                    <div className="st-slider-row">
-                      <span className="st-slider-label">上下偏移 Y</span>
-                      <button
-                        type="button"
-                        className="st-cal-step-btn"
-                        aria-label="左框上移2"
-                        onClick={() => applyPrefPatch({
-                          companionOffsetY: clampCompanionOffset(effectivePrefs.companionOffsetY - 2),
-                        })}
-                      >
-                        -2
-                      </button>
-                      <input
-                        type="range"
-                        min={-120}
-                        max={120}
-                        step={1}
-                        value={clampCompanionOffset(effectivePrefs.companionOffsetY)}
-                        aria-label="左框上下偏移"
-                        onChange={e => applyPrefPatch({ companionOffsetY: clampCompanionOffset(Number(e.target.value)) })}
-                      />
-                      <button
-                        type="button"
-                        className="st-cal-step-btn"
-                        aria-label="左框下移2"
-                        onClick={() => applyPrefPatch({
-                          companionOffsetY: clampCompanionOffset(effectivePrefs.companionOffsetY + 2),
-                        })}
-                      >
-                        +2
-                      </button>
-                      <span className="st-cal-num-val" data-testid="companion-offset-y-val">
-                        {clampCompanionOffset(effectivePrefs.companionOffsetY) > 0
-                          ? `+${clampCompanionOffset(effectivePrefs.companionOffsetY)}`
-                          : `${clampCompanionOffset(effectivePrefs.companionOffsetY)}`}
-                      </span>
-                    </div>
-
-                    <div className="st-slider-row">
-                      <span className="st-slider-label">左框独立缩放</span>
-                      <span className="st-slider-bound">85%</span>
-                      <input
-                        type="range"
-                        min={85}
-                        max={115}
-                        step={1}
-                        value={clampCompanionScalePercent(effectivePrefs.companionScale)}
-                        aria-label="左框独立缩放"
-                        onChange={e => applyPrefPatch({ companionScale: clampCompanionScalePercent(Number(e.target.value)) })}
-                      />
-                      <span className="st-slider-bound">115%</span>
-                      <span className="st-cal-num-val" data-testid="companion-scale-val">
-                        {clampCompanionScalePercent(effectivePrefs.companionScale)}%
-                      </span>
-                    </div>
+                    <FrameSliders group="companion" prefs={effectivePrefs} apply={applyPrefPatch} />
                   </fieldset>
                   <label className="st-check-item st-cal-antiflicker" data-testid="companion-lock-visible-toggle">
                     <input

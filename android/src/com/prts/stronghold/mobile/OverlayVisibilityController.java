@@ -350,15 +350,9 @@ final class OverlayVisibilityController {
         }
     }
 
-    // Manual guides and point picking never read pixels and cannot approve a live
-    // region. A visible drawer must own the interactive session. In particular,
-    // there is no pending state that removes the drawer while waiting for a frame.
-    synchronized boolean canShowGuide(boolean ready) {
-        return ready && state != CaptureState.BACKGROUNDED;
-    }
-
+    // 手动取点必须来自可见抽屉，不依赖画面授权，也不能放行实时描框。
     synchronized boolean canPick(boolean ready, boolean visibleDrawer, OverlayVisibilityRules rules) {
-        return visibleDrawer && rules.enabled && canShowGuide(ready);
+        return visibleDrawer && rules.enabled && ready && state != CaptureState.BACKGROUNDED;
     }
 
     private void resetStreaks() {

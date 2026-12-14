@@ -35,6 +35,7 @@ import {
 import './shopOverlay.css';
 import './companionBonds.css';
 import { FramePointPicker } from './FramePointPicker';
+import { frameBoxes, type PickGrid } from './framePointFit';
 
 export interface GameOverlayAppProps {
   initialPayload?: GameOverlayRenderPayload | null;
@@ -51,19 +52,6 @@ export interface GameOverlayAppProps {
 
 type GameOverlayExtendedPush = GameOverlayPayloadPush & {
   companions?: HudCompanionOverlayPayload | null;
-  viewport?: {
-    sceneGuard?: boolean; scenePaused?: boolean; exitCovered?: boolean;
-    shopUiVisible?: boolean;
-    companionUiVisible?: boolean;
-    autoInsets?: OverlayAutoInsets | null;
-    dpiScalePct?: number;
-  } | null;
-};
-
-type GameOverlayExtendedState = GameOverlayBridgeState & {
-  sceneGuard?: boolean; scenePaused?: boolean; exitCovered?: boolean;
-  shopUiVisible?: boolean;
-  companionUiVisible?: boolean;
 };
 
 export function buildDemoOverlayPayload(uiScale = 100): GameOverlayRenderPayload {
@@ -178,10 +166,6 @@ function resolveInitialViewport(explicit?: { width: number; height: number }): {
   return { width: 1920, height: 1080 };
 }
 
-function sceneHint(view: { scenePaused?: boolean; exitCovered?: boolean }) {
-  return view.scenePaused ? '浮层已临时暂停' : view.exitCovered ? '请移开遮住游戏左上角的浮窗' : '';
-}
-
 export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   initialPayload,
   initialCompanions,
@@ -208,25 +192,20 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   });
   const [companions, setCompanions] = useState<HudCompanionOverlayPayload | null>(() => initialCompanions ?? null);
   const [syncedThemeId, setSyncedThemeId] = useState<string | null>(() => initialCompanions?.themeId ?? null);
-  const [sceneNotice, setSceneNotice] = useState('');
   const [sceneGuard, setSceneGuard] = useState(false);
   const [shopUiVisible, setShopUiVisible] = useState<boolean>(initialShopUiVisible);
   const [companionUiVisible, setCompanionUiVisible] = useState<boolean>(initialCompanionUiVisible);
   const [shopEnabled, setShopEnabled] = useState<boolean>(initialShopEnabled);
-  const [calibrationPreview, setCalibrationPreview] = useState<boolean>(() =>
-    initialCalibrationPreview ?? queryDemo.initialCal,
-  );
+  const [demoGrid, setDemoGrid] = useState(isDemo && (initialCalibrationPreview ?? queryDemo.initialCal));
   const [isDragging, setIsDragging] = useState<boolean>(initialDragging);
   const [viewport, setViewport] = useState<{ width: number; height: number }>(() =>
     resolveInitialViewport(initialViewport),
   );
   const companionHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shopHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [calibrationState, setCalibrationState] = useState<CalibrationState>({});
-  const [pickVisible, setPickVisible] = useState(false);
+  const [calibrationState, setCalibrationState] = useState<CalibrationState & { visible?: boolean }>({});
   const [autoInsets, setAutoInsets] = useState<OverlayAutoInsets | null>(null);
   const [shopInsets, setShopInsets] = useState<OverlayAutoInsets | null>(null);
-  const [dpiScalePct, setDpiScalePct] = useState<number>(100);
   const desktopTheme = useDesktopTheme();
   const displayTheme = initialTheme ?? queryDemo.initialTheme ?? syncedThemeId ?? desktopTheme;
   const overlayTheme: OverlayThemeKey = normalizeOverlayTheme(displayTheme);
@@ -364,19 +343,13 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       }
     };
 
-    const syncCalibrationState = ({ activeCalibration, pickTarget, pickId, pickDraft, pickReset, companionPositionLocked, shopPositionLocked, visible }: CalibrationState & { visible?: boolean }) => {
-      setCalibrationState({ activeCalibration, pickTarget, pickId, pickDraft, pickReset, companionPositionLocked, shopPositionLocked });
-      setPickVisible(visible === true);
+    const syncCalibrationState = ({ activeCalibration, pickTarget, pickId, pickDraft, pickReset, visible }: CalibrationState & { visible?: boolean }) => {
+      setCalibrationState({ activeCalibration, pickTarget, pickId, pickDraft, pickReset, visible });
     };
-    const applyBridgeState = (rawState: GameOverlayBridgeState | null | undefined) => {
-      const state = rawState as GameOverlayExtendedState | null | undefined;
+    const applyBridgeState = (state: GameOverlayBridgeState | null | undefined) => {
       if (!alive || !state) return;
       setSceneGuard(Boolean(state.sceneGuard));
-      setSceneNotice(sceneHint(state));
       syncCalibrationState(state);
-      if (typeof state.calibrationPreview === 'boolean') {
-        setCalibrationPreview(state.calibrationPreview);
-      }
       if (typeof state.dragging === 'boolean') {
         setIsDragging(state.dragging);
       }
@@ -398,9 +371,6 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       if ('shopInsets' in state) setShopInsets(state.shopInsets ?? null);
       if ('autoInsets' in state) {
         setAutoInsets(state.autoInsets ?? null);
-      }
-      if (typeof state.dpiScalePct === 'number' && Number.isFinite(state.dpiScalePct) && state.dpiScalePct > 0) {
-        setDpiScalePct(Math.round(state.dpiScalePct));
       }
       syncViewportFromWindowOrFallback(state.viewportWidth, state.viewportHeight);
     };
@@ -444,16 +414,12 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       }
       if (envelope.viewport) {
         setSceneGuard(Boolean(envelope.viewport.sceneGuard));
-        setSceneNotice(sceneHint(envelope.viewport));
       }
       if (typeof envelope.viewport?.shopUiVisible === 'boolean') {
         applyShopVisibility(envelope.viewport.shopUiVisible, Boolean(envelope.viewport.sceneGuard) || envelope.shopInsets === null);
       }
       if (typeof envelope.viewport?.companionUiVisible === 'boolean') {
         applyCompanionVisibility(envelope.viewport.companionUiVisible, envelope.viewport.sceneGuard);
-      }
-      if (typeof envelope.calibrationPreview === 'boolean') {
-        setCalibrationPreview(envelope.calibrationPreview);
       }
       if (typeof envelope.dragging === 'boolean') {
         setIsDragging(envelope.dragging);
@@ -465,10 +431,6 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       if ('shopInsets' in envelope) setShopInsets(envelope.shopInsets ?? null);
       if ('autoInsets' in envelope || (envelope.viewport && 'autoInsets' in envelope.viewport)) {
         setAutoInsets(envelope.autoInsets ?? envelope.viewport?.autoInsets ?? null);
-      }
-      const nextDpi = envelope.dpiScalePct ?? envelope.viewport?.dpiScalePct;
-      if (typeof nextDpi === 'number' && Number.isFinite(nextDpi) && nextDpi > 0) {
-        setDpiScalePct(Math.round(nextDpi));
       }
       syncViewportFromWindowOrFallback(envelope.viewportWidth, envelope.viewportHeight);
     };
@@ -487,7 +449,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   const shopUiScale = resolveOverlayUiScale(uiScale, shopInsets);
   // GameOverlay runs in an isolated Electron session partition ('prts-game-overlay'); NEVER read localStorage here!
   // Always trust authoritative calibration & lockVisible forwarded via IPC from mainWindow / HUD 2.0.
-  const { activeCalibration, pickTarget, pickId, pickDraft, pickReset } = calibrationState;
+  const { activeCalibration, pickTarget, pickId, pickDraft, pickReset, visible } = calibrationState;
   const profile = pickDraft ?? activeCalibration;
   const companionCalibration: CompanionCalibration = normalizeCompanionCalibration(profile ? {
     offsetX: profile.companionOffsetX, offsetY: profile.companionOffsetY, scale: profile.companionScale,
@@ -499,11 +461,10 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   const overlayScale = Math.min(viewport.width / 1920, viewport.height / 1080) * (effectiveUiScale / 100);
   const goScale = Math.min(viewport.width / 1920, viewport.height / 1080) * (shopUiScale / 90);
   const totalSlots = payload?.totalSlots ?? 5;
-  // Trial outlines are independent of bought cards and must not reveal a closed or disabled shop.
   const showShopCards = shopEnabled && shopUiVisible;
   const activeMarkers = showShopCards && payload?.active ? payload.shopMarkers : [];
   const showCompanions = Boolean(
-    (companionUiVisible || (!sceneGuard && (calibrationPreview || companionLockVisible)))
+    (companionUiVisible || (!sceneGuard && (demoGrid || companionLockVisible)))
     && companions
     && companions.visible
     && companions.view !== 'off'
@@ -517,22 +478,22 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
     || shopCalibration.offsetY !== 0
     || shopCalibration.scale !== 100;
 
-  const calRows = Math.min(4, companions?.rows?.length || companions?.portraitSlots || 4);
-  const calTotalSlots = payload && Number.isInteger(totalSlots) && totalSlots >= 4 && totalSlots <= 6 ? totalSlots : 6;
-  const calFirstSlot = Math.max(0, 6 - calTotalSlots);
-  const calSlots = useMemo(
-    () => Array.from({ length: 6 - calFirstSlot }, (_, i) => calFirstSlot + i),
-    [calFirstSlot],
-  );
+  const leftGrid: PickGrid = {
+    ...viewport, target: 'left', theme: overlayTheme,
+    count: Math.min(4, companions?.rows?.length || companions?.portraitSlots || 4),
+    uiScale: pickReset ? 100 : effectiveUiScale, insets: pickReset ? null : autoInsets,
+  };
+  const shopGrid: PickGrid = {
+    ...viewport, target: 'shop', theme: overlayTheme,
+    count: payload && Number.isInteger(totalSlots) && totalSlots >= 4 && totalSlots <= 6 ? totalSlots : 6,
+    uiScale: pickReset ? 100 : shopUiScale, insets: pickReset ? null : shopInsets,
+  };
 
-  if (pickTarget && pickId !== undefined && calibrationPreview) {
-    if (!pickVisible && !pickDraft) return null;
+  if (pickTarget && pickId !== undefined) {
+    if (!visible && !pickDraft) return null;
     return <div className="go-root" data-theme={displayTheme}>
       <FramePointPicker key={pickId} pickId={pickId} initialTarget={pickTarget}
-        left={{ ...viewport, target: 'left', theme: overlayTheme, count: Math.max(2, calRows),
-          uiScale: pickReset ? 100 : effectiveUiScale, insets: pickReset ? null : autoInsets }}
-        shop={{ ...viewport, target: 'shop', theme: overlayTheme, count: calTotalSlots, shopCorners: true,
-          uiScale: pickReset ? 100 : shopUiScale, insets: pickReset ? null : shopInsets }}
+        left={{ ...leftGrid, count: Math.max(2, leftGrid.count) }} shop={shopGrid}
         initialLeft={pickReset && !pickDraft ? undefined : companionCalibration}
         initialShop={pickReset && !pickDraft ? undefined : shopCalibration} />
     </div>;
@@ -886,7 +847,6 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
         className="go-shop-layer"
         data-layer="shop"
         data-dragging={isDragging ? '1' : '0'}
-        data-calibrating={calibrationPreview ? '1' : '0'}
       >
         {/* Active shop card highlight frames */}
         {activeMarkers.map(marker => {
@@ -930,8 +890,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
           );
         })}
 
-        {/* Calibration wireframe preview (active shelf slots + left companion guides + top-right pill) */}
-        {calibrationPreview && (
+        {demoGrid && (
           <div
             className="go-cal-layer"
             data-testid="overlay-calibration"
@@ -940,78 +899,27 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
               '--go-comp-accent': 'var(--go-track-accent)', '--go-comp-text': 'var(--go-track-text)',
             } as React.CSSProperties}
           >
-            {companionUiVisible && Array.from({ length: calRows }, (_, slotIdx) => {
-              const geom = computeCompanionSlotGeometry(
-                slotIdx,
-                viewport.width,
-                viewport.height,
-                effectiveUiScale,
-                calRows,
-                companionCalibration,
-                autoInsets,
-              );
-              return (
-                <div
-                  key={`cal-comp-${slotIdx}`}
-                  className="go-cal-slot is-companion"
-                  data-testid={`overlay-cal-comp-${slotIdx}`}
-                  style={{
-                    left: `${geom.avatar.x}px`,
-                    top: `${geom.avatar.y}px`,
-                    width: `${geom.avatar.width}px`,
-                    height: `${geom.avatar.height}px`,
-                  }}
-                >
-                  <span className="go-cal-tag">左框 {slotIdx + 1}</span>
-                </div>
-              );
-            })}
-            {shopUiVisible && calSlots.map((slot, idx) => {
-              const rect = computeShopSlotRect(
-                slot,
-                viewport.width,
-                viewport.height,
-                shopUiScale,
-                overlayTheme,
-                shopCalibration,
-                shopInsets,
-              );
-              return (
-                <div
-                  key={`cal-slot-${slot}`}
-                  className="go-cal-slot"
-                  data-slot={slot}
-                  style={{
-                    left: `${rect.x}px`,
-                    top: `${rect.y}px`,
-                    width: `${rect.width}px`,
-                    height: `${rect.height}px`,
-                  }}
-                >
-                  <span className="go-cal-tag">卡槽 {idx + 1}</span>
-                </div>
-              );
-            })}
-            <div className="go-cal-pill" data-testid="overlay-cal-guide">
-              <div className="go-cal-pill-head">
-                <strong>校准框位</strong>
+            {companionUiVisible && frameBoxes(leftGrid, companionCalibration).map((box, i) => (
+              <div key={i} className="go-cal-slot is-companion" data-testid={`overlay-cal-comp-${i}`}
+                style={{ left: box.x, top: box.y, width: box.width, height: box.height }}>
+                <span className="go-cal-tag">左框 {i + 1}</span>
               </div>
-              {sceneNotice ? <div role="status">{sceneNotice}</div> : <div className="go-cal-pill-legend">
-                <span className="go-cal-swatch is-left"><i aria-hidden="true" />{companionUiVisible ? '青框 = 左侧队友头像' : '请回到自己的棋盘，显示队友栏'}</span>
-                <span className="go-cal-swatch is-shop"><i aria-hidden="true" />{shopUiVisible ? '金框 = 底部商店卡槽' : '请在备战时展开商店'}</span>
-              </div>}
-              {isDemo && <div className="go-cal-pill-meta">
-                双区对齐校准预览 · {Math.round(viewport.width)}×{Math.round(viewport.height)} @{dpiScalePct}% · UI {Math.round(effectiveUiScale)}%
-                {shopUiScale !== effectiveUiScale ? ` · 商店 ${shopUiScale}%` : ''}
-                {calibrationState.companionPositionLocked ? ' · 左框已锁定' : autoInsets?.locked ? ` · 自动锚点(${autoInsets.left}px)` : ''}
-                {calibrationState.shopPositionLocked && ' · 商店已锁定'}
-                {hasCustomCompanionCal && (
-                  ` · 左框 X${companionCalibration.offsetX >= 0 ? `+${companionCalibration.offsetX}` : companionCalibration.offsetX} Y${companionCalibration.offsetY >= 0 ? `+${companionCalibration.offsetY}` : companionCalibration.offsetY} ${companionCalibration.scale}%`
-                )}
-                {hasCustomShopCal && (
-                  ` · 商店 X${shopCalibration.offsetX >= 0 ? `+${shopCalibration.offsetX}` : shopCalibration.offsetX} Y${shopCalibration.offsetY >= 0 ? `+${shopCalibration.offsetY}` : shopCalibration.offsetY} ${shopCalibration.scale}%`
-                )}
-              </div>}
+            ))}
+            {shopUiVisible && frameBoxes(shopGrid, shopCalibration).map((box, i) => (
+              <div key={i} className="go-cal-slot" data-slot={6 - shopGrid.count + i}
+                style={{ left: box.x, top: box.y, width: box.width, height: box.height }}>
+                <span className="go-cal-tag">卡槽 {i + 1}</span>
+              </div>
+            ))}
+            <div className="go-cal-pill">
+              双区对齐校准预览 · {Math.round(viewport.width)}×{Math.round(viewport.height)} · UI {effectiveUiScale}%
+              {shopUiScale !== effectiveUiScale ? ` · 商店 ${shopUiScale}%` : ''}
+              {hasCustomCompanionCal && (
+                ` · 左框 X${companionCalibration.offsetX >= 0 ? `+${companionCalibration.offsetX}` : companionCalibration.offsetX} Y${companionCalibration.offsetY >= 0 ? `+${companionCalibration.offsetY}` : companionCalibration.offsetY} ${companionCalibration.scale}%`
+              )}
+              {hasCustomShopCal && (
+                ` · 商店 X${shopCalibration.offsetX >= 0 ? `+${shopCalibration.offsetX}` : shopCalibration.offsetX} Y${shopCalibration.offsetY >= 0 ? `+${shopCalibration.offsetY}` : shopCalibration.offsetY} ${shopCalibration.scale}%`
+              )}
             </div>
           </div>
         )}
@@ -1023,10 +931,10 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
           <span>描框演示 · {viewport.width}×{viewport.height}</span>
           <button
             type="button"
-            className={calibrationPreview ? 'is-active' : ''}
-            onClick={() => setCalibrationPreview(prev => !prev)}
+            className={demoGrid ? 'is-active' : ''}
+            onClick={() => setDemoGrid(prev => !prev)}
           >
-            {calibrationPreview ? '关闭校准预览' : '开启校准预览'}
+            {demoGrid ? '关闭校准预览' : '开启校准预览'}
           </button>
           <button
             type="button"

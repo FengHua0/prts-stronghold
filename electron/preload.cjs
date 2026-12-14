@@ -166,7 +166,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       updatePrefs: (patch) => ipcRenderer.invoke('game-overlay-prefs', patch),
       syncPayload: (payload) => ipcRenderer.invoke('game-overlay-payload', payload),
       syncCompanions: (companions) => ipcRenderer.invoke('game-overlay-companions', companions),
-      triggerCalibration: (durationMs) => ipcRenderer.invoke('game-overlay-calibrate', durationMs),
       onState: (callback) => {
         const listener = (_event, state) => callback(state);
         ipcRenderer.on('game-overlay-state', listener);

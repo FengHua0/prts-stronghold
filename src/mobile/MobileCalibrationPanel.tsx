@@ -11,7 +11,6 @@ export interface MobileCalibrationProps extends Partial<CalibrationState> {
   cutoutMarginPct?: number;
   onSetCutoutMarginPct?: (pct: number) => void;
   onUpdateCalibration?: (patch: AndroidCalibrationPatch) => void;
-  onTriggerCalibrationPreview?: (durationMs?: number) => void;
   calibrationError?: string;
 }
 
@@ -62,7 +61,7 @@ export function OverlayCutoutControls(props: MobileCalibrationProps) {
   if (!update) return props.onSetCutoutMarginPct ? <CutoutControls {...props} /> : null;
   const notice = props.calibrationError || props.diagnostics?.calibrationNotice;
   return (
-    <div className="m-ov-comp-ctrl-group m-ov-cal-quick-group">
+    <div className="m-ov-comp-ctrl-group">
       <CalibrationEntry {...props} onClick={() => update({ pickTarget: 'shop' })} />
       {notice && <span className="m-ov-cutout-hint" role="status">{notice}</span>}
     </div>
@@ -94,7 +93,7 @@ export function MobileCalibrationPanel(props: MobileCalibrationProps & {
               <span role="alert">清除两框微调和位置锁，恢复自动屏距和默认缩放？</span>
               <button type="button" className="m-shop-cutout-btn" onClick={() => setConfirm(false)}>取消</button>
               <button type="button" className="m-shop-cutout-btn is-active" onClick={() => {
-                update(resetCalibrationPatch(props.supportsShopPositionLock ?? false, props.supportsLeftPositionLock));
+                update(resetCalibrationPatch(props.supportsShopPositionLock, props.supportsLeftPositionLock));
                 setConfirm(false);
               }}>确认全部重置</button>
             </div>
