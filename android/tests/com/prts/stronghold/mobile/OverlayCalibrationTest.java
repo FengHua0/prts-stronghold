@@ -193,7 +193,7 @@ public final class OverlayCalibrationTest {
                 "first point updates the prompt without saving");
         if (left) center(pick, bottom);
         else pick.tap(bottom.x + bottom.width, bottom.y + bottom.height);
-        check(pick.preview() != null, "first upper-left to last lower-right must produce the shop grid: " + pick.prompt());
+        check(pick.preview() != null && pick.prompt().contains("点确认保存"), "preview asks for explicit confirmation: " + pick.prompt());
         check(before.equals(state.save()), "a preview is not a write");
         check(state.confirmPick(pick) && !state.confirmPick(pick), "single-use commit after preview");
         check((left ? state.left : state.shop).fitScale() == 93, "pin uses original unadjusted fit");
@@ -230,8 +230,14 @@ public final class OverlayCalibrationTest {
     }
 
     private static void shopCornersAndGestures() throws Exception {
-        int flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        int flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
         check(OverlayPointPick.coversScreen(2750, 1260, 0, 0, 2750, 1260, flags), "physical bounds include cutout");
+        check(OverlayPointPick.coversScreen(2750, 1260, 2, -2, 2746, 1264, flags)
+                && OverlayPointPick.coversScreen(2750, 1260, -2, 2, 2754, 1256, flags), "allow rounded window edges");
+        check(!OverlayPointPick.coversScreen(2750, 1260, 3, 0, 2750, 1260, flags)
+                && !OverlayPointPick.coversScreen(2750, 1260, 0, -3, 2750, 1260, flags)
+                && !OverlayPointPick.coversScreen(2750, 1260, 0, 0, 2745, 1260, flags)
+                && !OverlayPointPick.coversScreen(2750, 1260, 0, 0, 2750, 1265, flags), "reject offsets beyond rounding");
         for (int unsafe : new int[]{WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE}) {
             check(!OverlayPointPick.coversScreen(2750, 1260, 0, 0, 2750, 1260, flags | unsafe),
@@ -265,6 +271,13 @@ public final class OverlayCalibrationTest {
             pick.tap(a.x, a.y);
             pick.tap(b.x + b.width, a.y + 12);
             check(!pick.hasFirst() && pick.preview() == null, "invalid height rejected");
+            pick.tap(a.x, a.y);
+            pick.tap(b.x + b.width, b.y + b.height - 42 * base.layout.scale);
+            check(pick.preview() != null && pick.prompt().contains("点确认保存") && before.equals(state.save()),
+                    "tap just above the bottom gesture area gives an unsaved preview");
+            pick.retry();
+            check(!pick.hasFirst() && pick.preview() == null && !state.confirmPick(pick) && before.equals(state.save()),
+                    "retry discards the draft without confirming");
             pick.tap(a.x, a.y);
             check(pick.prompt().contains("卡槽5右下角"), "second corner advances to last slot");
             OverlayCalibrationTimer timer = new OverlayCalibrationTimer();

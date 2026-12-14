@@ -34,6 +34,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebView;
@@ -42,6 +43,8 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -3774,6 +3777,7 @@ public class OverlayService extends Service {
             pickLayer = new PickLayer(draft);
             WindowManager.LayoutParams lp = params(fullScreenWidth, fullScreenHeight, true, true);
             lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+            lp.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
             lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
                     | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN;
             applyFullscreenCutoutMode(lp);
@@ -3798,6 +3802,8 @@ public class OverlayService extends Service {
         if (closing != null) {
             cancelOutsideDismiss();
             if (panel != null && expanded) panel.setVisibility(View.VISIBLE);
+            if (ribbonView != null) ribbonView.setVisibility(shouldShowFloatingChrome() && !isCurrentlyInBallMode()
+                    ? View.VISIBLE : View.INVISIBLE);
             closing.release();
         }
         detachCalibrationPreview();
@@ -3818,11 +3824,12 @@ public class OverlayService extends Service {
         private final OverlayPointPick draft;
         private final OverlayPointPick.Gesture gesture;
         private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private final TextView prompt, count;
+        private final TextView prompt, count, confirm;
         private final long attachDeadline;
-        private boolean drawn, applying;
+        private long focusDeadline;
+        private boolean drawn;
         private final int[] origin = new int[2];
-        private final Runnable finish = this::applyDraft;
+        private Runnable unregisterBack;
 
         PickLayer(OverlayPointPick draft) {
             super(OverlayService.this);
@@ -3840,6 +3847,7 @@ public class OverlayService extends Service {
             count = button(bar, "", () -> { draft.cycleCount(); updatePrompt(); });
             button(bar, "重来", () -> { draft.retry(); updatePrompt(); });
             button(bar, "取消", () -> endCalibration("已取消取点"));
+            confirm = button(bar, "确认", this::applyDraft);
             int width = Math.min(dp(408), usableWidth - dp(8));
             FrameLayout.LayoutParams box = new FrameLayout.LayoutParams(width, dp(48), Gravity.TOP | Gravity.LEFT);
             box.leftMargin = cutoutInsetLeft + (draft.left ? usableWidth - width - dp(4) : (usableWidth - width) / 2);
@@ -3866,11 +3874,63 @@ public class OverlayService extends Service {
         }
 
         private void updatePrompt() {
-            removeCallbacks(finish);
-            applying = false;
             prompt.setText(draft.prompt());
             count.setText(draft.count() + (draft.left ? "人 ▸" : "槽 ▸"));
+            boolean ready = draft.preview() != null;
+            HudThemePalette pal = currentPalette();
+            confirm.setEnabled(ready);
+            confirm.setTextColor(ready ? pal.accentFg : pal.muted);
+            confirm.setBackground(ready ? background(pal.accent, 2, pal.accent) : background(pal.cardBg, 2, pal.border));
             invalidate();
+        }
+
+        private void hideSystemBars() {
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController controller = getWindowInsetsController();
+                if (controller == null) return;
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controller.hide(WindowInsets.Type.systemBars());
+            } else {
+                setSystemUiVisibility(SYSTEM_UI_FLAG_LAYOUT_STABLE | SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | SYSTEM_UI_FLAG_FULLSCREEN
+                        | SYSTEM_UI_FLAG_HIDE_NAVIGATION | SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            }
+        }
+
+        private void registerBackCallback() {
+            if (Build.VERSION.SDK_INT < 33 || unregisterBack != null) return;
+            try {
+                OnBackInvokedDispatcher dispatcher = findOnBackInvokedDispatcher();
+                if (dispatcher == null) return;
+                OnBackInvokedCallback callback = () -> {
+                    if (pickLayer == this) endCalibration("已取消取点");
+                };
+                dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback);
+                unregisterBack = () -> dispatcher.unregisterOnBackInvokedCallback(callback);
+            } catch (RuntimeException ignored) {} // 部分悬浮窗仅分发 KEYCODE_BACK。
+        }
+
+        private void unregisterBackCallback() {
+            if (unregisterBack == null) return;
+            try { unregisterBack.run(); } catch (RuntimeException ignored) {}
+            unregisterBack = null;
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            hideSystemBars();
+            registerBackCallback();
+        }
+
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            super.onLayout(changed, l, t, r, b);
+            if (Build.VERSION.SDK_INT < 29 || draft.left) return;
+            AndroidOverlayGeometry.RectInt last = AndroidOverlayGeometry.computeShopSlotRect(draft.layout, 5, draft.original);
+            getLocationOnScreen(origin);
+            int corner = Math.min(getWidth(), last.x + last.width - origin[0]);
+            // 仅为末槽右下角留出侧滑避让区，底部强制系统手势仍由系统决定。
+            setSystemGestureExclusionRects(Collections.singletonList(new Rect(Math.max(0, corner - dp(96)),
+                    Math.max(0, getHeight() - dp(120)), getWidth(), getHeight())));
         }
 
         private boolean coversDisplay() {
@@ -3882,11 +3942,12 @@ public class OverlayService extends Service {
 
         boolean healthy(long now) {
             if (!calibrationReady() || !expanded || !unlockedDisplay() || calibrationTimer.remaining(now) == 0) return false;
-            return drawn ? visiblePickWindow(this) && coversDisplay() : now < attachDeadline;
+            if (!drawn) return now < attachDeadline;
+            return visiblePickWindow(this) && coversDisplay() && (hasWindowFocus() || now < focusDeadline);
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
-            if (pickLayer != this || !drawn || draft.preview() != null) return true;
+            if (pickLayer != this || !drawn || !hasWindowFocus() || draft.preview() != null) return true;
             float x = event.getRawX(), y = event.getRawY();
             if (gesture.accept(event.getActionMasked(), event.getPointerCount(), x, y)) {
                 if (!healthy(SystemClock.elapsedRealtime())) { endCalibration("取点已中断"); return true; }
@@ -3905,26 +3966,37 @@ public class OverlayService extends Service {
 
         @Override protected void onDraw(android.graphics.Canvas canvas) {
             if (pickLayer != this) return;
+            // 系统栏切换时，第一次布局可能尚未取得焦点或覆盖物理屏幕。
+            if (!coversDisplay() || (!drawn && !hasWindowFocus())) {
+                if (!drawn && SystemClock.elapsedRealtime() < attachDeadline) postInvalidateOnAnimation();
+                else lost();
+                return;
+            }
             if (!drawn) {
-                if (!coversDisplay()) { lost(); return; }
                 drawn = true;
                 // Only hide the old surface once the touchable replacement has drawn.
                 post(() -> {
-                    if (pickLayer == this && visiblePickWindow(this) && panel != null) panel.setVisibility(View.INVISIBLE);
+                    if (pickLayer != this || !visiblePickWindow(this)) return;
+                    if (panel != null) panel.setVisibility(View.INVISIBLE);
+                    if (ribbonView != null) ribbonView.setVisibility(View.INVISIBLE);
                 });
             }
             HudThemePalette pal = currentPalette();
             canvas.drawColor(withAlpha(pal.solidBg, 30));
+            boolean shifted = origin[0] != 0 || origin[1] != 0;
+            if (shifted) {
+                canvas.save();
+                canvas.translate(-origin[0], -origin[1]);
+            }
             AndroidOverlayGeometry.OverlayCalibration preview = draft.preview();
             AndroidOverlayGeometry.OverlayCalibration cal = preview == null ? draft.original : preview;
             drawGuideFrames(canvas, paint, draft.layout, cal, draft.left ? draft.count() : 0,
                     draft.layout, cal, draft.left ? 0 : draft.count());
-            if (preview != null) {
-                if (!applying) applying = postDelayed(finish, 550);
-                return;
+            if (preview == null) {
+                if (draft.hasFirst()) marker(canvas, draft.firstX(), draft.firstY(), pal.ok, true);
+                marker(canvas, draft.hintX(), draft.hintY(), draft.left ? pal.sec : pal.accent, false);
             }
-            if (draft.hasFirst()) marker(canvas, draft.firstX(), draft.firstY(), pal.ok, true);
-            marker(canvas, draft.hintX(), draft.hintY(), draft.left ? pal.sec : pal.accent, false);
+            if (shifted) canvas.restore();
         }
 
         private void marker(android.graphics.Canvas canvas, float x, float y, int color, boolean fixed) {
@@ -3946,7 +4018,7 @@ public class OverlayService extends Service {
         }
 
         private void applyDraft() {
-            if (pickLayer != this || draft.preview() == null || measureScreen() || pickLayer != this) return;
+            if (pickLayer != this || !drawn || !hasWindowFocus() || draft.preview() == null || measureScreen() || pickLayer != this) return;
             if (!healthy(SystemClock.elapsedRealtime()) || !Settings.canDrawOverlays(OverlayService.this)) {
                 endCalibration("选点已中断，未保存"); return;
             }
@@ -3965,16 +4037,27 @@ public class OverlayService extends Service {
         }
         @Override public void onWindowFocusChanged(boolean focused) {
             super.onWindowFocusChanged(focused);
-            if (!focused) lost();
+            if (focused) {
+                focusDeadline = 0;
+                hideSystemBars();
+                registerBackCallback();
+                invalidate();
+            } else if (drawn && focusDeadline == 0) {
+                focusDeadline = SystemClock.elapsedRealtime() + 300;
+            }
         }
-        @Override protected void onDetachedFromWindow() { super.onDetachedFromWindow(); lost(); }
+        @Override protected void onDetachedFromWindow() {
+            unregisterBackCallback();
+            super.onDetachedFromWindow();
+            lost();
+        }
         @Override protected void onWindowVisibilityChanged(int visibility) {
             super.onWindowVisibilityChanged(visibility);
-            if (visibility != VISIBLE && isAttachedToWindow()) lost();
+            if (drawn && visibility != VISIBLE && isAttachedToWindow()) lost();
         }
 
         void release() {
-            removeCallbacks(finish);
+            unregisterBackCallback();
             setVisibility(View.INVISIBLE);
             if (isAttachedToWindow() && getLayoutParams() instanceof WindowManager.LayoutParams) {
                 WindowManager.LayoutParams lp = (WindowManager.LayoutParams) getLayoutParams();
@@ -4528,6 +4611,7 @@ public class OverlayService extends Service {
             } else {
                 removeOverlayWindow(ball, false);
                 if (ribbonView != null) {
+                    ribbonView.setVisibility(View.VISIBLE);
                     applyRibbonDockLayoutParams();
                     refreshRibbonContent();
                     addOrUpdateOverlayWindow(ribbonView, ribbonParams);
@@ -5038,6 +5122,7 @@ public class OverlayService extends Service {
             removeOverlayWindow(edgeHandle, false);
             removeOverlayWindow(ball, false);
             if (ribbonView != null) {
+                ribbonView.setVisibility(View.VISIBLE);
                 applyRibbonDockLayoutParams();
                 addOrUpdateOverlayWindow(ribbonView, ribbonParams);
                 lastRibbonLayoutKey = computeRibbonLayoutKey();

@@ -1,11 +1,16 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { test } = require('node:test');
+const { runInNewContext } = require('node:vm');
+const {
+  buildNoSandboxRelaunchArgs, buildSafeGpuRelaunchArgs, isNoSandboxMode, isSafeGpuMode, resolveRenderProcessGoneAction,
+} = require('../electron/startup-guard.cjs');
 const {
   buildCanonicalSignPayload, compareVersions, createHotUpdateManager, extractSafeZip, isAllowedUpdateUrl,
   resolveActiveUiRoot, verifyEd25519Payload,
@@ -1154,50 +1159,124 @@ test('active stable UI rolls back to previousUi after 3 consecutive unconfirmed 
   assert.equal(fixture.getSaved().lastRollbackReason, 'active-startup-failure-limit');
 });
 
-test('active stable UI avoids false rollback across 2-step GPU relaunch and resets failures on confirmHealthy', (t) => {
+// Run the production listener, including the options passed to both recovery paths.
+// Only the Electron window/process boundary is simulated.
+function rendererBoot(t, fixture, args = []) {
+  const argv = ['prts.exe', ...args];
+  const safeGpuMode = isSafeGpuMode({ argv });
+  const noSandboxMode = safeGpuMode || isNoSandboxMode({ argv });
+  const reloads = [], relaunches = [], steps = [];
+  const mainWindow = { webContents: new EventEmitter(), isDestroyed: () => false, loadURL: url => reloads.push(url) };
+  const manager = createHotUpdateManager({
+    ...fixture, product: { id: productId }, nativeVersion, publicKeyPem, getMainWindow: () => mainWindow,
+  });
+  t.after(() => manager.dispose());
+  const source = fs.readFileSync(path.join(__dirname, '../electron/main.cjs'), 'utf8');
+  const start = source.indexOf("mainWindow.webContents.on('render-process-gone'");
+  const end = source.indexOf("mainWindow.webContents.on('did-fail-load'", start);
+  assert.ok(start >= 0 && end > start);
+  runInNewContext(source.slice(start, end), {
+    mainWindow, mainWindowShown: false, safeGpuMode, noSandboxMode, hasRelaunchedForGpu: false, isQuitting: false,
+    rendererRecoverCount: 0, lastRendererCrashAt: 0, process: { argv }, logStartup() {}, setTimeout,
+    app: { releaseSingleInstanceLock() {}, relaunch: ({ args }) => relaunches.push(args), exit: code => assert.equal(code, 0) },
+    buildNoSandboxRelaunchArgs, buildSafeGpuRelaunchArgs,
+    hotUpdate: {
+      handleRendererGone(options) {
+        const handled = manager.handleRendererGone(options);
+        steps.push({ ...options, handled });
+        return handled;
+      },
+    },
+    resolveRenderProcessGoneAction(details, options) {
+      const action = resolveRenderProcessGoneAction(details, options);
+      steps.push(action);
+      return action;
+    },
+  });
+  function crash() {
+    steps.length = 0;
+    mainWindow.webContents.emit('render-process-gone', {}, { reason: 'launch-failed', exitCode: 18 });
+    return steps;
+  }
+  return { manager, crash, reloads, relaunches, safeGpuMode, noSandboxMode };
+}
+
+function bootThroughGpuRecovery(t) {
   const fixture = workspace(t);
   const prev = fixture.makeSlot('2.1.0-p1');
   const active = fixture.makeSlot('2.1.0-p2');
   fixture.writeSaved({ activeUi: { ...active, status: 'stable', failures: 0 }, previousUi: { ...prev, status: 'stable', failures: 0 } });
-  const reloads = [];
-  const boot = () => {
-    const manager = createHotUpdateManager({
-      ...fixture,
-      product: { id: productId },
-      nativeVersion,
-      publicKeyPem,
-      getMainWindow: () => ({ loadURL: (url) => reloads.push(url) }),
-    });
-    t.after(() => manager.dispose());
-    return manager;
-  };
-
-  // Boot 1 & Boot 2: renderer crashes before confirmHealthy (e.g. normal -> --no-sandbox -> --safe-gpu) must NOT false-rollback
-  const m1 = boot();
-  assert.equal(fixture.getSaved().activeUi.failures, 1);
-  assert.equal(m1.handleRendererGone(), false);
-  m1.dispose();
-
-  const m2 = boot();
-  assert.equal(fixture.getSaved().activeUi.failures, 2);
-  assert.equal(m2.handleRendererGone(), false);
-  m2.dispose();
-
-  // Boot 3 succeeds and confirms healthy -> failures resets to 0; subsequent runtime crash must NOT roll back
-  const m3 = boot();
+  let boot = rendererBoot(t, fixture);
+  for (const [failures, action] of [[1, 'relaunch-no-sandbox'], [2, 'relaunch-safe-gpu']]) {
+    assert.equal(boot.safeGpuMode, false);
+    assert.equal(boot.noSandboxMode, failures === 2);
+    assert.deepEqual(boot.crash(), [{ reloadInProcess: false, handled: false }, action]);
+    assert.deepEqual(fixture.getSaved().activeUi, { ...active, status: 'stable', failures });
+    assert.deepEqual(boot.reloads, []);
+    assert.equal(boot.relaunches.length, 1);
+    boot.manager.dispose();
+    boot = rendererBoot(t, fixture, boot.relaunches[0]);
+  }
+  assert.equal(boot.safeGpuMode, true);
   assert.equal(fixture.getSaved().activeUi.failures, 3);
-  const confirmed = m3.confirmHealthy();
+  return { fixture, active, prev, ...boot };
+}
+
+test('stable UI survives both renderer relaunches and resets failures on confirmHealthy', t => {
+  const { fixture, active, manager, reloads } = bootThroughGpuRecovery(t);
+  const confirmed = manager.confirmHealthy();
   assert.equal(confirmed.activeKind, 'stable');
-  assert.equal(confirmed.uiVersion, '2.1.0-p2');
-  assert.equal(fixture.getSaved().activeUi.failures, 0);
-  assert.equal(m3.handleRendererGone(), false);
+  assert.equal(confirmed.uiVersion, active.version);
+  assert.deepEqual(fixture.getSaved().activeUi, { ...active, status: 'stable', failures: 0 });
+  assert.equal(manager.handleRendererGone({ reloadInProcess: false }), false);
+  assert.equal(manager.handleRendererGone({ reloadInProcess: true }), false);
   assert.deepEqual(reloads, []);
-  m3.dispose();
+  manager.dispose();
 
   // Next cold start begins fresh at failures = 1 (no rollback)
-  const m4 = boot();
+  const { manager: m4 } = rendererBoot(t, fixture);
   assert.equal(m4.getUiRoot(), active.slotDir);
   assert.equal(fixture.getSaved().activeUi.failures, 1);
+});
+
+test('third renderer launch failure restores previous UI before another recovery decision', t => {
+  const { fixture, prev, manager, crash, reloads, relaunches } = bootThroughGpuRecovery(t);
+  assert.deepEqual(crash(), [{ reloadInProcess: false, handled: true }]);
+  assert.equal(manager.getUiRoot(), prev.slotDir);
+  assert.equal(fixture.getSaved().lastRollbackReason, 'active-renderer-gone');
+  assert.deepEqual(fixture.getSaved().activeUi, { ...prev, status: 'stable', failures: 1 });
+  assert.deepEqual(reloads, ['prts://app/']);
+  assert.deepEqual(relaunches, []);
+});
+
+test('pending UI renderer launch failure rolls back before sandbox or GPU relaunch', t => {
+  const fixture = workspace(t);
+  const active = fixture.makeSlot('2.1.0-p1');
+  fixture.writeSaved({ activeUi: active, pendingUi: fixture.makeSlot('2.1.0-p2') });
+  const { manager, crash, reloads, relaunches } = rendererBoot(t, fixture);
+  assert.equal(manager.getPublicState().activeKind, 'pending');
+  assert.deepEqual(crash(), [{ reloadInProcess: false, handled: true }]);
+  assert.equal(manager.getUiRoot(), active.slotDir);
+  assert.equal(fixture.getSaved().pendingUi, undefined);
+  assert.equal(fixture.getSaved().lastRollbackReason, 'renderer-gone');
+  assert.deepEqual(reloads, ['prts://app/']);
+  assert.deepEqual(relaunches, []);
+});
+
+test('safe GPU renderer launch failure counts a delayed stable retry only after recovery returns none', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fixture = workspace(t);
+  fixture.writeSaved({ activeUi: fixture.makeSlot('2.1.0-p1') });
+  const { crash, reloads, relaunches, safeGpuMode } = rendererBoot(t, fixture, ['--prts-safe-gpu']);
+  assert.equal(safeGpuMode, true);
+  assert.equal(fixture.getSaved().activeUi.failures, 1);
+  assert.deepEqual(crash(), [{ reloadInProcess: false, handled: false }, 'none', { reloadInProcess: true, handled: true }]);
+  t.mock.timers.tick(249);
+  assert.deepEqual(reloads, []);
+  t.mock.timers.tick(1);
+  assert.equal(fixture.getSaved().activeUi.failures, 2);
+  assert.deepEqual(reloads, ['prts://app/']);
+  assert.deepEqual(relaunches, []);
 });
 
 test('unconfirmed active UI rolls back immediately on 3rd-attempt renderer crash and corrupt slot falls back to previousUi', (t) => {
@@ -1302,6 +1381,7 @@ test('unsigned config, non-Ed25519 keys, and incompatible min/maxNativeVersion s
 
 
 test('same-process stable launch crashes restore previous UI and refresh native rules only once', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = workspace(t);
   const prev = f.makeSlot('2.1.0-p1');
   const active = f.makeSlot('2.1.0-p2');
@@ -1310,7 +1390,16 @@ test('same-process stable launch crashes restore previous UI and refresh native 
   const manager = createHotUpdateManager({ ...f, product: { id: productId }, nativeVersion, publicKeyPem,
     getMainWindow: () => ({ loadURL: () => ++loads }), onUiRootChanged: () => ++refreshes });
   t.after(() => manager.dispose());
-  for (let i = 0; i < 3; i++) assert.equal(manager.handleRendererGone({ reloadInProcess: true }), true);
+  for (let i = 0; i < 2; i++) {
+    assert.equal(manager.handleRendererGone({ reloadInProcess: false }), false);
+    assert.equal(manager.handleRendererGone({ reloadInProcess: true }), true);
+    assert.equal(manager.handleRendererGone({ reloadInProcess: true }), true);
+    assert.equal(loads, i);
+    t.mock.timers.tick(250);
+    assert.equal(f.getSaved().activeUi.failures, i + 2);
+    assert.equal(loads, i + 1);
+  }
+  assert.equal(manager.handleRendererGone({ reloadInProcess: false }), true);
   assert.equal(manager.getUiRoot(), prev.slotDir);
   assert.equal(loads, 3);
   assert.equal(refreshes, 1);

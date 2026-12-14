@@ -1211,7 +1211,8 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       rendererRecoverCount,
     });
     if (isQuitting || mainWindow.isDestroyed() || details?.reason === 'clean-exit') return;
-    if (hotUpdate.handleRendererGone({ reloadInProcess: true })) return;
+    // 先处理必须回退的槽位，未确认的稳定版仍可走两级启动自愈。
+    if (hotUpdate.handleRendererGone({ reloadInProcess: false })) return;
     const now = Date.now();
     if (now - lastRendererCrashAt > 60_000) rendererRecoverCount = 0;
     lastRendererCrashAt = now;
@@ -1249,6 +1250,10 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       try { app.releaseSingleInstanceLock(); } catch {}
       app.relaunch({ args: buildSafeGpuRelaunchArgs(process.argv) });
       app.exit(0);
+      return;
+    }
+    if (recoveryAction === 'none' && hotUpdate.handleRendererGone({ reloadInProcess: true })) {
+      rendererRecoverCount += 1;
       return;
     }
     if (rendererRecoverCount < 1) {

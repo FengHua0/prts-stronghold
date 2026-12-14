@@ -458,6 +458,7 @@ function createHotUpdateManager({
   }
   const lifetime = new AbortController();
   let watchdog;
+  let rendererRetry;
   let inFlight;
   let activeData = null;
   if (state.activeData?.product === product.id && VERSION.test(state.activeData.version)) {
@@ -1118,11 +1119,17 @@ function createHotUpdateManager({
   function handleRendererGone({ reloadInProcess = false } = {}) {
     if (rollbackPending('renderer-gone') || rollbackActive('active-renderer-gone')) return true;
     if (!reloadInProcess || current.activeKind !== 'stable' || stableConfirmed || !state.activeUi) return false;
+    if (rendererRetry) return true;
     const win = getMainWindow();
     if (!win || win.isDestroyed?.()) return false;
-    // Reloading in the same process skips resolveActiveUiRoot. Charge exactly one new attempt.
-    save({ ...state, activeUi: { ...state.activeUi, failures: safeFailureCount(state.activeUi) + 1 } });
-    Promise.resolve(win.loadURL('prts://app/')).catch(error => logStartup('hot-update-reload-failed', error));
+    const retryUi = current;
+    rendererRetry = setTimeout(() => {
+      rendererRetry = null;
+      if (lifetime.signal.aborted || current !== retryUi || stableConfirmed || win.isDestroyed?.()) return;
+      // 同进程不会再选槽；仅在真正重载时计一次，避免重复崩溃通知耗尽次数。
+      save({ ...state, activeUi: { ...state.activeUi, failures: safeFailureCount(state.activeUi) + 1 } });
+      Promise.resolve(win.loadURL('prts://app/')).catch(error => logStartup('hot-update-reload-failed', error));
+    }, 250);
     return true;
   }
   function installHotUpdateIpc(ipcMain, isTrustedMainSender) {
@@ -1177,6 +1184,7 @@ function createHotUpdateManager({
     openNativeDownload, installHotUpdateIpc,
     dispose() {
       clearTimeout(watchdog);
+      clearTimeout(rendererRetry);
       lifetime.abort();
       if (registeredIpcMain && registeredIpcChannels.length > 0) {
         for (const ch of registeredIpcChannels) {

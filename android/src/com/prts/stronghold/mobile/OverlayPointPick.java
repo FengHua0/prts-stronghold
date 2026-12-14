@@ -33,7 +33,7 @@ final class OverlayPointPick {
     AndroidOverlayGeometry.OverlayCalibration preview() { return preview; }
     String prompt() {
         if (!error.isEmpty()) return error;
-        if (preview != null) return (left ? "左框" : count + " 格商店") + "已套准，正在返回";
+        if (preview != null) return (left ? "左框" : count + " 格商店") + "已套准，点确认保存";
         return left ? (first ? "2/2 · 点最下方头像中心" : "1/2 · 点最上方头像中心")
                 : (first ? "2/2 · 点卡槽" + count + "右下角" : "1/2 · 点卡槽1左上角");
     }
@@ -79,16 +79,19 @@ final class OverlayPointPick {
         if (Math.abs(dx) > 120 || Math.abs(dy) > 120) { reject("偏移过大，检查边距"); return; }
         AndroidOverlayGeometry.OverlayCalibration draft = sized.withGroup(left, dx, dy, pct);
         a = rect(false, draft); b = rect(true, draft);
-        float maxError = 15 * layout.scale + 1;
-        if (Math.abs(anchorX(a, false) - x1) > maxError || Math.abs(anchorX(b, true) - x) > maxError
-                || Math.abs(anchorY(a, false) - y1) > maxError || Math.abs(anchorY(b, true) - y) > maxError) {
+        float maxErrorX = 15 * layout.scale + 1;
+        float maxErrorY = left ? maxErrorX : 26 * layout.scale + 1;
+        if (Math.abs(anchorX(a, false) - x1) > maxErrorX || Math.abs(anchorX(b, true) - x) > maxErrorX
+                || Math.abs(anchorY(a, false) - y1) > maxErrorY || Math.abs(anchorY(b, true) - y) > maxErrorY) {
             reject(left ? "超出可调范围" : "卡槽高度不符"); return;
         }
         preview = draft;
     }
 
     static boolean coversScreen(int screenW, int screenH, int x, int y, int w, int h, int flags) {
-        return screenW > 0 && screenH > 0 && x == 0 && y == 0 && w == screenW && h == screenH
+        return screenW > 0 && screenH > 0 && w > 0 && h > 0
+                && Math.abs((long) x) <= 2 && Math.abs((long) y) <= 2
+                && Math.abs(w - screenW) <= 4 && Math.abs(h - screenH) <= 4
                 && (flags & (WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                     | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0;
     }
