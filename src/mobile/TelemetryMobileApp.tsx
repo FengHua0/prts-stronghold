@@ -438,7 +438,7 @@ export default function TelemetryMobileApp() {
   }
 
   return (
-    <div className="mlite-root">
+    <div className="mlite-root" data-overlay={overlay ? '1' : undefined}>
       <MobileHotUpdateControl
         variant="lite"
         overlay={overlay}

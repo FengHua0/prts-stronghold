@@ -13,8 +13,8 @@
 
 ### 1.2 严禁按 7 维精细像素（含 `rotation` / `top` / `bottom`）切分校准档案键
 - **历史踩坑**：`OverlayCalibrationState.Screen.key()` 使用 `w/h/left/right/top/bottom/rotation`，导致玩家左右翻转横屏（`rotation=1↔3`）或系统栏/小白条波动 1px 即命中空档案，表现为「每一把都要重新校准、没有记忆」。
-- **涉事文件**：`android/.../OverlayCalibrationState.java`。
-- **正确模式**：明日方舟异形屏采用对称安全区缩放，同一块屏规范化为 2 维画布键 `max(w,h)x min(w,h)`（折叠屏展开/折叠自然区分）；一次校准全局永久复用，除非用户主动重置或修改游戏内异形屏适配。
+- **涉事文件** `android/.../OverlayCalibrationState.java`、`android/.../OverlayService.java`。
+- **正确模式** 同一块屏按 `max(w,h)x min(w,h)` 复用档案，折叠屏内外屏按各自画布分档。迁移时优先保留已锁定或手动调整过的旧档案，同等条件下取 `last`，防止最后一次翻转生成的空档覆盖校准。`measureScreen()` 用 `Screen.sameLayout()` 单独判断旋转、挖孔和系统栏变化，避免同一档案下漏掉重排和取点中断。
 
 ### 1.3 悬浮抽屉 WebView 严禁收起即 `removeView` 且漏配硬件加速与崩进程兜底
 - **历史踩坑**：红魔 9 Pro+ 等机型上，未显式加 `FLAG_HARDWARE_ACCELERATED`，收起抽屉频繁 `removeView(panel)` 撕毁 Chromium `AwDrawFn` 且未对称 `onPause()/onResume()`，叠加悬浮窗 CSS `100dvh`，导致重展开常驻半透明空白，必须手动拖动/滑动才刷出画面；高压内存杀后台后若无 `onRenderProcessGone` 也会永久死白。

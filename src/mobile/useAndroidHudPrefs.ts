@@ -13,12 +13,43 @@ function snapshot(bridge?: AndroidHudBridge) {
   try { return bridge?.getHudPrefsJson?.(); } catch { return undefined; }
 }
 
+export function listenForDrawerWake() {
+  let frame: number | undefined;
+  let restore: (() => void) | undefined;
+  const wake = () => {
+    if (frame !== undefined) return;
+    frame = window.requestAnimationFrame(() => {
+      const root = document.getElementById('root');
+      if (!root) { frame = undefined; return; }
+      // 只改变合成提示，不改变实际透明度或 fixed 子元素的定位基准。
+      const previous = root.style.willChange;
+      root.style.willChange = 'opacity';
+      restore = () => { root.style.willChange = previous; };
+      frame = window.requestAnimationFrame(() => {
+        restore?.();
+        restore = undefined;
+        frame = undefined;
+        window.dispatchEvent(new Event('resize'));
+      });
+    });
+  };
+  window.addEventListener('prts-overlay-expanded', wake);
+  window.addEventListener('prts-overlay-wake', wake);
+  return () => {
+    window.removeEventListener('prts-overlay-expanded', wake);
+    window.removeEventListener('prts-overlay-wake', wake);
+    if (frame !== undefined) window.cancelAnimationFrame(frame);
+    restore?.();
+  };
+}
+
 export function useAndroidHudPrefs(
   bridge: AndroidHudBridge | undefined, theme: DesktopThemeId, overlay: boolean, sheetOpen: boolean,
 ) {
   const [hudPrefs, setHudPrefs] = useState(() => parseHudPrefsJson(snapshot(bridge), theme));
   const [calibrationError, setCalibrationError] = useState('');
   const lastSnapshot = useRef<string | undefined>(undefined);
+  useEffect(() => overlay ? listenForDrawerWake() : undefined, [overlay]);
   const refresh = useCallback((detail?: unknown) => {
     const raw = snapshot(bridge);
     if (detail === undefined && raw === lastSnapshot.current) return;

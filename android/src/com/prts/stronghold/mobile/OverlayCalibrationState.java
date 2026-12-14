@@ -2,6 +2,7 @@ package com.prts.stronghold.mobile;
 
 import org.json.JSONException;
 import org.json.JSONObject;
+import java.util.Iterator;
 
 /** Only accessed under OverlayService's HUD_PREFS_LOCK. No telemetry or images are persisted. */
 final class OverlayCalibrationState {
@@ -28,8 +29,52 @@ final class OverlayCalibrationState {
             return w >= 320 && h >= 180 && rotation >= 0 && rotation <= 3
                     && AndroidOverlayGeometry.isWideHudCanvas(w, h, density);
         }
-        String legacyPrefix() { return w + "/" + h + "/" + left + "/" + right + "/"; }
-        String key() { return legacyPrefix() + top + "/" + bottom + "/" + rotation; }
+        String key() { return canvasKey(w, h); }
+        boolean sameLayout(Screen other) {
+            return other != null && w == other.w && h == other.h && left == other.left && right == other.right
+                    && top == other.top && bottom == other.bottom && rotation == other.rotation && density == other.density;
+        }
+    }
+
+    private static String canvasKey(int w, int h) {
+        return Math.max(w, h) + "x" + Math.min(w, h);
+    }
+
+    private static String legacyCanvas(String key) {
+        String[] parts = key.split("/");
+        // R4 的 legacyFor 只记四段前缀，后续版本的档案键有七段。
+        if (parts.length == 4 || parts.length == 7) try {
+            return canvasKey(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+        } catch (NumberFormatException ignored) {}
+        return "";
+    }
+
+    private static int profilePriority(JSONObject value) {
+        int score = value.optInt("ui", 100) != 100 || value.optInt("cutout", -1) != -1
+                || value.optInt("margin", -1) != -1 ? 1 : 0;
+        for (String name : new String[]{"left", "shop"}) {
+            JSONObject group = value.optJSONObject(name);
+            if (group == null) continue;
+            if (group.optInt("fit", -1) >= 0) score += 4;
+            if (group.optInt("x") != 0 || group.optInt("y") != 0 || group.optInt("scale", 100) != 100) score++;
+        }
+        return score;
+    }
+
+    private void migrate(String key) throws JSONException {
+        if (profiles.optJSONObject(key) != null) return;
+        // 翻转后最后打开的档案可能是空白；优先保留锁和微调，同分取 last。
+        JSONObject best = null;
+        int priority = -1;
+        for (Iterator<String> keys = profiles.keys(); keys.hasNext();) {
+            String candidate = keys.next();
+            if (!key.equals(legacyCanvas(candidate))) continue;
+            JSONObject value = profiles.optJSONObject(candidate);
+            if (value == null) continue;
+            int score = profilePriority(value) * 2 + (candidate.equals(profiles.optString("last")) ? 1 : 0);
+            if (score > priority) { best = value; priority = score; }
+        }
+        if (best != null) profiles.put(key, new JSONObject(best.toString()));
     }
 
     // A group and its single undo slot never include global settings, the other
@@ -73,15 +118,18 @@ final class OverlayCalibrationState {
         (isLeft ? left : shop).restore(group.pin);
     }
 
-    void load(String saved, AndroidOverlayGeometry.OverlayCalibration old, int oldMargin,
+    boolean load(String saved, AndroidOverlayGeometry.OverlayCalibration old, int oldMargin,
             boolean shopLocked, String oldBase) throws JSONException {
         if (saved != null) try {
             JSONObject data = new JSONObject(saved);
             String last = data.optString("last", UNBOUND);
-            if (data.optJSONObject(last) != null) {
-                profiles = data;
-                open(last);
-                return;
+            profiles = data;
+            String key = legacyCanvas(last);
+            if (!key.isEmpty()) migrate(key);
+            else key = last;
+            if (data.optJSONObject(key) != null) {
+                open(key);
+                return !key.equals(last);
             }
         } catch (JSONException ignored) { /* Still have the original, untouched preferences. */ }
         cal = old;
@@ -100,6 +148,7 @@ final class OverlayCalibrationState {
                 }
             } catch (NumberFormatException ignored) {}
         }
+        return false;
     }
 
     private void store() throws JSONException {
@@ -118,7 +167,7 @@ final class OverlayCalibrationState {
         if (value == null) value = new JSONObject();
         int width = 0;
         String prefix = UNBOUND.equals(key) ? profiles.optString("legacyFor", "") : key;
-        if (prefix.indexOf('/') > 0) try { width = Integer.parseInt(prefix.split("/")[0]); } catch (NumberFormatException ignored) {}
+        if (!prefix.isEmpty()) try { width = Integer.parseInt(prefix.split("[x/]")[0]); } catch (NumberFormatException ignored) {}
         cal = new AndroidOverlayGeometry.OverlayCalibration(value.optInt("ui", 100), 0, 0, 0, 0, 100, value.optInt("cutout", -1));
         margin = Math.max(-1, Math.min(12, value.optInt("margin", -1)));
         restore(true, Group.read(value.optJSONObject("left"), width));
@@ -133,9 +182,10 @@ final class OverlayCalibrationState {
         // A phone's portrait app edits the last usable screen (or the unbound
         // first-run settings). Never invent an environment from fallback sizes.
         if (!next.usable() || screen.equals(next.key())) return false;
+        migrate(next.key());
         store();
         if (!profiles.has(next.key()) && profiles.has(UNBOUND)
-                && next.legacyPrefix().equals(profiles.optString("legacyFor", next.legacyPrefix()))) {
+                && (!profiles.has("legacyFor") || next.key().equals(legacyCanvas(profiles.optString("legacyFor"))))) {
             profiles.put(next.key(), profiles.remove(UNBOUND));
             profiles.remove("legacyFor");
         }

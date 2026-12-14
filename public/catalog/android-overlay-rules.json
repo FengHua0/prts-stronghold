@@ -19,10 +19,10 @@
   },
   "safety": {
     "safeDegradeOnBackground": true,
-    "safeDegradeOnFrameStall": true,
-    "safeDegradeOnAuthLost": true,
-    "calibrationRequireVisualAnchor": true,
-    "requireVisualAnchorWhenIdle": true
+    "safeDegradeOnFrameStall": false,
+    "safeDegradeOnAuthLost": false,
+    "calibrationRequireVisualAnchor": false,
+    "requireVisualAnchorWhenIdle": false
   },
   "globalVeto": {
     "selectorDark": 380,

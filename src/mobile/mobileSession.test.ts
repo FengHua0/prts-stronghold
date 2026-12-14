@@ -14,6 +14,7 @@ import {
   sendCalibrationPatch, type AndroidCalibrationPatch,
 } from './androidHudPrefs';
 import { isOverlayRuntime } from './RoundSync';
+import { listenForDrawerWake } from './useAndroidHudPrefs';
 import { emptySession, MOBILE_SESSION_KEY, mobileReducer, nextOwnershipState, restoreFavorites, restoreSession, toggleFavoriteId } from './mobileSession';
 
 const assetHook = `
@@ -931,6 +932,51 @@ test('安卓暂估对齐不伪造已识别，换屏后拒绝延迟的偏移、�
   assert.deepEqual(sent, [{ cutoutMarginPct: 4, expectedScreen: 'A' }]);
 });
 
+test('安卓悬浮窗两帧唤醒：合并重复通知，恢复合成提示后 resize，卸载取消待执行帧', () => {
+  const globals = globalThis as Record<string, unknown>;
+  const previous = { window: globals.window, document: globals.document };
+  const events = new EventTarget();
+  const root = { style: { willChange: 'auto' } };
+  const frames = new Map<number, () => void>();
+  let next = 0, resized = 0;
+  const tick = () => {
+    const scheduled = [...frames.values()];
+    frames.clear();
+    for (const run of scheduled) run();
+  };
+  try {
+    globals.window = Object.assign(events, {
+      requestAnimationFrame(run: () => void) { frames.set(++next, run); return next; },
+      cancelAnimationFrame(id: number) { frames.delete(id); },
+    });
+    globals.document = { getElementById: (id: string) => id === 'root' ? root : null };
+    const dispose = listenForDrawerWake();
+    events.addEventListener('resize', () => { resized++; });
+    events.dispatchEvent(new CustomEvent('prts-overlay-expanded', {
+      detail: { round: 5, manualStepped: false, stripTab: 'guide', hasComp: true },
+    }));
+    events.dispatchEvent(new CustomEvent('prts-overlay-wake', { detail: null }));
+    assert.equal(frames.size, 1);
+    tick();
+    assert.equal(root.style.willChange, 'opacity');
+    assert.equal(resized, 0);
+    tick();
+    assert.equal(root.style.willChange, 'auto');
+    assert.equal(resized, 1);
+    events.dispatchEvent(new CustomEvent('prts-overlay-wake', { detail: null }));
+    tick();
+    dispose();
+    assert.equal(root.style.willChange, 'auto');
+    assert.equal(frames.size, 0);
+    events.dispatchEvent(new CustomEvent('prts-overlay-expanded'));
+    assert.equal(frames.size, 0);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete globals[key]; else globals[key] = value;
+    }
+  }
+});
+
 test('安卓原生契约：只发单框指令；标准锁必须确认，画面变化阻止旧请求，取点仅在悬浮窗', () => {
   const sent: unknown[] = [];
   const live = { ...hudSnapshot, calUiScale: 93 };
@@ -955,12 +1001,15 @@ test('安卓原生契约：只发单框指令；标准锁必须确认，画面�
     { pickTarget: 'left' }, { pickTarget: 'shop' }, { resetCalibration: 'shop' }, { undoCalibration: 'left' },
   ];
   for (const patch of valid) assert.equal(send(patch), true);
-  assert.equal(sendCalibrationPatch({
-    ...bridge, getAlignmentStatus: () => 'idle', requestAlignment() { assert.fail('授权必须由原生串联'); },
-  }, prefs, true, { pickTarget: 'shop' }), true);
+  const legacyBridge = {
+    ...bridge, getAlignmentStatus: () => 'idle', requestAlignment() { assert.fail('手动取点不应请求授权'); },
+    getHudPrefsJson: () => JSON.stringify({ ...live, calibrationScreen: '2400x1080', manualPointPick: true, calibrationPick: '' }),
+  };
+  const shown = parseHudPrefsJson(legacyBridge.getHudPrefsJson());
+  assert.equal(sendCalibrationPatch(legacyBridge, shown, true, { pickTarget: 'shop' }), true);
   live.calibrationReady = false;
   assert.equal(send({ leftPositionLocked: false }), true);
-  assert.deepEqual(sent, [...valid, { pickTarget: 'shop', alignBeforePick: true }, { leftPositionLocked: false }]);
+  assert.deepEqual(sent, [...valid, { pickTarget: 'shop', expectedScreen: '2400x1080' }, { leftPositionLocked: false }]);
   assert.deepEqual(resetCalibrationPatch(true, true), DEFAULT_ANDROID_OVERLAY_CALIBRATION);
 });
 

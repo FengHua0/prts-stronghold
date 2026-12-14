@@ -30,6 +30,8 @@ public final class OverlayCalibrationTest {
     public static void main(String[] args) throws Exception {
         bridge();
         migration();
+        canonicalProfiles();
+        firstFrameConfirmation();
         independentLocks();
         for (Screen screen : Arrays.asList(PHONE, FOLD, new Screen(2670, 1200, 0, 0, 0, 0, 1, 3),
                 new Screen(2750, 1260, 126, 0, 0, 0, 1, 3), new Screen(2000, 1125, 0, 0, 0, 0, 3, 2))) {
@@ -99,11 +101,14 @@ public final class OverlayCalibrationTest {
                 && state.shop.locked() && state.shop.fitScale() == 95 && state.shop.fit().rightInset == 34,
                 "legacy settings and measured base survive migration");
         for (Screen other : Arrays.asList(new Screen(2400, 1080, 80, 0, 0, 0, 3, 3),
-                new Screen(2400, 1080, 80, 0, 0, 20, 1, 3), new Screen(2400, 1080, 0, 80, 0, 0, 1, 3),
-                new Screen(2400, 1200, 80, 0, 0, 0, 1, 3))) {
-            state.select(other);
-            check(state.cal.isDefault() && !state.shop.locked(), "separate key " + other.key());
+                new Screen(2400, 1080, 80, 0, 1, 1, 1, 3), new Screen(2400, 1080, 0, 80, 0, 0, 3, 3))) {
+            check(!PHONE.sameLayout(other) && PHONE.key().equals(other.key()), "relayout without profile switch");
+            state.resetAutomatic();
+            check(!state.select(other) && state.cal.leftOffsetXRef == 13 && state.shop.fitScale() == 95,
+                    "rotation, cutout and system bars share a locked profile");
         }
+        state.select(new Screen(2400, 1200, 80, 0, 0, 0, 1, 3));
+        check(state.cal.isDefault() && !state.shop.locked(), "different canvas gets a separate profile");
         state.select(FOLD);
         check(state.cal.leftScalePct == 87 && !state.shop.locked(), "inner display restored");
         state.select(PHONE);
@@ -123,6 +128,62 @@ public final class OverlayCalibrationTest {
         check(!AndroidOverlayGeometry.matchesDisplay(1600, 1920, 1920, 1600)
                 && AndroidOverlayGeometry.scaleDetectedInsetsToScreen(1570, 1920, FOLD.w, FOLD.h,
                     new HorizontalInsets(40, 0, 93, 0)) == null, "no projection on a crop/rotation");
+    }
+
+    private static void canonicalProfiles() throws Exception {
+        String first = "2400/1080/80/0/0/0/1", flipped = "2400/1080/0/80/0/1/3";
+        String inner = "1812/2176/0/0/32/0/0";
+        JSONObject locked = new JSONObject().put("margin", 3)
+                .put("left", new JSONObject().put("x", 8).put("scale", 93).put("fit", 96).put("l", 54).put("r", 24))
+                .put("shop", new JSONObject().put("y", -5).put("fit", 0))
+                .put("undoShop", new JSONObject().put("x", 12));
+        JSONObject saved = new JSONObject().put("last", flipped).put(first, locked).put(flipped, new JSONObject())
+                .put(inner, new JSONObject().put("shop", new JSONObject().put("x", -9)));
+        OverlayCalibrationState state = new OverlayCalibrationState();
+        check(state.load(saved.toString(), OverlayCalibration.DEFAULT, -1, false, null), "legacy last needs writeback");
+        JSONObject migrated = new JSONObject(state.save());
+        check("2400x1080".equals(migrated.getString("last")) && migrated.has(first) && migrated.has(flipped)
+                && migrated.has(PHONE.key()), "migration retains legacy profiles and sets canonical last");
+        check(state.left.fitScale() == 96 && state.left.fit().rightInset == 24 && state.shop.locked()
+                && state.cal.leftOffsetXRef == 8 && state.cal.shopOffsetYRef == -5 && state.margin == 3,
+                "empty last rotation does not shadow the calibrated one");
+        check(state.select(FOLD) && "2176x1812".equals(FOLD.key()) && state.cal.shopOffsetXRef == -9
+                && !state.left.locked(), "migrate inactive inner canvas on selection");
+        check(!state.select(new Screen(2176, 1812, 0, 32, 0, 0, 3, 3)), "inner canvas rotates without losing profile");
+        state = restart(state);
+        state.select(PHONE);
+        check(state.patch(new JSONObject().put("undoCalibration", "shop")) && state.cal.shopOffsetXRef == 12,
+                "undo survives migration and switching canvases");
+        state.patch(new JSONObject().put("resetCalibration", "left"));
+        state = restart(state);
+        check(!state.left.locked() && !state.shop.locked() && state.cal.shopOffsetXRef == 12,
+                "canonical profile wins after an explicit reset");
+        saved.put(flipped, new JSONObject(locked.toString()).put("shop", new JSONObject().put("y", 6).put("fit", 0)));
+        state = new OverlayCalibrationState();
+        state.load(saved.toString(), OverlayCalibration.DEFAULT, -1, false, null);
+        check(state.cal.shopOffsetYRef == 6, "last wins between equally calibrated rotations");
+    }
+
+    private static void firstFrameConfirmation() throws Exception {
+        OverlayService.FirstFrameConfirmation prompt = new OverlayService.FirstFrameConfirmation();
+        OverlayCalibrationState state = new OverlayCalibrationState();
+        state.select(PHONE);
+        check(!prompt.acceptLocks(state) && !prompt.shouldAsk(true, false, false), "no prompt on empty shelf");
+        check(!prompt.shouldAsk(false, true, true), "hidden HUD does not prompt");
+        check(prompt.shouldAsk(true, true, false) && prompt.shouldAsk(true, false, true), "first visible region triggers");
+        prompt.confirm();
+        check(!prompt.shouldAsk(true, true, true), "position confirmed only once");
+        prompt = new OverlayService.FirstFrameConfirmation();
+        prompt.startPick();
+        check(!prompt.shouldAsk(true, true, true) && !prompt.firstFrameConfirmed, "cancel skips only this session");
+        for (String target : new String[]{"left", "shop"}) {
+            state = new OverlayCalibrationState();
+            state.select(PHONE);
+            state.patch(new JSONObject().put(target + "PositionLocked", true).put("confirmStandard", true));
+            prompt = new OverlayService.FirstFrameConfirmation();
+            check(prompt.acceptLocks(restart(state)) && !prompt.shouldAsk(true, true, true)
+                    && !prompt.acceptLocks(state), "restored lock suppresses prompt once: " + target);
+        }
     }
 
     private static void independentLocks() throws Exception {

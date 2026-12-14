@@ -2537,8 +2537,7 @@ export default function MobileApp(props: MobileAppProps) {
                   }}
                 >
                   <X size={14} />
-                  <span className="m-sysmenu-item-text">关闭屏幕共享待机</span>
-                  <span className="m-sysmenu-badge">省电</span>
+                  <span className="m-sysmenu-item-text">停止识别与屏幕共享</span>
                 </button>
               )}
               {overlay && getOverlayBridge()?.stopOverlay && (

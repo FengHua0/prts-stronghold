@@ -242,28 +242,46 @@ public final class OverlayRoundContinuityTest {
             "Extreme narrow viewport preserves fixedWidth without negative budget");
     }
 
-    private static void testAlignmentConsent() {
-        check("idle".equals(CovenantScanService.alignmentStatus()), "no projection on startup");
-        check(!CovenantScanService.pendingAlignment(null) && !CovenantScanService.pendingAlignment(""), "empty consent rejected");
-        RoundScanState.begin();
-        check(CovenantScanService.beginAlignment().isEmpty(), "do not steal a pending round request");
-        CovenantScanService.stopAlignment();
-        check(RoundScanState.is("permission"), "alignment stop cannot cancel round permission");
+    private static void testOcrConsent() {
+        check(!CovenantScanService.hasActiveProjection(), "no projection on startup");
+        String id = RoundScanState.begin();
+        check(CovenantScanService.pendingScan("round", id), "round OCR can request consent");
+        check(!CovenantScanService.pendingScan("alignment", id) && !CovenantScanService.pendingScan("covenant", id),
+                "only the matching OCR task may request consent");
+        RoundScanState.stop("cancel");
+        check(!CovenantScanService.pendingScan("round", id), "late round consent ignored");
         RoundScanState.reset();
-        String first = CovenantScanService.beginAlignment();
-        check(!first.isEmpty() && CovenantScanService.pendingAlignment(first), "consent request created");
-        check(CovenantScanService.beginAlignment().isEmpty() && "pending".equals(CovenantScanService.alignmentStatus()), "no parallel prompts");
-        CovenantScanService.cancelAlignment(first);
-        check("cancelled".equals(CovenantScanService.alignmentStatus()), "cancel returns to geometric fallback");
-        String retry = CovenantScanService.beginAlignment();
-        CovenantScanService.cancelAlignment(first);
-        check(!first.equals(retry) && CovenantScanService.pendingAlignment(retry), "stale result cannot replace the retry");
-        CovenantScanService.stopAlignment();
-        check(!CovenantScanService.pendingAlignment(retry), "HUD close revokes pending consent");
+        CovenantScanState.begin();
+        id = CovenantScanState.currentId();
+        check(CovenantScanService.pendingScan("covenant", id) && !CovenantScanService.pendingScan("alignment", id),
+                "old alignment mode cannot reuse covenant consent");
+        CovenantScanState.reset();
+        check(!CovenantScanService.pendingScan("covenant", id), "stale covenant consent ignored");
+    }
+
+    private static void testDrawerLifecycle() {
+        int base = android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        int blurred = base | android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        int hidden = blurred | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        check(OverlayService.buildPanelWindowFlags(true, false) == base, "focusable drawer retains hardware acceleration");
+        check(OverlayService.buildPanelWindowFlags(false, false) == blurred, "expanded drawer accepts touches");
+        check(OverlayService.buildPanelWindowFlags(false, true) == hidden
+                && OverlayService.buildPanelWindowFlags(true, true) == hidden, "hidden drawer cannot intercept taps or IME");
+        check(OverlayService.drawerRecovery(false, android.view.View.GONE, 4) == OverlayService.DrawerRecovery.DEFER,
+                "hidden LMK defers creation without triggering a failure screen");
+        check(OverlayService.drawerRecovery(true, android.view.View.INVISIBLE, 1) == OverlayService.DrawerRecovery.DEFER,
+                "do not interrupt calibration to rebuild a hidden renderer");
+        check(OverlayService.drawerRecovery(true, android.view.View.VISIBLE, 1) == OverlayService.DrawerRecovery.REBUILD,
+                "visible renderer loss rebuilds immediately");
+        check(OverlayService.drawerRecovery(true, android.view.View.VISIBLE, 4) == OverlayService.DrawerRecovery.RETRY_BUTTON,
+                "bounded recovery leaves explicit retry");
     }
 
     public static void main(String[] args) {
-        testAlignmentConsent();
+        testOcrConsent();
+        testDrawerLifecycle();
         testOverlayGeometry();
         testLiveBondLayers();
         testShopHighlights();
@@ -1005,7 +1023,8 @@ public final class OverlayRoundContinuityTest {
             check(slot(pos.resolve(w, h, 80, 0, -1, 3, zoom), 0).width > shifted.width, "manual shop scale stays live");
             prefs.select(new OverlayCalibrationState.Screen(w, h, 0, 80, 0, 0, 3, 3));
             AndroidOverlayGeometry.ShopLayout rotated = pos.resolve(w, h, 0, 80, -1, 3, cal);
-            check(!pos.locked() && rotated.layout.gameLeft == 115 && rotated.cal.uiScalePct == 100, "cutout swap recomputes the base");
+            check(pos.locked() && rotated.layout.gameLeft == 40 && rotated.cal.uiScalePct == pct
+                    && sameRect(slot(shown, 0), slot(rotated, 0)), "cutout swap preserves the locked canvas profile");
             prefs.select(new OverlayCalibrationState.Screen(w, 1200, 80, 0, 0, 0, 1, 3));
             check(pos.fit() == null, "same width alone cannot restore the pin");
             prefs.select(window);

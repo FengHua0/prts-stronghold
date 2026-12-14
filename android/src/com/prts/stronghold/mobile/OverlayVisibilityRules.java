@@ -264,7 +264,7 @@ final class OverlayVisibilityRules {
             true, 1, "builtin-default",
             220L, 450L, 2600L, 4000L, 24L, 1400L,
             2, 1, 2, 1, 1,
-            true, true, true, true, true,
+            true, false, false, false, false,
             0.30f, 12, 34, 0.075f, 0.045f, 0.050f,
             55, 0.45f, 0.58f, 0.52f, 0.80f, 0.76f, 0.45f,
             2, 78, 0.30f, 165, 55, 0.04f, 115, 30, 75, 0.01f,

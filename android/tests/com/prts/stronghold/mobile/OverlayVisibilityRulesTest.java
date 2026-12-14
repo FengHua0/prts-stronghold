@@ -50,8 +50,8 @@ public final class OverlayVisibilityRulesTest {
         check(!health.needsRebind(150000, 100005, 4000, false), "no recovery offscreen");
         OverlayVisibilityController c = new OverlayVisibilityController();
         OverlayVisibilityRules rules = OverlayVisibilityRules.defaults();
-        check("未授权".equals(c.leftStatus()) && c.canPick(true, true, rules),
-                "manual picking works without capture while business overlay stays off");
+        check("藏左".equals(c.leftStatus()) && c.canPick(true, true, rules),
+                "manual picking and protocol overlays work without capture");
         c.onProjectionStarted(1, 1000);
         check("识别中".equals(c.leftStatus()), "first frame not reported as avoidance");
         c.observeVerdict(1, verdict(true, false, false, ""), 1100, rules);
@@ -60,14 +60,14 @@ public final class OverlayVisibilityRulesTest {
                 "one uncertain sample cannot blink the strip");
         check(!c.observeVerdict(1, verdict(false, false, true, "modal_texture"), 1400, rules).leftVisible
                 && c.canPick(true, true, rules), "modal veto immediate, picking independent");
-        check(c.checkStall(5000, rules) && "恢复中".equals(c.leftStatus()) && c.canPick(true, true, rules), "stall is not a modal");
+        check(c.checkStall(5000, rules) && "藏左".equals(c.leftStatus()) && c.canPick(true, true, rules), "stall is not a modal");
         check(c.stalled(5001, rules), "an existing stall remains observable");
         c.markCleanFrameRequiredFrom(5010);
         check(c.canPick(true, true, rules) && !c.isLeftAllowed(5011, rules) && !c.isShopAllowed(5011, rules),
                 "drawer pause cannot reject a manual pick or approve an old frame");
         c.onProjectionAuthLost(2, 5100);
         c.markCleanFrameRequiredFrom(5110);
-        check("重新授权".equals(c.leftStatus()) && c.canPick(true, true, rules) && !c.canPick(false, true, rules),
+        check("藏左".equals(c.leftStatus()) && c.canPick(true, true, rules) && !c.canPick(false, true, rules),
                 "manual picking after revocation still requires a usable screen");
         AndroidOverlayGeometry.ScreenLayout layout = AndroidOverlayGeometry.computeScreenLayout(2750,1260,126,0,-1,2.4f,-1,-1,1);
         check(layout.gameLeft == 126 && layout.gameW == 2624, "asymmetric notch is not doubled");
@@ -110,12 +110,31 @@ public final class OverlayVisibilityRulesTest {
         OverlayVisibilityRules.invalidateCache();
         // 1. Load actual repository rules JSON
         File repoRules = new File("public/catalog/android-overlay-rules.json");
-        if (repoRules.isFile()) {
-            OverlayVisibilityRules loaded = OverlayVisibilityRules.loadFromFile(repoRules);
+        check(repoRules.isFile(), "missing packaged Android rules");
+        OverlayVisibilityRules packagedRules = OverlayVisibilityRules.loadFromFile(repoRules);
+        check("file:android-overlay-rules.json".equals(packagedRules.source), "actual catalog parsed without falling back");
+        for (OverlayVisibilityRules loaded : new OverlayVisibilityRules[]{packagedRules, OverlayVisibilityRules.defaults()}) {
             check(loaded.schemaVersion == 1, "rules schemaVersion=1");
-            check(loaded.safeDegradeOnBackground && loaded.safeDegradeOnFrameStall && loaded.safeDegradeOnAuthLost,
-                "all safe-degrade switches enabled by default");
-            check(loaded.calibrationRequireVisualAnchor, "calibration requires visual anchor by default");
+            check(loaded.safeDegradeOnBackground && !loaded.safeDegradeOnFrameStall && !loaded.safeDegradeOnAuthLost
+                    && !loaded.requireVisualAnchorWhenIdle && !loaded.calibrationRequireVisualAnchor, "protocol defaults " + loaded.source);
+            OverlayVisibilityController ctrl = new OverlayVisibilityController();
+            checkProtocolAllowed(ctrl, loaded, 1000);
+            ctrl.onBackgrounded(1, 1100);
+            ctrl.onBackgrounded(2, 1200);
+            check(!ctrl.isLeftAllowed(1200, loaded) && !ctrl.isShopAllowed(1200, loaded)
+                    && "后台".equals(ctrl.leftStatus(loaded)), "idle background hides both " + loaded.source);
+            ctrl.onForegroundResumed(3, 1300);
+            check(!ctrl.hasActiveCapture(), "foreground cannot create a projection");
+            checkProtocolAllowed(ctrl, loaded, 1300);
+            ctrl.onProjectionStarted(4, 1400);
+            checkProtocolAllowed(ctrl, loaded, 1401 + loaded.frameStallMs);
+            ctrl.onProjectionAuthLost(5, 1500 + loaded.frameStallMs);
+            checkProtocolAllowed(ctrl, loaded, 1501 + loaded.frameStallMs);
+            ctrl.onBackgrounded(6, 1600 + loaded.frameStallMs);
+            check(!ctrl.isLeftAllowed(1700 + loaded.frameStallMs, loaded)
+                    && !ctrl.isShopAllowed(1700 + loaded.frameStallMs, loaded), "revoked background hides both");
+            ctrl.onForegroundResumed(7, 1800 + loaded.frameStallMs);
+            checkProtocolAllowed(ctrl, loaded, 1801 + loaded.frameStallMs);
             check(loaded.allowShopDuringTeammateOverview, "teammate overview allows independent shop");
             check(loaded.minMatchedPortraits == 2 && loaded.shopMinSlots == 3, "positive strong anchor minimums");
             check(loaded.frameStallMs >= 1500L && loaded.probeIntervalMs >= 150L, "sane timing bounds");
@@ -498,8 +517,15 @@ public final class OverlayVisibilityRulesTest {
             !globalVeto && !left && shop, 0.25f, 0.15f, 0.10f, 0.10f, 0.80f, 0.01f, null, null);
     }
 
+    private static void checkProtocolAllowed(OverlayVisibilityController ctrl, OverlayVisibilityRules rules, long now) {
+        check(ctrl.isLeftAllowed(now, rules) && ctrl.isShopAllowed(now, rules)
+                && "藏左".equals(ctrl.leftStatus(rules)) && !ctrl.isAutoHiddenForLeft(now, rules),
+                "protocol overlays available " + ctrl.state() + " " + rules.source);
+    }
+
     private static void testHysteresisAndSafeDegradation() {
-        OverlayVisibilityRules rules = OverlayVisibilityRules.defaults();
+        OverlayVisibilityRules rules = OverlayVisibilityRules.fromJson("{\"schemaVersion\":1,\"safety\":{"
+                + "\"requireVisualAnchorWhenIdle\":true,\"safeDegradeOnFrameStall\":true,\"safeDegradeOnAuthLost\":true}}");
         OverlayVisibilityController ctrl = new OverlayVisibilityController();
         long gen = 10L;
 
@@ -602,7 +628,7 @@ public final class OverlayVisibilityRulesTest {
         check(!ctrl.canPick(false, true, rules), "unusable display cannot intercept touches");
         check(!ctrl.canPick(true, false, rules), "no touch layer from main app or hidden drawer");
         check(ctrl.canPick(true, true, rules), "manual pick starts without projection or match");
-        check(!ctrl.isLeftAllowed(1000, rules) && !ctrl.isShopAllowed(1000, rules), "idle HUD remains closed");
+        checkProtocolAllowed(ctrl, rules, 1000);
         ctrl.onProjectionStarted(1, 2000);
         ctrl.markCleanFrameRequiredFrom(2100);
         check(ctrl.canPick(true, true, rules), "manual pick never waits on a clean frame");
@@ -623,8 +649,11 @@ public final class OverlayVisibilityRulesTest {
         ctrl.onBackgrounded(2, 7000);
         check(!ctrl.canPick(true, true, rules), "background never draws or intercepts");
         ctrl.onProjectionAuthLost(3, 7200);
-        check(ctrl.canPick(true, true, rules) && !ctrl.isLeftAllowed(7250, rules) && !ctrl.isShopAllowed(7250, rules),
-                "revoked consent allows manual alignment only, not automatic data");
+        check(!ctrl.canPick(true, true, rules) && !ctrl.isLeftAllowed(7250, rules) && !ctrl.isShopAllowed(7250, rules),
+                "revocation cannot lift a background veto");
+        ctrl.onForegroundResumed(4, 7300);
+        check(ctrl.canPick(true, true, rules), "manual picking after foreground resume");
+        checkProtocolAllowed(ctrl, rules, 7350);
     }
 
     private static void testOverlayServiceAuthLossTransition() {
@@ -639,17 +668,18 @@ public final class OverlayVisibilityRulesTest {
         OverlayService.onSharedContentVisibility(false);
         check(ctrl.state() == OverlayVisibilityController.CaptureState.BACKGROUNDED, "background sets BACKGROUNDED");
         OverlayService.onVisualProjectionStopped(false, true);
-        check(ctrl.state() == OverlayVisibilityController.CaptureState.AUTH_LOST
+        check(ctrl.state() == OverlayVisibilityController.CaptureState.BACKGROUNDED
                 && !ctrl.isLeftAllowed(1500L, rules) && !ctrl.isShopAllowed(1500L, rules),
-            "system revocation after background degrades to AUTH_LOST without falsely restoring visibility");
-
-        check("revoked".equals(CovenantScanService.alignmentStatus()) && ctrl.canPick(true, true, rules),
-            "the calibration panel reports lost consent without disabling manual picking");
+            "revocation after background cannot restore a hidden overlay");
+        OverlayService.onSharedContentVisibility(true);
+        check(ctrl.state() == OverlayVisibilityController.CaptureState.AUTH_LOST && ctrl.canPick(true, true, rules),
+            "no projection created when returning to the foreground");
+        checkProtocolAllowed(ctrl, rules, 1600L);
 
         // Explicit user stop resets to IDLE
         OverlayService.onVisualProjectionStarted(2000L);
         OverlayService.onVisualProjectionStopped(true, false);
-        check(ctrl.state() == OverlayVisibilityController.CaptureState.IDLE && "idle".equals(CovenantScanService.alignmentStatus()),
+        check(ctrl.state() == OverlayVisibilityController.CaptureState.IDLE && "藏左".equals(ctrl.leftStatus()),
             "user-initiated stop returns to IDLE without a reauthorization warning");
         OverlayService.resetHudPrefsForTests();
     }

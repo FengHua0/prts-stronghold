@@ -19,16 +19,10 @@ public class CapturePermissionActivity extends Activity {
     private boolean isRound() { return "round".equals(mode); }
 
     private boolean pending() {
-        if ("alignment".equals(mode)) return CovenantScanService.pendingAlignment(scanId);
-        if (isRound()) return RoundScanState.matches(scanId) && RoundScanState.is("permission");
-        return CovenantScanState.matches(scanId) && CovenantScanState.permissionPending();
+        return CovenantScanService.pendingScan(mode, scanId);
     }
 
     private void fail(String message) {
-        if ("alignment".equals(mode)) {
-            CovenantScanService.cancelAlignment(scanId);
-            return;
-        }
         if (isRound()) RoundScanState.stop(message);
         else CovenantScanState.set("cancelled", message);
         OverlayService.showAfterScan();
@@ -84,9 +78,7 @@ public class CapturePermissionActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        if (!serviceStarted && !isChangingConfigurations() && "alignment".equals(mode)) {
-            CovenantScanService.cancelAlignment(scanId);
-        }
+        if (!serviceStarted && !isChangingConfigurations() && pending()) fail("已取消截屏授权");
         active = false;
         super.onDestroy();
     }

@@ -83,12 +83,11 @@ export function useCovenantScanner(
     control,
     applyPartial,
     available: Boolean(native),
-    projectionReady: Boolean(native?.isProjectionReady?.()),
   };
 }
 
 export function CovenantScanner({ appliedId, scanner }: { appliedId?: string; scanner: ReturnType<typeof useCovenantScanner> }) {
-  const { scan, error, control, applyPartial, available, projectionReady } = scanner;
+  const { scan, error, control, applyPartial, available } = scanner;
   const running = scan?.status === 'scanning' || scan?.status === 'permission';
   const targetCount = scan?.targetCount || 26;
   const modePrefix = scan?.modeLabel ? `${scan.modeLabel} ` : '';
@@ -96,7 +95,6 @@ export function CovenantScanner({ appliedId, scanner }: { appliedId?: string; sc
     <div className="m-scan-toolbar">
       <span>
         {running ? `识别中 · ${modePrefix}${scan?.seenCovenants.length || 0}/${targetCount}` : appliedId ? '本局盟约' : '打开游戏盟约总览'}
-        {projectionReady && !running && <em className="m-proj-badge">本局已授权</em>}
       </span>
       <div className="m-scan-actions">
         <button className={appliedId ? 'm-secondary' : 'm-primary'} disabled={!available || running} onClick={() => control('start')}><ScanLine size={15} /> {running ? '识别中' : appliedId ? '重扫' : '识别盟约'}</button>

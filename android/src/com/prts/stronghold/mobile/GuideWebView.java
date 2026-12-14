@@ -324,7 +324,7 @@ final class GuideWebView {
                 RoundScanState.stop("已切换到盟约识别");
                 if (!CovenantScanState.begin()) return;
                 String id = CovenantScanState.currentId();
-                // 已有同局授权时直接复用，不再二次弹窗
+                // 只有另一个 OCR 任务仍在执行时才可能直接切换。
                 if (CovenantScanService.switchToCovenant(id)) return;
                 OverlayService.hideForScan();
                 try {
@@ -351,14 +351,21 @@ final class GuideWebView {
             });
         }
         @JavascriptInterface public void stop() {
-            if (CovenantScanState.permissionPending()) CovenantScanState.set("cancelled", "已取消本次识别");
-            main.post(CovenantScanService::stopActive);
+            main.post(() -> {
+                if (CovenantScanState.permissionPending()) {
+                    CovenantScanState.set("cancelled", "已取消本次识别");
+                    OverlayService.clearStaleCaptureHide();
+                } else if (CovenantScanService.isCovenantMode()) CovenantScanService.stopActive();
+            });
         }
         @JavascriptInterface public void reset() {
             CovenantScanState.reset();
             RoundScanState.reset();
             BattleCaptureState.resetMatch();
-            main.post(() -> context.stopService(new Intent(context, CovenantScanService.class)));
+            main.post(() -> {
+                context.stopService(new Intent(context, CovenantScanService.class));
+                OverlayService.clearStaleCaptureHide();
+            });
         }
     }
 
@@ -368,13 +375,12 @@ final class GuideWebView {
         RoundBridge(Context context) { this.context = context; }
         @JavascriptInterface public String getState() { return RoundScanState.json(); }
         @JavascriptInterface public String getPreview() { return RoundScanState.preview(); }
-        @JavascriptInterface public boolean isProjectionReady() { return CovenantScanService.hasActiveProjection(); }
         @JavascriptInterface public void start() {
             main.post(() -> {
                 if (RoundScanState.is("permission") || RoundScanState.is("capturing") || RoundScanState.is("calibrating") || RoundScanState.is("scanning")) return;
                 if (CovenantScanState.permissionPending()) CovenantScanState.set("cancelled", "已切换到回合同步");
                 String id = RoundScanState.begin();
-                // 复用开局盟约已授权的 MediaProjection，零二次弹窗！
+                if (CovenantScanState.scanning()) CovenantScanState.finish("已切换到回合同步");
                 if (CovenantScanService.switchToRound(id)) return;
                 OverlayService.hideForRound();
                 try {
@@ -405,7 +411,7 @@ final class GuideWebView {
                 if (RoundScanState.select(left, top, right, bottom)) {
                     // 若面板不遮挡框选区则不必收起面板，保留用户顺畅查阅体验
                     if (OverlayService.overlapsNormalizedRect(RoundScanState.region())) {
-                        OverlayService.hideForRound();
+                        OverlayService.collapseDrawerFromBridge();
                     }
                 }
             });
@@ -419,8 +425,7 @@ final class GuideWebView {
             OverlayService.setManualRoundFromBridge(false);
         }
         @JavascriptInterface public void stop() {
-            RoundScanState.stop("回合同步已停止");
-            main.post(CovenantScanService::stopRoundKeepProjection);
+            main.post(CovenantScanService::stopRound);
         }
     }
 
@@ -486,13 +491,6 @@ final class GuideWebView {
         @JavascriptInterface public void setCutoutMarginPct(int pct) { OverlayService.setCutoutMarginPct(appContext, pct); refreshMainPrefs(); }
         @JavascriptInterface public void setOverlayCalibration(String json) { OverlayService.setOverlayCalibrationFromBridge(appContext, json, overlay); refreshMainPrefs(); }
         @JavascriptInterface public String diagnostic() { return SceneDiagnostics.export(appContext); }
-        @JavascriptInterface public String getAlignmentStatus() { return CovenantScanService.alignmentStatus(); }
-        @JavascriptInterface public void requestAlignment() {
-            new Handler(Looper.getMainLooper()).post(() -> CovenantScanService.requestAlignment(appContext));
-        }
-        @JavascriptInterface public void stopAlignment() {
-            new Handler(Looper.getMainLooper()).post(CovenantScanService::stopAlignment);
-        }
         @JavascriptInterface public int getCurrentRound() { return OverlayService.getCurrentRound(); }
         @JavascriptInterface public void updateStrip(int round, String headline, String detail) {
             OverlayService.updateStripFromBridge(round, 0, headline, "", detail);

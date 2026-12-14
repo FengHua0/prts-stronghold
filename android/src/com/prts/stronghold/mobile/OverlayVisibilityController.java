@@ -8,8 +8,8 @@ package com.prts.stronghold.mobile;
  * - Independent hysteresis for left companion and bottom shop regions.
  * - Immediate global veto when a modal dark scrim or Gaussian blur is detected.
  * - Teammate overview hides left while allowing shop independently.
- * - Safe fail-closed degradation on backgrounding, frame stall, and projection auth loss.
- * - Explicit user calibration is independent of capture; it never enables live overlays.
+ * - Background hides the HUD. Without a usable projection, protocol data drives it by default.
+ * - Explicit user calibration is independent of capture.
  */
 final class OverlayVisibilityController {
     // Main-thread watchdog. Never renew a token or recreate the VirtualDisplay.
@@ -48,6 +48,7 @@ final class OverlayVisibilityController {
     }
 
     private CaptureState state = CaptureState.IDLE;
+    private CaptureState resumeState = CaptureState.IDLE;
     private long expectedGeneration = 0L;
     private long projectionStartedAtMs = 0L;
     private long lastEvaluatedAtMs = 0L;
@@ -70,10 +71,6 @@ final class OverlayVisibilityController {
 
     synchronized boolean hasActiveCapture() {
         return state == CaptureState.ACTIVE || state == CaptureState.STALLED;
-    }
-
-    synchronized boolean isDegraded() {
-        return state == CaptureState.BACKGROUNDED || state == CaptureState.STALLED || state == CaptureState.AUTH_LOST;
     }
 
     synchronized OverlayFrameVisibility.FrameVerdict lastVerdict() {
@@ -118,7 +115,8 @@ final class OverlayVisibilityController {
     synchronized boolean onBackgrounded(long generation, long nowMs) {
         expectedGeneration = generation;
         boolean changed = state != CaptureState.BACKGROUNDED || leftVisible || shopVisible;
-        if (state != CaptureState.IDLE && state != CaptureState.AUTH_LOST) {
+        if (state != CaptureState.BACKGROUNDED) {
+            resumeState = hasActiveCapture() ? CaptureState.ACTIVE : state;
             state = CaptureState.BACKGROUNDED;
         }
         leftVisible = false;
@@ -132,8 +130,8 @@ final class OverlayVisibilityController {
     synchronized boolean onForegroundResumed(long generation, long nowMs) {
         expectedGeneration = generation;
         if (state != CaptureState.BACKGROUNDED) return false;
-        state = CaptureState.ACTIVE;
-        projectionStartedAtMs = nowMs;
+        state = resumeState;
+        projectionStartedAtMs = state == CaptureState.ACTIVE ? nowMs : 0L;
         lastEvaluatedAtMs = 0L;
         cleanFrameFloorMs = nowMs;
         lastVerdict = null;
@@ -146,7 +144,8 @@ final class OverlayVisibilityController {
     synchronized boolean onProjectionAuthLost(long generation, long nowMs) {
         expectedGeneration = generation;
         boolean changed = state != CaptureState.AUTH_LOST || leftVisible || shopVisible;
-        state = CaptureState.AUTH_LOST;
+        if (state == CaptureState.BACKGROUNDED) resumeState = CaptureState.AUTH_LOST;
+        else state = CaptureState.AUTH_LOST;
         projectionStartedAtMs = 0L;
         lastEvaluatedAtMs = 0L;
         cleanFrameFloorMs = nowMs;
@@ -160,7 +159,8 @@ final class OverlayVisibilityController {
     synchronized boolean onProjectionUserStopped(long generation, long nowMs) {
         expectedGeneration = generation;
         boolean changed = state != CaptureState.IDLE || leftVisible || shopVisible;
-        state = CaptureState.IDLE;
+        if (state == CaptureState.BACKGROUNDED) resumeState = CaptureState.IDLE;
+        else state = CaptureState.IDLE;
         projectionStartedAtMs = 0L;
         lastEvaluatedAtMs = 0L;
         cleanFrameFloorMs = nowMs;
@@ -179,7 +179,8 @@ final class OverlayVisibilityController {
     }
 
     synchronized void resetAll() {
-        state = CaptureState.IDLE;
+        state = resumeState = CaptureState.IDLE;
+        stallRefreshPending = false;
         expectedGeneration = 0L;
         projectionStartedAtMs = 0L;
         lastEvaluatedAtMs = 0L;
@@ -206,7 +207,7 @@ final class OverlayVisibilityController {
         boolean prevLeft = leftVisible;
         boolean prevShop = shopVisible;
         CaptureState prevState = state;
-        String previousStatus = leftStatus();
+        String previousStatus = leftStatus(cfg);
         if (state == CaptureState.STALLED) {
             state = CaptureState.ACTIVE;
         }
@@ -249,7 +250,7 @@ final class OverlayVisibilityController {
                 }
             }
         }
-        boolean changed = (prevLeft != leftVisible) || (prevShop != shopVisible) || (prevState != state) || !previousStatus.equals(leftStatus());
+        boolean changed = (prevLeft != leftVisible) || (prevShop != shopVisible) || (prevState != state) || !previousStatus.equals(leftStatus(cfg));
         return new UpdateResult(changed, verdict.globalVeto, leftVisible, shopVisible);
     }
 
@@ -323,10 +324,15 @@ final class OverlayVisibilityController {
     }
 
     synchronized String leftStatus() {
+        return leftStatus(OverlayVisibilityRules.defaults());
+    }
+
+    synchronized String leftStatus(OverlayVisibilityRules rules) {
+        if (!rules.enabled) return "已暂停";
         switch (state) {
-            case IDLE: return "未授权";
-            case AUTH_LOST: return "重新授权";
-            case STALLED: return "恢复中";
+            case IDLE: return rules.requireVisualAnchorWhenIdle ? "已避让" : "藏左";
+            case AUTH_LOST: return rules.safeDegradeOnAuthLost ? "已避让" : "藏左";
+            case STALLED: return rules.safeDegradeOnFrameStall ? "恢复中" : "藏左";
             case BACKGROUNDED: return "后台";
             default:
                 if (leftVisible) return "藏左";
@@ -335,24 +341,9 @@ final class OverlayVisibilityController {
         }
     }
 
-    synchronized String degradedNotice() {
-        switch (state) {
-            case IDLE:
-                return "请先授权画面校准，再回到己方棋盘";
-            case BACKGROUNDED:
-                return "应用或游戏已切后台，浮层已安全隐藏";
-            case STALLED:
-                return "画面采集中断或停帧，浮层已安全隐藏";
-            case AUTH_LOST:
-                return "屏幕共享授权已失效，浮层已安全隐藏，请重新授权";
-            default:
-                return "";
-        }
-    }
-
-    // 手动取点必须来自可见抽屉，不依赖画面授权，也不能放行实时描框。
-    synchronized boolean canPick(boolean ready, boolean visibleDrawer, OverlayVisibilityRules rules) {
-        return visibleDrawer && rules.enabled && ready && state != CaptureState.BACKGROUNDED;
+    // 仅可见抽屉或首次贴框确认条能发起手动取点。
+    synchronized boolean canPick(boolean ready, boolean visibleEntry, OverlayVisibilityRules rules) {
+        return visibleEntry && rules.enabled && ready && state != CaptureState.BACKGROUNDED;
     }
 
     private void resetStreaks() {

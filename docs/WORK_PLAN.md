@@ -14,15 +14,15 @@
 
 ## Batch 1 · Android 体验核心改革（`#9` `#4` `#6` `#1` + 隐雷 B/C）
 - [ ] **#9 [P0 · Android 录屏与出框解耦]** 废除常驻 `MediaProjection` 显示门禁（常态 0 录屏、0 发烫、0 隐藏系统通知）；协议驱动左框/商店框显示；`MediaProjection` 仅在盟约 OCR 扫图时瞬时拉起、扫完立刻 `stop()`；首次进局首次见框时顶栏下方轻确认一次「位置准确 / 有偏移·去校准」，校准全程零录屏授权
-  - 单测/编译：[ ] ｜ 真机实测：[ ]
+  - 单测/编译：[x] ｜ 真机实测：[ ]
 - [ ] **#4 [P1 · Android 左伴生条误藏卡「待确认」]** 随 `#9` 彻底取消默认常驻像素门控，根治正常棋盘左条突消失卡「待确认」（保留手动一键藏左/显左）
-  - 单测/编译：[ ] ｜ 真机实测：[ ]
+  - 单测/编译：[x] ｜ 真机实测：[ ]
 - [ ] **#6 [P0 · Android 校准全局记忆]** 将 `OverlayCalibrationState.Screen.key()` 从 7 维压平为 2 维规范画布键 `max(w,h)x min(w,h)`（兼容旧档案平滑迁移），正反横屏/系统栏波动全局永久通用
-  - 单测/编译：[ ] ｜ 真机实测：[ ]
+  - 单测/编译：[x] ｜ 真机实测：[ ]
 - [ ] **#1 + 隐雷 B [P1 · 红魔 9 Pro+ 抽屉展开白屏]** `FLAG_HARDWARE_ACCELERATED` + 对局内收起 `View.GONE` 保活 + `onPause/onResume` 对称 + 原生 1px relayout 与 Web 2-rAF 双层唤醒 + 悬浮窗 CSS 去 `100dvh` + `WebViewClient.onRenderProcessGone` 自动重建兜底
-  - 单测/编译：[ ] ｜ 真机实测：[ ]
+  - 单测/编译：[x] ｜ 真机实测：[ ]
 - [ ] **隐雷 C [配置同源]** 同步更新 `public/catalog/android-overlay-rules.json` 与 `OverlayVisibilityRules.java` 默认值
-  - 单测/编译：[ ] ｜ 真机实测：[ ]
+  - 单测/编译：[x] ｜ 真机实测：[ ]
 
 ---
 
