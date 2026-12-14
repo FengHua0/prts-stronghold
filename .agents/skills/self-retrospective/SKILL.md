@@ -4,7 +4,7 @@ description: >-
   Run structured conversation and git-history retrospectives to distill reusable root-cause
   rules and SOP skills, and perform periodic rule compaction every 5-10 iterations.
 metadata:
-  iteration_count: "7"
+  iteration_count: "8"
 ---
 
 # 双日复盘沉淀与规则库瘦身 SOP
