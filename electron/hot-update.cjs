@@ -11,6 +11,7 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com',
 ]);
 const MAX_PATCH_BYTES = 30 * 1024 * 1024;
+const MAX_PATCH_FILES = 2000;
 const PENDING_STARTUP_FAILURE_LIMIT = 2;
 const ACTIVE_STARTUP_FAILURE_LIMIT = 3;
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-p(0|[1-9]\d*))?$/;
@@ -72,7 +73,7 @@ function safeParts(name) {
   return parts;
 }
 
-function readZipEntries(zipBuffer, { maxFiles = 500, maxTotalBytes = MAX_PATCH_BYTES } = {}) {
+function readZipEntries(zipBuffer, { maxFiles = MAX_PATCH_FILES, maxTotalBytes = MAX_PATCH_BYTES } = {}) {
   let end = zipBuffer.length - 22;
   const minEnd = Math.max(0, end - 0xffff);
   for (; end >= minEnd; end--) {
@@ -178,7 +179,7 @@ function restoreDelta(zip, slotDir, roots, productId) {
   if (manifest?.schemaVersion !== 1 || manifest.product !== productId || !Array.isArray(manifest.reuseFiles)
     || !isUiForProduct(slotDir, productId)) throw new Error('Invalid delta manifest');
   fs.unlinkSync(manifestPath);
-  if (entries.length - 1 + manifest.reuseFiles.length > 500) throw new Error('Delta file limit exceeded');
+  if (entries.length - 1 + manifest.reuseFiles.length > MAX_PATCH_FILES) throw new Error('Delta file limit exceeded');
   const used = new Set();
   const spellings = new Map();
   let total = 0;
@@ -276,7 +277,7 @@ function slotDigest(root) {
       const file = path.join(dir, name);
       const stat = fs.lstatSync(file);
       if (stat.isDirectory()) { visit(file, depth + 1); continue; }
-      if (!stat.isFile() || ++count > 500 || (bytes += stat.size) > MAX_PATCH_BYTES) throw new Error('Invalid UI tree');
+      if (!stat.isFile() || ++count > MAX_PATCH_FILES || (bytes += stat.size) > MAX_PATCH_BYTES) throw new Error('Invalid UI tree');
       hash.update(path.relative(root, file)).update('\0').update(String(stat.size)).update('\0').update(fs.readFileSync(file));
     }
   }
@@ -284,7 +285,7 @@ function slotDigest(root) {
   return hash.digest('hex');
 }
 
-function validSlot(entry, slotsDir, productId, nativeVersion, builtinBuildId = null, builtinMinUiVersion = null) {
+function slotCandidate(entry, slotsDir, productId, nativeVersion, builtinBuildId = null, builtinMinUiVersion = null) {
   if (!entry || entry.nativeVersion !== nativeVersion) return null;
   if (builtinBuildId && entry.builtinBuildId !== builtinBuildId) return null;
   try {
@@ -300,8 +301,17 @@ function validSlot(entry, slotsDir, productId, nativeVersion, builtinBuildId = n
     if (!fs.lstatSync(slotsDir).isDirectory()) return null;
     const real = fs.realpathSync(candidate);
     if (real !== path.join(fs.realpathSync(slotsDir), relative) || !isUiForProduct(real, productId)) return null;
-    if (entry.treeSha256 !== undefined && entry.treeSha256 !== slotDigest(candidate)) return null;
     return candidate;
+  } catch {
+    return null;
+  }
+}
+
+function validSlot(entry, ...options) {
+  const candidate = slotCandidate(entry, ...options);
+  if (!candidate) return null;
+  try {
+    return entry.treeSha256 === undefined || entry.treeSha256 === slotDigest(candidate) ? candidate : null;
   } catch {
     return null;
   }
@@ -314,53 +324,46 @@ function resolveActiveUiRoot({ userDataDir, builtinDistDir, productId, nativeVer
   const state = readJsonObject(stateFile) || {};
   let changed = false;
   let rolledBack = false;
-  const pendingRoot = validSlot(state.pendingUi, slotsDir, productId, nativeVersion, builtinBuildId, builtinMinUiVersion);
-  const stableRoot = validSlot(state.activeUi, slotsDir, productId, nativeVersion, builtinBuildId, builtinMinUiVersion);
-  const previousRoot = validSlot(state.previousUi, slotsDir, productId, nativeVersion, builtinBuildId, builtinMinUiVersion);
-  const hadInvalidActive = Boolean(state.activeUi && !stableRoot);
-  for (const [key, root] of [['pendingUi', pendingRoot], ['activeUi', stableRoot], ['previousUi', previousRoot]]) {
-    if (state[key] && !root) {
-      delete state[key];
-      changed = true;
-    }
-  }
-  if (pendingRoot) {
+  const verify = entry => validSlot(entry, slotsDir, productId, nativeVersion, builtinBuildId, builtinMinUiVersion);
+  if (state.pendingUi) {
     const failures = safeFailureCount(state.pendingUi);
-    if (failures < PENDING_STARTUP_FAILURE_LIMIT) {
+    const pendingRoot = failures < PENDING_STARTUP_FAILURE_LIMIT && verify(state.pendingUi);
+    if (pendingRoot) {
       state.pendingUi.failures = failures + 1;
       writeJson(stateFile, state);
       return { uiRoot: pendingRoot, activeKind: 'pending', uiVersion: state.pendingUi.version, rolledBack: false };
     }
     delete state.pendingUi;
-    state.lastRollbackReason = 'startup-failure-limit';
-    changed = rolledBack = true;
-  }
-  if (stableRoot) {
-    const activeFailures = safeFailureCount(state.activeUi);
-    if (activeFailures >= ACTIVE_STARTUP_FAILURE_LIMIT) {
-      delete state.activeUi;
-      state.lastRollbackReason = 'active-startup-failure-limit';
-      changed = rolledBack = true;
-      if (previousRoot) {
-        state.activeUi = { ...state.previousUi, status: 'stable', failures: 1 };
-        delete state.previousUi;
-        writeJson(stateFile, state);
-        return { uiRoot: previousRoot, activeKind: 'stable', uiVersion: state.activeUi.version, rolledBack: true };
-      }
-      delete state.previousUi;
-      writeJson(stateFile, state);
-      return { uiRoot: builtinDistDir, activeKind: 'builtin', uiVersion: nativeVersion, rolledBack: true };
+    changed = true;
+    if (failures >= PENDING_STARTUP_FAILURE_LIMIT) {
+      state.lastRollbackReason = 'startup-failure-limit';
+      rolledBack = true;
     }
-    state.activeUi.failures = activeFailures + 1;
-    writeJson(stateFile, state);
-    return { uiRoot: stableRoot, activeKind: 'stable', uiVersion: state.activeUi.version, rolledBack };
   }
-  if (hadInvalidActive && previousRoot) {
-    state.activeUi = { ...state.previousUi, status: 'stable', failures: 1 };
+  if (state.activeUi) {
+    const activeFailures = safeFailureCount(state.activeUi);
+    const exhausted = activeFailures >= ACTIVE_STARTUP_FAILURE_LIMIT;
+    const stableRoot = !exhausted && verify(state.activeUi);
+    if (stableRoot) {
+      state.activeUi.failures = activeFailures + 1;
+      writeJson(stateFile, state);
+      return { uiRoot: stableRoot, activeKind: 'stable', uiVersion: state.activeUi.version, rolledBack };
+    }
+    delete state.activeUi;
+    changed = true;
+    const previousRoot = verify(state.previousUi);
+    if (previousRoot) {
+      state.activeUi = { ...state.previousUi, status: 'stable', failures: 1 };
+      delete state.previousUi;
+      state.lastRollbackReason = exhausted ? 'active-startup-failure-limit' : 'active-slot-invalid';
+      writeJson(stateFile, state);
+      return { uiRoot: previousRoot, activeKind: 'stable', uiVersion: state.activeUi.version, rolledBack: true };
+    }
     delete state.previousUi;
-    state.lastRollbackReason = 'active-slot-invalid';
-    writeJson(stateFile, state);
-    return { uiRoot: previousRoot, activeKind: 'stable', uiVersion: state.activeUi.version, rolledBack: true };
+    if (exhausted) {
+      state.lastRollbackReason = 'active-startup-failure-limit';
+      rolledBack = true;
+    }
   }
   if (changed) writeJson(stateFile, state);
   return { uiRoot: builtinDistDir, activeKind: 'builtin', uiVersion: nativeVersion, rolledBack };
@@ -491,29 +494,29 @@ function createHotUpdateManager({
     cachedPreviousUiKey = null;
   }
 
-  function hasValidPreviousUi() {
-    const prev = state.previousUi;
+  function previousUiVersion() {
+    const prev = current.activeKind === 'pending' ? state.activeUi : state.previousUi;
     if (!prev) {
       cachedPreviousUiKey = null;
       cachedPreviousUiValid = false;
-      return false;
+      return null;
     }
     const key = `${prev.version || ''}|${prev.slotDir || prev.dir || ''}|${prev.sha256 || ''}`;
     if (cachedPreviousUiKey !== key) {
       cachedPreviousUiKey = key;
-      cachedPreviousUiValid = Boolean(validSlot(prev, slotsDir, product.id, nativeVersion, builtinBuildId, builtinMinUiVersion));
+      // Only inspect metadata for the menu; rollback verifies the complete tree before activation.
+      cachedPreviousUiValid = Boolean(slotCandidate(prev, slotsDir, product.id, nativeVersion, builtinBuildId, builtinMinUiVersion));
     }
-    return cachedPreviousUiValid;
+    return cachedPreviousUiValid ? prev.version : null;
   }
 
   function getPublicState() {
-    const hasPrev = hasValidPreviousUi();
     return {
       nativeVersion, uiVersion: current.uiVersion, activeKind: current.activeKind, ...update,
       mirrorchyan: mirrorChyan.snapshot(),
       lastRollbackReason: state.lastRollbackReason ?? null,
       stagedUiVersion: state.pendingUi?.version ?? null,
-      previousUiVersion: current.activeKind === 'pending' && state.activeUi ? state.activeUi.version : hasPrev ? state.previousUi.version : null,
+      previousUiVersion: previousUiVersion(),
       activeData, announcement: activeData?.announcement ?? null,
     };
   }
@@ -1050,12 +1053,14 @@ function createHotUpdateManager({
     if (current.activeKind === 'pending' && state.pendingUi) {
       const { pendingUi, activeUi, previousUi, ...rest } = state;
       const next = { ...rest, activeUi: { ...pendingUi, status: 'stable', failures: 0 } };
-      if (activeUi) next.previousUi = { ...activeUi, status: 'stable', failures: 0 };
+      if (slotCandidate(activeUi, slotsDir, product.id, nativeVersion, builtinBuildId, builtinMinUiVersion)) {
+        next.previousUi = { ...activeUi, status: 'stable', failures: 0 };
+      }
       save(next);
       clearTimeout(watchdog);
       current = { ...current, activeKind: 'stable' };
       stableConfirmed = true;
-      const keep = new Set([pendingUi, activeUi].filter(Boolean)
+      const keep = new Set([pendingUi, next.previousUi].filter(Boolean)
         .map(({ slotDir }) => path.relative(slotsDir, path.resolve(slotsDir, slotDir)).split(path.sep)[0]));
       try {
         for (const entry of fs.readdirSync(slotsDir, { withFileTypes: true })) {
@@ -1198,7 +1203,7 @@ function createHotUpdateManager({
 }
 
 module.exports = {
-  DEFAULT_MANIFEST_URL, ALLOWED_DOWNLOAD_HOSTS, PENDING_STARTUP_FAILURE_LIMIT, ACTIVE_STARTUP_FAILURE_LIMIT,
+  DEFAULT_MANIFEST_URL, ALLOWED_DOWNLOAD_HOSTS, MAX_PATCH_FILES, PENDING_STARTUP_FAILURE_LIMIT, ACTIVE_STARTUP_FAILURE_LIMIT,
   compareVersions, buildCanonicalSignPayload, verifyEd25519Payload, isAllowedUpdateUrl, crc32, readZipEntries,
   extractSafeZip, resolveActiveUiRoot, createHotUpdateManager,
 };

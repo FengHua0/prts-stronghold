@@ -10,6 +10,7 @@ import java.util.regex.Matcher;
 
 final class HotUpdateFiles {
     static final int LIMIT = 30 * 1024 * 1024;
+    static final int MAX_PATCH_FILES = 2000;
     private static final Set<String> HOSTS = new HashSet<>(Arrays.asList(
         "api.prts325.top", "cdn.prts325.top",
         "cdn.arknightsprts.ggff.net", "api.arknightsprts.ggff.net",
@@ -225,7 +226,7 @@ final class HotUpdateFiles {
         try {
             Files.write(archive, bytes);
             try (ZipFile zip = new ZipFile(archive.toFile())) {
-                if (zip.size() > 500) throw new IOException("补丁文件过多");
+                if (zip.size() > MAX_PATCH_FILES) throw new IOException("补丁文件过多");
                 Set<String> seen = new HashSet<>();
                 Map<String,String> spellings = new HashMap<>();
                 int total = 0;

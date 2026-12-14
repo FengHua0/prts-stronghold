@@ -9,7 +9,7 @@ export function OverlayExit({ onExit }: { onExit: () => void }) {
       <span className="m-sysmenu-badge">退出</span>
     </button>
   );
-  return <div role="group" aria-label="确认关闭悬浮球">
+  return <div className="m-sysmenu-exit-confirm" role="group" aria-label="确认关闭悬浮球">
     <button type="button" className="m-sysmenu-item" onClick={() => setAsking(false)}>取消，保留悬浮球</button>
     <p>关闭后需从主应用重新开启。只想隐藏面板，请点「收起」。</p>
     <button type="button" className="m-sysmenu-item is-danger" onClick={onExit}>确认关闭悬浮球</button>

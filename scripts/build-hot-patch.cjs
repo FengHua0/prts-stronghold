@@ -5,7 +5,7 @@ const { deflateRawSync } = require('node:zlib');
 const { parseArgs } = require('node:util');
 const { publicKeyPem, keyId } = require('../electron/hot-update-pubkey.cjs');
 const {
-  buildCanonicalSignPayload, compareVersions, crc32, isAllowedUpdateUrl, verifyEd25519Payload, readZipEntries,
+  buildCanonicalSignPayload, compareVersions, crc32, isAllowedUpdateUrl, verifyEd25519Payload, readZipEntries, MAX_PATCH_FILES,
 } = require('../electron/hot-update.cjs');
 
 function createZipBuffer(files) {
@@ -132,7 +132,7 @@ function buildHotPatch({
   function addFile(name, file) {
     if (included.has(name.toLowerCase())) throw new Error('Duplicate ZIP path: ' + name);
     totalSize += fs.statSync(file).size;
-    if (totalSize > limit || files.length >= 500) throw new Error('UI patch exceeds extraction limits');
+    if (totalSize > limit || files.length >= MAX_PATCH_FILES) throw new Error('UI patch exceeds extraction limits');
     files.push({ name, data: fs.readFileSync(file) });
     included.add(name.toLowerCase());
   }

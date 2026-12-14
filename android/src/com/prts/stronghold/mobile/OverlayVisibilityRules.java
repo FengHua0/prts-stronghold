@@ -26,7 +26,7 @@ final class OverlayVisibilityRules {
     private static String cachedSourceKey = null;
     private static OverlayVisibilityRules cachedRules = DEFAULTS;
 
-    OverlayTextures textures = OverlayTextures.EMPTY;
+    volatile OverlayTextures textures = OverlayTextures.EMPTY;
     final boolean enabled;
     final int schemaVersion;
     final String source;
@@ -287,121 +287,90 @@ final class OverlayVisibilityRules {
         return DEFAULTS;
     }
 
-    static void clearCacheForTests() {
+    static void invalidateCache() {
         synchronized (CACHE_LOCK) {
             cachedSourceKey = null;
             cachedRules = DEFAULTS;
         }
     }
 
-    /**
-     * Hot-reads {@code catalog/android-overlay-rules.json} from the active
-     * {@link HotUpdateManager} slot first, falling back to builtin APK assets
-     * and finally compile-time defaults. Automatically invalidates cache when
-     * the hot-update slot or underlying file changes.
-     */
     static OverlayVisibilityRules loadActive(Context context) {
         if (context == null) return DEFAULTS;
         try {
-            HotUpdateManager manager = HotUpdateManager.getInstance(context);
-            File slot = manager.currentSlot();
-            String key = buildCacheKey(slot);
-            synchronized (CACHE_LOCK) {
-                if (key.equals(cachedSourceKey) && cachedRules != null) {
-                    return cachedRules;
-                }
-            }
-            OverlayVisibilityRules loaded = DEFAULTS;
-            try (InputStream in = manager.openUiAsset(context, ASSET_PATH)) {
-                loaded = loadFromStream(in, slot != null ? ("hot:" + slot.getName()) : "asset:" + ASSET_PATH);
-                if (loaded != DEFAULTS) {
-                    try (InputStream data = manager.openUiAsset(context, OverlayTextures.PATH)) {
-                        loaded.textures = OverlayTextures.read(data);
-                    } catch (IOException | IllegalArgumentException invalid) {
-                        // A legacy slot can omit textures. Fall back to the packaged bank.
-                        try (InputStream data = context.getAssets().open(OverlayTextures.PATH)) {
-                            loaded.textures = OverlayTextures.read(data);
-                        } catch (IOException | IllegalArgumentException ignored) {}
-                    }
-                }
-            } catch (IOException ignored) {
-                // Keep defaults when running against a legacy asset bundle
-            }
-            synchronized (CACHE_LOCK) {
-                cachedSourceKey = key;
-                cachedRules = loaded;
-            }
-            return loaded;
-        } catch (Throwable ignored) {
+            File slot = HotUpdateManager.getInstance(context).currentSlot();
+            return loadActiveSlot(slot, name -> context.getAssets().open(name));
+        } catch (RuntimeException ignored) {
             return DEFAULTS;
         }
     }
 
-    /**
-     * Loads directly from a hot-update slot root with fallback stream supplier,
-     * enabling pure-JVM hot-reload unit testing without Android Context.
-     */
-    static OverlayVisibilityRules loadFromSlotOrFallback(File slotRoot, HotUpdateManager.Assets fallback) {
-        String key = buildCacheKey(slotRoot);
-        synchronized (CACHE_LOCK) {
-            if (key.equals(cachedSourceKey) && cachedRules != null) {
-                return cachedRules;
-            }
-        }
-        OverlayVisibilityRules loaded = DEFAULTS;
-        if (slotRoot != null) {
-            try {
-                File f = HotUpdateFiles.child(slotRoot, ASSET_PATH);
-                if (f.isFile()) {
-                    try (InputStream in = new FileInputStream(f)) {
-                        loaded = loadFromStream(in, "hot:" + slotRoot.getName());
-                    }
-                } else if (fallback != null) {
-                    try (InputStream in = fallback.open(ASSET_PATH)) {
-                        loaded = loadFromStream(in, "asset:" + ASSET_PATH);
-                    }
-                }
-            } catch (IOException ignored) {
-                if (fallback != null) {
-                    try (InputStream in = fallback.open(ASSET_PATH)) {
-                        loaded = loadFromStream(in, "asset:" + ASSET_PATH);
-                    } catch (IOException ignoredFallback) {}
-                }
-            }
-        } else if (fallback != null) {
-            try (InputStream in = fallback.open(ASSET_PATH)) {
-                loaded = loadFromStream(in, "asset:" + ASSET_PATH);
-            } catch (IOException ignored) {}
-        }
-        synchronized (CACHE_LOCK) {
-            cachedSourceKey = key;
-            cachedRules = loaded;
-        }
-        return loaded;
+    // 签名槽不可原地更新。一次取槽，两个文件使用同一快照；命中时不解析路径或访问磁盘。
+    static OverlayVisibilityRules loadActiveSlot(File slot, HotUpdateManager.Assets fallback) {
+        return loadCached(slot == null ? "builtin" : slot.getPath(), slot, fallback);
     }
 
-    private static String buildCacheKey(File slot) {
-        if (slot == null) return "builtin";
+    static OverlayVisibilityRules loadFromSlotOrFallback(File slotRoot, HotUpdateManager.Assets fallback) {
+        String key = slotRoot == null ? "file:builtin" : "file:" + slotRoot.getAbsolutePath()
+            + fingerprint(slotRoot, ASSET_PATH) + fingerprint(slotRoot, OverlayTextures.PATH);
+        return loadCached(key, slotRoot, fallback);
+    }
+
+    private static String fingerprint(File slot, String path) {
         try {
-            File f = HotUpdateFiles.child(slot, ASSET_PATH);
-            if (f.isFile()) {
-                return slot.getAbsolutePath() + "|" + f.lastModified() + "|" + f.length();
-            }
-            return slot.getAbsolutePath() + "|missing";
+            File file = HotUpdateFiles.child(slot, path);
+            return file.isFile() ? "|" + file.lastModified() + ":" + file.length() : "|missing";
         } catch (IOException invalid) {
-            return "invalid";
+            return "|invalid";
         }
+    }
+
+    private static OverlayVisibilityRules loadCached(String key, File slot, HotUpdateManager.Assets fallback) {
+        synchronized (CACHE_LOCK) {
+            if (key.equals(cachedSourceKey)) return cachedRules;
+            OverlayVisibilityRules rules = readRules(slot, fallback);
+            cachedRules = withTextures(rules, readTextures(slot, fallback));
+            cachedSourceKey = key;
+            return cachedRules;
+        }
+    }
+
+    private static OverlayVisibilityRules readRules(File slot, HotUpdateManager.Assets fallback) {
+        if (slot != null) try (InputStream in = new FileInputStream(HotUpdateFiles.child(slot, ASSET_PATH))) {
+            return loadFromStream(in, "hot:" + slot.getName());
+        } catch (IOException ignored) {}
+        if (fallback != null) try (InputStream in = fallback.open(ASSET_PATH)) {
+            return loadFromStream(in, "asset:" + ASSET_PATH);
+        } catch (IOException ignored) {}
+        return DEFAULTS;
+    }
+
+    private static OverlayTextures readTextures(File slot, HotUpdateManager.Assets fallback) {
+        if (slot != null) try (InputStream in = new FileInputStream(HotUpdateFiles.child(slot, OverlayTextures.PATH))) {
+            return OverlayTextures.read(in);
+        } catch (IOException ignored) {}
+        if (fallback != null) try (InputStream in = fallback.open(OverlayTextures.PATH)) {
+            if (in != null) return OverlayTextures.read(in);
+        } catch (IOException ignored) {}
+        return OverlayTextures.EMPTY;
+    }
+
+    private static OverlayVisibilityRules withTextures(OverlayVisibilityRules rules, OverlayTextures textures) {
+        if (textures == OverlayTextures.EMPTY) return rules;
+        if (rules == DEFAULTS) rules = buildDefaults();
+        rules.textures = textures;
+        return rules;
     }
 
     static OverlayVisibilityRules loadFromFile(File file) throws IOException {
-        if (file == null || !file.isFile()) return DEFAULTS;
-        try (InputStream in = new FileInputStream(file)) {
-            OverlayVisibilityRules rules = loadFromStream(in, "file:" + file.getName());
-            File bank = new File(file.getParentFile(), "overlay-textures.json");
-            if (rules != DEFAULTS && bank.isFile()) {
-                try (InputStream data = new FileInputStream(bank)) { rules.textures = OverlayTextures.read(data); }
-            }
-            return rules;
+        if (file == null) return DEFAULTS;
+        OverlayVisibilityRules rules = DEFAULTS;
+        if (file.isFile()) try (InputStream in = new FileInputStream(file)) {
+            rules = loadFromStream(in, "file:" + file.getName());
+        }
+        File bank = new File(file.getParentFile(), "overlay-textures.json");
+        if (!bank.isFile()) return rules;
+        try (InputStream data = new FileInputStream(bank)) {
+            return withTextures(rules, OverlayTextures.read(data));
         }
     }
 

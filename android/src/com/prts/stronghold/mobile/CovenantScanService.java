@@ -94,11 +94,10 @@ public class CovenantScanService extends Service {
         cancelAlignment(alignmentRequest);
         CovenantScanService s = active;
         if (s != null && s.alignmentOnly && "standby".equals(s.activeMode)) {
-            s.stopByUser = true;
             stopActive();
         }
     }
-    private VirtualDisplay display;
+    private volatile VirtualDisplay display;
     private volatile ImageReader reader;
     private volatile boolean captureVisible = true;
     private volatile boolean stopByUser;
@@ -133,14 +132,11 @@ public class CovenantScanService extends Service {
                     replacement = null;
                     rebindCount++;
                     OverlayService.onVisualCaptureLost();
-                    if (old != null) {
-                        old.setOnImageAvailableListener(null, null);
-                        if (!workerHandler.post(old::close)) old.close();
-                    }
+                    retireReader(old);
                 } catch (RuntimeException failure) {
                     android.util.Log.w("PRTS-Capture", "Surface rebind failed; waiting for next bounded retry");
                 } finally {
-                    if (replacement != null) replacement.close();
+                    retireReader(replacement);
                 }
             }
             mainHandler.postDelayed(this, 1000);
@@ -201,10 +197,15 @@ public class CovenantScanService extends Service {
 
     static void stopActive() {
         CovenantScanService s = active;
-        if (s != null) {
-            s.stopByUser = true;
-            s.shutdown("屏幕共享已停止", false, false);
-        }
+        if (s == null) return;
+        if (Looper.myLooper() == s.mainHandler.getLooper()) s.stopByRequest();
+        else s.mainHandler.post(s::stopByRequest);
+    }
+
+    private void stopByRequest() {
+        if (active != this || finished) return;
+        stopByUser = true;
+        shutdown("屏幕共享已停止", false, false);
     }
 
     static void stopRoundKeepProjection() {
@@ -449,12 +450,21 @@ public class CovenantScanService extends Service {
         ImageReader old = reader;
         if (old == null) return;
         reader = null;
+        retireReader(old);
         // Transient resize interrupts sampling; terminal stop/auth-loss is
         // dispatched once via notifyProjectionStopped() and never restores
         // visibility while the shared app is hidden.
         if (!finished) {
             OverlayService.onVisualCaptureLost();
         }
+    }
+
+    private void retireReader(ImageReader old) {
+        if (old == null) return;
+        old.setOnImageAvailableListener(null, null);
+        // 等当前帧退出 try-with-resources，再释放其 ByteBuffer 的底层存储。
+        if (workerHandler != null && Looper.myLooper() != workerHandler.getLooper()
+                && workerHandler.post(old::close)) return;
         old.close();
     }
 
@@ -1133,6 +1143,10 @@ public class CovenantScanService extends Service {
         }
     }
 
+    static boolean shouldShowAfterStop(String mode, boolean alignmentOnly, boolean authLost) {
+        return !alignmentOnly && !authLost && ("covenant".equals(mode) || "round".equals(mode));
+    }
+
     private void shutdown(String message, boolean error, boolean authLost) {
         if (finished) return;
         finished = true;
@@ -1143,7 +1157,7 @@ public class CovenantScanService extends Service {
             if (error) CovenantScanState.set("error", message);
             else CovenantScanState.finish(message);
         }
-        if (!alignmentOnly) mainHandler.post(OverlayService::showAfterScan);
+        if (shouldShowAfterStop(mode, alignmentOnly, authLost)) mainHandler.post(OverlayService::showAfterScan);
         release();
         notifyProjectionStopped();
         stopSelf();

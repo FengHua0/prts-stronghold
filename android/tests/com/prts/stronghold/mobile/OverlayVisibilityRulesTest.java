@@ -28,6 +28,7 @@ public final class OverlayVisibilityRulesTest {
         testCaptureRecoveryAndGuides();
         testTextureBank();
         testHotReadRulesAndClamping();
+        testClockCandidatesAndAsymmetricSelector();
         testFramePositiveAnchorsAndVetoes();
         testHysteresisAndSafeDegradation();
         testManualCalibrationIsolation();
@@ -106,7 +107,7 @@ public final class OverlayVisibilityRulesTest {
     }
 
     private static void testHotReadRulesAndClamping() throws Exception {
-        OverlayVisibilityRules.clearCacheForTests();
+        OverlayVisibilityRules.invalidateCache();
         // 1. Load actual repository rules JSON
         File repoRules = new File("public/catalog/android-overlay-rules.json");
         if (repoRules.isFile()) {
@@ -124,7 +125,10 @@ public final class OverlayVisibilityRulesTest {
         File tmpRoot = Files.createTempDirectory("prts-overlay-rules-test").toFile();
         try {
             String builtinJson = "{\"schemaVersion\":1,\"timing\":{\"frameStallMs\":2400},\"hysteresis\":{\"leftShowFrames\":2}}";
-            HotUpdateManager.Assets builtin = name -> new ByteArrayInputStream(builtinJson.getBytes(StandardCharsets.UTF_8));
+            HotUpdateManager.Assets builtin = name -> {
+                if (!OverlayVisibilityRules.ASSET_PATH.equals(name)) throw new java.io.FileNotFoundException(name);
+                return new ByteArrayInputStream(builtinJson.getBytes(StandardCharsets.UTF_8));
+            };
 
             OverlayVisibilityRules fromBuiltin = OverlayVisibilityRules.loadFromSlotOrFallback(tmpRoot, builtin);
             check(fromBuiltin.frameStallMs == 2400L && fromBuiltin.source.startsWith("asset:"), "falls back to builtin when slot lacks rules");
@@ -147,6 +151,37 @@ public final class OverlayVisibilityRulesTest {
             check(fromHotV2.frameStallMs == 1900L && fromHotV2.leftShowFrames == 1 && fromHotV2.calibrationRequireVisualAnchor,
                 "hot-reload detects updated file inside slot");
 
+            File bank = new File(tmpRoot, OverlayTextures.PATH);
+            byte[] textures = Files.readAllBytes(new File("public/" + OverlayTextures.PATH).toPath());
+            Files.write(bank.toPath(), textures);
+            OverlayVisibilityRules withBank = OverlayVisibilityRules.loadFromSlotOrFallback(tmpRoot, builtin);
+            check(withBank != fromHotV2 && withBank.textures.fastMs > 0, "adding only textures invalidates the file cache");
+            check(withBank == OverlayVisibilityRules.loadFromSlotOrFallback(tmpRoot, builtin), "unchanged file pair hits cache");
+            Files.write(bank.toPath(), "{\"schema\":1,\"enabled\":false}".getBytes(StandardCharsets.UTF_8));
+            OverlayVisibilityRules disabled = OverlayVisibilityRules.loadFromSlotOrFallback(tmpRoot, builtin);
+            check(disabled != withBank && disabled.textures == OverlayTextures.EMPTY, "texture-only update disables the bank");
+
+            Files.delete(slotFile.toPath());
+            Files.write(bank.toPath(), textures);
+            OverlayVisibilityRules defaults = OverlayVisibilityRules.loadFromSlotOrFallback(tmpRoot, null);
+            check(defaults != OverlayVisibilityRules.defaults() && defaults.textures.fastMs > 0
+                && OverlayVisibilityRules.defaults().textures == OverlayTextures.EMPTY, "texture-only slot cannot mutate shared defaults");
+
+            OverlayVisibilityRules active = OverlayVisibilityRules.loadActiveSlot(tmpRoot, builtin);
+            check(active.frameStallMs == 2400 && active.textures.fastMs > 0, "packaged rules with active slot textures");
+            File sameSlot = new File(tmpRoot.getPath()) {
+                @Override public File getCanonicalFile() { throw new AssertionError("cache hit resolved a path"); }
+            };
+            check(active == OverlayVisibilityRules.loadActiveSlot(sameSlot, name -> {
+                throw new AssertionError("cache hit reopened an asset");
+            }), "active cache is keyed by path, not File identity");
+            OverlayVisibilityRules packaged = OverlayVisibilityRules.loadActiveSlot(null, builtin);
+            check(packaged != active && packaged.textures == OverlayTextures.EMPTY, "returning to builtin drops slot textures");
+            OverlayVisibilityRules switched = OverlayVisibilityRules.loadActiveSlot(tmpRoot, builtin);
+            check(switched != active && switched.textures.fastMs > 0, "switching back reloads both files");
+            OverlayVisibilityRules.invalidateCache();
+            check(switched != OverlayVisibilityRules.loadActiveSlot(tmpRoot, builtin), "explicit invalidation reloads the same slot");
+
             // 3. Malformed JSON, wrong schema, and extreme out-of-range values safely clamp/fallback
             OverlayVisibilityRules badJson = OverlayVisibilityRules.fromJson("{not valid json");
             check(badJson == OverlayVisibilityRules.defaults(), "malformed JSON falls back to defaults");
@@ -161,7 +196,7 @@ public final class OverlayVisibilityRulesTest {
             check(clamped.roiBlurTop[0] == 180f && clamped.roiBlurTop[2] == 1620f, "invalid ROI falls back to default");
         } finally {
             HotUpdateFiles.removeSlot(tmpRoot);
-            OverlayVisibilityRules.clearCacheForTests();
+            OverlayVisibilityRules.invalidateCache();
         }
     }
 
@@ -276,6 +311,36 @@ public final class OverlayVisibilityRulesTest {
                 fillRect(buf, stride, w, h, sx, Math.round(y), sx + Math.round(210 * sc), Math.round(y + 248 * sc), 28, 44, 86, bgra);
             }
         }
+    }
+
+    private static void testClockCandidatesAndAsymmetricSelector() throws Exception {
+        OverlayVisibilityRules rules = OverlayVisibilityRules.loadFromFile(new File("public/" + OverlayVisibilityRules.ASSET_PATH));
+        int w = 2400, h = 1080, stride = w * 4;
+        ByteBuffer prep = ByteBuffer.allocate(stride * h);
+        paintCheckerTextures(prep, stride, w, h, 152, 138, 108, 26, false);
+        paintPortraits(prep, stride, w, h, 0, 1f, 4, 240, 240, 240, false);
+        paintShopShelf(prep, stride, w, h, 0, 1f, 100, 2, 2, false);
+        paintClock(prep, stride, w, h, 160, 1f, "loading", false);
+        paintClock(prep, stride, w, h, 0, 1f, "white", false);
+        OverlayFrameVisibility.FrameVerdict clock = OverlayFrameVisibility.evaluateRgbaFrame(
+            prep, prep.limit(), w, h, stride, 4, 0, 160, 0, 0, false, false, 100, rules);
+
+        w = 2750; h = 1260; stride = w * 4 + 32;
+        int cutLeft = 126, center = 1438;
+        float sc = h / 1080f;
+        ByteBuffer combat = ByteBuffer.allocate(stride * h);
+        fillRect(combat, stride, w, h, cutLeft, 0, w, h, 142, 134, 116, false);
+        paintPortraits(combat, stride, w, h, cutLeft, sc, 4, 240, 240, 240, false);
+        // 闪光冲淡上下边缘，只剩有效画面中间的深色底、白字与右箭头。
+        fillRect(combat, stride, w, h, center - 72, h - 212, center + 72, h - 150, 22, 22, 22, false);
+        fillRect(combat, stride, w, h, center - 12, h - 191, center + 12, h - 171, 244, 244, 244, false);
+        fillRect(combat, stride, w, h, center + 350, h - 191, center + 370, h - 171, 244, 244, 244, false);
+        OverlayFrameVisibility.FrameVerdict selector = OverlayFrameVisibility.evaluateRgbaFrame(
+            combat, combat.limit(), w, h, stride, 4, cutLeft, 0, cutLeft, 0, false, false, 100, rules);
+        check(clock.clockActive && !clock.clockLoading && clock.leftAllowed && clock.shopAllowed,
+            "live clock after loading candidate: active=" + clock.clockActive + " loading=" + clock.clockLoading
+                + " left=" + clock.leftReason + " shop=" + clock.shopReason);
+        check(selector.leftAllowed && !selector.shopAllowed, "asymmetric selector: " + selector.leftReason);
     }
 
     private static void testFramePositiveAnchorsAndVetoes() {

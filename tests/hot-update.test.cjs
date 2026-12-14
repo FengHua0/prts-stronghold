@@ -143,7 +143,8 @@ test('asset whitelist rejects missing, unsafe, repeated and non-regular entries 
   fs.writeFileSync(path.join(dir,'big'),'');
   fs.truncateSync(path.join(dir,'big'),30*1024*1024);
   assert.throws(()=>build('assets/avatars/big'),/limits/);
-  for (let i=0;i<498;i++) fs.writeFileSync(path.join(dist,'chunk'+i),'');
+  // index.html + product.json + 1998 chunks fill the patch before the allowlisted asset.
+  for (let i=0;i<1998;i++) fs.writeFileSync(path.join(dist,'chunk'+i),'');
   assert.throws(()=>build('assets/avatars/a.png'),/limits/);
 });
 
@@ -245,6 +246,8 @@ test('ZIP round trips stored and deflated files with nested Unicode names', (t) 
 
 test('ZIP rejects invalid names, too many files, oversized output and corrupt CRC', (t) => {
   const { root } = workspace(t);
+  const many = Array.from({ length: 2001 }, (_, i) => ({ name: `f${i}`, data: 'x', compress: false }));
+  assert.throws(() => extractSafeZip(createZipBuffer(many), root), /file limit/);
   for (const name of ['../escape.txt', '/escape.txt', '\\escape.txt', 'C:/escape.txt', 'x/..\\escape.txt', 'bad\0.txt']) {
     assert.throws(() => extractSafeZip(createZipBuffer([{ name, data: 'x' }]), root), /Unsafe ZIP path/);
   }
@@ -255,6 +258,42 @@ test('ZIP rejects invalid names, too many files, oversized output and corrupt CR
   zip[30 + 'bad.txt'.length] ^= 1;
   assert.throws(() => extractSafeZip(zip, root), /CRC32/);
   assert.equal(fs.existsSync(path.join(root, 'bad.txt')), false);
+});
+
+test('signed 520-file patch boots without hashing fallback trees until rollback', async t => {
+  const { buildHotPatch, key, dist, tmp } = patchWorkspace(t);
+  for (let i = 0; i < 518; i++) fs.writeFileSync(path.join(dist, `file${i}`), 'x');
+  const { zipPath, manifest } = buildHotPatch({
+    dist, out: tmp, key, product: 'stronghold', version: '2.1.0-p3', minNativeVersion: nativeVersion,
+  });
+  const f = workspace(t);
+  const options = {
+    ...f, product: { id: 'stronghold' }, nativeVersion, publicKeyPem,
+    fetchImpl: async url => new URL(url).pathname === '/v1/manifest.json'
+      ? Response.json(manifest) : new Response(fs.readFileSync(zipPath)),
+  };
+  const stage = createHotUpdateManager(options);
+  t.after(() => stage.dispose());
+  await stage.checkForUpdates();
+  assert.equal((await stage.downloadAndStageUi()).status, 'ready-to-restart');
+  const pendingUi = f.getSaved().pendingUi;
+  assert.equal(fs.readdirSync(pendingUi.slotDir).length, 520);
+  const activeUi = { ...f.makeSlot('2.1.0-p2', 'stronghold'), treeSha256: '0'.repeat(64) };
+  const previousUi = { ...f.makeSlot('2.1.0-p1', 'stronghold'), treeSha256: '0'.repeat(64) };
+  f.writeSaved({ pendingUi, activeUi, previousUi });
+  const visited = [];
+  const readdir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+    if (path.dirname(dir) === f.slots) visited.push(dir);
+    return readdir(dir, ...args);
+  });
+  const boot = createHotUpdateManager(options);
+  t.after(() => boot.dispose());
+  assert.equal(boot.getPublicState().activeKind, 'pending');
+  assert.deepEqual(visited, [pendingUi.slotDir]);
+  boot.rollbackToPrevious();
+  assert.equal(boot.getPublicState().activeKind, 'builtin');
+  assert.deepEqual(visited, [pendingUi.slotDir, activeUi.slotDir, previousUi.slotDir]);
 });
 
 test('startup rolls back the third attempt to stable, or to builtin when it has no stable UI', (t) => {
@@ -983,7 +1022,7 @@ test('static manifest selects native entry and delta reuses active, previous and
     }
     if (fault === 'collision') reuse[0].path = 'INDEX.HTML';
     if (fault === 'size') reuse[0].size = 30 * 1024 * 1024;
-    if (fault === 'count') reuse.push(...Array(500).fill(reuse[0]));
+    if (fault === 'count') reuse.push(...Array(2000).fill(reuse[0]));
     const core = [{ name: 'product.json', data: JSON.stringify({ id: productId }) }, { name: 'index.html', data: 'UI' }];
     const delta = createZipBuffer([...core, { name: '__prts_delta_manifest__.json',
       data: JSON.stringify({ schemaVersion: 1, product: fault === 'product' ? 'wrong' : productId, reuseFiles: reuse }) }]);

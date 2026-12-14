@@ -217,7 +217,8 @@ final class OverlayFrameVisibility {
         );
         // In combat the centered self selector survives flashes that wash out both bands.
         // Require its dark backing, white label and separate next-player chevron.
-        boolean selector = ownCombatSelector(buf, safeLimit, w, h, rowStride, pixelStride, baseScale, cfg);
+        boolean selector = ownCombatSelector(buf, safeLimit, w, h, rowStride, pixelStride,
+            effLeft + effW * 0.5f, baseScale, cfg);
         boolean blurred = (topEdge < cfg.blurTopEdgeMax && botEdge < cfg.blurBottomEdgeMax)
                 || Math.max(topEdge, botEdge) < cfg.blurMaxBandEdgeMax;
         if (blurred && !selector) {
@@ -595,6 +596,7 @@ final class OverlayFrameVisibility {
                 && ((wf >= cfg.clockWhiteMin && df >= cfg.clockDigitBlueMin) || af >= cfg.clockAmberMin);
             if (isActive) {
                 best.active = true;
+                best.loading = false;
                 best.skyCyan = sf;
                 return best;
             }
@@ -607,16 +609,18 @@ final class OverlayFrameVisibility {
         return r > 155 && g >= 85 && g <= 235 && b < 110 && (r - b) > 75;
     }
 
-    private static boolean ownCombatSelector(ByteBuffer buf, int limit, int w, int h, int stride, int pixel, float sc, OverlayVisibilityRules cfg) {
+    private static boolean ownCombatSelector(ByteBuffer buf, int limit, int w, int h, int stride, int pixel,
+                                             float centerX, float sc, OverlayVisibilityRules cfg) {
         if (sc <= 0 || w < 400 * sc || h < 210 * sc) return false;
         int dark = 0, label = 0, arrow = 0;
         for (int y = 132; y <= 180; y += 3) {
             int row = (h - Math.round(y * sc)) * stride;
             for (int x = -60; x <= 340; x += 3) {
                 if (x > 60 && x < 276) continue;
-                int px = w/2 + Math.round(x * sc);
+                int px = Math.round(centerX + x * sc);
+                if (px < 0 || px >= w) return false;
                 int i = row + px * pixel;
-                if (px >= w || i < 0 || i + 2 >= limit) return false;
+                if (i < 0 || i + 2 >= limit) return false;
                 int v = (buf.get(i)&255) + (buf.get(i+1)&255) + (buf.get(i+2)&255);
                 if (x <= 60 && v < 225) dark++;
                 if (v > 600) {

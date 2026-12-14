@@ -299,6 +299,27 @@
   flex: 1;
   min-width: 0;
 }
+.m-sysmenu-list .m-sysmenu-item.is-danger {
+  border-color: var(--mtt-danger, var(--accent-crisis, #f43f5e));
+  background: var(--mtt-danger-soft, rgba(244, 63, 94, 0.22));
+  color: #ffe4e6;
+}
+.m-sysmenu-item.is-danger .m-sysmenu-badge {
+  background: var(--mtt-danger-soft, rgba(244, 63, 94, 0.22));
+  color: inherit;
+}
+.m-sysmenu-exit-confirm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.m-sysmenu-exit-confirm p {
+  margin: 0;
+  padding: 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .m-sysmenu-badge {
   font: 700 10.5px/1.2 var(--font-mono);
   padding: 2px 6px;

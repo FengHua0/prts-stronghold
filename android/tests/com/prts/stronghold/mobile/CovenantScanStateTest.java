@@ -10,6 +10,13 @@ public final class CovenantScanStateTest {
     private static int checks;
     private static void check(boolean condition, String message) { checks++; if (!condition) throw new AssertionError(message); }
     public static void main(String[] args) throws Exception {
+        for (String mode : new String[]{"covenant", "round"}) {
+            check(CovenantScanService.shouldShowAfterStop(mode, false, false), mode + " 主动停止时恢复抽屉");
+            check(!CovenantScanService.shouldShowAfterStop(mode, false, true), mode + " 撤权时静默");
+            check(!CovenantScanService.shouldShowAfterStop(mode, true, false), "仅校准时静默");
+        }
+        check(!CovenantScanService.shouldShowAfterStop("standby", false, false), "识别后关闭待机不弹窗");
+        check(!CovenantScanService.shouldShowAfterStop("standby", false, true), "待机时系统撤权不弹窗");
         CovenantScanState.reset();
         check(CovenantScanState.begin(), "首轮可启动");
         String old = CovenantScanState.currentId();

@@ -2935,10 +2935,6 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
     align-items: start;
   }
 }
-.mobile-app .m-sysmenu-item.is-danger {
-  border-color: rgba(244, 63, 94, 0.45);
-  color: #fda4af;
-}
 .m-lan-host-status.is-warn {
   border-color: rgba(251, 191, 36, 0.55);
   background: rgba(251, 191, 36, 0.1);

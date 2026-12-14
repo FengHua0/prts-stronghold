@@ -183,10 +183,10 @@ public final class HotUpdateManagerTest {
             try { HotUpdateFiles.extract(zip(names), new File(root, "zip" + i++)); throw new AssertionError(Arrays.toString(names)); }
             catch (IOException expected) { checks++; }
         }
-        String[] many = new String[501];
+        String[] many = new String[2001];
         for (int j=0; j<many.length; j++) many[j] = "file" + j;
         try { HotUpdateFiles.extract(zip(many), new File(root, "many")); throw new AssertionError("file limit"); }
-        catch (IOException expected) { checks++; }
+        catch (IOException expected) { check("补丁文件过多".equals(expected.getMessage()), "reject 2001 ZIP entries"); }
         HotUpdateManager manager = new Fixture(root).start("2.2.3");
         try { manager.extractSafeZip(zip("index.html", "product.json"), new File(root, "bad-product")); throw new AssertionError("invalid product"); }
         catch (IOException expected) { checks++; }
@@ -426,6 +426,49 @@ public final class HotUpdateManagerTest {
         }
         return out.toByteArray();
     }
+    private static void largeSlotAndLazyVerification(File root) throws Exception {
+        KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        String pem = "-----BEGIN PUBLIC KEY-----\n" + Base64.getEncoder().encodeToString(pair.getPublic().getEncoded()) + "\n-----END PUBLIC KEY-----";
+        Map<String,byte[]> files = new LinkedHashMap<>();
+        files.put("index.html", utf("updated"));
+        files.put("product.json", utf("{\"id\":\"fixture\"}"));
+        for (int i = 0; i < 518; i++) files.put("file" + i, utf("x"));
+        byte[] zip = archive(files);
+        Fixture f = new Fixture(root);
+        f.manifest.put("ui", signed(pair, zip, "ui", "2.4.0-p1")).remove("data");
+        HotUpdateManager manager = new HotUpdateManager(root, "fixture", "2.4.0",
+            "https://api.prts325.top/v1/manifest.json", pem,
+            (url, limit, progress) -> url.endsWith("/ui") ? zip : utf(f.manifest.toString()), () -> {});
+        stage(manager);
+        HotUpdateManager boot = f.start("2.4.0");
+        try (InputStream in = boot.openUiAsset("index.html", n -> { throw new AssertionError(n); })) {
+            check(in.read() == 'u' && boot.currentSlot().list().length == 520, "signed 520-file tree boots");
+        }
+        boot.confirmHealthy(boot.currentSlot());
+        f.manifest.put("ui", new JSONObject(PATCH2));
+        stage(boot);
+        File stateFile = new File(root, "hot-update/state.json");
+        JSONObject saved = new JSONObject(new String(Files.readAllBytes(stateFile.toPath()), StandardCharsets.UTF_8));
+        File slots = new File(root, "hot-update/slots");
+        File pending = new File(slots, saved.getJSONObject("pendingUi").getString("slotDir"));
+        Files.write(new File(pending, "extra").toPath(), utf("unexpected"));
+        File previous = new File(slots, "ui-2.4.0-p0-old");
+        HotUpdateFiles.extract(UI, previous);
+        saved.put("previousUi", new JSONObject().put("slotDir", previous.getName()).put("version", "2.4.0-p0")
+            .put("nativeVersion", "2.4.0").put("treeSha256", "invalid"));
+        Files.write(stateFile.toPath(), utf(saved.toString()));
+
+        HotUpdateManager home = f.start("2.4.0");
+        check("2.4.0-p1".equals(state(home).getString("uiVersion")) && pending.exists() && previous.exists(),
+            "native startup verifies only the selected stable tree");
+        try (InputStream in = home.openUiAsset("index.html", n -> { throw new AssertionError(n); })) {
+            check(in.read() == 'u' && state(home).isNull("stagedUiVersion") && !pending.exists()
+                && "2.4.0-p1".equals(state(home).getString("uiVersion")), "first document rejects corrupt pending tree");
+        }
+        home.rollbackToPrevious();
+        check("builtin".equals(state(home).getString("activeKind")), "rollback rejects corrupt previous tree");
+    }
+
     private static void deltaAndManifest(File root) throws Exception {
         KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         String pem = "-----BEGIN PUBLIC KEY-----\n" + Base64.getEncoder().encodeToString(pair.getPublic().getEncoded()) + "\n-----END PUBLIC KEY-----";
@@ -657,6 +700,7 @@ public final class HotUpdateManagerTest {
             signatures();
             downloadRetries();
             rangeAndGzip();
+            largeSlotAndLazyVerification(new File(root, "large-slot"));
             deltaAndManifest(new File(root, "delta"));
             explicitNullManifestFields(new File(root, "explicit-null"));
             mirrorUrlsFallbackAndValidation(new File(root, "mirrors"));

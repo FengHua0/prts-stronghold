@@ -44,7 +44,7 @@ final class HotUpdateManager {
     private boolean pendingOnFirstDocument;
     private JSONObject saved, data, availableUi, nativeUpdate;
     private String kind = "builtin", status = "idle", error, lastChecked;
-    private File uiRoot;
+    private volatile File uiRoot;
     private volatile int progress;
     private boolean busy;
     private boolean stableConfirmed;
@@ -171,22 +171,20 @@ final class HotUpdateManager {
         if (saved == null) saved = new JSONObject();
         try {
             JSONObject next = copySaved();
-            boolean hadInvalidActive = next.has("activeUi");
-            for (String name : Arrays.asList("pendingUi", "activeUi", "previousUi")) {
-                if (next.has(name) && !intact(next.optJSONObject(name))) next.remove(name);
+            // 原生首页先用稳定槽；待更新槽到首份文档、上一槽到实际回退时才验整树。
+            for (String name : Arrays.asList("pendingUi", "previousUi")) {
+                if (next.has(name) && slot(next.optJSONObject(name)) == null) next.remove(name);
             }
             JSONObject pending = next.optJSONObject("pendingUi");
             if (pending != null && pending.optInt("failures") >= PENDING_STARTUP_FAILURE_LIMIT) {
                 next.remove("pendingUi");
                 next.put("lastRollbackReason", "startup-failure-limit");
             }
-            if (!next.has("pendingUi")) {
-                JSONObject active = next.optJSONObject("activeUi");
-                if (active != null && active.optInt("failures") >= ACTIVE_STARTUP_FAILURE_LIMIT) {
-                    rollbackActiveSlot(next, "active-startup-failure-limit");
-                } else if (active == null && hadInvalidActive && slot(next.optJSONObject("previousUi")) != null) {
-                    rollbackActiveSlot(next, "active-slot-invalid");
-                }
+            JSONObject active = next.optJSONObject("activeUi");
+            if (!next.has("pendingUi") && active != null && active.optInt("failures") >= ACTIVE_STARTUP_FAILURE_LIMIT) {
+                rollbackActiveSlot(next, "active-startup-failure-limit");
+            } else if (next.has("activeUi") && verifiedSlot(active) == null) {
+                rollbackActiveSlot(next, "active-slot-invalid");
             }
             if (!next.toString().equals(saved.toString())) save(next);
             selectStable();
@@ -234,16 +232,16 @@ final class HotUpdateManager {
         JSONObject metadata = read(new File(root, "product.json"));
         return new File(root, "index.html").isFile() && metadata != null && product.equals(metadata.opt("id"));
     }
-    // Recheck extracted files once on cold start, never on the status polling path.
-    private boolean intact(JSONObject entry) {
+    // Only verify a tree before selecting it, never on the status polling path.
+    private File verifiedSlot(JSONObject entry) {
         File dir = slot(entry);
-        if (dir == null) return false;
-        try { return !entry.has("treeSha256") || treeDigest(dir).equals(entry.getString("treeSha256")); }
-        catch (Exception invalid) { return false; }
+        if (dir == null) return null;
+        try { return !entry.has("treeSha256") || treeDigest(dir).equals(entry.getString("treeSha256")) ? dir : null; }
+        catch (Exception invalid) { return null; }
     }
     private static String treeDigest(File dir) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        digestDir(dir, digest, new int[]{500, HotUpdateFiles.LIMIT}, new byte[16384], 0);
+        digestDir(dir, digest, new int[]{HotUpdateFiles.MAX_PATCH_FILES, HotUpdateFiles.LIMIT}, new byte[16384], 0);
         return String.format(Locale.ROOT, "%064x", new BigInteger(1, digest.digest()));
     }
     private static void digestDir(File dir, MessageDigest digest, int[] remaining, byte[] buf, int depth) throws IOException {
@@ -312,8 +310,14 @@ final class HotUpdateManager {
     }
     private void activatePending() throws Exception {
         JSONObject next = copySaved(), entry = next.getJSONObject("pendingUi");
-        File root = slot(entry);
-        if (root == null) throw new IOException("暂存补丁已失效");
+        File root = verifiedSlot(entry);
+        if (root == null) {
+            next.remove("pendingUi");
+            save(next);
+            pendingOnFirstDocument = false;
+            cleanSlots();
+            throw new IOException("暂存补丁已失效");
+        }
         entry.put("failures", entry.optInt("failures") + 1);
         save(next);
         pendingOnFirstDocument = false;
@@ -327,7 +331,7 @@ final class HotUpdateManager {
         JSONObject prev = next.optJSONObject("previousUi");
         next.remove("previousUi");
         next.put("lastRollbackReason", reason);
-        if (intact(prev)) {
+        if (verifiedSlot(prev) != null) {
             next.put("activeUi", new JSONObject(prev.toString()).put("failures", 0).put("status", "stable"));
             return true;
         }
@@ -418,7 +422,7 @@ final class HotUpdateManager {
             } catch (Exception e) { fail(e); }
         }
     }
-    synchronized File currentSlot() { return uiRoot; }
+    File currentSlot() { return uiRoot; }
     synchronized void confirmHealthy(File documentSlot) {
         if (uiRoot != null && uiRoot.equals(documentSlot)) confirmHealthy();
     }
@@ -454,7 +458,7 @@ final class HotUpdateManager {
     synchronized void rollbackToPrevious() {
         if ("pending".equals(kind)) { rollbackPending("manual-rollback-previous"); return; }
         JSONObject prev = saved.optJSONObject("previousUi");
-        if (!intact(prev)) {
+        if (verifiedSlot(prev) == null) {
             rollbackToBuiltin();
             return;
         }
@@ -484,8 +488,8 @@ final class HotUpdateManager {
             } else {
                 next.put("lastRollbackReason", reason);
                 JSONObject active = next.optJSONObject("activeUi");
-                if ((active != null || next.has("previousUi")) && !intact(active)) rollbackActiveSlot(next, "active-slot-invalid");
-                else if (active != null && active.optInt("failures") >= ACTIVE_STARTUP_FAILURE_LIMIT) rollbackActiveSlot(next, "active-startup-failure-limit");
+                if (active != null && active.optInt("failures") >= ACTIVE_STARTUP_FAILURE_LIMIT) rollbackActiveSlot(next, "active-startup-failure-limit");
+                else if ((active != null || next.has("previousUi")) && verifiedSlot(active) == null) rollbackActiveSlot(next, "active-slot-invalid");
             }
             save(next);
             generation++;
@@ -783,7 +787,7 @@ final class HotUpdateManager {
                 if (Files.isRegularFile(p)) { total += Files.size(p); count++; }
             }
         }
-        if (count > 500) throw new IOException("增量补丁文件过多");
+        if (count > HotUpdateFiles.MAX_PATCH_FILES) throw new IOException("增量补丁文件过多");
         File[] roots;
         synchronized (this) { roots = new File[]{slot(saved.optJSONObject("activeUi")), slot(saved.optJSONObject("previousUi"))}; }
         for (int i = 0; i < reuse.length(); i++) {

@@ -3049,7 +3049,28 @@ public static class OverlayRegression {
     for(int column=7;column<22;column+=2) Fill(scene,384,column,45,1,60,190,190,190);
     Require(PrtsGameViewportWatcher.SceneMask(scene,false)==3,"board and rail");
     Require(PrtsGameViewportWatcher.SceneMask(scene,true)==0,"detail veto");
-    Require(gate.Observe(3)==0 && gate.Observe(3)==3 && gate.Observe(2)==2 && gate.Observe(0)==0,"confirm show but hide immediately");
+    Require(gate.Observe(3,false)==0 && gate.Observe(3,false)==3,"confirm both regions");
+    Require(gate.Observe(0,false)==3 && gate.HoldingShop,"one flash holds the last confirmed shelf without sampling");
+    Require(gate.Observe(3,false)==3 && !gate.HoldingShop,"single flash recovery does not need reconfirmation");
+    Require(gate.Observe(2,false)==3 && gate.Observe(2,false)==2,"two rail misses leave the shelf visible");
+    Require(gate.Observe(0,false)==2 && gate.Observe(0,false)==0 && !gate.HoldingShop,"second shelf miss hides");
+    Require(gate.Observe(3,false)==0 && gate.Observe(3,false)==3 && gate.Observe(0,true)==0,"detail and texture veto immediately");
+    Require(gate.Observe(3,false)==0 && gate.Observe(3,false)==3 && gate.Reset()==0 && gate.Observe(3,false)==0,"session reset clears all evidence");
+    gate.ObserveExit(true,true);
+    Require(gate.ExitCovered,"covered exit raises a warning");
+    gate.ObserveExit(false,true);
+    Require(!gate.ExitCovered,"shelf-only probing clears the warning");
+    gate.ObserveExit(true,true);
+    gate.Reset();
+    Require(!gate.ExitCovered,"leaving the target clears the warning");
+    int steady=0;
+    bool last=true;
+    for(int i=0;i<3;i++) last=PrtsGameViewportWatcher.CompanionVisible(true,0,true,last,ref steady);
+    Require(!last && steady==2,"non-board samples accumulate on the final hidden state");
+    int interval=PrtsGameViewportWatcher.CompanionInterval(false,steady,false,0);
+    Require(interval>PrtsGameViewportWatcher.CompanionInterval(false,0,false,0),"idle scene slows down before board lock");
+    Require(interval>PrtsGameViewportWatcher.CompanionInterval(true,steady,false,0),"click still requests fast sampling");
+    Require(PrtsGameViewportWatcher.CompanionVisible(true,3,true,last,ref steady) && steady==0,"visibility transition resets steady ticks");
     byte[] prep=(byte[])scene.Clone();
     Fill(prep,384,290,50,56,88,30,30,30);
     Fill(prep,384,325,27,54,15,180,180,180);
@@ -3292,6 +3313,10 @@ test('texture bank accepts numeric bounds only and falls back for malformed patc
   const catalog = path.join(tmp, 'catalog');
   try {
     fs.mkdirSync(catalog);
+    fs.copyFileSync(path.join(builtin, 'catalog/overlay-textures.json'), path.join(catalog, 'overlay-textures.json'));
+    assert.match(withSceneRules(PS_VIEWPORT_WATCHER_SCRIPT, tmp), /Textures=new Texture\[\]\{new Texture/);
+    fs.writeFileSync(path.join(catalog, 'pc-overlay-rules.json'), '{"schema":99}');
+    assert.match(withSceneRules(PS_VIEWPORT_WATCHER_SCRIPT, tmp), /Textures=new Texture\[\]\{new Texture/);
     fs.copyFileSync(path.join(builtin, 'catalog/pc-overlay-rules.json'), path.join(catalog, 'pc-overlay-rules.json'));
     const bank = JSON.parse(fs.readFileSync(path.join(builtin, 'catalog/overlay-textures.json'), 'utf8'));
     for (const [index, value] of [[0,2],[3,4096],[6,-1],[8,0],[9,'not-a-patch']]) {
