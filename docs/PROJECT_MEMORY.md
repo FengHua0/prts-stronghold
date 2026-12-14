@@ -1,0 +1,69 @@
+# PRTS Stronghold 项目决策与历史雷区记忆库（Project Memory）
+
+> 定位：只记录经真实用户/真机踩坑证实的**模块级根因、已证伪死路与正确架构模式**。改动对应模块或向子代理派单前，必须先查对应章节并将禁令贴入工单。
+
+---
+
+## M1 · Android 悬浮窗、WebView、录屏（`MediaProjection`）与校准记忆
+
+### 1.1 严禁把 `MediaProjection` 绑定为左框/商店框的常驻显示门禁
+- **历史踩坑**：`OverlayVisibilityController` 设置 `requireVisualAnchorWhenIdle=true` + `safeDegradeOnAuthLost=true`，且 `CovenantScanService` 在 `standby` 态不关 `VirtualDisplay`/`ImageReader` 持续全屏抓帧。实测导致：① 未授权前左框完全不显示；② 锁定校准后共享不关，手机持续发烫且系统通知栏常驻「正在共享或录制屏幕」隐藏其他应用通知详情；③ 手动停共享立刻掉框；④ 正常棋盘因像素亮度误判卡死「待确认」。
+- **涉事文件**：`android/.../OverlayVisibilityController.java`、`OverlayVisibilityRules.java`、`CovenantScanService.java`、`public/catalog/android-overlay-rules.json`。
+- **正确模式**：协议抓包是局内/阶段/货架的权威真相源，**常态 0 录屏直驱显示左框与商店框**；`MediaProjection` 仅作为「盟约 OCR 扫图」等瞬时任务按需拉起，任务结束立即 `projection.stop()` 销毁 `VirtualDisplay` 与 `ImageReader`。
+
+### 1.2 严禁按 7 维精细像素（含 `rotation` / `top` / `bottom`）切分校准档案键
+- **历史踩坑**：`OverlayCalibrationState.Screen.key()` 使用 `w/h/left/right/top/bottom/rotation`，导致玩家左右翻转横屏（`rotation=1↔3`）或系统栏/小白条波动 1px 即命中空档案，表现为「每一把都要重新校准、没有记忆」。
+- **涉事文件**：`android/.../OverlayCalibrationState.java`。
+- **正确模式**：明日方舟异形屏采用对称安全区缩放，同一块屏规范化为 2 维画布键 `max(w,h)x min(w,h)`（折叠屏展开/折叠自然区分）；一次校准全局永久复用，除非用户主动重置或修改游戏内异形屏适配。
+
+### 1.3 悬浮抽屉 WebView 严禁收起即 `removeView` 且漏配硬件加速与崩进程兜底
+- **历史踩坑**：红魔 9 Pro+ 等机型上，未显式加 `FLAG_HARDWARE_ACCELERATED`，收起抽屉频繁 `removeView(panel)` 撕毁 Chromium `AwDrawFn` 且未对称 `onPause()/onResume()`，叠加悬浮窗 CSS `100dvh`，导致重展开常驻半透明空白，必须手动拖动/滑动才刷出画面；高压内存杀后台后若无 `onRenderProcessGone` 也会永久死白。
+- **涉事文件**：`android/.../OverlayService.java`、`GuideWebView.java`、`src/mobile/mobile.css`、`src/mobile/telemetryMobile.css`。
+- **正确模式**：统一带 `FLAG_HARDWARE_ACCELERATED`；对局内收起改为 `View.GONE` 保活 + `onPause/onResume` 对称（仅切出游戏/销毁才 `removeView`）；展开与撤遮罩后做受拖拽保护的原生 1px relayout 轻推 + Web 2-rAF 刷新；CSS 改为 `position: fixed; inset: 0; width: 100%; height: 100%`；补齐 `onRenderProcessGone` 安全重建。
+
+---
+
+## M2 · PC 悬浮层、抓屏与视觉门控
+
+### 2.1 严禁用 `BitBlt(desktopDC)` 拍到自身半透明浮层，也严禁加 `WDA_EXCLUDEFROMCAPTURE`
+- **历史踩坑**：`electron/game-overlay.cjs` 用 `BitBlt` 抓整个桌面，直接把自身半透明左伴生条拍进 `boardWest` 亮度采样区，造成「亮起压暗棋盘 → 2 帧 miss 隐藏 → 隐藏露棋盘 → 2 帧重亮」的周期性狂闪（35 秒实录狂闪 7+ 次），且等待队友阶段因倒计时变暗/非青色横幅被误隐藏。
+- **已证伪死路**：**严禁给 PRTS 浮层加 `setContentProtection(true)` / `WDA_EXCLUDEFROMCAPTURE`**——它会导致 OBS、NVIDIA ShadowPlay、粉丝录 Bug 视频与 `07` 宣发录屏完全拍不到 PRTS 浮层！
+- **正确模式**：① 协议在局内且游戏前台无第三方窗遮挡时，**左伴生条由协议主干驱动常亮**，废除脆弱的 `boardWest`/`clock` 亮度门控；② 参考 `MaaFramework` 窗口捕获策略（目标窗口优先 / 降级 `ScreenDC` 时采样 ROI 显式避开自身浮层矩形），仅对干员详情页等明确弹窗做瞬时避让。
+
+---
+
+## M3 · Android 本地 VPN 抓包栈与实时快照推送
+
+### 3.1 严禁对存活的 443/HTTPS 长连接按短空闲超时砸 `TCP RST` 或放任双网出口 IP 跳变
+- **历史踩坑**：`StrongholdVpnService` 拦截 `0.0.0.0/0`（含明日方舟全部 443 登录/认证/SDK 长连接）走手写 Java TCP 栈，存在：① `TCP_IDLE_MS=180s` 超时直接向客户端砸 `TCP RST`；② 未通过 `activePhysicalNet.bindSocket(socket)` 固定出口物理网，红魔双网加速/切网时出口 IP 抖动触发鹰角「登录认证已失败，请重新登录」；③ 缺 `WSCALE` 与 `TreeMap` `(a,b)->a-b` 32 位序号回绕风险。
+- **涉事文件**：`android/.../StrongholdVpnService.java`、`PacketCodec.java`。
+- **正确模式**：长连接空闲阈值放宽至 `>= 600s` + 启用 `SO_KEEPALIVE` 且空闲清理不粗暴砸 `RST`；上游 socket `protect()` 后在可用时绑定当前稳定物理网络；修复序号比较器回绕与窗口处理（若未来仍遇极端兼容问题，评估替换为 Apache-2.0/BSD 成熟用户态栈如 `lwIP`/`smoltcp`，注意 `zdtun` 为 GPLv3 不可直接闭源合入）。
+
+### 3.2 备战帧更新 `pieceIds` 必须无条件触发浮层快照推送
+- **历史踩坑**：`BattleCaptureState.java` 处理 `preparation` 时调用 `updateShopLevels(ev)` 既丢弃返回值，内部 `changed` 又未检测 `pieceIds` 变化，导致玩家买到第 2 只同干员（如烈夏）但本数/盟约未变时，`selfOwnedCounts` 未刷新、商店第 3 只不亮「差1追金」。
+- **涉事文件**：`android/.../BattleCaptureState.java`。
+- **正确模式**：任何涉及 `selfSeat` 的 `pieceIds`（买牌/卖牌/合成）或商店货架变化，必须标脏并立即 `pushToOverlay()`。
+
+---
+
+## M4 · 四端商店描框与追踪口径
+
+### 4.1 追金与「盯场上未精锐」四端口径必须同源，禁止仅对 Lite 或仅对目标列表生效
+- **历史踩坑**：`src/desktop/shopTargetStore.ts` 把任意未禁对子 `ownedNormal >= 2` 自动追金限制在 `productMode === 'telemetry'`，导致 PC 完整版不对目标列表外的对子亮追金框；「盯场上未精锐」此前仅是 PC 端手动一次性按钮，安卓缺失且非默认实时动态盯梢。
+- **正确模式**：「盯场上未精锐」作为四端统一持久化动态开关（默认开启，买进自动盯、升金/卖出自动退）；「差 1 追金」开启时，任何未禁、非 `hold`、未精锐且 `ownedNormal >= 2` 的干员在四端一律触发追金高亮。
+
+---
+
+## M5 · 热更规则 JSON 与底壳默认值同步
+
+### 5.1 改原生可见性/门控默认行为时，必须同步更新内置与云端 `catalog/*.json`
+- **历史踩坑**：仅修改 `OverlayVisibilityRules.java` 默认值而漏改 `public/catalog/android-overlay-rules.json`，会导致加载 JSON 时旧字段（如 `requireVisualAnchorWhenIdle: true`）把新行为静默覆写回老逻辑。
+- **正确模式**：Java/Electron 规则默认值、`public/catalog/*.json` 及关联单测必须同批修改并验证生效来源。
+
+---
+
+## M6 · 长会话与大媒体防卡死
+
+### 6.1 严禁对大体积 `.mp4` 录屏直接调用 `read_file`
+- **历史踩坑**：直接用 `read_file` 读取几十 MB 原始 `.mp4` 易引发流式超时或卡死；单线程滚到 400–500 轮 / 20 万 token 附近反复报错重试会越滚越重导致代理断连。
+- **正确模式**：凡大体积 `.mp4` 必先用 `ffmpeg` 抽关键帧拼图与低码率音频切片到仓外 `scratch/` 后再查看；超长线程遇报错重试前优先结合 `docs/WORK_PLAN.md` 从正常节点分叉或新开上下文接力。
