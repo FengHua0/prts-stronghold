@@ -56,5 +56,5 @@
 ---
 
 ## 发包验收收口
-- [ ] 重编四端 `v3.3.0` 测试包（Android Full/Lite + Win64 Full/Lite + Worker）归档至 `release/v3.3.0/` 并 `adb install -r` 覆装小米 14
+- [x] 重编四端 `v3.3.0` 测试包（基线 `702c931`，Android Full `vc=34` / Lite `vc=13` + Win64 Full/Lite）验签归档至 `release/v3.3.0/`，并直传阿里云杭州 OSS 私有测试直链（`releases/test-v330-702c931-e1ce331a/`）通过匿名 Range GET 校验（未触碰任何线上公开通道；待回家真机与粉丝实测）
 - [ ] 真机/粉丝复测通过后清理 `docs/R4_AUDIT_HANDOFF.md`，向 `05｜发布总闸` 报送最终待放行基线
