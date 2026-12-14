@@ -37,7 +37,9 @@
 ### 3.1 严禁对存活的 443/HTTPS 长连接按短空闲超时砸 `TCP RST` 或放任双网出口 IP 跳变
 - **历史踩坑**：`StrongholdVpnService` 拦截 `0.0.0.0/0`（含明日方舟全部 443 登录/认证/SDK 长连接）走手写 Java TCP 栈，存在：① `TCP_IDLE_MS=180s` 超时直接向客户端砸 `TCP RST`；② 未通过 `activePhysicalNet.bindSocket(socket)` 固定出口物理网，红魔双网加速/切网时出口 IP 抖动触发鹰角「登录认证已失败，请重新登录」；③ 缺 `WSCALE` 与 `TreeMap` `(a,b)->a-b` 32 位序号回绕风险。
 - **涉事文件**：`android/.../StrongholdVpnService.java`、`PacketCodec.java`。
-- **正确模式**：长连接空闲阈值放宽至 `>= 600s` + 启用 `SO_KEEPALIVE` 且空闲清理不粗暴砸 `RST`；上游 socket `protect()` 后在可用时绑定当前稳定物理网络；修复序号比较器回绕与窗口处理（若未来仍遇极端兼容问题，评估替换为 Apache-2.0/BSD 成熟用户态栈如 `lwIP`/`smoltcp`，注意 `zdtun` 为 GPLv3 不可直接闭源合入）。
+- **正确模式**：启用 `SO_KEEPALIVE`，健康连接空闲 `>= 600s` 才发 `FIN | ACK`，重新起算关闭等待时间，避免立刻回收后把对端 ACK 当孤立段复位。启动按物理网快照选出口，副网 `onAvailable` 只登记、不抢占；主网 `onLost` 才重选。TCP/UDP 均先 `protect()` 再 `bindSocket()`，绑定失败保留受保护的直连。
+- **协议边界**：复用 `ParsedPacket` 时逐包重置 SYN 选项，区分未提供 `WSCALE` 和 shift 为 0；双方 SYN 窗口都不缩放，后续按各自方向换算。乱序段先限接收窗再比较序号，排除半圈歧义；拒绝截断包和未重组的 IPv4 分片，不能把半包当整包确认。回归见 `android/tests/.../VpnTransportTest.java`，JVM 选网策略测试不能替代真机出口验证。
+- **长期备选**：若极端兼容问题仍存在，再评估 Apache-2.0/BSD 成熟用户态栈如 `lwIP`/`smoltcp`；`zdtun` 为 GPLv3，不可直接闭源合入。
 
 ### 3.2 备战帧更新 `pieceIds` 必须无条件触发浮层快照推送
 - **历史踩坑**：买到第 2 只同干员（如烈夏）后商店第 3 只未亮「差1追金」。`updateShopLevels` 旧逻辑未检测 `pieceIds` 变化，`runtime` 仅更新棋子时可能漏推。`preparation` 虽丢弃返回值，但 `shouldPushOverlay` 初值为 `true`，仅凭此不能断定实局漏推；还须核对自席、货架和持有量。

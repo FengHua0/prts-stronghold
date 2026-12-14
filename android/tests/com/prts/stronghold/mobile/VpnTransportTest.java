@@ -1,0 +1,291 @@
+package com.prts.stronghold.mobile;
+// 青逝痕 Tenkinoko 制作
+
+import static com.prts.stronghold.mobile.PacketCodec.*;
+import static com.prts.stronghold.mobile.StrongholdVpnService.*;
+
+import java.io.ByteArrayOutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Comparator;
+
+/** 生产编解码、流控、选网与回收策略。JVM 回环只验证 socket 行为，不模拟 Android 的物理出口。 */
+public final class VpnTransportTest {
+    private static final SessionKey HTTPS = new SessionKey(0xC0000201, 51234, 0xC6336402, 443);
+    private static int checks;
+
+    private static void check(boolean ok, String message) {
+        if (!ok) throw new AssertionError(message);
+        checks++;
+    }
+
+    public static void main(String[] args) throws Exception {
+        testOptions();
+        testWindowNegotiation();
+        testReadBudget();
+        testReassembly(0x80000000);
+        testReassembly(0);
+        testPhysicalNetworks();
+        testIdleAndBackpressure();
+        testTimeoutsAndEviction();
+        testDatagrams();
+        System.out.println("PASS VpnTransportTest (" + checks + " checks)");
+    }
+
+    private static ParsedPacket parsePacket(byte[] raw) {
+        ParsedPacket p = new ParsedPacket();
+        check(parse(raw, raw.length, p), "parse complete IPv4 packet");
+        return p;
+    }
+
+    private static byte[] clientPacket(int seq, int flags, int window, int shift, byte[] data) {
+        return buildTcpPacket(HTTPS.srcIp, HTTPS.srcPort, HTTPS.dstIp, HTTPS.dstPort,
+            seq, 101, flags, window, shift, data, 0, data == null ? 0 : data.length);
+    }
+
+    // 用按字节求和再模 65535 的独立实现，避免生产 checksum 算法自证。
+    private static long sum(byte[] bytes, int offset, int length) {
+        long sum = 0;
+        for (int i = 0; i < length; i++) sum += (bytes[offset + i] & 255) << ((i & 1) == 0 ? 8 : 0);
+        return sum;
+    }
+
+    private static void verifyChecksums(byte[] raw) {
+        check(sum(raw, 0, 20) % 65535 == 0, "RFC 1071 IPv4 checksum");
+        long pseudo = sum(raw, 12, 8) + (raw[9] & 255) + raw.length - 20;
+        check((pseudo + sum(raw, 20, raw.length - 20)) % 65535 == 0, "RFC 1071 transport checksum");
+    }
+
+    private static byte[] synOptions(int... bytes) {
+        byte[] raw = Arrays.copyOf(clientPacket(20, TCP_SYN, 4096, -1, null), 40 + bytes.length);
+        raw[32] = (byte) (((raw.length - 20) / 4) << 4);
+        for (int i = 0; i < bytes.length; i++) raw[40 + i] = (byte) bytes[i];
+        put16(raw, 2, raw.length);
+        put16(raw, 10, 0);
+        put16(raw, 10, checksum(raw, 0, 20));
+        put16(raw, 36, 0);
+        put16(raw, 36, transportChecksum(HTTPS.srcIp, HTTPS.dstIp, PROTO_TCP, raw, 20, raw.length - 20));
+        return raw;
+    }
+
+    private static void testOptions() {
+        byte[] syn = synOptions(1, 30, 4, 3, 0, 2, 4, 4, 176, 3, 3, 255);
+        ParsedPacket p = parsePacket(syn);
+        check(p.tcpMss == 1200 && p.tcpWindowScale == 14 && p.payloadOffset == 52,
+            "NOP, unknown TLV, MSS and unsigned capped WS");
+        TcpSession s = session(p.tcpSeq, null);
+        s.negotiateSyn(p);
+        check(s.clientMss == 1200, "smaller peer MSS respected");
+        for (byte[] malformed : new byte[][] {
+            synOptions(0, 3, 3, 8), synOptions(3, 0, 3, 3), synOptions(2, 1, 1, 1),
+            synOptions(1, 1, 3, 3), synOptions(1, 1, 1, 2), synOptions(2, 6, 0, 1)
+        }) {
+            check(parse(malformed, malformed.length, p) && p.tcpWindowScale == -1 && p.tcpMss == 0,
+                "EOL or invalid length stops at option boundary; no stale metadata");
+        }
+        check(!parse(syn, syn.length - 1, p) && !parse(syn, syn.length + 1, p), "truncated and inflated input length");
+        syn[32] = (byte) 0xf0;
+        check(!parse(syn, syn.length, p), "TCP header beyond packet rejected");
+        byte[] ack = synOptions(1, 3, 3, 5);
+        ack[33] = TCP_ACK;
+        check(parse(ack, ack.length, p) && p.tcpWindowScale == -1, "non-SYN options do not renegotiate");
+    }
+
+    private static TcpSession session(int clientIsn, SocketChannel channel) {
+        return new TcpSession(HTTPS, channel, clientIsn, 100, false, 0);
+    }
+
+    private static void testWindowNegotiation() {
+        for (int shift : new int[] {-1, 0, 7, 14}) {
+            TcpSession s = session(20, null);
+            s.negotiateSyn(parsePacket(clientPacket(20, TCP_SYN, 4096, shift, null)));
+            check(s.clientWindow == 4096, "SYN carries an unscaled window");
+            byte[] reply = s.packet(100, 21, TCP_SYN | TCP_ACK, null, 0, 0);
+            verifyChecksums(reply);
+            ParsedPacket p = parsePacket(reply);
+            check(p.tcpMss == 1400 && p.tcpWindow == 65535 && p.tcpFlags == (TCP_SYN | TCP_ACK),
+                "SYN-ACK advertises MSS and an unscaled window");
+            check(shift < 0 ? reply.length == 44 && p.tcpWindowScale == -1
+                : reply.length == 48 && p.tcpWindowScale == s.serverWindowScale && p.tcpWindowScale > 0,
+                "WS is returned only when offered, including shift zero");
+            ParsedPacket ack = parsePacket(clientPacket(21, TCP_ACK, 65535, -1, null));
+            check(!s.updateClientWindow(ack) && s.clientWindow == (65535 << Math.max(0, shift))
+                && s.updateClientWindow(ack), "scaled ACK and unchanged window comparison");
+            s.updateClientWindow(parsePacket(clientPacket(21, TCP_ACK | TCP_PSH, 17, -1, new byte[] {1})));
+            check(s.clientWindow == (17 << Math.max(0, shift)), "scaled data window");
+            byte[] data = s.packet(101, 21, TCP_ACK | TCP_PSH, new byte[] {1, 2, 3}, 0, 3);
+            verifyChecksums(data);
+            check(parse(data, data.length, p) && p.tcpWindowScale == -1 && p.tcpMss == 0 && p.payloadOffset == 40
+                && (p.tcpWindow << s.serverWindowScale) == (shift < 0 ? 65535 : 262144),
+                "no SYN options leak into data; advertised scale matches actual queue capacity");
+        }
+    }
+
+    private static void testReadBudget() {
+        int[][] samples = {
+            {0, 0, 0}, {1, 0, 1}, {1, 1, 0}, {5, 4, 1}, {5, 7, 0}, {1400, 0, 1400},
+            {32768, 32200, 0}, {65535, 0, 16384}, {65535 << 14, 262144 - 1400, 1400},
+            {65535 << 14, 262144, 0}, {65535 << 14, 262145, 0}
+        };
+        for (int[] sample : samples) {
+            int n = maxReadDownstream(sample[0], sample[1], 16384);
+            check(n == sample[2] && canReadDownstream(sample[0], sample[1]) == (n > 0),
+                "read interest and limit agree: " + Arrays.toString(sample));
+        }
+        check(maxReadDownstream(8192, 0, 0) == 0 && maxReadDownstream(8192, 0, 8) == 8, "buffer limit");
+    }
+
+    private static void deliver(TcpSession s, int seq, String data) {
+        byte[] packet = clientPacket(seq, TCP_ACK, 4096, -1, data.getBytes(StandardCharsets.US_ASCII));
+        ParsedPacket p = parsePacket(packet);
+        queueClientPayload(s, packet, p.payloadOffset, p.payloadLength, p.tcpSeq);
+    }
+
+    private static void testReassembly(int edge) {
+        int start = edge - 3;
+        TcpSession s = session(start - 1, null);
+        Comparator<? super Integer> order = s.outOfOrder.comparator();
+        check(order.compare(edge - 1, edge) < 0 && order.compare(edge, edge - 1) > 0, "wrap ordering");
+        check(order.compare(0, Integer.MIN_VALUE) == -order.compare(Integer.MIN_VALUE, 0)
+            && order.compare(0, Integer.MIN_VALUE) != 0, "half-space tie is antisymmetric");
+        deliver(s, start + Integer.MIN_VALUE, "x");
+        deliver(s, start + 65535, "x");
+        check(s.upQueue.isEmpty() && s.outOfOrder.isEmpty(), "reject half-space and outside receive window");
+        deliver(s, start + 5, "fgh");
+        deliver(s, start + 2, "cdef");
+        deliver(s, start + 2, "c");
+        check(s.outOfOrder.firstKey() == start + 2, "earliest gap across wrap");
+        deliver(s, start - 1, "xabc");
+        deliver(s, start, "abc");
+        ByteArrayOutputStream joined = new ByteArrayOutputStream();
+        for (ByteBuffer chunk : s.upQueue) joined.write(chunk.array(), chunk.position(), chunk.remaining());
+        check(Arrays.equals(joined.toByteArray(), "abcdefgh".getBytes(StandardCharsets.US_ASCII))
+            && s.clientNextSeq == start + 8 && s.queuedUpstreamBytes == 8 && s.outOfOrder.isEmpty(),
+            "out-of-order overlap and retransmission deliver each byte once");
+
+        s.clientAckedSeq = start;
+        s.serverSeq = start + 8;
+        SentSegment seg = new SentSegment(start, joined.toByteArray(), false, 0);
+        s.track(seg);
+        check(!s.advanceAck(start + 9) && s.advanceAck(edge + 1) && seg.seq == edge + 1 && seg.offset == 4
+            && s.inFlightBytes == 4 && maxReadDownstream(5, s.inFlightBytes, 10) == 1, "partial ACK across wrap");
+        check(s.advanceAck(start + 8) && s.inFlightBytes == 0 && s.unacked.isEmpty(), "final ACK releases tail only");
+    }
+
+    private static void testPhysicalNetworks() {
+        PhysicalNetworks<String> nets = new PhysicalNetworks<>();
+        check(nets.active() == null && !nets.selectIfNeeded(), "no physical network at startup");
+        nets.rank("5G", true, false);
+        nets.rank("wifi", true, true);
+        check(nets.selectIfNeeded() && "wifi".equals(nets.active()), "startup snapshot prefers validated Wi-Fi");
+        check(!nets.available("5G") && !nets.available("wifi") && "wifi".equals(nets.active()), "no callback churn");
+        check(nets.available("backup") == false && !nets.lost("backup"), "secondary arrival/loss is inert");
+        nets.rank("portal", false, true);
+        check(nets.lost("wifi") && "5G".equals(nets.active()), "lost Wi-Fi promotes validated 5G");
+        check(!nets.available("wifi"), "reconnected Wi-Fi does not preempt 5G");
+        nets.rank("wifi", true, true);
+        check("5G".equals(nets.active()) && nets.lost("5G") && "wifi".equals(nets.active()),
+            "rank updates only decide the next failover");
+        check(!nets.lost("portal") && nets.lost("wifi") && nets.active() == null, "offline clears stale binding");
+        check(nets.available("5G") && !nets.available("wifi") && "5G".equals(nets.active()), "first available after outage");
+    }
+
+    private static void testIdleAndBackpressure() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+             SocketChannel upstream = SocketChannel.open(new InetSocketAddress(server.getInetAddress(), server.getLocalPort()));
+             Socket peer = server.accept()) {
+            configureTcpChannel(upstream);
+            check(!upstream.isBlocking() && upstream.socket().getTcpNoDelay() && upstream.socket().getKeepAlive(),
+                "nonblocking upstream enables keepalive and TCP_NODELAY");
+            TcpSession s = session(20, upstream);
+            s.negotiateSyn(parsePacket(clientPacket(20, TCP_SYN, 4096, -1, null)));
+            s.state = TcpSession.STATE_ESTABLISHED;
+            byte[] data = new byte[MSS];
+            for (int i = 0; i < 48; i++) queueClientPayload(s, data, 0, data.length, s.clientNextSeq);
+            check(s.queuedUpstreamBytes == 65535 && s.clientNextSeq == 21 + 65535 && s.advertisedWindow(TCP_ACK) == 0,
+                "bounded queue cannot acknowledge past its receive window");
+            check(flushUpstreamWrites(s) && s.advertisedWindow(TCP_ACK) > 0, "draining zero window requests an ACK");
+            peer.setSoTimeout(2000);
+            byte[] buf = new byte[8192];
+            int received = 0;
+            while (received < 65535) {
+                int n = peer.getInputStream().read(buf);
+                if (n < 0) throw new AssertionError("early EOF");
+                received += n;
+                if (!s.upQueue.isEmpty()) flushUpstreamWrites(s);
+            }
+            check(s.queuedUpstreamBytes == 0 && received == 65535, "upstream drained exactly the accepted bytes");
+            check(TCP_IDLE_MS >= 600_000L && maintenanceAction(s, 180_001L) == TcpMaintenance.KEEP
+                && maintenanceAction(s, TCP_IDLE_MS - 1) == TcpMaintenance.KEEP, "healthy HTTPS survives short idle");
+            check(maintenanceAction(s, TCP_IDLE_MS) == TcpMaintenance.FIN, "idle expiry schedules FIN, not RESET");
+            int seq = s.serverSeq;
+            byte[] fin = s.startFin(TCP_IDLE_MS, true);
+            verifyChecksums(fin);
+            ParsedPacket p = parsePacket(fin);
+            check(p.tcpFlags == (TCP_FIN | TCP_ACK) && p.tcpSeq == seq && p.tcpAck == s.clientNextSeq
+                && s.serverSeq == seq + 1 && s.unacked.getFirst().isFin, "FIN consumes one sequence number");
+            check(peer.getInputStream().read() == -1 && upstream.isOpen() && s.upShutdownSent, "actual upstream half-close");
+            check(maintenanceAction(s, TCP_IDLE_MS + 400) == TcpMaintenance.RETRANSMIT && s.advanceAck(seq + 1)
+                && maintenanceAction(s, TCP_IDLE_MS + TCP_CLOSING_MS - 1) == TcpMaintenance.KEEP
+                && maintenanceAction(s, TCP_IDLE_MS + TCP_CLOSING_MS) == TcpMaintenance.CLOSE,
+                "closing has its own timer and final cleanup sends no reset");
+        }
+    }
+
+    private static void testTimeoutsAndEviction() {
+        TcpSession s = session(1, null);
+        check(maintenanceAction(s, TCP_CONNECT_TIMEOUT_MS - 1) == TcpMaintenance.KEEP
+            && maintenanceAction(s, TCP_CONNECT_TIMEOUT_MS) == TcpMaintenance.RESET, "connect timeout resets");
+        s.state = TcpSession.STATE_ESTABLISHED;
+        SentSegment head = new SentSegment(100, new byte[] {1}, false, 0);
+        s.track(head);
+        head.retries = MAX_RETRIES - 1;
+        check(maintenanceAction(s, 3200) == TcpMaintenance.RETRANSMIT, "last retry still allowed");
+        head.retries++;
+        check(maintenanceAction(s, 3199) == TcpMaintenance.KEEP && maintenanceAction(s, 3200) == TcpMaintenance.RESET,
+            "exhausted retries reset after RTO");
+        s.clientWindow = 0;
+        check(maintenanceAction(s, 3200) == TcpMaintenance.PROBE, "zero window uses persist probe");
+        TcpSession game = session(2, null);
+        game.sawStrongholdEvent = true;
+        TcpSession closing = session(3, null);
+        closing.clientFinReceived = true;
+        closing.lastActiveAt = 500;
+        check(evictionCandidate(Arrays.asList(game, s, closing)) == closing, "closing non-game is first to evict");
+        closing.clientFinReceived = false;
+        check(evictionCandidate(Arrays.asList(closing, game, s)) == s && evictionCandidate(Arrays.asList(game)) == null,
+            "oldest non-game is next; game sessions are protected");
+    }
+
+    private static void testDatagrams() {
+        ParsedPacket p = parsePacket(clientPacket(1, TCP_SYN, 4096, 7, null));
+        for (int size : new int[] {0, 513, 16385, 65507}) {
+            byte[] payload = new byte[size];
+            Arrays.fill(payload, (byte) 0xff);
+            byte[] raw = buildUdpPacket(HTTPS.dstIp, 53, HTTPS.srcIp, 51234, payload, 0, size);
+            verifyChecksums(raw);
+            check(parse(raw, raw.length, p) && p.payloadLength == size && p.payloadOffset == 28
+                && p.tcpWindowScale == -1 && p.tcpMss == 0 && u16(raw, 26) != 0, "complete UDP datagram " + size);
+            check(!parse(raw, raw.length - 1, p), "truncated UDP datagram");
+            put16(raw, 24, size + 7);
+            check(!parse(raw, raw.length, p), "inconsistent UDP length");
+            put16(raw, 24, size + 8);
+            put16(raw, 6, 0x2000);
+            check(!parse(raw, raw.length, p), "first fragment cannot be forwarded as a datagram");
+            put16(raw, 6, 1);
+            check(!parse(raw, raw.length, p), "non-first fragment rejected");
+        }
+        try {
+            buildUdpPacket(HTTPS.dstIp, 53, HTTPS.srcIp, 51234, new byte[65508], 0, 65508);
+            throw new AssertionError("oversized UDP length wrapped");
+        } catch (IllegalArgumentException expected) {
+            checks++;
+        }
+    }
+}

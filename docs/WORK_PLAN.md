@@ -48,8 +48,10 @@
   2. 上游 socket `protect()` 后绑定当前稳定物理网（`Network.bindSocket`），抑制双网加速/切网导致的出口 IP 跳变；
   3. 修复 `outOfOrder` TreeMap `(a,b)->a-b` 32 位序号回绕比较器，并补齐 `WSCALE` / 合理发送窗口与大包/分片容错；
   4. 补充 JVM 专项回归单测覆盖上述 4 项。
-  - 单测/编译：[ ] ｜ 真机实测：[ ]
+  - 单测/编译：[x] ｜ 真机实测：[ ]
 - *(长期备选观察项：若 Batch 3 后极端机型仍偶发异常，再评估以 Apache-2.0/BSD 成熟用户态栈 `lwIP`/`smoltcp` 替代手写 Java TCP 栈。)*
+
+> 2026-12-14 验证：`npm test` 五层通过（Node 缺本地 OCR 截图跳过 1 项，Android Java 14 套含 `VpnTransportTest` 166 项检查），SDK 36 双产品 `javac`、Lite → Full 构建通过，`dist/` 为 `stronghold`。JVM 回环验证了保活与半关闭；红魔 9 Pro+ 双网共存、主网掉线重连、长局登录态及对局结束通知仍待真机实测。
 
 ---
 

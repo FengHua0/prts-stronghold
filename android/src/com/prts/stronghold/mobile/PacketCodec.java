@@ -9,6 +9,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class PacketCodec {
     static final int PROTO_TCP = 6;
     static final int PROTO_UDP = 17;
+    static final int MAX_IPV4_LENGTH = 65535;
+    static final int MAX_UDP_PAYLOAD = MAX_IPV4_LENGTH - 28;
+    static final int MSS = 1400;
+    static final int NO_WINDOW_SCALE = -1;
 
     static final int TCP_FIN = 0x01;
     static final int TCP_SYN = 0x02;
@@ -30,20 +34,21 @@ final class PacketCodec {
         int tcpAck;
         int tcpFlags;
         int tcpWindow;
+        int tcpMss;
+        int tcpWindowScale = NO_WINDOW_SCALE;
         int payloadOffset;
         int payloadLength;
     }
 
     static boolean parse(byte[] raw, int length, ParsedPacket out) {
-        if (raw == null || length < 20) return false;
+        if (raw == null || out == null || length < 20 || length > raw.length) return false;
         int verIhl = raw[0] & 0xFF;
         if ((verIhl >>> 4) != 4) return false;
         int ihl = (verIhl & 0x0F) * 4;
         if (ihl < 20 || length < ihl) return false;
         int totalLen = u16(raw, 2);
-        if (totalLen < ihl) return false;
-        int usableLen = Math.min(length, totalLen);
-        // 忽略 IP 分片包（现代手机默认 DF=1 + MSS=1400，不做重组）
+        if (totalLen < ihl || totalLen > length) return false;
+        // 未重组的分片和截断包不能当成完整传输段转发或确认。
         int frag = u16(raw, 6) & 0x1FFF;
         boolean moreFrags = (u16(raw, 6) & 0x2000) != 0;
         if (frag != 0 || moreFrags) return false;
@@ -52,27 +57,33 @@ final class PacketCodec {
         out.protocol = proto;
         out.srcIp = i32(raw, 12);
         out.dstIp = i32(raw, 16);
+        // 反应堆在所有连接间复用同一 ParsedPacket。
+        out.tcpMss = 0;
+        out.tcpWindowScale = NO_WINDOW_SCALE;
 
         if (proto == PROTO_TCP) {
-            if (usableLen < ihl + 20) return false;
+            if (totalLen < ihl + 20) return false;
             out.srcPort = u16(raw, ihl);
             out.dstPort = u16(raw, ihl + 2);
             out.tcpSeq = i32(raw, ihl + 4);
             out.tcpAck = i32(raw, ihl + 8);
             int dataOffset = ((raw[ihl + 12] & 0xF0) >>> 4) * 4;
-            if (dataOffset < 20 || usableLen < ihl + dataOffset) return false;
+            if (dataOffset < 20 || totalLen < ihl + dataOffset) return false;
             out.tcpFlags = raw[ihl + 13] & 0xFF;
             out.tcpWindow = u16(raw, ihl + 14);
             out.payloadOffset = ihl + dataOffset;
-            out.payloadLength = usableLen - out.payloadOffset;
+            out.payloadLength = totalLen - out.payloadOffset;
+            if ((out.tcpFlags & TCP_SYN) != 0) {
+                parseSynOptions(raw, ihl + 20, out.payloadOffset, out);
+            }
             return true;
         }
         if (proto == PROTO_UDP) {
-            if (usableLen < ihl + 8) return false;
+            if (totalLen < ihl + 8) return false;
             out.srcPort = u16(raw, ihl);
             out.dstPort = u16(raw, ihl + 2);
             int udpLen = u16(raw, ihl + 4);
-            if (udpLen < 8 || ihl + udpLen > usableLen) return false;
+            if (udpLen < 8 || ihl + udpLen != totalLen) return false;
             out.tcpSeq = 0;
             out.tcpAck = 0;
             out.tcpFlags = 0;
@@ -84,7 +95,22 @@ final class PacketCodec {
         return false;
     }
 
-    /** 构造 IPv4 + TCP 报文（SYN+ACK 自动携带 MSS=1400 选项，避免分片）。 */
+    private static void parseSynOptions(byte[] raw, int pos, int end, ParsedPacket out) {
+        while (pos < end) {
+            int kind = raw[pos++] & 0xFF;
+            if (kind == 0) break;
+            if (kind == 1) continue;
+            if (pos >= end) break;
+            int len = raw[pos++] & 0xFF;
+            if (len < 2 || len - 2 > end - pos) break;
+            if (kind == 2 && len == 4) out.tcpMss = u16(raw, pos);
+            if (kind == 3 && len == 3 && out.tcpWindowScale == NO_WINDOW_SCALE) {
+                out.tcpWindowScale = Math.min(14, raw[pos] & 0xFF);
+            }
+            pos += len - 2;
+        }
+    }
+
     static byte[] buildRstReplyForOrphanPacket(ParsedPacket pkt) {
         boolean ack = (pkt.tcpFlags & TCP_ACK) != 0;
         int end = pkt.tcpSeq + pkt.payloadLength;
@@ -102,9 +128,21 @@ final class PacketCodec {
         int flags, int window,
         byte[] payload, int payloadOffset, int payloadLen
     ) {
+        return buildTcpPacket(srcIp, srcPort, dstIp, dstPort, seq, ack, flags, window,
+            NO_WINDOW_SCALE, payload, payloadOffset, payloadLen);
+    }
+
+    static byte[] buildTcpPacket(
+        int srcIp, int srcPort,
+        int dstIp, int dstPort,
+        int seq, int ack,
+        int flags, int window, int windowScale,
+        byte[] payload, int payloadOffset, int payloadLen
+    ) {
         boolean withMss = (flags & TCP_SYN) != 0;
-        int tcpHeaderLen = withMss ? 24 : 20;
-        int dataLen = (payload != null && payloadLen > 0) ? payloadLen : 0;
+        boolean withScale = withMss && windowScale >= 0;
+        int tcpHeaderLen = withScale ? 28 : withMss ? 24 : 20;
+        int dataLen = checkedPayloadLength(payload, payloadOffset, payloadLen, MAX_IPV4_LENGTH - 20 - tcpHeaderLen);
         int totalLen = 20 + tcpHeaderLen + dataLen;
         byte[] pkt = new byte[totalLen];
 
@@ -134,7 +172,13 @@ final class PacketCodec {
         if (withMss) {
             pkt[40] = 0x02; // MSS kind
             pkt[41] = 0x04; // MSS len
-            put16(pkt, 42, 1400);
+            put16(pkt, 42, MSS);
+        }
+        if (withScale) {
+            pkt[44] = 1; // NOP 对齐
+            pkt[45] = 3;
+            pkt[46] = 3;
+            pkt[47] = (byte) Math.min(14, windowScale);
         }
         if (dataLen > 0) {
             System.arraycopy(payload, payloadOffset, pkt, 20 + tcpHeaderLen, dataLen);
@@ -149,7 +193,7 @@ final class PacketCodec {
         int dstIp, int dstPort,
         byte[] payload, int payloadOffset, int payloadLen
     ) {
-        int dataLen = (payload != null && payloadLen > 0) ? payloadLen : 0;
+        int dataLen = checkedPayloadLength(payload, payloadOffset, payloadLen, MAX_UDP_PAYLOAD);
         int udpLen = 8 + dataLen;
         int totalLen = 20 + udpLen;
         byte[] pkt = new byte[totalLen];
@@ -178,6 +222,13 @@ final class PacketCodec {
         int cs = transportChecksum(srcIp, dstIp, PROTO_UDP, pkt, 20, udpLen);
         put16(pkt, 26, cs == 0 ? 0xFFFF : cs);
         return pkt;
+    }
+
+    private static int checkedPayloadLength(byte[] data, int off, int len, int max) {
+        if (off < 0 || len < 0 || len > max || off > (data == null ? 0 : data.length) - len) {
+            throw new IllegalArgumentException("Invalid IPv4 payload range");
+        }
+        return len;
     }
 
     static int checksum(byte[] buf, int offset, int len) {
