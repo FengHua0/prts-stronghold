@@ -32,6 +32,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     static final String EXTRA_OCCLUSION_GUIDE = "prts_occlusion_guide";
@@ -51,6 +52,13 @@ public class MainActivity extends Activity {
     private TextView captureErrorBanner;
     private LinearLayout checklistBody;
     private Button vpnToggleBtn;
+    private Button stopButton;
+    private TextView versionStatus;
+    private boolean permissionsExpanded;
+    private HotUpdateManager updates;
+    private AlertDialog updateDialog;
+    private final Runnable updateListener = () -> renderUpdate(false);
+    private String prompted = "";
     private Button serverSwitchBtn;
     private LinearLayout root;
     private boolean overlayRequestedOnPause;
@@ -103,7 +111,9 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        HotUpdateManager.getInstance(getApplicationContext()).checkForUpdates();
+        updates = HotUpdateManager.getInstance(getApplicationContext());
+        updates.listen(updateListener);
+        updates.checkForUpdates();
         OverlayService.installProcessCrashGuard();
         currentInstance = this;
         showHome();
@@ -160,8 +170,33 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    private void closeGuide() {
+        if (guide == null) return;
+        if (guide.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) guide.getParent()).removeView(guide);
+        guide.destroy();
+        guide = null;
+    }
+
+    private TextView shortcut(LinearLayout row, String title, String description, Runnable open) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER_VERTICAL);
+        cell.setPadding(dp(10), dp(11), dp(10), dp(11));
+        cell.setBackground(box(isLiteMode() ? 0xff122436 : 0xff191d5c, 4, isLiteMode() ? 0xff275478 : 0xff3d45a8));
+        cell.addView(label(title, 13.5f, 0xfff5f7ff, true));
+        TextView sub = label(description, 11.5f, 0xffb4c9dd, false);
+        sub.setPadding(0, dp(4), 0, 0);
+        cell.addView(sub);
+        cell.setOnClickListener(v -> open.run());
+        cell.setFocusable(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1);
+        if (row.getChildCount() > 0) lp.leftMargin = dp(8);
+        row.addView(cell, lp);
+        return sub;
+    }
+
     private void showHome() {
-        if (guide != null) { guide.destroy(); guide = null; }
+        closeGuide();
         prepareRoot();
 
         ScrollView scroll = new ScrollView(this);
@@ -205,6 +240,8 @@ public class MainActivity extends Activity {
         TextView subtitle = label(getString(R.string.home_subtitle), 13f, 0xff00d9ff, true);
         subtitle.setPadding(0, dp(6), 0, dp(12));
         body.addView(subtitle);
+        vpnToggleBtn = actionButton(body, captureButtonLabel(), 0xff122052, 0xff00d9ff, 0xff7ceeff, 46, v -> toggleVpnCapture());
+        actionButton(body, "② 开启" + overlayLabel() + " · 进入游戏", accentBg, accentStroke, accentText, 48, v -> startOverlay());
 
         // ===== 首屏运行权限与环境体检面板（所有缺权与 VPN 冲突第一页直出 + 一键直达解决方案） =====
         LinearLayout healthCard = new LinearLayout(this);
@@ -216,6 +253,7 @@ public class MainActivity extends Activity {
         body.addView(healthCard, cardLp);
 
         permissionBadge = label("", 13.5f, 0xff34d399, true);
+        permissionBadge.setOnClickListener(v -> { permissionsExpanded = !permissionsExpanded; updatePermission(); });
         healthCard.addView(permissionBadge);
 
         captureErrorBanner = label("", 12f, 0xfffef08a, false);
@@ -232,14 +270,6 @@ public class MainActivity extends Activity {
         listLp.topMargin = dp(8);
         healthCard.addView(checklistBody, listLp);
 
-        // 主 CTA
-        actionButton(body, isLite ? "开启悬浮战报仪 · 进入游戏" : "开启悬浮助手 · 进入游戏", accentBg, accentStroke, accentText, 48, v -> startOverlay());
-        // 本机免 Root 实时抓包开关（可选）
-        vpnToggleBtn = actionButton(
-            body,
-            captureButtonLabel(isLite),
-            0xff122052, 0xff00d9ff, 0xff7ceeff, 46, v -> toggleVpnCapture()
-        );
         // 多服切换按钮（同时安装官服/B服/外服时显示）
         serverSwitchBtn = actionButton(
             body,
@@ -249,12 +279,24 @@ public class MainActivity extends Activity {
         serverSwitchBtn.setTextSize(12.5f);
         serverSwitchBtn.setVisibility(View.GONE);
 
-        // 次要 CTA：应用内查阅 + 无线副屏
-        actionButton(body, getString(R.string.home_open_button) + " / 无线副屏", secBtnBg, secBtnStroke, 0xfff5f7ff, 44, v -> {
-            OverlayService.stopActive();
-            showGuide();
-        });
-        actionButton(body, "关闭" + overlayLabel() + "与抓包", cardBg, cardStroke, 0xffc7cef5, 40, v -> new AlertDialog.Builder(this)
+        LinearLayout first = new LinearLayout(this), second = new LinearLayout(this);
+        for (LinearLayout row : new LinearLayout[]{first, second}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.bottomMargin = dp(8);
+            body.addView(row, lp);
+        }
+        shortcut(first, isLite ? "历史战报复盘" : "攻略与战报复盘",
+            isLite ? "看历局数据与首领伤害" : "看配阵、禁选、历局战报", () -> showGuide(isLite ? "report" : "guide"));
+        shortcut(first, "意见反馈 / 提交工单", "报 Bug、传录屏、查官方回复", () -> showGuide("feedback"));
+        shortcut(second, "社区账号登录", "登录发工单、评论、同步", () -> showGuide("account"));
+        versionStatus = shortcut(second, "版本与热更新 (v" + updates.snapshot(false).optString("nativeVersion") + ")",
+            "检查更新 / Mirror酱", () -> {
+                updates.checkForUpdates(true);
+                renderUpdate(true);
+            });
+        actionButton(body, "无线 / USB 副屏投屏\n用平板或电脑浏览器看实时态势", secBtnBg, secBtnStroke,
+            0xfff5f7ff, 54, v -> showGuide("lan")).setTextSize(13f);
+        stopButton = actionButton(body, "关闭" + overlayLabel() + "与抓包", cardBg, cardStroke, 0xffc7cef5, 40, v -> new AlertDialog.Builder(this)
             .setTitle("关闭" + overlayLabel() + "与抓包？")
             .setMessage("悬浮球会消失，实时同步将停止。只想隐藏面板，请在浮窗中点「收起」。")
             .setNegativeButton("取消", null)
@@ -290,6 +332,7 @@ public class MainActivity extends Activity {
         tipsCard.addView(tipsBody);
 
         updatePermission();
+        renderUpdate(false);
     }
 
     private void addChecklistRow(
@@ -302,6 +345,7 @@ public class MainActivity extends Activity {
         boolean urgent,
         View.OnClickListener action
     ) {
+        if ("✓".equals(statusDot) && !permissionsExpanded) return;
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -473,13 +517,14 @@ public class MainActivity extends Activity {
         }
     }
 
-    private String captureButtonLabel(boolean isLite) {
-        return isLite ? "开启本机实时抓包（实时血量 / 4人漏兜 / Boss DPS）" : "开启本机实时抓包（禁选 / 出怪预告 / 漏怪兜底）";
+    private String captureButtonLabel() {
+        return "① 开启本机实时抓包 · 建议进局前先开";
     }
 
     private void updatePermission() {
         boolean canOverlay = Settings.canDrawOverlays(this);
         boolean vpnOn = BattleCaptureState.isRunning();
+        if (stopButton != null) stopButton.setVisibility(vpnOn || OverlayService.isHudRunning() ? View.VISIBLE : View.GONE);
         boolean hasNotify = hasNotificationPermissionSafe();
         boolean ignoreBattery = isIgnoringBatteryOptimizationsSafe();
         boolean canInstall = canRequestInstallsSafe();
@@ -487,21 +532,13 @@ public class MainActivity extends Activity {
         boolean extVpn = !vpnOn && StrongholdVpnService.hasExternalActiveVpn(this, cm);
         List<String> installedGames = findInstalledArknightsList();
 
-        int missingOptional = (!hasNotify ? 1 : 0) + (!ignoreBattery ? 1 : 0) + (!canInstall ? 1 : 0) + (extVpn ? 1 : 0) + (installedGames.isEmpty() ? 1 : 0);
-
         if (permissionBadge != null) {
             if (!canOverlay) {
-                permissionBadge.setText("▲ 有必需权限未开启（悬浮窗）· 请先点下方「去开启」");
+                permissionBadge.setText("▲ 请先开启悬浮窗 · " + (permissionsExpanded ? "收起权限明细 ▴" : "查看全部权限 ▾"));
                 permissionBadge.setTextColor(0xfffb7185);
-            } else if (extVpn) {
-                permissionBadge.setText("▲ 悬浮窗已就绪 · 检测到外部梯子/加速器冲突");
-                permissionBadge.setTextColor(0xfffbbf24);
-            } else if (missingOptional > 0) {
-                permissionBadge.setText("● 核心悬浮窗已就绪 · 另有 " + missingOptional + " 项权限/环境建议补齐");
-                permissionBadge.setTextColor(0xfffbbf24);
             } else {
-                permissionBadge.setText(vpnOn ? "✓ 运行权限全部就绪 · 本机实时抓包运行中" : "✓ 运行权限与环境全部就绪 · 建议开局前开启抓包");
-                permissionBadge.setTextColor(vpnOn ? 0xff00e5ff : 0xff34d399);
+                permissionBadge.setText("✓ 悬浮窗已就绪 · " + (permissionsExpanded ? "收起权限明细 ▴" : "查看全部权限 ▾"));
+                permissionBadge.setTextColor(0xff34d399);
             }
         }
 
@@ -562,7 +599,7 @@ public class MainActivity extends Activity {
             if (extVpn) {
                 addChecklistRow(checklistBody, "!", 0xfffbbf24,
                     "检测到加速器 / 梯子运行中",
-                    "与本机抓包互斥；请先关梯子，或点下方抓包按钮确认强行接管（关抓包后需手动重开梯子）。",
+                    "与本机抓包互斥；请先关梯子，或点「去抓包」确认强行接管（关抓包后需手动重开梯子）。",
                     "去抓包", true, v -> toggleVpnCapture());
             }
             if (installedGames.isEmpty()) {
@@ -571,17 +608,16 @@ public class MainActivity extends Activity {
                     "若已安装游戏，请在应用权限中允许「读取已安装应用列表」，否则抓包无法识别游戏。",
                     "应用权限", false, v -> openAppDetailsSettings("请允许「读取已安装应用列表」权限后返回"));
             }
-            if (!extVpn && !installedGames.isEmpty() && !vpnOn) {
-                addChecklistRow(checklistBody, "○", 0xff7ceeff,
-                    "抓包时机提醒（建议进局前开启）",
-                    "对局中途开关 VPN 可能触发游戏网络波动重连，建议开打前先点下方开启本机抓包。",
-                    null, false, null);
+            if (permissionsExpanded) {
+                if (hasNotify) addChecklistRow(checklistBody, "✓", 0xff34d399, "通知已就绪", "可从通知栏关闭助手。", null, false, null);
+                if (ignoreBattery) addChecklistRow(checklistBody, "✓", 0xff34d399, "后台保活已就绪", "已忽略电池优化。", null, false, null);
+                if (canInstall) addChecklistRow(checklistBody, "✓", 0xff34d399, "安装权限已就绪", "可在应用内升级。", null, false, null);
             }
         }
 
         if (vpnToggleBtn != null) {
             if (vpnOn) {
-                vpnToggleBtn.setText("● 本机实时抓包运行中 · 点击停止");
+                vpnToggleBtn.setText("① 本机实时抓包运行中 · 点击停止");
                 vpnToggleBtn.setTextColor(0xff0b0d11);
                 vpnToggleBtn.setBackground(box(0xff00e5ff, 4, 0xff00e5ff));
             } else if (extVpn) {
@@ -589,7 +625,7 @@ public class MainActivity extends Activity {
                 vpnToggleBtn.setTextColor(0xfffef08a);
                 vpnToggleBtn.setBackground(box(0xff3a2010, 4, 0xfff59e0b));
             } else {
-                vpnToggleBtn.setText(captureButtonLabel(isLiteMode()));
+                vpnToggleBtn.setText(captureButtonLabel());
                 vpnToggleBtn.setTextColor(0xff67e8f9);
                 vpnToggleBtn.setBackground(box(0xff0d232b, 4, 0xff00d9ff));
             }
@@ -731,12 +767,80 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void showGuide() {
-        boolean isLite = isLiteMode();
-        if (guide != null) {
-            try { guide.destroy(); } catch (Throwable ignored) {}
-            guide = null;
+    private void renderUpdate(boolean manual) {
+        if (guide != null || isFinishing() || isDestroyed() || versionStatus == null) return;
+        JSONObject state = updates.snapshot(false);
+        JSONObject ui = state.optJSONObject("availableUi"), apk = state.optJSONObject("nativeUpdate");
+        JSONObject mirror = state.optJSONObject("mirrorchyan");
+        if (mirror == null) mirror = new JSONObject();
+        boolean staged = !state.isNull("stagedUiVersion") && !"pending".equals(state.optString("activeKind"));
+        boolean patch = staged || ui != null;
+        boolean newer = patch || apk != null || mirror.optBoolean("hasUpdate");
+        String status = state.optString("status"), mirrorStatus = mirror.optString("status");
+        boolean checking = "checking".equals(status);
+        boolean downloading = "downloading".equals(status) || "downloading".equals(mirrorStatus);
+        String version = staged ? state.optString("stagedUiVersion") : ui != null ? ui.optString("version")
+            : apk != null ? apk.optString("version") : mirror.optString("latestVersion", "");
+        String old = state.optString(patch ? "uiVersion" : "nativeVersion");
+        String key = (patch ? "ui:" : "apk:") + version + ":" + java.time.LocalDate.now();
+        boolean failed = "error".equals(status) || (!patch && "error".equals(mirrorStatus) && !newer);
+        String summary = checking ? "正在检查更新…" : newer ? "有新版可更 · v" + version
+            : failed ? "检查失败 · 点击重试" : "up-to-date".equals(status) ? "已是最新版" : "检查更新 / Mirror酱";
+        versionStatus.setText(summary);
+        versionStatus.setTextColor(newer ? 0xffffd278 : 0xffb4c9dd);
+        if (!visible || currentInstance != this) return;
+        SharedPreferences prefs = getSharedPreferences(LAUNCHER_PREFS, MODE_PRIVATE);
+        if (updateDialog == null) {
+            if (!manual && (checking || !newer || key.equals(prompted) || key.equals(prefs.getString("skipUpdate", "")))) return;
+            AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("版本与热更新").setMessage(summary)
+                .setPositiveButton("检查更新", null).setNegativeButton("稍后", null)
+                .setNeutralButton("更新设置", (d, which) -> showGuide("update")).create();
+            dialog.setOnDismissListener(d -> { if (updateDialog == dialog) updateDialog = null; });
+            dialog.show();
+            updateDialog = dialog;
         }
+        if (newer && !checking) prompted = key;
+        String notes = ui != null && !staged ? ui.optString("notes", "")
+            : staged ? "补丁已下载，重启页面后生效。" : apk != null ? apk.optString("notes", "") : mirror.optString("releaseNote", "");
+        if (notes.length() > 360) notes = notes.substring(0, 360) + "…";
+        String message = newer ? "v" + old + " → v" + version + "\n\n" + notes : "当前版本 v" + old + "\n" + summary;
+        if (downloading) message += "\n正在下载 " + ("downloading".equals(status) ? state : mirror).optInt("downloadProgress") + "%";
+        if (failed || (!patch && "error".equals(mirrorStatus) && mirror.optBoolean("hasUpdate"))) {
+            message += "\n" + ("error".equals(status) ? state : mirror).optString("error", "更新暂不可用");
+        }
+        updateDialog.setMessage(message);
+        Button later = updateDialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+        later.setText(newer ? "今天不再提示" : "关闭");
+        later.setOnClickListener(v -> {
+            if (newer) prefs.edit().putString("skipUpdate", key).apply();
+            updateDialog.dismiss();
+        });
+        boolean viaMirror = !patch && mirror.optBoolean("canDownload") && version.equals(mirror.optString("latestVersion"));
+        boolean install = viaMirror && "ready".equals(mirrorStatus);
+        Button action = updateDialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        action.setEnabled(!checking && !downloading);
+        action.setText(checking ? "检查中" : downloading ? "下载中" : staged ? "重启生效" : patch ? "立即热更新"
+            : install ? "安装新版" : viaMirror ? "Mirror酱一键升级" : newer ? "前往下载新版" : "重新检查");
+        action.setOnClickListener(v -> {
+            if (staged) {
+                updateDialog.dismiss();
+                updates.applyPendingAndReload();
+                showGuide("update");
+            } else if (patch) updates.downloadAndStageUi();
+            else if (install) updates.installNativeMirrorChyan(this);
+            else if (viaMirror) updates.downloadNativeMirrorChyan();
+            else if (apk != null) updates.openNativeUpdate(this);
+            else if (newer) showGuide("update");
+            else updates.checkForUpdates(true);
+        });
+    }
+
+    private void showGuide(String initialAction) {
+        boolean isLite = isLiteMode();
+        if (updateDialog != null) updateDialog.dismiss();
+        closeGuide();
+        OverlayService.stopActive();
         prepareRoot();
         LinearLayout controls = new LinearLayout(this);
         controls.setBackgroundColor(isLite ? 0xff091119 : 0xff0d1217);
@@ -771,12 +875,12 @@ public class MainActivity extends Activity {
             if (guideCrashCount < 3) {
                 guideCrashCount++;
                 Toast.makeText(this, "系统内存回收了页面，正在自动重新加载…", Toast.LENGTH_SHORT).show();
-                showGuide();
+                showGuide("");
             } else {
                 Toast.makeText(this, "系统可用内存不足，已返回主页；请清理后台后重试", Toast.LENGTH_LONG).show();
                 showHome();
             }
-        });
+        }, initialAction);
         root.addView(guide, new LinearLayout.LayoutParams(-1, 0, 1));
     }
 
@@ -787,6 +891,8 @@ public class MainActivity extends Activity {
         }
         currentInstance = this;
         visible = true;
+        if (guide != null) guide.onResume();
+        renderUpdate(false);
         OverlayService.setHostAppForeground(true);
         if (overlayRequestedOnPause) {
             overlayRequestedOnPause = false;
@@ -799,7 +905,12 @@ public class MainActivity extends Activity {
         updatePermission();
     }
 
-    @Override protected void onPause() { visible = false; OverlayService.setHostAppForeground(false); super.onPause(); }
+    @Override protected void onPause() {
+        visible = false;
+        if (guide != null) guide.onPause();
+        OverlayService.setHostAppForeground(false);
+        super.onPause();
+    }
     static boolean openFileChooserFromWebView(Context context, ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
         MainActivity act = (context instanceof MainActivity) ? (MainActivity) context : currentInstance;
         if (act == null || act.isFinishing() || act.isDestroyed()) return false;
@@ -853,7 +964,9 @@ public class MainActivity extends Activity {
             pendingFileChooser = null;
         }
         if (currentInstance == this) currentInstance = null;
-        if (guide != null) guide.destroy();
+        updates.unlisten(updateListener);
+        if (updateDialog != null) updateDialog.dismiss();
+        closeGuide();
         super.onDestroy();
     }
 }

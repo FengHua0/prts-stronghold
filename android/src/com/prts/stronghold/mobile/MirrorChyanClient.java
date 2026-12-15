@@ -34,8 +34,12 @@ final class MirrorChyanClient {
         this.config=config; this.secret=secret; this.transport=transport; this.dir=dir; this.nativeVersion=nativeVersion;
         this.apiBase=apiBase; this.local=local; this.product=product; refresh(); restoreStagedFromDisk();
     }
+    volatile Runnable onStateChanged;
     private synchronized void put(String key,Object value) {
+        Object before = state.opt(key);
         try { state.put(key,value==null?JSONObject.NULL:value); } catch(Exception e) { throw new IllegalStateException(e); }
+        if (onStateChanged != null && ("status".equals(key) || "downloadProgress".equals(key))
+                && !java.util.Objects.equals(before, value)) onStateChanged.run();
     }
     private synchronized void clear() {
         state=new JSONObject(); downloadUrl=hash=null; staged=null; stagedVersion=stagedSha256=null;

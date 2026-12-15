@@ -1692,6 +1692,7 @@ public class OverlayService extends Service {
     static void showAfterScan() { mainHandler().post(() -> { if (active != null) active.restoreHudAfterCapture(true); }); }
     static boolean isExpanded() { return active != null && active.expanded; }
     static boolean isServiceRunning() { return active != null; }
+    static boolean isHudRunning() { return active != null && active.hudInitialized && !active.hostOnly; }
     static void releaseHostKeepalive() {
         mainHandler().post(() -> {
             if (active != null && active.hostOnly && !LanHostServer.isEnabled()) active.stopSelf();
@@ -1996,10 +1997,20 @@ public class OverlayService extends Service {
 
     // ===== Service 生命周期 =====
 
+    private boolean updateAvailable;
+    private final Runnable updateIndicator = () -> {
+        boolean next = HotUpdateManager.getInstance(this).hasUpdate();
+        if (updateAvailable == next) return;
+        updateAvailable = next;
+        if (shouldShowFloatingChrome()) refreshRibbonContent();
+    };
+
     @Override public void onCreate() {
         super.onCreate();
         installProcessCrashGuard();
         active = this;
+        HotUpdateManager.getInstance(this).listen(updateIndicator);
+        updateIndicator.run();
         EnemyPortraitAtlas.preloadAsync(this);
         manager = (WindowManager) getSystemService(WINDOW_SERVICE);
         displayManager = (DisplayManager) getSystemService(DISPLAY_SERVICE);
@@ -2696,7 +2707,7 @@ public class OverlayService extends Service {
             landscape, usableWidth, stripLocked, expanded, leftMenuOpen, currentLeftMode(), hasMultiSeatTelemetry(snap),
             detailQuickHidden, detailAutoHidden, PrtsOcclusionAccessibilityService.hideLeft(), pickLayer != null,
             visibility.isAutoHiddenForLeft(SystemClock.elapsedRealtime(), currentRules(this)), visibility.leftStatus(currentRules(this)),
-            currentDock(), unlockChip, getResources().getDisplayMetrics().density);
+            currentDock(), unlockChip, updateAvailable, getResources().getDisplayMetrics().density);
         if (key.equals(lastRibbonContent)) {
             updateRibbonLayoutIfChanged();
             refreshFlyingBar();
@@ -2798,7 +2809,7 @@ public class OverlayService extends Service {
             ribbonExpandBtn.setTextColor(pal.accentFg);
             applyRibbonPill(ribbonExpandBtn, pal.accent, 4, pal.accent, 8);
         } else {
-            ribbonExpandBtn.setText(liteMode ? "战报/详情 ▾" : "阵容/换阵 ▾");
+            ribbonExpandBtn.setText((updateAvailable ? "● " : "") + (liteMode ? "战报/详情 ▾" : "阵容/换阵 ▾"));
             ribbonExpandBtn.setTextColor(pal.accent);
             applyRibbonPill(ribbonExpandBtn, withAlpha(pal.accent, 0x2e), 4, withAlpha(pal.accent, 0xb8), 8);
         }
@@ -5361,6 +5372,7 @@ public class OverlayService extends Service {
     }
 
     @Override public void onDestroy() {
+        HotUpdateManager.getInstance(this).unlisten(updateIndicator);
         boolean wasHostOnly = hostOnly;
         dispose();
         if (!wasHostOnly && LanHostServer.isEnabled() && !StrongholdVpnService.isRunning()) {

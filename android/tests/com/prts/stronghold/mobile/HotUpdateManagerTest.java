@@ -82,8 +82,10 @@ public final class HotUpdateManagerTest {
     private static void stage(HotUpdateManager m) throws Exception {
         m.checkForUpdates();
         check(settled(m).optJSONObject("availableUi") != null, "signed UI offered");
+        check(m.hasUpdate() && !m.snapshot(false).isNull("availableUi"), "native homepage offers verified UI");
         m.downloadAndStageUi();
         check("ready-to-restart".equals(settled(m).getString("status")), "verified slot staged");
+        check(m.hasUpdate() && !m.snapshot(false).isNull("stagedUiVersion"), "badge stays until activation");
     }
     private static void explicitNullManifestFields(File root) throws Exception {
         Fixture f = new Fixture(root);

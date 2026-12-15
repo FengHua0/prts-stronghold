@@ -180,7 +180,7 @@ export function MobileHotUpdateControl({
   }, [bridge, overlay, silent, sync, visible]);
 
   useEffect(() => {
-    if (silent || !state) return;
+    if (silent || !state || new URLSearchParams(window.location.search).has('nativeUpdates')) return;
     const stored = readHotUpdatePromptRecord();
     const decision = shouldAutoPromptHotUpdate(state, stored);
     if (decision.shouldOpen && decision.versionKey) {

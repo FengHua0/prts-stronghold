@@ -99,6 +99,7 @@ const MobileGuide = lazy(() =>
 );
 const MatchReport = lazy(() => import('./MatchReport'));
 import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
+import { consumeHomeAction } from './homeAction';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
 import {
   fetchFeedbackTickets,
@@ -420,6 +421,15 @@ export default function MobileApp(props: MobileAppProps) {
   const [zoom, setZoom] = useState(100);
   const [help, setHelp] = useState(false);
   const [lanModal, setLanModal] = useState(false);
+  useEffect(() => {
+    switch (consumeHomeAction()) {
+      case 'feedback': setTicketModalOpen(true); break;
+      case 'account': setAuthModalState({ open: true }); break;
+      case 'lan': setLanModal(true); break;
+      case 'update': setHotUpdateOpenSignal(n => n + 1); break;
+      case 'guide': dispatch({ type: 'step', step: 'plans' }); break;
+    }
+  }, []);
   const [shopTargetState, setShopTargetState] = useState(() => readShopTargetUserState());
   const [shopTargetPrefs, setShopTargetPrefs] = useState(() => readLocalShopOverlayPrefs());
   useEffect(() => subscribeShopTargets(() => {

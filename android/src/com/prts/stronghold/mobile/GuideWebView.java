@@ -106,6 +106,10 @@ final class GuideWebView {
     @SuppressLint("SetJavaScriptEnabled")
     @SuppressWarnings("deprecation")
     static WebView create(Context context, boolean overlay, final Runnable onRendererGone) {
+        return create(context, overlay, onRendererGone, "");
+    }
+
+    static WebView create(Context context, boolean overlay, final Runnable onRendererGone, String initialAction) {
         WebView view = new WebView(context) {
             @Override public void destroy() { activeViews.remove(this); super.destroy(); }
             @Override public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
@@ -253,7 +257,8 @@ final class GuideWebView {
             }
             private WebResourceResponse empty(int status, String reason) { return new WebResourceResponse("text/plain", "UTF-8", status, reason, null, new ByteArrayInputStream(new byte[0])); }
         });
-        view.loadUrl("https://" + HOST + "/index.html?mobile=1" + (overlay ? "&overlay=1" : ""));
+        view.loadUrl("https://" + HOST + "/index.html?mobile=1&nativeUpdates=1" + (overlay ? "&overlay=1" : "")
+            + (initialAction.isEmpty() ? "" : "&open=" + Uri.encode(initialAction)));
         return view;
     }
 

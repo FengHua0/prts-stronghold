@@ -51,7 +51,28 @@ final class HotUpdateManager {
     private boolean stableBootAttempted;
     private int generation;
     private MirrorChyanClient mirror;
+    private final java.util.Set<Runnable> listeners = new java.util.concurrent.CopyOnWriteArraySet<>();
+    private android.os.Handler main;
+    private final Runnable notifyState = () -> {
+        for (Runnable listener : listeners) listener.run();
+    };
+
+    void listen(Runnable listener) { listeners.add(listener); }
+    void unlisten(Runnable listener) { listeners.remove(listener); }
+
+    private void changed() {
+        if (main == null || listeners.isEmpty()) return;
+        main.removeCallbacks(notifyState);
+        main.post(notifyState);
+    }
+
+    synchronized boolean hasUpdate() {
+        return availableUi != null || nativeUpdate != null || (saved.has("pendingUi") && !"pending".equals(kind))
+            || (mirror != null && mirror.snapshot().optBoolean("hasUpdate"));
+    }
+
     private void configureMirror(Context app) {
+        main = new android.os.Handler(android.os.Looper.getMainLooper());
         File cache;
         try { cache = app.getCacheDir().getCanonicalFile(); }
         catch (IOException unavailable) { cache = app.getCacheDir(); }
@@ -65,6 +86,7 @@ final class HotUpdateManager {
             public void set(String value) { prefs.edit().putString("cdk", value).apply(); }
         }, url -> (java.net.HttpURLConnection) url.openConnection(), new File(cache, "mirrorchyan-updates"),
             product, nativeVersion, "https://mirrorchyan.com", false);
+        mirror.onStateChanged = this::changed;
     }
     private synchronized void mergeMirrorNative(JSONObject apk) throws org.json.JSONException {
         if (mirror == null) return;
@@ -93,13 +115,16 @@ final class HotUpdateManager {
             new Thread(() -> {
                 mirror.execute(false);
                 try { mergeMirrorNative(null); } catch (org.json.JSONException ignored) {}
+                changed();
             }, "mirror-check").start();
         }
     }
     void downloadNativeMirrorChyan() {
         if (mirror == null) return;
         mirror.markPending(true);
-        new Thread(() -> mirror.execute(true), "mirror-download").start();
+        new Thread(() -> {
+            try { mirror.execute(true); } finally { changed(); }
+        }, "mirror-download").start();
     }
     void installNativeMirrorChyan(Context ctx) {
         if (mirror == null) return;
@@ -387,6 +412,7 @@ final class HotUpdateManager {
     synchronized void applyPendingAndReload() {
         if (busy || "pending".equals(kind) || !saved.has("pendingUi")) return;
         try { activatePending(); reload.run(); } catch (Exception e) { fail(e); }
+        changed();
     }
     synchronized void confirmHealthy() {
         if ("pending".equals(kind)) {
@@ -407,6 +433,7 @@ final class HotUpdateManager {
                 stableBootAttempted = false;
                 cleanSlots();
             } catch (Exception e) { fail(e); }
+            changed();
             return;
         }
         if ("stable".equals(kind)) {
@@ -519,7 +546,9 @@ final class HotUpdateManager {
         return builtin.open(name);
     }
 
-    synchronized String getStateJson() {
+    synchronized String getStateJson() { return snapshot(true).toString(); }
+
+    synchronized JSONObject snapshot(boolean includeHistory) {
         try {
             JSONObject o = new JSONObject();
             o.put("nativeVersion", nativeVersion).put("uiVersion", uiVersion()).put("activeKind", kind)
@@ -532,9 +561,9 @@ final class HotUpdateManager {
             nullable(o, "stagedUiVersion", pending == null ? null : pending.opt("version"));
             JSONObject prev = saved.optJSONObject("previousUi");
             if ("pending".equals(kind) && saved.has("activeUi")) prev = saved.optJSONObject("activeUi");
-            nullable(o, "previousUiVersion", slot(prev) == null ? null : prev.opt("version"));
+            if (includeHistory) nullable(o, "previousUiVersion", slot(prev) == null ? null : prev.opt("version"));
             nullable(o, "activeData", data); nullable(o, "announcement", data == null ? null : data.opt("announcement"));
-            return o.toString();
+            return o;
         } catch (JSONException impossible) { throw new IllegalStateException(impossible); }
     }
     private static void nullable(JSONObject obj, String key, Object value) throws JSONException {
@@ -614,11 +643,12 @@ final class HotUpdateManager {
     private synchronized void start(String state, Operation operation) {
         if (busy) return;
         busy = true; status = state; error = null; progress = 0;
+        changed();
         int ticket = generation;
         new Thread(() -> {
             try { operation.run(ticket); }
             catch (Exception e) { synchronized (this) { if (ticket == generation) fail(e); } }
-            finally { synchronized (this) { busy = false; } }
+            finally { synchronized (this) { busy = false; } changed(); }
         }, "hot-update").start();
     }
     void checkForUpdates() { checkForUpdates(false); }
@@ -746,7 +776,10 @@ final class HotUpdateManager {
 
     private byte[] downloadUi(JSONObject entry) throws Exception {
         int size = entry.getInt("size");
-        return payload(entry, count -> progress = (int)(100L * count / size));
+        return payload(entry, count -> {
+            int next = (int)(100L * count / size);
+            if (progress != next) { progress = next; changed(); }
+        });
     }
     static byte[] readLimited(InputStream in, int limit) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();

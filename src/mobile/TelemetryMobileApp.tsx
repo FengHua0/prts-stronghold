@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
 import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
+import { consumeHomeAction } from './homeAction';
 import { ImageLightboxModal } from '../components/ImageLightboxModal';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
 import {
@@ -235,6 +236,15 @@ export default function TelemetryMobileApp() {
   const [lightboxImage, setLightboxImage] = useState<{ url: string; title: string } | null>(null);
   const [hotUpdateSummary, setHotUpdateSummary] = useState<MobileHotUpdateSummary | null>(null);
   const [hotUpdateOpenSignal, setHotUpdateOpenSignal] = useState(0);
+  useEffect(() => {
+    switch (consumeHomeAction()) {
+      case 'feedback': setTicketModalOpen(true); break;
+      case 'account': setAuthModalState({ open: true }); break;
+      case 'lan': setLanModal(true); break;
+      case 'update': setHotUpdateOpenSignal(n => n + 1); break;
+      case 'report': setTab('report'); setReportSubTab('match'); break;
+    }
+  }, []);
   const tabScrollRef = useRef<Partial<Record<LiteMobileTab, number>>>({
     ...(savedLiteUi?.scrollByTab ?? {}),
   });

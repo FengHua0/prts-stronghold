@@ -12,6 +12,7 @@ import {
   sendCalibrationPatch, type AndroidCalibrationPatch,
 } from './androidHudPrefs';
 import { isOverlayRuntime } from './RoundSync';
+import { consumeHomeAction } from './homeAction';
 import { listenForDrawerWake } from './useAndroidHudPrefs';
 import { emptySession, MOBILE_SESSION_KEY, mobileReducer, nextOwnershipState, restoreFavorites, restoreSession, toggleFavoriteId } from './mobileSession';
 
@@ -379,6 +380,28 @@ test('captureMatchSerial 独立判新局（不依赖 bansConfirmed），进入�
   assert.deepEqual(match2.rounds, {});
   assert.deepEqual(match2.ownedOperators, {});
 
+});
+
+test('首页深链仅消费一次，保留移动端及原生更新标记，不接管抽屉', () => {
+  const globals = globalThis as Record<string, unknown>;
+  const previous = globals.window;
+  try {
+    for (const action of ['guide', 'report', 'feedback', 'account', 'lan', 'update']) {
+      const base = 'https://app.prts.local/index.html?mobile=1&nativeUpdates=1';
+      const location = { href: `${base}&open=${action}` };
+      globals.window = { location, history: {
+        replaceState: (_state: unknown, _title: string, href: string) => { location.href = href; },
+      } };
+      assert.equal(consumeHomeAction(), action);
+      assert.equal(location.href, base);
+      assert.equal(consumeHomeAction(), null);
+      location.href = `${base}&overlay=1&open=${action}`;
+      assert.equal(consumeHomeAction(), null);
+    }
+  } finally {
+    if (previous === undefined) delete globals.window;
+    else globals.window = previous;
+  }
 });
 
 test('isOverlayRuntime 严格依赖 ?overlay=1，不受 MainActivity 注入的 window.PRTSOverlay 误导', () => {
