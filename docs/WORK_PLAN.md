@@ -104,3 +104,11 @@
 > 2026-12-15 工程验证（基线 `29bc727`）：`npm test` 退出 0，TS 528、Node 270、Python 116、Android Java 15 套通过；Node 另 1 项缺本地 OCR 截图跳过。SDK 36 两产品 `javac`、`aapt2` 通过，资源包内飞行清单与源码 SHA-256 一致（47/456）。前端 Lite → Full 构建通过，`dist` 留 `stronghold`。
 >
 > Electron 离屏加载构建产物并注入测试桥，双产品 × 四视口 × 四主题 × 三字号共 96 组通过。桌面与模拟器视口核对 HUD，手机与平板视口核对 Web 列表及 Full 跟打工具栏。未验证 Android 原生窗触控、实际切出、官服实局或签名安装。
+
+---
+
+## Batch 4–6 测试线发包与社区回复收口（2026-12-15）
+- [x] Batch 4（`92c17df`）、Batch 5（`29bc727`，含 Neon 抽审补丁）、Batch 6（`f882ca8`）全部推送 `origin/main`
+- [x] 按实装提交回复 GitHub Issue #2（`@sukiqwq`，`#issuecomment-7722971979`）
+- [x] 重编四端 `v3.3.0` 测试包（基线 `f882ca8`，含更新后的双版 Python 战报 Worker；Android Full `vc=34` 证书 `d891d4a7...` / Lite `vc=13` 证书 `f91a34e9...` + Win64 Full/Lite）归档至 `release/v3.3.0/`，直传阿里云杭州 OSS 私有测试线（`releases/test-v330-f882ca8-458c5207/`）并通过全部 4 条匿名 HTTP 206 Range GET 与 ETag 校验（未触碰任何线上公开通道；`dist/` 留 `stronghold`）
+- [ ] 待用户回家真机与官服实测通过后，统一向 `05｜发布总闸` 报送最终放行基线
