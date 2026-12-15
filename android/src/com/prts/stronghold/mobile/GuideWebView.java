@@ -193,11 +193,9 @@ final class GuideWebView {
         }
         view.addJavascriptInterface(new CaptureBridge(context.getApplicationContext()), "PRTSCapture");
         view.addJavascriptInterface(new RoundBridge(context.getApplicationContext()), "PRTSRound");
-        view.addJavascriptInterface(new LanSyncBridge(context.getApplicationContext()), "PRTSLan");
         view.addJavascriptInterface(new LanHostBridge(context.getApplicationContext()), "PRTSLanHost");
         view.addJavascriptInterface(new OverlayBridge(context.getApplicationContext(), overlay, view), "PRTSOverlay");
         view.addJavascriptInterface(updateBridge, "PRTSUpdate");
-        view.addJavascriptInterface(new DisplayBridge(context.getApplicationContext()), "PRTSDisplay");
         view.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
                 if (overlay) {
@@ -520,7 +518,17 @@ final class GuideWebView {
             OverlayService.enterStripFromBridge(locked);
         }
         @JavascriptInterface public void setFocusable(boolean focusable) {
-            OverlayService.setPanelFocusableFromBridge(focusable);
+            if (overlay) view.post(() -> OverlayService.setPanelFocusableFromBridge(view, focusable));
+        }
+        @JavascriptInterface public int occlusionStatus() {
+            if (android.os.Build.VERSION.SDK_INT < 30) return -1;
+            return PrtsOcclusionAccessibilityService.enabled() ? 1 : 0;
+        }
+        @JavascriptInterface public void openAccessibilitySettings() {
+            view.post(() -> MainActivity.openOcclusionSettings(appContext, false));
+        }
+        @JavascriptInterface public void openAppInfo() {
+            view.post(() -> MainActivity.openOcclusionSettings(appContext, true));
         }
         @JavascriptInterface public void stopScreenShare() {
             CovenantScanService.stopActive();
@@ -566,11 +574,4 @@ final class GuideWebView {
         @JavascriptInterface public void syncGuide(String guideJson) { LanHostServer.syncGuide(guideJson); }
     }
 
-    private static final class DisplayBridge {
-        private final Context context;
-        DisplayBridge(Context context) { this.context = context; }
-        @JavascriptInterface public void setSecondScreenMode(boolean enabled) {
-            MainActivity.setSecondScreenFromBridge(context, enabled);
-        }
-    }
 }

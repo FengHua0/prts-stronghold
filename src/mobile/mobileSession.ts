@@ -146,7 +146,6 @@ export function restoreSession(raw: string | null): MobileSession {
 
 export type MobileAction =
   | { type: 'applyScan'; scan: CovenantScan }
-  | { type: 'applyLanSync'; bannedCovenants: string[]; bannedOperators?: string[]; round: number; selectedCompId?: string }
   | { type: 'applyCaptureSync'; matchSerial: number; bansConfirmed: boolean; bannedCovenants: string[]; bannedOperators?: string[]; round: number }
   | { type: 'ban'; group: keyof BanPickState; name: string }
   | { type: 'step'; step: MobileStep }
@@ -179,57 +178,6 @@ export function mobileReducer(state: MobileSession, action: MobileAction): Mobil
         scanComplete: scan.complete,
         confirmedCovenants: [...covenantNames].filter(name => scan.seenCovenants.includes(name)),
         bans: { ...next.bans, bannedCovenants: scan.bannedCovenants },
-      };
-    }
-    case 'applyLanSync': {
-      const cleanBans = [...new Set(action.bannedCovenants.filter(name => covenantNames.has(name)))];
-      const hasExplicitOps = Array.isArray(action.bannedOperators);
-      const cleanOps = hasExplicitOps ? filterOperatorNames(action.bannedOperators) : [];
-      const clampedRound = Math.max(1, Math.min(15, Math.trunc(action.round || 1)));
-      const isLanNewMatch = clampedRound === 1 && (state.liveRound ?? 0) > 2;
-      const seedRounds = isLanNewMatch ? {} : state.rounds;
-      const nextLiveRound = action.round >= 1 ? clampedRound : state.liveRound;
-      const nextCompId = state.compId || (action.selectedCompId && isAcceptableCompId(action.selectedCompId) ? action.selectedCompId : null);
-      const roundChanged = Boolean(nextCompId && seedRounds[nextCompId] !== clampedRound);
-      const nextRounds = roundChanged && nextCompId ? { ...seedRounds, [nextCompId]: clampedRound } : seedRounds;
-      const applyBans = cleanBans.length > 0;
-      const applyOps = cleanOps.length > 0 || (isLanNewMatch && hasExplicitOps);
-      const nextBannedCovenants = applyBans ? cleanBans : (isLanNewMatch ? [] : state.bans.bannedCovenants);
-      const nextBannedOperators = applyOps ? cleanOps : (isLanNewMatch ? [] : state.bans.bannedOperators);
-      const bansSame = sameStringArray(state.bans.bannedCovenants, nextBannedCovenants);
-      const opsSame = sameStringArray(state.bans.bannedOperators, nextBannedOperators);
-      const scanSame = !applyBans || (
-        state.scanId === 'lan-sync'
-        && state.scanComplete === true
-        && (state.confirmedCovenants?.length ?? 0) === covenantNames.size
-      );
-      if (
-        !isLanNewMatch
-        && nextCompId === state.compId
-        && nextRounds === state.rounds
-        && nextLiveRound === state.liveRound
-        && bansSame
-        && opsSame
-        && scanSame
-      ) {
-        return state;
-      }
-      const nextBans = (bansSame && opsSame)
-        ? state.bans
-        : { bannedCovenants: nextBannedCovenants, bannedOperators: nextBannedOperators };
-      return {
-        ...state,
-        compId: nextCompId,
-        rounds: nextRounds,
-        ...(nextLiveRound ? { liveRound: nextLiveRound } : {}),
-        bans: nextBans,
-        ...(applyBans
-          ? {
-              scanId: 'lan-sync',
-              scanComplete: true,
-              confirmedCovenants: scanSame && state.confirmedCovenants ? state.confirmedCovenants : [...covenantNames],
-            }
-          : {}),
       };
     }
     case 'applyCaptureSync': {

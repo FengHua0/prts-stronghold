@@ -8,7 +8,6 @@ import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -23,8 +22,6 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
-import android.view.WindowInsetsController;
-import android.view.WindowManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
@@ -37,7 +34,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class MainActivity extends Activity {
-    static final String EXTRA_SECOND_SCREEN = "prts_second_screen";
+    static final String EXTRA_OCCLUSION_GUIDE = "prts_occlusion_guide";
     private static final int REQ_FILE_CHOOSER = 41;
     private static final int REQ_NOTIFICATIONS = 20;
     private static final String LAUNCHER_PREFS = "prts_launcher_prefs";
@@ -50,14 +47,12 @@ public class MainActivity extends Activity {
 
     private WebView guide;
     private ValueCallback<Uri[]> pendingFileChooser;
-    private LinearLayout guideControls;
     private TextView permissionBadge;
     private TextView captureErrorBanner;
     private LinearLayout checklistBody;
     private Button vpnToggleBtn;
     private Button serverSwitchBtn;
     private LinearLayout root;
-    private boolean secondScreenActive;
     private boolean overlayRequestedOnPause;
     private int guideCrashCount;
     private long lastGuideCrashMs;
@@ -84,34 +79,26 @@ public class MainActivity extends Activity {
         return d;
     }
 
-    static void setSecondScreenFromBridge(final Context context, final boolean enabled) {
-        MAIN.post(() -> {
-            if (enabled) {
-                MainActivity act = currentInstance;
-                if (act != null && !act.isFinishing() && !act.isDestroyed() && visible) {
-                    OverlayService.stopActive();
-                    if (act.guide == null) act.showGuide();
-                    act.applySecondScreenMode(true);
-                } else {
-                    try {
-                        Intent intent = new Intent(context, MainActivity.class)
-                            .putExtra(EXTRA_SECOND_SCREEN, true)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                        context.startActivity(intent);
-                        // 悬浮窗交由 onCreate/onNewIntent 真正进入主页后再停止，防国产 ROM 静默拦截后台弹窗导致双端落空
-                    } catch (RuntimeException error) {
-                        Toast.makeText(context.getApplicationContext(),
-                            "系统拦截了后台切回主界面，请手动切回本应用进入横屏副屏",
-                            Toast.LENGTH_LONG).show();
-                    }
-                }
-            } else {
-                MainActivity act = currentInstance;
-                if (act != null && !act.isFinishing() && !act.isDestroyed() && act.secondScreenActive) {
-                    act.applySecondScreenMode(false);
-                }
-            }
-        });
+    static void openOcclusionSettings(Context context, boolean info) {
+        Intent intent = info ? new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.getPackageName()))
+                : new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+        try { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+        catch (RuntimeException ignored) { Toast.makeText(context, "请从系统设置手动打开", Toast.LENGTH_SHORT).show(); }
+    }
+
+    private void showOcclusionGuide() {
+        if (Build.VERSION.SDK_INT < 30) return;
+        String message = "在无障碍设置中选择「" + getString(R.string.app_name) + "」。对局中点击后才在本机短暂看两帧，打开干员或装置详情、同盟总览和弹窗时让左标躲开，切出游戏就隐藏浮窗。"
+                + "不持续录屏，不因常驻录屏发热或隐藏通知内容。不保存或上传画面，不读取聊天和隐私文字，不模拟点击、不干预游戏。"
+                + "\n\n不开也能正常抓包看战报、显示左标、商店描框、记住校准和离局自动隐藏。看详情时可点顶栏「藏左」，看完点「显左」。";
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("无障碍智能避让（可选）")
+                .setPositiveButton("前往无障碍设置", (d, w) -> openOcclusionSettings(this, false))
+                .setNegativeButton("返回", null);
+        if (Build.VERSION.SDK_INT >= 33) {
+            message += "\n\n若提示「受限设置」：\n1. 打开应用信息 → 右上角三点 → 允许受限设置。\n2. 返回无障碍设置，再开启本应用。";
+            dialog.setNeutralButton("打开应用信息", (d, w) -> openOcclusionSettings(this, true));
+        }
+        dialog.setMessage(message).show();
     }
 
     @Override public void onCreate(Bundle savedInstanceState) {
@@ -119,23 +106,14 @@ public class MainActivity extends Activity {
         HotUpdateManager.getInstance(getApplicationContext()).checkForUpdates();
         OverlayService.installProcessCrashGuard();
         currentInstance = this;
-        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_SECOND_SCREEN, false)) {
-            OverlayService.stopActive();
-            showGuide();
-            applySecondScreenMode(true);
-        } else {
-            showHome();
-        }
+        showHome();
+        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_OCCLUSION_GUIDE, false)) showOcclusionGuide();
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (intent != null && intent.getBooleanExtra(EXTRA_SECOND_SCREEN, false)) {
-            OverlayService.stopActive();
-            if (guide == null) showGuide();
-            applySecondScreenMode(true);
-        }
+        if (intent != null && intent.getBooleanExtra(EXTRA_OCCLUSION_GUIDE, false)) showOcclusionGuide();
     }
 
     private void prepareRoot() {
@@ -183,11 +161,8 @@ public class MainActivity extends Activity {
     }
 
     private void showHome() {
-        boolean wasSecondScreen = secondScreenActive;
-        guideControls = null;
         if (guide != null) { guide.destroy(); guide = null; }
         prepareRoot();
-        if (wasSecondScreen) applySecondScreenMode(false);
 
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
@@ -302,10 +277,10 @@ public class MainActivity extends Activity {
         tipsCard.addView(label("手势与隐私说明", 12.5f, 0xffcbd5e1, true));
         TextView tipsBody = label(
             (isLite
-                ? "• 悬浮手势：进游默认显示顶栏，点「收球」缩为迷你悬浮球；单击悬浮球展开顶栏，点顶栏展开战报抽屉，切回桌面自动收球。\n"
+                ? "• 点「收球」缩为悬浮球；单击悬浮球展开顶栏，点顶栏展开战报抽屉。开启智能避让后切出游戏自动隐藏。\n"
                     + "• 本机实时抓包：基于 Android VpnService 仅旁路解析明日方舟对局包（不改包、不经外服、不影响微信等其他 App）；与梯子/加速器互斥，建议在开局前开启（对局中途开关可能触发游戏短重连）。\n"
                     + "• 实时血量、漏怪协防、出怪预告与首领伤害均由本机实时解析完成，不保存截图、不上传云端；无需无障碍权限、无需 Root。"
-                : "• 悬浮手势：进游默认显示顶栏与左侧 4 席伴生条，点「收球」缩为迷你悬浮球；单击悬浮球展开顶栏，点顶栏展开抽屉，切回桌面自动收球。\n"
+                : "• 点「收球」缩为悬浮球；单击悬浮球展开顶栏，点顶栏展开抽屉。开启智能避让后切出游戏自动隐藏。\n"
                     + "• 本机实时抓包：基于 Android VpnService 仅旁路解析明日方舟对局包（不改包、不经外服、不影响微信等其他 App）；与梯子/加速器互斥，建议在开局前开启（对局中途开关可能触发游戏短重连）。\n"
                     + "• 禁选、回合、4 席态势与商店描框均由本机实时解析完成，不保存截图、不上传云端；无需无障碍权限、无需 Root。"),
             11.8f, 0xff94a3b8, false
@@ -555,6 +530,13 @@ public class MainActivity extends Activity {
                     "允许在《明日方舟》上层展示顶栏、左框与侧边抽屉。",
                     null, false, null);
             }
+            if (Build.VERSION.SDK_INT >= 30) {
+                boolean enabled = PrtsOcclusionAccessibilityService.enabled();
+                addChecklistRow(checklistBody, enabled ? "✓" : "○", enabled ? 0xff34d399 : 0xff93c5fd,
+                        "无障碍智能避让 · " + (enabled ? "已开启" : "可选，未开启"),
+                        "看详情时让左标躲开，切出游戏隐藏浮窗。不持续录屏，不开也能正常使用「藏左」。",
+                        "查看设置", false, v -> showOcclusionGuide());
+            }
             // 2. 通知权限（Android 13+）
             if (Build.VERSION.SDK_INT >= 33 && !hasNotify) {
                 addChecklistRow(checklistBody, "▲", 0xfffbbf24,
@@ -646,14 +628,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private static final String[] ARKNIGHTS_PACKAGES = {
-        "com.hypergryph.arknights",
-        "com.hypergryph.arknights.bilibili",
-        "com.YoStarEN.Arknights",
-        "com.YoStarJP.Arknights",
-        "com.YoStarKR.Arknights",
-        "tw.txwy.and.arknights"
-    };
 
     private static String arknightsServerLabel(String pkg) {
         if ("com.hypergryph.arknights".equals(pkg)) return "官服 (鹰角)";
@@ -669,7 +643,7 @@ public class MainActivity extends Activity {
         List<String> found = new ArrayList<>();
         PackageManager pm = getPackageManager();
         if (pm == null) return found;
-        for (String pkg : ARKNIGHTS_PACKAGES) {
+        for (String pkg : OverlayOcclusion.GAMES) {
             try {
                 if (pm.getLaunchIntentForPackage(pkg) != null) found.add(pkg);
             } catch (RuntimeException ignored) {}
@@ -757,69 +731,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void applySecondScreenMode(final boolean enabled) {
-        secondScreenActive = enabled;
-        try {
-            setRequestedOrientation(enabled
-                ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-        } catch (RuntimeException ignored) {}
-        try {
-            if (getWindow() != null) {
-                if (enabled) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            }
-        } catch (RuntimeException ignored) {}
-        if (guideControls != null) {
-            guideControls.setVisibility(enabled ? View.GONE : View.VISIBLE);
-        }
-        View anchor = root != null ? root : (getWindow() != null ? getWindow().peekDecorView() : null);
-        if (anchor != null) {
-            anchor.post(() -> {
-                if (!isFinishing() && !isDestroyed()) applySystemBars(enabled);
-            });
-        }
-    }
-
-    @SuppressWarnings("deprecation")
-    private void applySystemBars(boolean immersive) {
-        try {
-            if (getWindow() == null) return;
-            View decor = getWindow().peekDecorView();
-            if (decor == null || !decor.isAttachedToWindow()) return;
-            if (Build.VERSION.SDK_INT >= 30) {
-                WindowInsetsController controller = decor.getWindowInsetsController();
-                if (controller != null) {
-                    if (immersive) {
-                        controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                        controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
-                    } else {
-                        controller.show(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
-                    }
-                }
-            } else {
-                if (immersive) {
-                    decor.setSystemUiVisibility(
-                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                            | View.SYSTEM_UI_FLAG_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    );
-                } else {
-                    decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
-                }
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    @Override public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && secondScreenActive) applySystemBars(true);
-    }
-
     private void showGuide() {
-        final boolean keepSecondScreen = secondScreenActive;
         boolean isLite = isLiteMode();
         if (guide != null) {
             try { guide.destroy(); } catch (Throwable ignored) {}
@@ -850,7 +762,6 @@ public class MainActivity extends Activity {
         floatButton.setOnClickListener(v -> startOverlay());
         controls.addView(floatButton, new LinearLayout.LayoutParams(0, dp(38), 2));
 
-        guideControls = controls;
         root.addView(controls);
         guide = GuideWebView.create(this, false, () -> {
             if (isFinishing() || isDestroyed()) return;
@@ -867,7 +778,6 @@ public class MainActivity extends Activity {
             }
         });
         root.addView(guide, new LinearLayout.LayoutParams(-1, 0, 1));
-        if (keepSecondScreen) applySecondScreenMode(true);
     }
 
     @Override protected void onResume() {
@@ -934,11 +844,6 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (secondScreenActive) {
-            LanSyncBridge.disconnectStatic();
-            applySecondScreenMode(false);
-            return;
-        }
         if (guide != null) showHome();
         else super.onBackPressed();
     }

@@ -229,29 +229,13 @@ public final class OverlayRoundContinuityTest {
     }
 
     private static void testRibbonWidthBudget() {
-        // 1. 宽屏充裕空间：标题与拿牌芯片全显，总宽不超过上限且完整保留所有固定动作钮（含最右端「收球」）
-        OverlayService.RibbonFlexibleAllocation wide = OverlayService.computeRibbonFlexibleAllocation(
-            820, 380, true, 140, 112, 42, 6, true, 64, 5);
-        check(wide.showChips && wide.titleMaxWidth == 112 && wide.totalWidth == 380 + 112 + 6 + 64 + 5,
-            "Wide landscape keeps chips + full capped title + all fixed buttons");
-
-        // 2. 中等横屏（类似模拟器/小平板 500dp）：芯片+全标题会超宽，优先降级芯片保留标题，总宽严格 <= maxRibbonWidth，绝不挤压「收球」
-        OverlayService.RibbonFlexibleAllocation medium = OverlayService.computeRibbonFlexibleAllocation(
-            490, 380, true, 140, 112, 42, 6, true, 72, 5);
-        check(!medium.showChips && medium.titleMaxWidth == 104 && medium.totalWidth <= 490,
-            "Medium landscape drops chips cleanly to protect fixed buttons including 收缩收球");
-
-        // 3. 紧凑横屏：连最小标题都放不下时隐藏标题，仍保证 fixedWidth（含「收球」）完整无裁剪
-        OverlayService.RibbonFlexibleAllocation tight = OverlayService.computeRibbonFlexibleAllocation(
-            410, 380, true, 140, 112, 42, 6, true, 72, 5);
-        check(!tight.showChips && tight.titleMaxWidth == 0 && tight.totalWidth == 380,
-            "Tight landscape hides flexible title instead of crushing rightmost button");
-
-        // 4. 极窄异常视口（maxRibbonWidth < fixedWidth）：仍保持 fixedWidth 不为负且不显示弹性区
-        OverlayService.RibbonFlexibleAllocation extreme = OverlayService.computeRibbonFlexibleAllocation(
-            260, 300, true, 100, 82, 42, 6, false, 0, 5);
-        check(!extreme.showChips && extreme.titleMaxWidth == 0 && extreme.totalWidth == 300,
-            "Extreme narrow viewport preserves fixedWidth without negative budget");
+        for (int width : new int[]{360, 410, 490, 640, 720, 820, 1024, 1280}) {
+            for (int density : new int[]{1, 2, 3}) {
+                int budget = OverlayService.ribbonTitleBudget((width - 16) * density, 380 * density, 6 * density, 42 * density);
+                check(budget == (width >= 444 ? (width - 402) * density : 0),
+                        "fixed buttons before title, no chip reservation: " + width + "@" + density);
+            }
+        }
     }
 
     private static void testOcrConsent() {
@@ -281,6 +265,20 @@ public final class OverlayRoundContinuityTest {
         check(OverlayService.buildPanelWindowFlags(false, false) == blurred, "expanded drawer accepts touches");
         check(OverlayService.buildPanelWindowFlags(false, true) == hidden
                 && OverlayService.buildPanelWindowFlags(true, true) == hidden, "hidden drawer cannot intercept taps or IME");
+        OverlayService.PanelImeState ime = new OverlayService.PanelImeState();
+        ime.request(true);
+        check(ime.flags(true) == base && !ime.consumeShow(false) && ime.pendingImeShow, "first down waits for WMS");
+        check(!ime.keyboardClosed(false) && ime.consumeShow(true) && !ime.consumeShow(true), "show once after window focus");
+        int first = ime.requestId;
+        check(!ime.keyboardClosed(true) && ime.keyboardClosed(false), "IME dismissal after showing");
+        ime.request(false);
+        check(ime.flags(true) == blurred && first != ime.requestId, "dismissal cancels one-frame retry");
+        for (boolean expanded : new boolean[]{true, false}) {
+            ime.request(true);
+            ime.request(false);
+            check(!ime.consumeShow(true) && ime.flags(expanded) == (expanded ? blurred : hidden),
+                    "outside, blur or collapse before focus must not show IME");
+        }
         check(OverlayService.drawerRecovery(false, android.view.View.GONE, 4) == OverlayService.DrawerRecovery.DEFER,
                 "hidden LMK defers creation without triggering a failure screen");
         check(OverlayService.drawerRecovery(true, android.view.View.INVISIBLE, 1) == OverlayService.DrawerRecovery.DEFER,
@@ -401,7 +399,7 @@ public final class OverlayRoundContinuityTest {
         check("endfield".equals(OverlayService.normalizeHudTheme("endfield")), "theme endfield");
         check("closure".equals(OverlayService.normalizeHudTheme("nope")), "theme invalid -> closure");
 
-        check("左标:自动 ▾".equals(OverlayService.leftModeButtonLabel("auto")), "label auto");
+        check("左标:随阶段 ▾".equals(OverlayService.leftModeButtonLabel("auto")), "stage mode is not occlusion");
         check("左标:盟约 ▾".equals(OverlayService.leftModeButtonLabel("bonds")), "label bonds");
         check("左标:漏兜 ▾".equals(OverlayService.leftModeButtonLabel("leak")), "label leak");
         check("左标:DPS ▾".equals(OverlayService.leftModeButtonLabel("dps")), "label dps");

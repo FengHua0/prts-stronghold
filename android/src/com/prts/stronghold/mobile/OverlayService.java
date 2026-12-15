@@ -60,13 +60,13 @@ import java.util.Set;
 
 /**
  * PRTS 悬浮战术终端服务（HUD 2.0 · v9 三层零干扰架构）：
- * 1. 第 1 层（极顶边 y=0 25~26dp 原生丝带 + [左标:自动 ▾] 五项直选下拉菜单）：
+ * 1. 第 1 层（极顶边原生丝带 + 左标视图菜单）：
  *    默认顶中（支持顶中/顶右/顶左），跟随四套终端主题配色，独立 WRAP_CONTENT 窗口零拦截；
  * 2. 第 2 层（左侧 4 队友阶段自适应纯穿透伴生条，x≈7.1%, y≈22%~63%）：
  *    独立 FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE 窗口，默认极简半透风（可选磨砂卡片风），
  *    随备战/交战/R14+首领战自动切换盟约/漏兜/DPS，单人局或关闭时彻底卸载不占画面；
- * 3. 第 3 层（右缘 6dp 隐形滑条 / 经典 48dp 悬浮球兼容 + 47%↔74% 右侧抽屉）：
- *    点击/左划右缘滑条或顶边「阵容/换阵 ▾」秒呼出侧边抽屉，点左侧游戏空白区通过
+ * 3. 第 3 层（悬浮球与右侧抽屉）：
+ *    点击顶边「阵容/换阵 ▾」呼出侧边抽屉，点左侧游戏空白区通过
  *    FLAG_WATCH_OUTSIDE_TOUCH 立即收起，严禁全屏透明包装层（Android 12+ 零断触）。
  */
 public class OverlayService extends Service {
@@ -340,7 +340,7 @@ public class OverlayService extends Service {
     }
 
     private static final String[][] LEFT_MODE_OPTIONS = {
-        { "auto", "自动跟随", "随阶段切换" },
+        { "auto", "跟随阶段", "随回合切换" },
         { "bonds", "锁定盟约", "本数+盟约" },
         { "leak", "锁定漏兜", "漏怪+兜底" },
         { "dps", "锁定 DPS", "首领伤害条" },
@@ -430,7 +430,6 @@ public class OverlayService extends Service {
     private DisplayManager displayManager;
     private boolean displayListenerRegistered = false;
     private String lastRibbonLayoutKey = "";
-    private String lastRibbonChipsKey = "";
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int displayId) {}
         @Override public void onDisplayRemoved(int displayId) {
@@ -449,14 +448,13 @@ public class OverlayService extends Service {
         }
     };
 
-    // Layer 1: 极顶边居中原生丝带 + [左标:自动 ▾] 下拉菜单 + [收球] 最小化按钮
+    // Layer 1: 顶栏、左标视图菜单与收球按钮
     private LinearLayout ribbonView;
     private WindowManager.LayoutParams ribbonParams;
     private TextView ribbonBrandView;
     private LinearLayout ribbonRoundBox;
     private TextView ribbonRoundText;
     private TextView ribbonCompTitle;
-    private LinearLayout ribbonOpChips;
     private TextView ribbonLeftModeBtn;
     private TextView ribbonQuickHideLeftBtn;
     private TextView ribbonExpandBtn;
@@ -561,10 +559,7 @@ public class OverlayService extends Service {
     private LinearLayout leftCompanionView;
     private WindowManager.LayoutParams leftCompanionParams;
 
-    // Layer 3: 右缘 6dp 隐形滑条 / 经典 48dp 悬浮球 + 侧边抽屉
-    private FrameLayout edgeHandle;
-    private View edgeHandleBar;
-    private WindowManager.LayoutParams edgeHandleParams;
+    // Layer 3: 悬浮球与侧边抽屉
     private TextView ball;
     private WindowManager.LayoutParams ballParams;
     private LinearLayout panel;
@@ -586,10 +581,10 @@ public class OverlayService extends Service {
     private volatile boolean ribbonMinimizedToBall = false;
     private volatile boolean portraitBallCollapsed = true;
     private boolean stripManualStepped = false;
-    private boolean panelFocusable = false;
+    private final PanelImeState panelIme = new PanelImeState();
     private boolean panelDragging;
     private final Runnable dismissDrawerTask = () -> {
-        if (expanded && !panelFocusable && pickLayer == null) collapseDrawer();
+        if (expanded && !panelIme.focusable && pickLayer == null) collapseDrawer();
     };
     private int usableWidth;
     private int usableHeight;
@@ -645,6 +640,7 @@ public class OverlayService extends Service {
                 if (shopHiddenByProbe && !shopVisibility.hidden(now)) refreshShopOverlay();
                 if (expireStaleDetailAutoHidden(now)) {
                     refreshLeftCompanion();
+                    refreshShopOverlay();
                     refreshRibbonContent();
                 }
             }
@@ -669,7 +665,27 @@ public class OverlayService extends Service {
     }
 
     private boolean shouldShowFloatingChrome() {
-        return hudInitialized && !hiddenForCapture && !hostAppForeground && displayInteractive && frames.visible();
+        return hudInitialized && !hiddenForCapture && !hostAppForeground && displayInteractive && frames.visible()
+                && !PrtsOcclusionAccessibilityService.away();
+    }
+
+    static boolean canProbeOcclusion() {
+        OverlayService s = active;
+        return s != null && s.liveHudReady() && s.canSampleHud()
+                && (shopHighlight || !"off".equals(s.currentLeftMode()));
+    }
+
+    static void refreshOcclusion() {
+        OverlayService s = active;
+        if (s != null && s.hudInitialized && s.pickLayer == null) s.refreshStripAndBallContent();
+    }
+
+    static void onOcclusionServiceChanged(boolean windowChanged) {
+        OverlayService s = active;
+        if (s == null || !s.hudInitialized) return;
+        if (windowChanged) s.syncChromeVisibility();
+        else refreshOcclusion();
+        s.notifyWebHudPrefsChanged();
     }
 
     private void safeRemoveView(View view) {
@@ -697,7 +713,10 @@ public class OverlayService extends Service {
             dismissLeftModeMenu();
             removeFirstFrameBar();
             hidePanel();
-            for (View view : new View[]{panel, ribbonView, leftCompanionView, shopOverlayView, edgeHandle, ball, unlockChip}) {
+            PrtsOcclusionAccessibilityService.reset();
+            detachLeftCompanion();
+            detachShopOverlay();
+            for (View view : new View[]{panel, ribbonView, ball, unlockChip}) {
                 safeRemoveView(view);
             }
             endCalibration("显示已中断，校准已取消");
@@ -1094,6 +1113,7 @@ public class OverlayService extends Service {
             OverlayService s = active;
             if (s != null) {
                 s.refreshLeftCompanion();
+                s.refreshShopOverlay();
                 s.refreshRibbonContent();
             }
         });
@@ -1217,7 +1237,7 @@ public class OverlayService extends Service {
         if ("leak".equals(m)) return "左标:漏兜 ▾";
         if ("dps".equals(m)) return "左标:DPS ▾";
         if ("off".equals(m)) return "左标:已关 ▾";
-        return "左标:自动 ▾";
+        return "左标:随阶段 ▾";
     }
 
     static String resolveEffectiveLeftCompanionView(
@@ -1856,6 +1876,7 @@ public class OverlayService extends Service {
         if (active != null) {
             String nextPhaseKey = snap == null ? "" : (snap.currentRound + "|" + (snap.phase == null ? "" : snap.phase));
             if (!nextPhaseKey.equals(active.lastCompanionPhaseKey)) {
+                PrtsOcclusionAccessibilityService.reset();
                 interruptVisualSampling();
                 shopVisibility.reset();
                 active.lastCompanionPhaseKey = nextPhaseKey;
@@ -1887,8 +1908,8 @@ public class OverlayService extends Service {
         mainHandler().post(() -> { if (active != null) active.enterStrip(locked); });
     }
 
-    static void setPanelFocusableFromBridge(final boolean focusable) {
-        mainHandler().post(() -> { if (active != null) active.setPanelFocusable(focusable); });
+    static void setPanelFocusableFromBridge(WebView source, boolean focusable) {
+        if (active != null && active.web == source) active.setPanelFocusable(focusable);
     }
 
     // ===== 绘图与尺寸辅助 =====
@@ -2029,7 +2050,6 @@ public class OverlayService extends Service {
             portraitBallCollapsed = !isLandscapeScreen();
             synchronized (HUD_PREFS_LOCK) { hudLegacyBall = false; }
             createRibbon();
-            createEdgeHandle();
             createBall();
             mainHandler().postDelayed(() -> {
                 if (active == this && panel == null && hudInitialized) {
@@ -2137,6 +2157,7 @@ public class OverlayService extends Service {
         boolean changed = !screen.sameLayout(measuredScreen) || displayInteractive != interactive;
         displayInteractive = interactive;
         if (changed) {
+            PrtsOcclusionAccessibilityService.reset();
             removeFirstFrameBar();
             guideRows = guideSlots = 0;
             if (pickLayer != null) endCalibration("屏幕已变化，校准已取消");
@@ -2196,11 +2217,19 @@ public class OverlayService extends Service {
         }
     }
 
-    // ===== Layer 1: 极顶边居中原生丝带 + [左标:自动 ▾] 五项直选下拉 + [收球] =====
+    // ===== Layer 1: 顶栏 =====
 
     private void createRibbon() {
         final int itemH = dp(26);
-        ribbonView = new LinearLayout(this);
+        ribbonView = new LinearLayout(this) {
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                    PrtsOcclusionAccessibilityService.onGameTouch();
+                    return true;
+                }
+                return super.dispatchTouchEvent(event);
+            }
+        };
         ribbonView.setOrientation(LinearLayout.HORIZONTAL);
         ribbonView.setGravity(Gravity.CENTER_VERTICAL);
         ribbonView.setPadding(dp(8), dp(4), dp(8), dp(4));
@@ -2280,16 +2309,7 @@ public class OverlayService extends Service {
         titleLp.leftMargin = dp(6);
         ribbonView.addView(ribbonCompTitle, titleLp);
 
-        // 4. 宽屏可选抓牌微缩芯片（≤2枚）
-        ribbonOpChips = new LinearLayout(this);
-        ribbonOpChips.setOrientation(LinearLayout.HORIZONTAL);
-        ribbonOpChips.setGravity(Gravity.CENTER_VERTICAL);
-        bindRibbonButton(ribbonOpChips, this::toggleDrawer);
-        LinearLayout.LayoutParams chipsLp = new LinearLayout.LayoutParams(-2, itemH);
-        chipsLp.leftMargin = dp(5);
-        ribbonView.addView(ribbonOpChips, chipsLp);
-
-        // 5. [左标:自动 ▾] 直选下拉触发钮 + [藏左/显左] 一键暂隐避让钮（查看干员详情时单点秒藏，换阶段自动恢复）
+        // 左标视图与手动暂隐分别操作。
         ribbonLeftModeBtn = new TextView(this);
         ribbonLeftModeBtn.setTextSize(10f);
         ribbonLeftModeBtn.setTypeface(prtsSans(true));
@@ -2313,7 +2333,8 @@ public class OverlayService extends Service {
         ribbonQuickHideLeftBtn.setContentDescription("一键暂隐或恢复左侧伴生条，查看干员详情不遮挡");
         bindRibbonButton(ribbonQuickHideLeftBtn, () -> {
             if (pickLayer != null) return;
-            if (!detailQuickHidden && !visibility.isLeftAllowed(safeNowMs(), currentRules(this))) {
+            if (!detailQuickHidden && (!visibility.isLeftAllowed(safeNowMs(), currentRules(this))
+                    || PrtsOcclusionAccessibilityService.hideLeft())) {
                 Toast.makeText(this, "左框已自动避让", Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -2328,6 +2349,7 @@ public class OverlayService extends Service {
                 detailQuickHidden = true;
             }
             refreshLeftCompanion();
+            refreshShopOverlay();
             refreshRibbonContent();
         });
         LinearLayout.LayoutParams qhLp = new LinearLayout.LayoutParams(-2, itemH);
@@ -2368,13 +2390,22 @@ public class OverlayService extends Service {
         applyRibbonDockLayoutParams();
 
         // 穿透解锁小钮（保留 enterStrip(true) 兼容路径）
-        unlockChip = new TextView(this);
+        unlockChip = new TextView(this) {
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                    if (stripLocked) PrtsOcclusionAccessibilityService.onGameTouch();
+                    return true;
+                }
+                return super.dispatchTouchEvent(event);
+            }
+        };
         unlockChip.setText("解锁");
         unlockChip.setTextSize(10.5f);
         unlockChip.setTypeface(prtsSans(true));
         unlockChip.setGravity(Gravity.CENTER);
         unlockChip.setContentDescription("解锁触控穿透丝带");
         unlockParams = params(dp(42), dp(25), false, true);
+        unlockParams.flags |= WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
         unlockChip.setOnClickListener(v -> setStripLocked(false));
 
         refreshStripAndBallContent();
@@ -2392,6 +2423,7 @@ public class OverlayService extends Service {
         // 横屏额外下移至 y=10dp + 34dp 高（落区 10..44dp），避开贴边防误触同时不挡方舟盟约图标
         ribbonParams.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
             | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
             | (stripLocked ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE : 0);
         ribbonParams.y = landscape ? dp(10) : dp(6);
         if (!landscape) {
@@ -2544,6 +2576,21 @@ public class OverlayService extends Service {
             leftMenuView.addView(shopRow, new LinearLayout.LayoutParams(-1, -2));
         }
 
+        if (Build.VERSION.SDK_INT >= 30) {
+            TextView avoidance = new TextView(this);
+            avoidance.setText("无障碍智能避让 · " + (PrtsOcclusionAccessibilityService.enabled() ? "已开" : "未开"));
+            avoidance.setTextSize(11);
+            avoidance.setTextColor(pal.sec);
+            avoidance.setPadding(dp(8), dp(7), dp(8), dp(7));
+            avoidance.setOnClickListener(v -> {
+                dismissLeftModeMenu();
+                try {
+                    startActivity(new Intent(this, MainActivity.class).putExtra(MainActivity.EXTRA_OCCLUSION_GUIDE, true)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP));
+                } catch (RuntimeException ignored) { Toast.makeText(this, "请在应用首页查看避让设置", Toast.LENGTH_SHORT).show(); }
+            });
+            leftMenuView.addView(avoidance, new LinearLayout.LayoutParams(-1, -2));
+        }
         int menuW = dp(176);
         leftMenuParams = new WindowManager.LayoutParams(
             menuW,
@@ -2679,43 +2726,6 @@ public class OverlayService extends Service {
         ribbonCompTitle.setTextColor(pal.text);
         boolean hideTitleOnUltraNarrow = !landscape && usableWidth < dp(360);
         ribbonCompTitle.setVisibility(hideTitleOnUltraNarrow ? View.GONE : View.VISIBLE);
-        ribbonCompTitle.setMaxWidth(!landscape ? dp(82) : (usableWidth >= dp(720) ? dp(112) : dp(72)));
-
-        // 宽屏横屏下展示最多 2 枚本回合重点拿牌芯片，内容未变时不重建视图避免打断触控
-        boolean showChips = activeRound > 0 && landscape && !liteMode && hasComp && usableWidth >= dp(760)
-            && !pendingGrabHint.isEmpty() && !pendingGrabHint.contains("已齐");
-        String chipsKey = showChips ? (pal.accent + "|" + pendingGrabHint) : "NONE";
-        if (!chipsKey.equals(lastRibbonChipsKey)) {
-            lastRibbonChipsKey = chipsKey;
-            ribbonOpChips.removeAllViews();
-            if (showChips) {
-                String[] parts = pendingGrabHint.split("[·,，、/]+");
-                int added = 0;
-                for (String rawPart : parts) {
-                    String name = rawPart == null ? "" : rawPart.trim();
-                    if (name.isEmpty()) continue;
-                    TextView chip = new TextView(this);
-                    chip.setText(name.length() > 5 ? name.substring(0, 5) : name);
-                    chip.setTextSize(9f);
-                    chip.setTypeface(prtsSans(true));
-                    chip.setGravity(Gravity.CENTER);
-                    chip.setIncludeFontPadding(false);
-                    chip.setSingleLine(true);
-                    chip.setTextColor(added == 0 ? pal.accent : pal.textSec);
-                    chip.setPadding(dp(4), dp(2), dp(4), dp(2));
-                    chip.setBackground(background(pal.cardBg, 3, added == 0 ? withAlpha(pal.accent, 0xa8) : pal.line));
-                    LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
-                    if (added > 0) clp.leftMargin = dp(3);
-                    ribbonOpChips.addView(chip, clp);
-                    added++;
-                    if (added >= 2) break;
-                }
-                ribbonOpChips.setVisibility(added > 0 ? View.VISIBLE : View.GONE);
-            } else {
-                ribbonOpChips.setVisibility(View.GONE);
-            }
-        }
-
         String curLeftMode = currentLeftMode();
         ribbonLeftModeBtn.setText(leftModeButtonLabel(curLeftMode));
         ribbonLeftModeBtn.setVisibility((stripLocked || !landscape) ? View.GONE : View.VISIBLE);
@@ -2735,7 +2745,7 @@ public class OverlayService extends Service {
                 && snap != null && snap.vpnRunning && activeRound > 0 && hasMultiSeatTelemetry(snap);
             ribbonQuickHideLeftBtn.setVisibility(showQuickHide ? View.VISIBLE : View.GONE);
             if (showQuickHide) {
-                boolean autoHiddenLeft = detailAutoHidden
+                boolean autoHiddenLeft = detailAutoHidden || PrtsOcclusionAccessibilityService.hideLeft()
                     || visibility.isAutoHiddenForLeft(SystemClock.elapsedRealtime(), currentRules(this));
                 if (pickLayer != null) {
                     ribbonQuickHideLeftBtn.setText("校准中");
@@ -2746,7 +2756,8 @@ public class OverlayService extends Service {
                     ribbonQuickHideLeftBtn.setTextColor(pal.accentFg);
                     applyRibbonPill(ribbonQuickHideLeftBtn, pal.accent, 4, pal.accent, 7);
                 } else if (autoHiddenLeft) {
-                    ribbonQuickHideLeftBtn.setText(detailAutoHidden ? "已避让" : visibility.leftStatus(currentRules(this)));
+                    ribbonQuickHideLeftBtn.setText(detailAutoHidden || PrtsOcclusionAccessibilityService.hideLeft()
+                            ? "已避让" : visibility.leftStatus(currentRules(this)));
                     ribbonQuickHideLeftBtn.setTextColor(pal.sec);
                     applyRibbonPill(ribbonQuickHideLeftBtn, withAlpha(pal.sec, 0x24), 4, withAlpha(pal.sec, 0x88), 7);
                 } else {
@@ -2778,63 +2789,9 @@ public class OverlayService extends Service {
             unlockChip.setTextColor(pal.accent);
             unlockChip.setBackground(background(pal.solidBg, 4, pal.accent));
         }
-        applyRibbonWidthBudget(landscape, hideTitleOnUltraNarrow, showChips);
+        applyRibbonWidthBudget(hideTitleOnUltraNarrow);
         ribbonView.requestLayout();
         updateRibbonLayoutIfChanged();
-    }
-
-    /** 顶栏弹性区（阵容标题 + 拿牌芯片）的纯预算结果，保证固定动作钮（含最右端「收球」）永远完整不被挤压。 */
-    static final class RibbonFlexibleAllocation {
-        final boolean showChips;
-        final int titleMaxWidth;
-        final int totalWidth;
-        RibbonFlexibleAllocation(boolean showChips, int titleMaxWidth, int totalWidth) {
-            this.showChips = showChips;
-            this.titleMaxWidth = titleMaxWidth;
-            this.totalWidth = totalWidth;
-        }
-    }
-
-    static RibbonFlexibleAllocation computeRibbonFlexibleAllocation(
-            int maxRibbonWidth,
-            int fixedWidth,
-            boolean wantTitle,
-            int desiredTitleWidth,
-            int desiredTitleMax,
-            int minTitleWidth,
-            int titleMargin,
-            boolean wantChips,
-            int chipsWidth,
-            int chipsMargin) {
-        int cap = Math.max(fixedWidth, maxRibbonWidth);
-        int avail = Math.max(0, cap - fixedWidth);
-        boolean showChips = false;
-        int titleMax = 0;
-
-        int chipsTotal = (wantChips && chipsWidth > 0) ? (chipsWidth + chipsMargin) : 0;
-        if (chipsTotal > 0) {
-            if (wantTitle && desiredTitleWidth > 0) {
-                int remForTitle = avail - chipsTotal - titleMargin;
-                if (remForTitle >= minTitleWidth) {
-                    showChips = true;
-                    titleMax = Math.min(desiredTitleMax, remForTitle);
-                }
-            } else if (avail >= chipsTotal) {
-                showChips = true;
-            }
-        }
-        if (!showChips && wantTitle && desiredTitleWidth > 0) {
-            int remForTitle = avail - titleMargin;
-            if (remForTitle >= minTitleWidth) {
-                titleMax = Math.min(desiredTitleMax, remForTitle);
-            }
-        }
-        int usedChips = showChips ? chipsTotal : 0;
-        int usedTitle = (titleMax > 0 && wantTitle && desiredTitleWidth > 0)
-            ? (Math.min(desiredTitleWidth, titleMax) + titleMargin)
-            : 0;
-        int total = Math.min(cap, fixedWidth + usedTitle + usedChips);
-        return new RibbonFlexibleAllocation(showChips, titleMax, total);
     }
 
     private static int measureRibbonChildWidth(View view, boolean includeMargins) {
@@ -2849,9 +2806,14 @@ public class OverlayService extends Service {
         return Math.max(0, w);
     }
 
-    private void applyRibbonWidthBudget(boolean landscape, boolean hideTitleOnUltraNarrow, boolean chipsAvailable) {
+    static int ribbonTitleBudget(int maxWidth, int fixed, int margin, int minimum) {
+        int remaining = maxWidth - fixed - margin;
+        return remaining >= minimum ? remaining : 0;
+    }
+
+    private void applyRibbonWidthBudget(boolean hideTitleOnUltraNarrow) {
         if (ribbonView == null || ribbonParams == null) return;
-        int maxRibbonW = Math.max(dp(240), usableWidth - dp(16));
+        int maxRibbonW = Math.max(dp(240), usableWidth - Math.max(dp(16), ribbonParams.x * 2));
         int fixedW = ribbonView.getPaddingLeft() + ribbonView.getPaddingRight()
             + measureRibbonChildWidth(ribbonBrandView, true)
             + measureRibbonChildWidth(ribbonRoundBox, true)
@@ -2859,52 +2821,13 @@ public class OverlayService extends Service {
             + measureRibbonChildWidth(ribbonQuickHideLeftBtn, true)
             + measureRibbonChildWidth(ribbonExpandBtn, true)
             + measureRibbonChildWidth(ribbonMinimizeBtn, true);
-
-        boolean wantTitle = !hideTitleOnUltraNarrow;
-        int desiredTitleMax = !landscape ? dp(82) : (usableWidth >= dp(720) ? dp(112) : dp(72));
-        int desiredTitleW = 0;
-        if (wantTitle && ribbonCompTitle != null) {
-            ribbonCompTitle.setVisibility(View.VISIBLE);
-            ribbonCompTitle.setMaxWidth(Integer.MAX_VALUE);
-            desiredTitleW = measureRibbonChildWidth(ribbonCompTitle, false);
-        }
-
-        boolean wantChips = chipsAvailable && ribbonOpChips != null && ribbonOpChips.getChildCount() > 0;
-        int chipsRawW = 0;
-        if (wantChips) {
-            ribbonOpChips.setVisibility(View.VISIBLE);
-            chipsRawW = measureRibbonChildWidth(ribbonOpChips, false);
-        }
-
-        RibbonFlexibleAllocation alloc = computeRibbonFlexibleAllocation(
-            maxRibbonW,
-            fixedW,
-            wantTitle,
-            desiredTitleW,
-            desiredTitleMax,
-            dp(42),
-            dp(6),
-            wantChips,
-            chipsRawW,
-            dp(5)
-        );
-
-        if (ribbonOpChips != null) {
-            ribbonOpChips.setVisibility(alloc.showChips ? View.VISIBLE : View.GONE);
-        }
-        if (ribbonCompTitle != null) {
-            if (alloc.titleMaxWidth > 0 && wantTitle) {
-                ribbonCompTitle.setVisibility(View.VISIBLE);
-                ribbonCompTitle.setMaxWidth(alloc.titleMaxWidth);
-            } else {
-                ribbonCompTitle.setVisibility(View.GONE);
-            }
-        }
-
+        int titleWidth = hideTitleOnUltraNarrow ? 0 : ribbonTitleBudget(maxRibbonW, fixedW, dp(6), dp(42));
+        ribbonCompTitle.setVisibility(titleWidth > 0 ? View.VISIBLE : View.GONE);
+        ribbonCompTitle.setMaxWidth(titleWidth);
         // 用无约束重测后的精确像素宽写入 WindowManager.LayoutParams.width（告别 WRAP_CONTENT 缓存旧宽挤压末尾「收球」）
         int unspec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
         ribbonView.measure(unspec, unspec);
-        int measuredW = Math.max(alloc.totalWidth, ribbonView.getMeasuredWidth() + dp(2));
+        int measuredW = ribbonView.getMeasuredWidth() + dp(2);
         ribbonParams.width = Math.min(maxRibbonW, Math.max(fixedW, measuredW));
     }
 
@@ -3043,13 +2966,9 @@ public class OverlayService extends Service {
             detachLeftCompanion();
             return;
         }
-        if (now < finishHiddenUntil || !visibility.isLeftAllowed(now, rules)
+        if (now < finishHiddenUntil || !visibility.isLeftAllowed(now, rules) || PrtsOcclusionAccessibilityService.hideLeft()
                 || shouldHideLeftCompanionForDetail(detailAutoHidden, detailQuickHidden)) {
-            if (leftCompanionView != null && leftCompanionView.getVisibility() == View.VISIBLE) {
-                leftCompanionView.setVisibility(View.INVISIBLE);
-                if (shopOverlayParams == null) removeFirstFrameBar();
-                reconcilePassThroughOverlayAlphas(null, null);
-            }
+            detachLeftCompanion();
             return;
         }
         BattleCaptureState.TelemetrySnapshot snap = liveTelemetry;
@@ -3450,7 +3369,7 @@ public class OverlayService extends Service {
         return track;
     }
 
-    // ===== Layer 3: 右缘 6dp 隐形滑条 / 经典 48dp 悬浮球 + 右侧抽屉 =====
+    // ===== Layer 3: 悬浮球与右侧抽屉 =====
 
     static int normalizeCutoutMarginPct(int pct) {
         return Math.max(-1, Math.min(12, pct));
@@ -3799,7 +3718,7 @@ public class OverlayService extends Service {
         }
         try {
             pickLayer = new PickLayer(board, shelf, left, fromConfirmation);
-            safeRemoveView(leftCompanionView);
+            detachLeftCompanion();
             detachShopOverlay();
             WindowManager.LayoutParams lp = params(fullScreenWidth, fullScreenHeight, true, true);
             lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
@@ -4151,6 +4070,7 @@ public class OverlayService extends Service {
         OverlayVisibilityRules rules = currentRules(this);
         shopHiddenByProbe = shopVisibility.hidden(now);
         if (!liveHudReady() || !frames.shopLive(liveTelemetry) || !shopHighlight
+                || PrtsOcclusionAccessibilityService.hideShop() || detailAutoHidden
                 || now < finishHiddenUntil || !visibility.isShopAllowed(now, rules)
                 || maxObscuringOpacityForTouch() <= 0f) {
             detachShopOverlay();
@@ -4276,72 +4196,6 @@ public class OverlayService extends Service {
         }
     }
 
-    private void createEdgeHandle() {
-        edgeHandle = new FrameLayout(this);
-        edgeHandleBar = new View(this);
-        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(dp(4), FrameLayout.LayoutParams.MATCH_PARENT);
-        barLp.gravity = Gravity.END;
-        barLp.rightMargin = dp(2);
-        edgeHandle.addView(edgeHandleBar, barLp);
-
-        edgeHandleParams = params(dp(10), Math.max(dp(96), Math.round(usableHeight * 0.36f)), false, true);
-        updateEdgeHandleGeometryAndTheme();
-
-        final int slop = ViewConfiguration.get(this).getScaledTouchSlop();
-        final int swipeThreshold = dp(18);
-        edgeHandle.setOnTouchListener(new View.OnTouchListener() {
-            float downX, downY;
-            boolean triggered;
-
-            @Override public boolean onTouch(View v, MotionEvent event) {
-                int action = event.getActionMasked();
-                trackHudGesture(action);
-                if (action == MotionEvent.ACTION_DOWN) {
-                    downX = event.getRawX();
-                    downY = event.getRawY();
-                    triggered = false;
-                    return true;
-                }
-                if (action == MotionEvent.ACTION_MOVE) {
-                    if (!triggered && (downX - event.getRawX()) >= swipeThreshold) {
-                        triggered = true;
-                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                        expand();
-                    }
-                    return true;
-                }
-                if (action == MotionEvent.ACTION_UP) {
-                    if (!triggered) {
-                        float dx = Math.abs(event.getRawX() - downX);
-                        float dy = Math.abs(event.getRawY() - downY);
-                        if (dx <= slop && dy <= slop) {
-                            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                            expand();
-                        }
-                    }
-                    return true;
-                }
-                return action == MotionEvent.ACTION_CANCEL;
-            }
-        });
-    }
-
-    private void updateEdgeHandleGeometryAndTheme() {
-        if (edgeHandle == null || edgeHandleParams == null) return;
-        HudThemePalette pal = currentPalette();
-        edgeHandleParams.width = dp(10);
-        edgeHandleParams.height = Math.max(dp(96), Math.round(usableHeight * 0.36f));
-        edgeHandleParams.x = Math.max(0, usableWidth - dp(10));
-        edgeHandleParams.y = Math.round(usableHeight * 0.28f);
-        edgeHandleParams.gravity = Gravity.TOP | Gravity.LEFT;
-        if (edgeHandleBar != null) {
-            edgeHandleBar.setBackground(background(withAlpha(pal.accent, 0xa8), 99, withAlpha(0xff000000, 0x55)));
-        }
-        if (isOverlayWindowAdded(edgeHandle)) {
-            try { updateOverlayWindowIfAdded(edgeHandle, edgeHandleParams); } catch (RuntimeException ignored) {}
-        }
-    }
-
     private void trackHudGesture(int action) {
         if (action == MotionEvent.ACTION_DOWN) {
             hudGesture = true;
@@ -4441,6 +4295,7 @@ public class OverlayService extends Service {
     }
 
     private void minimizeToBall() {
+        PrtsOcclusionAccessibilityService.reset();
         removeFirstFrameBar();
         hidePanel();
         endCalibration("");
@@ -4476,14 +4331,12 @@ public class OverlayService extends Service {
     private void attachCollapsedHudViews() {
         if (!shouldShowFloatingChrome()) return;
         boolean ballMode = isCurrentlyInBallMode();
-        boolean landscape = isLandscapeScreen();
         synchronized (HUD_PREFS_LOCK) { hudLegacyBall = ballMode; }
         try {
             if (ballMode) {
                 dismissLeftModeMenu();
                 lastRibbonLayoutKey = "";
                 removeOverlayWindow(ribbonView, false);
-                removeOverlayWindow(edgeHandle, false);
                 if (ball != null) {
                     clamp(ballParams);
                     setBallScanning(false);
@@ -4499,12 +4352,6 @@ public class OverlayService extends Service {
                     addOrUpdateOverlayWindow(ribbonView, ribbonParams);
                     lastRibbonLayoutKey = computeRibbonLayoutKey();
                 }
-                if (landscape && edgeHandle != null) {
-                    updateEdgeHandleGeometryAndTheme();
-                    addOrUpdateOverlayWindow(edgeHandle, edgeHandleParams);
-                } else {
-                    removeOverlayWindow(edgeHandle, false);
-                }
                 stripMode = true;
             }
             refreshLeftCompanion();
@@ -4518,6 +4365,31 @@ public class OverlayService extends Service {
         if (!focusable || hidden) flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
         if (hidden) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         return flags;
+    }
+
+    static final class PanelImeState {
+        boolean focusable, pendingImeShow, visible;
+        int requestId;
+
+        void request(boolean enabled) {
+            requestId++;
+            focusable = pendingImeShow = enabled;
+            if (!enabled) visible = false;
+        }
+
+        boolean consumeShow(boolean windowFocused) {
+            if (!windowFocused || !pendingImeShow) return false;
+            pendingImeShow = false;
+            return true;
+        }
+
+        boolean keyboardClosed(boolean shown) {
+            boolean closed = visible && !shown;
+            visible = focusable && shown;
+            return closed;
+        }
+
+        int flags(boolean expanded) { return buildPanelWindowFlags(focusable, !expanded); }
     }
 
     private void hidePanel() {
@@ -4536,13 +4408,31 @@ public class OverlayService extends Service {
 
     private void createPanel() {
         panel = new LinearLayout(this) {
+            @Override public void onWindowFocusChanged(boolean focused) {
+                super.onWindowFocusChanged(focused);
+                if (this != panel) return;
+                if (focused) showPendingIme();
+                else if (panelIme.focusable && !panelIme.pendingImeShow) setPanelFocusable(false);
+            }
+            @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+                boolean shown = Build.VERSION.SDK_INT >= 30 ? insets.isVisible(WindowInsets.Type.ime())
+                        : insets.getSystemWindowInsetBottom() > insets.getStableInsetBottom();
+                if (this == panel && panelIme.keyboardClosed(shown)) setPanelFocusable(false);
+                return super.onApplyWindowInsets(insets);
+            }
+            @Override public boolean dispatchKeyEventPreIme(android.view.KeyEvent event) {
+                if (panelIme.focusable && event.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK
+                        && event.getAction() == android.view.KeyEvent.ACTION_UP && !event.isCanceled()) {
+                    setPanelFocusable(false);
+                    return true;
+                }
+                return super.dispatchKeyEventPreIme(event);
+            }
             @Override public boolean dispatchTouchEvent(MotionEvent ev) {
                 if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
                     if (pickLayer != null) return true;
                     if (expanded) {
-                        if (panelFocusable) {
-                            setPanelFocusable(false);
-                        }
+                        setPanelFocusable(false);
                         if (!ribbonButtonDown) mainHandler().postDelayed(dismissDrawerTask, 55L);
                         return true;
                     }
@@ -4655,6 +4545,7 @@ public class OverlayService extends Service {
     }
 
     private void releaseDrawerWeb() {
+        setPanelFocusable(false);
         guideRows = guideSlots = 0;
         cancelDrawerCheck();
         WebView old = web;
@@ -4844,35 +4735,50 @@ public class OverlayService extends Service {
     }
 
     private void setPanelFocusable(boolean focusable) {
-        if (panel == null || panelParams == null || panelFocusable == focusable
-                || (focusable && (!expanded || pickLayer != null))) return;
-        panelFocusable = focusable;
-        // 聚焦态同样保留 FLAG_WATCH_OUTSIDE_TOUCH，点击游戏区时立刻释放输入焦点并收起软键盘
-        panelParams.flags = buildPanelWindowFlags(focusable, !expanded);
+        if (panel == null || panelParams == null || (!focusable && !panelIme.focusable)
+                || (focusable && (!expanded || pickLayer != null || web == null || !isOverlayWindowAdded(panel)))) return;
+        boolean changed = panelIme.focusable != focusable;
+        panelIme.request(focusable);
+        panelParams.flags = panelIme.flags(expanded);
         if (!focusable) {
             try {
                 InputMethodManager ime = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
                 if (ime != null && web != null && web.getWindowToken() != null) {
                     ime.hideSoftInputFromWindow(web.getWindowToken(), 0);
                 }
-                if (web != null) web.clearFocus();
-            } catch (Throwable ignored) {}
+            } catch (RuntimeException ignored) {}
+            if (web != null) try { web.clearFocus(); } catch (RuntimeException ignored) {}
         }
-        if (isOverlayWindowAdded(panel)) {
-            try {
-                updateOverlayWindowIfAdded(panel, panelParams);
-                if (focusable) panel.post(() -> {
-                    try {
-                        if (!panelFocusable || web == null || !web.isAttachedToWindow()) return;
-                        web.setFocusable(true);
-                        web.setFocusableInTouchMode(true);
-                        web.requestFocus();
-                        InputMethodManager ime = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                        if (ime != null) ime.showSoftInput(web, InputMethodManager.SHOW_IMPLICIT);
-                    } catch (Throwable ignored) {}
-                });
-            } catch (Throwable ignored) {}
+        if (changed && isOverlayWindowAdded(panel)) {
+            try { updateOverlayWindowIfAdded(panel, panelParams); }
+            catch (RuntimeException ignored) {
+                if (focusable) setPanelFocusable(false);
+                return;
+            }
         }
+        if (focusable) showPendingIme();
+    }
+
+    private void showPendingIme() {
+        if (!expanded || web == null || !web.isAttachedToWindow() || !panelIme.consumeShow(panel.hasWindowFocus())) return;
+        final int request = panelIme.requestId;
+        final WebView target = web;
+        showPanelIme(target);
+        // Chromium 可能要到下一帧才创建 InputConnection；已失焦或重建的页面不得重开键盘。
+        target.postOnAnimation(() -> {
+            if (target == web && expanded && panelIme.focusable && request == panelIme.requestId
+                    && !panelIme.visible && target.isAttachedToWindow() && target.hasWindowFocus()) showPanelIme(target);
+        });
+    }
+
+    private void showPanelIme(WebView target) {
+        try {
+            target.setFocusable(true);
+            target.setFocusableInTouchMode(true);
+            target.requestFocus();
+            InputMethodManager ime = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (ime != null) ime.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT);
+        } catch (RuntimeException ignored) {}
     }
 
     private Button toolbarChip(LinearLayout toolbar, String label, String description, int textColor, View.OnClickListener action) {
@@ -4976,7 +4882,6 @@ public class OverlayService extends Service {
         refreshRibbonContent();
         refreshLeftCompanion();
         refreshShopOverlay();
-        updateEdgeHandleGeometryAndTheme();
         if (ball != null) setBallScanning(CovenantScanState.scanning());
         applyPanelTheme();
         if (leftMenuOpen) {
@@ -5014,6 +4919,7 @@ public class OverlayService extends Service {
         else redrawFirstFrameSource();
         ribbonParams.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
             | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
             | (locked ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE : 0);
         ribbonParams.alpha = locked ? AndroidOverlayGeometry.passThroughOverlayAlpha(0.72f, maxObscuringOpacityForTouch(), 1) : 1.0f;
         refreshRibbonContent();
@@ -5071,10 +4977,9 @@ public class OverlayService extends Service {
         sizePanel();
         applyPanelTheme();
         panelParams.alpha = ALPHA_LEVELS[currentAlphaIndex()];
-        panelFocusable = false;
+        panelIme.request(false);
         panelParams.flags = buildPanelWindowFlags(false, false);
         try {
-            removeOverlayWindow(edgeHandle, false);
             removeOverlayWindow(ball, false);
             if (ribbonView != null) {
                 ribbonView.setVisibility(View.VISIBLE);
@@ -5185,7 +5090,6 @@ public class OverlayService extends Service {
         }
         if (panelParams != null) sizePanel();
         applyRibbonDockLayoutParams();
-        updateEdgeHandleGeometryAndTheme();
         try {
             if (expanded && panel != null && isOverlayWindowAdded(panel)) {
                 addOrUpdateOverlayWindow(panel, panelParams);
@@ -5217,8 +5121,8 @@ public class OverlayService extends Service {
     }
 
     private void disposeHudChromeOnly() {
+        PrtsOcclusionAccessibilityService.reset();
         lastRibbonLayoutKey = "";
-        lastRibbonChipsKey = "";
         mainHandler().removeCallbacks(telemetryWatchdogTask);
         hidePanel();
         endCalibration("");
@@ -5229,16 +5133,17 @@ public class OverlayService extends Service {
         RoundScanState.stop("悬浮助手已关闭，回合同步已停止");
         removeFirstFrameBar();
         try { stopService(new Intent(this, CovenantScanService.class)); } catch (RuntimeException ignored) {}
-        for (View view : new View[]{leftMenuView, leftCompanionView, edgeHandle, unlockChip, ribbonView, panel, ball}) {
+        detachLeftCompanion();
+        for (View view : new View[]{leftMenuView, unlockChip, ribbonView, panel, ball}) {
             safeRemoveView(view);
         }
         OVERLAY_WINDOWS.sweepAll(windowHost, true);
         releaseDrawerWeb();
         drawerHost = null;
         drawerNotice = null;
-        leftMenuView = null; leftCompanionView = null; edgeHandle = null; edgeHandleBar = null;
+        leftMenuView = null; leftCompanionView = null;
         ribbonView = null; ribbonBrandView = null; ribbonRoundBox = null;
-        ribbonRoundText = null; ribbonCompTitle = null; ribbonOpChips = null;
+        ribbonRoundText = null; ribbonCompTitle = null;
         ribbonLeftModeBtn = null; ribbonQuickHideLeftBtn = null; ribbonExpandBtn = null; ribbonMinimizeBtn = null;
         ball = null; panel = null; panelTopBar = null; panelGripPill = null; panelLiteBadge = null;
         unlockChip = null; sizeButton = null; alphaButton = null;
@@ -5248,7 +5153,7 @@ public class OverlayService extends Service {
         visibility.resetAll();
         resetVisualFits();
         ribbonMinimizedToBall = false; portraitBallCollapsed = true;
-        leftMenuOpen = false; hiddenForCapture = false; panelFocusable = false;
+        leftMenuOpen = false; hiddenForCapture = false; panelIme.request(false);
     }
 
     private void dispose() {

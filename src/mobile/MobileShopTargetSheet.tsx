@@ -50,7 +50,6 @@ import {
   type ShopTargetTier,
   type ShopTargetUserState,
 } from '../desktop/shopTargetStore';
-import { useOverlayInputFocus } from './MobileLanPanel';
 import { MobileCalibrationPanel, type MobileCalibrationProps } from './MobileCalibrationPanel';
 import {
   DEFAULT_ANDROID_OVERLAY_CALIBRATION,
@@ -366,7 +365,6 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   const [calDrawerOpen, setCalDrawerOpen] = useState(startInCalibration);
   const presetInputRef = useRef<HTMLInputElement>(null);
 
-  useOverlayInputFocus(open && overlay);
   useEscapeLayer(open, ESCAPE_PRIORITY.MODAL, onClose);
 
   useEffect(() => {

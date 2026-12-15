@@ -5,10 +5,8 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { META_COMPS } from '../data/strongholdData';
-import { readBattleReport } from '../desktop/battleReportData';
-import { demoReport } from '../desktop/demo/battleReportFixture';
 import { rankCompsByBanState } from '../utils/tacticalLogic';
-import { buildLanJournalImportPayload } from './MobileLanPanel';
+import { listenForOverlayInput } from './MobileLanPanel';
 import {
   calibrationFrame, DEFAULT_ANDROID_OVERLAY_CALIBRATION, mergeHudReceipt, parseHudPrefsJson, resetCalibrationPatch,
   sendCalibrationPatch, type AndroidCalibrationPatch,
@@ -239,52 +237,75 @@ test('线上广场与分享码动态阵容支持选定跟打、收藏置顶、�
   assert.equal(shareId, shareSession.compId);
 });
 
-test('applyLanSync 支持线上广场阵容选定与 buildLanJournalImportPayload 兼容 PC/平板 Boss 战报转换', () => {
-  const plazaId = 'plaza-test-99';
-  const synced = mobileReducer(emptySession(), {
-    type: 'applyLanSync',
-    bannedCovenants: ['炎'],
-    round: 8,
-    selectedCompId: plazaId,
-  });
-  assert.equal(synced.compId, plazaId);
-  assert.equal(synced.rounds[plazaId], 8);
-  assert.deepEqual(synced.bans.bannedCovenants, ['炎']);
-
-  const pcReport = readBattleReport(demoReport('coop_elim'));
-  const rawPc = buildLanJournalImportPayload(pcReport);
-  assert.ok(rawPc);
-  const parsedPc = JSON.parse(rawPc) as { current: number; rounds: Record<string, { leaks?: number; helps?: number; boss?: number }> };
-  assert.equal(parsedPc.current, pcReport.current);
-  assert.ok(Object.keys(parsedPc.rounds).length >= 1);
-
-  const tabletLikeReport = readBattleReport({
-    capture: { match: 1, round: 14, self: 1 },
-    battle_config: { mode_id: 'mode_multi_normal' },
-    players: { 1: '平板主端' },
-    rounds: {
-      14: { phase: 'boss', self_leaks: 0, leaks: { 1: 0 }, assists_others: { 1: 2 }, uncovered_leaks: { 1: 0 } },
+test('悬浮抽屉在触摸捕获期申请焦点，切换输入、外点与收起完整释放', () => {
+  const handlers = new Map<string, (event: object) => void>();
+  const doc = {
+    addEventListener(type: string, fn: (event: object) => void, options: boolean | AddEventListenerOptions) {
+      assert.equal(typeof options === 'boolean' ? options : options.capture, true);
+      handlers.set(type, fn);
     },
-  });
-  const rawTablet = buildLanJournalImportPayload(tabletLikeReport, {
-    enemyId: 'boss_8',
-    name: '蒸汽骑士·改',
-    hp: 100000,
-    maxHp: 500000,
-    hpPct: 20,
-    teamDamage: 400000,
-    teamDps: 12000,
-    elapsedSec: 33,
-    players: [],
-  });
-  assert.ok(rawTablet);
-  const parsedTablet = JSON.parse(rawTablet) as { current: number; rounds: Record<string, { boss?: number; helps?: number }> };
-  assert.equal(parsedTablet.current, 14);
-  assert.equal(parsedTablet.rounds['14']?.boss, 400000);
-  assert.equal(parsedTablet.rounds['14']?.helps, 2);
+    removeEventListener(type: string, fn: (event: object) => void, capture: boolean) {
+      assert.equal(handlers.get(type), fn);
+      assert.equal(capture, true);
+      handlers.delete(type);
+    },
+  };
+  const states: boolean[] = [];
+  const cleanup = listenForOverlayInput(doc as unknown as Document, value => states.push(value));
+  const search = { tagName: 'INPUT', type: 'search', matches: () => false, closest: () => null };
+  const note = { ...search, tagName: 'TEXTAREA' };
+  for (const type of ['pointerdown', 'touchstart', 'focusin']) {
+    for (const target of [search, note, { tagName: 'SPAN', closest: () => ({}) }]) {
+      handlers.get(type)!({ target });
+      assert.equal(states.pop(), true);
+    }
+  }
+  handlers.get('focusout')!({ target: search, relatedTarget: note });
+  assert.equal(states.length, 0);
+  handlers.get('focusout')!({ target: note });
+  assert.equal(states.pop(), false);
+  for (const type of ['range', 'checkbox', 'radio', 'button', 'file', 'submit']) {
+    handlers.get('pointerdown')!({ target: { ...search, type } });
+    assert.equal(states.pop(), false);
+  }
+  handlers.get('touchstart')!({ target: { ...search, readOnly: true } });
+  handlers.get('pointerdown')!({ target: search });
+  handlers.get('pointercancel')!({});
+  handlers.get('focusin')!({ target: note });
+  cleanup();
+  assert.deepEqual(states, [false, true, false, true, false]);
+  assert.equal(handlers.size, 0);
 });
 
-test('非 VPN 回合推进（OCR/副屏/手动步进）记录对局现场回合，未选阵或切新阵自动继承并在新局清零', () => {
+test('Full 与 Lite 手机入口仅访问主机桥，旧壳即使残留接收桥也不自动切屏', async () => {
+  const { default: MobileApp } = await import('./MobileApp');
+  const { default: TelemetryMobileApp } = await import('./TelemetryMobileApp');
+  const globals = globalThis as Record<string, unknown>;
+  const previous = globals.window;
+  let reads = 0;
+  try {
+    globals.window = {
+      location: { search: '?mobile=1' },
+      get PRTSLan() { reads++; return undefined; },
+      get PRTSDisplay() { reads++; return undefined; },
+      PRTSLanHost: {
+        getState: () => JSON.stringify({ webCompanion: true, enabled: true, addresses: ['192.168.1.42'],
+          pin: '4829', port: 39527, peerCount: 1, lastSyncAt: 0, error: '' }),
+      },
+    };
+    for (const app of [createElement(MobileApp), createElement(TelemetryMobileApp)]) {
+      const html = renderToStaticMarkup(app);
+      assert.match(html, /无线网页副屏主机/);
+      assert.doesNotMatch(html, /连接电脑|输入电脑|填入 USB|正在载入双屏看板/);
+    }
+    assert.equal(reads, 0);
+  } finally {
+    if (previous === undefined) delete globals.window;
+    else globals.window = previous;
+  }
+});
+
+test('非 VPN 回合推进（OCR/手动步进）记录对局现场回合，未选阵或切新阵自动继承并在新局清零', () => {
   const a = META_COMPS[0].id;
   const b = META_COMPS[1].id;
   const c = META_COMPS[2].id;
@@ -366,24 +387,6 @@ test('captureMatchSerial 独立判新局（不依赖 bansConfirmed），进入�
   assert.deepEqual(match2.rounds, {});
   assert.deepEqual(match2.ownedOperators, {});
 
-  // 4. applyLanSync 检测到新开局 (round=1 且旧 liveRound > 2) 清空赛前翻阅的其他阵容旧 rounds
-  let lanPre = mobileReducer(emptySession(), { type: 'choose', id: a });
-  lanPre = mobileReducer(lanPre, { type: 'round', round: 8 });
-  lanPre = mobileReducer(lanPre, { type: 'choose', id: b });
-  const lanStart = mobileReducer(lanPre, {
-    type: 'applyLanSync',
-    bannedCovenants: ['炎'],
-    round: 1,
-  });
-  assert.equal(lanStart.rounds[b], 1);
-  assert.equal(lanStart.rounds[a], undefined);
-  const lanR3 = mobileReducer(lanStart, {
-    type: 'applyLanSync',
-    bannedCovenants: ['炎'],
-    round: 3,
-  });
-  const backToA = mobileReducer(lanR3, { type: 'choose', id: a });
-  assert.equal(backToA.rounds[a], 3);
 });
 
 test('isOverlayRuntime 严格依赖 ?overlay=1，不受 MainActivity 注入的 window.PRTSOverlay 误导', () => {
@@ -406,7 +409,7 @@ test('isOverlayRuntime 严格依赖 ?overlay=1，不受 MainActivity 注入的 w
   }
 });
 
-test('移动端支持全量 142 名干员禁选、持久化恢复、LAN/抓包同步与开新局清空', () => {
+test('移动端支持全量 142 名干员禁选、持久化恢复、抓包同步与开新局清空', () => {
   let session = emptySession();
   for (const name of ['灰喉', '卡达', '镜匠', '空弦', '蕾缪安', '暴躁铁皮', '赤刃明霄陈']) {
     session = mobileReducer(session, { type: 'ban', group: 'bannedOperators', name });
@@ -427,17 +430,11 @@ test('移动端支持全量 142 名干员禁选、持久化恢复、LAN/抓包�
   }));
   assert.deepEqual(restored.bans.bannedOperators, ['灰喉', '卡达', '镜匠', '空弦', '蕾缪安', '赤刃明霄陈']);
 
-  // LAN sync updates bannedOperators even when only operators are pushed
-  const lanSynced = mobileReducer(emptySession(), {
-    type: 'applyLanSync',
-    bannedCovenants: ['炎'],
-    bannedOperators: ['灰喉', '空弦', '不存在干员'],
-    round: 2,
-  });
-  assert.deepEqual(lanSynced.bans.bannedOperators, ['灰喉', '空弦']);
+  const manual = mobileReducer(mobileReducer(emptySession(), { type: 'ban', group: 'bannedOperators', name: '灰喉' }),
+    { type: 'ban', group: 'bannedOperators', name: '空弦' });
 
   // Capture sync preserves manual ops when omitted, adopts explicit ops, and clears on new matchSerial
-  let capSession = mobileReducer(lanSynced, {
+  let capSession = mobileReducer(manual, {
     type: 'applyCaptureSync',
     matchSerial: 1,
     bansConfirmed: true,

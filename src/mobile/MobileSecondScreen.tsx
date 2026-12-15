@@ -570,7 +570,7 @@ export function MobileSecondScreen({
 
   const mobileBoss = mobileCapture?.boss ?? null;
   const mobileBossPlayers = mobileBoss?.players ?? [];
-  const isTabletHost = lan.payload?.hostKind === 'android';
+  const isAndroidHost = lan.payload?.hostKind === 'android';
   const solo = isSoloMode(report?.mode);
   const selfSeat = report?.self ?? (solo ? 1 : 1);
   const liveRound = report?.current || report?.rounds.at(-1)?.number || mobileCapture?.round || guide?.currentRound || 1;
@@ -837,7 +837,7 @@ export function MobileSecondScreen({
               <button
                 type="button"
                 className="ms-act-btn is-save"
-                title="导入本局战报至手机相册导出"
+                title="导出本局战报"
                 onClick={() => {
                   if (confirmExit) {
                     setConfirmExit(false);
@@ -867,7 +867,7 @@ export function MobileSecondScreen({
           <button
             type="button"
             className={`ms-act-btn is-exit${confirmExit ? ' is-confirming' : ''}`}
-            title={confirmExit ? '再次点击确认断开无线副屏' : '断开无线副屏并自动返回手机攻略界面'}
+            title={confirmExit ? '再次点击确认断开无线副屏' : '断开无线副屏并返回配对页'}
             aria-label={confirmExit ? '再次点击确认断开无线副屏' : '断开无线副屏'}
             onClick={() => {
               if (confirmExit) {
@@ -1040,13 +1040,13 @@ export function MobileSecondScreen({
                     <Radio size={18} className="ms-radar-icon" />
                     <div>
                       <strong>
-                        已连接{isTabletHost ? '平板' : '电脑'}副屏 · {lan.peerProduct || brandTitle}
+                        已连接{isAndroidHost ? '安卓' : '电脑'}主机 · {lan.peerProduct || brandTitle}
                       </strong>
                       <small>{lan.host}:{lan.port} · 等待游戏进入卫戍对局</small>
                     </div>
                   </div>
                   <p className="ms-standby-desc">
-                    进入对局后，本屏将自动同步实时回合承压、队友漏怪兜底、{isTabletHost ? 'Boss 战 4 人伤害与 DPS 排行' : '当局干员/装备牌池余量与抽卡概率，以及 Boss 伤害曲线'}。顶部标签可随时自由切换。
+                    进入对局后，本屏将自动同步实时回合承压、队友漏怪兜底、{isAndroidHost ? 'Boss 战 4 人伤害与 DPS 排行' : '当局干员/装备牌池余量与抽卡概率，以及 Boss 伤害曲线'}。顶部标签可随时自由切换。
                   </p>
                   <div className="ms-standby-shortcuts">
                     {productMode === 'full' && (
@@ -1328,7 +1328,7 @@ export function MobileSecondScreen({
             {/* Left: Live PC Board, Bench, Equips & Shop Shelf */}
             <section className="ms-card">
               <header className="ms-card-head">
-                <span><b className="d-prts-slash">//</b>{isTabletHost ? '平板实时场内态势与激活盟约' : 'PC 实时场内阵容与商店货架'}</span>
+                <span><b className="d-prts-slash">//</b>{isAndroidHost ? '安卓实时场内态势与激活盟约' : 'PC 实时场内阵容与商店货架'}</span>
                 <small>{report ? `${Object.keys(report.lineups).length} 席快照` : '等待开局'}</small>
               </header>
               {report && Object.keys(report.lineups).length > 0 ? (

@@ -112,6 +112,27 @@ final class OverlayFrameVisibility {
 
     private OverlayFrameVisibility() {}
 
+    // 无障碍只做有正向证据的遮挡否决，缺头像、缺时钟均不阻断协议出框。
+    static int occlusion(ByteBuffer pixels, int w, int h, int stride, int left, int right,
+            int cutLeft, int cutRight, boolean exitBlocked, boolean clockBlocked,
+            int scale, OverlayVisibilityRules rules) {
+        if (!rules.enabled || pixels == null || w < 320 || h < 180 || stride < 4L * w
+                || (h - 1L) * stride + 4L * w > pixels.limit()) return OverlayOcclusion.CLEAR;
+        int natural = AndroidOverlayGeometry.resolveHorizontalInset(w, h, 0, 0, -1);
+        for (int origin : uniqueInts(left, natural, cutLeft, 0)) {
+            if (origin <= w * 0.14f && AndroidOverlayGeometry.detectDetailBlueBar(
+                    pixels, pixels.limit(), w, h, stride, 4, origin)) return OverlayOcclusion.BOTH;
+        }
+        FrameVerdict v = evaluateRgbaFrame(pixels, pixels.limit(), w, h, stride, 4,
+                left, right, cutLeft, cutRight, exitBlocked, clockBlocked, scale, rules);
+        if (v.globalVeto) return "all_black".equals(v.vetoReason) ? OverlayOcclusion.CLEAR : OverlayOcclusion.BOTH;
+        if (v.teammateOverviewLikely || (v.centerDarkRatio >= rules.boardCenterDarkMax
+                && v.lowerDarkRatio >= rules.boardLowerDarkMax)) {
+            return v.shopAllowed ? OverlayOcclusion.LEFT : OverlayOcclusion.BOTH;
+        }
+        return OverlayOcclusion.CLEAR;
+    }
+
     static FrameVerdict evaluateRgbaFrame(
         ByteBuffer buf,
         int limit,

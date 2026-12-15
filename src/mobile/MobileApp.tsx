@@ -54,6 +54,7 @@ import {
   type HudLeftStyle,
 } from './androidHudPrefs';
 import { useAndroidHudPrefs } from './useAndroidHudPrefs';
+import { OcclusionSettings } from './OcclusionSettings';
 import { OverlayCutoutControls } from './MobileCalibrationPanel';
 import {
   buildAndroidShopTargetsPayload,
@@ -64,14 +65,10 @@ export { parseHudPrefsJson, buildAndroidShopTargetsPayload, type AndroidShopTarg
 import { resolveOperatorAvatars } from '../data/prtsAvatars';
 import { roundGuideTargets } from './guideContent';
 import {
-  buildLanJournalImportPayload,
-  isSecondScreenActive,
   MobileLanPanel,
   useMobileLanHost,
-  useMobileLanSync,
   useOverlayInputFocus,
 } from './MobileLanPanel';
-import { readBattleReport, type BattleReport } from '../desktop/battleReportData';
 import { CareerArchiveView } from '../desktop/CareerArchiveView';
 import { extractCareerEntryFromMobileCapture } from '../desktop/careerLedger';
 import { useCareerLedger } from '../desktop/useCareerLedger';
@@ -102,9 +99,6 @@ const MobileGuide = lazy(() =>
   import('./MobileGuide').then(m => ({ default: m.MobileGuide })),
 );
 const MatchReport = lazy(() => import('./MatchReport'));
-const MobileSecondScreen = lazy(() =>
-  import('./MobileSecondScreen').then(m => ({ default: m.MobileSecondScreen })),
-);
 import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
 import {
@@ -257,7 +251,7 @@ function getOverlayBridge(): PrtsOverlayHudV2Bridge | undefined {
 const HUD_DOCK_ORDER: readonly HudDock[] = ['center', 'right', 'left'];
 const HUD_DOCK_LABELS: Record<HudDock, string> = { center: '顶中', right: '顶右', left: '顶左' };
 const HUD_LEFT_MODE_OPTIONS: ReadonlyArray<{ id: HudLeftMode; label: string }> = [
-  { id: 'auto', label: '自动' },
+  { id: 'auto', label: '随阶段' },
   { id: 'bonds', label: '盟约' },
   { id: 'leak', label: '漏兜' },
   { id: 'dps', label: 'DPS' },
@@ -889,14 +883,6 @@ export default function MobileApp(props: MobileAppProps) {
       window.PRTSOverlay?.updateStrip?.(stripPayload.round, stripPayload.title, stripPayload.action);
     }
   }, [overlay, stripPayload]);
-  const handleLanSync = useCallback((data: {
-    bannedCovenants: string[];
-    bannedOperators?: string[];
-    round: number;
-    selectedCompId?: string;
-  }) => {
-    dispatch({ type: 'applyLanSync', ...data });
-  }, []);
   const handleCaptureSync = useCallback((data: {
     matchSerial: number;
     bansConfirmed: boolean;
@@ -906,7 +892,6 @@ export default function MobileApp(props: MobileAppProps) {
   }) => {
     dispatch({ type: 'applyCaptureSync', ...data });
   }, []);
-  const lanSync = useMobileLanSync(handleLanSync);
   const lanHost = useMobileLanHost();
   const captureSync = useMobileCaptureSync(handleCaptureSync);
   const liveShopLevel = useMemo(() => {
@@ -994,38 +979,6 @@ export default function MobileApp(props: MobileAppProps) {
     () => (currentCaptureMatchKey ? new Set([currentCaptureMatchKey]) : new Set<string>()),
     [currentCaptureMatchKey],
   );
-  const lastLanOpsSeqRef = useRef<number>(0);
-  useEffect(() => {
-    const payload = lanSync.lan?.status === 'connected' ? lanSync.lan.payload : null;
-    if (!payload || payload.seq === lastLanOpsSeqRef.current) return;
-    lastLanOpsSeqRef.current = payload.seq;
-    let reportBans: string[] = [];
-    let reportOps: string[] = [];
-    let reportRound = 0;
-    try {
-      if (payload.report) {
-        const parsed = readBattleReport(payload.report, { assumeCurrentSeason: true });
-        reportBans = parsed.bannedCovenants;
-        reportOps = parsed.bannedOperators;
-        reportRound = parsed.current || parsed.rounds.at(-1)?.number || 0;
-      }
-    } catch {}
-    const guideOpsRaw = (payload.guide as { bannedOperators?: unknown } | undefined)?.bannedOperators;
-    const guideOps = Array.isArray(guideOpsRaw)
-      ? guideOpsRaw.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, 160)
-      : [];
-    const bannedOperators = reportOps.length > 0 ? reportOps : guideOps;
-    if (bannedOperators.length === 0) return;
-    const bannedCovenants = reportBans.length > 0 ? reportBans : (payload.guide?.bannedCovenants ?? []);
-    const syncRound = reportRound || payload.guide?.currentRound || 1;
-    dispatch({
-      type: 'applyLanSync',
-      bannedCovenants,
-      bannedOperators,
-      round: syncRound,
-      selectedCompId: payload.guide?.selectedCompId,
-    });
-  }, [lanSync.lan]);
   const lastCaptureOpsSigRef = useRef<string>('');
   useEffect(() => {
     const cap = captureSync.capture;
@@ -1046,10 +999,6 @@ export default function MobileApp(props: MobileAppProps) {
       round: cap.round || 0,
     });
   }, [captureSync.capture]);
-  const secondScreenOn = isSecondScreenActive(lanSync.lan);
-  useEffect(() => {
-    window.PRTSDisplay?.setSecondScreenMode?.(secondScreenOn);
-  }, [secondScreenOn]);
   useEffect(() => {
     if (!lanHost.hostState?.enabled) return;
     const activeGuideComp = comp || banPreviewPool[0]?.comp || s1Pool[0]?.comp;
@@ -1076,15 +1025,6 @@ export default function MobileApp(props: MobileAppProps) {
     round,
     available,
   ]);
-  const handleImportLanReport = useCallback((reportData: BattleReport) => {
-    const raw = buildLanJournalImportPayload(reportData, lanSync.lan?.payload?.mobileCapture?.boss);
-    if (!raw) return '当前尚无实战回合可导入';
-    if (window.PRTSJournal?.importLanMatch?.(raw)) {
-      return '已同步图形战报，可前往「战报」页存入相册';
-    }
-    return '请在安卓安装版中使用一键导入';
-  }, [lanSync.lan?.payload?.mobileCapture?.boss]);
-
   useEffect(() => {
     writeMobileUiState({
       ovTab,
@@ -1238,22 +1178,6 @@ export default function MobileApp(props: MobileAppProps) {
   </div>;
 
   const guiding = session.step === 'guide' && Boolean(comp);
-  if (secondScreenOn && lanSync.lan) {
-    return (
-      <>
-        <MobileHotUpdateControl variant="full" overlay={true} silent />
-        <Suspense fallback={<div style={{ padding: 16 }}>正在载入双屏看板…</div>}>
-          <MobileSecondScreen
-            lan={lanSync.lan}
-            onDisconnect={lanSync.disconnect}
-            onImportReport={handleImportLanReport}
-            comps={allComps}
-            productMode={lanSync.lan.payload?.product === 'telemetry' ? 'telemetry' : 'full'}
-          />
-        </Suspense>
-      </>
-    );
-  }
   const handleToggleWidePanel = () => {
     const bridge = getOverlayBridge();
     if (!bridge?.toggleWidePanel) return;
@@ -1762,7 +1686,7 @@ export default function MobileApp(props: MobileAppProps) {
           <span className="m-menu-dot" aria-hidden="true" />
         </button>
       )}
-      {(lanSync.supported || lanHost.supported) && <button className={`m-icon-button m-lan-trigger${(lanSync.lan?.status === 'connected' || lanHost.hostState?.enabled) ? ' is-connected' : ''}`} aria-label="无线副屏与投屏配对" title="无线副屏与投屏配对" onClick={() => setLanModal(true)}><Wifi size={16} /></button>}
+      {lanHost.supported && <button className={`m-icon-button m-lan-trigger${lanHost.hostState?.enabled ? ' is-connected' : ''}`} aria-label="无线网页副屏主机" title="无线网页副屏主机" onClick={() => setLanModal(true)}><Wifi size={16} /></button>}
       <button
         type="button"
         className="m-icon-button"
@@ -1807,9 +1731,6 @@ export default function MobileApp(props: MobileAppProps) {
           onRestart={captureSync.restart}
         />
         {!overlay && <MobileLanPanel
-          sharedLan={lanSync.lan}
-          onConnect={lanSync.connect}
-          onDisconnect={lanSync.disconnect}
           sharedHost={lanHost.hostState}
           hostSupported={lanHost.supported}
           onToggleHost={lanHost.setEnabled}
@@ -2239,9 +2160,7 @@ export default function MobileApp(props: MobileAppProps) {
             {!captureSync.supported && dispSeats.length === 0 && (
               <section className="mlite-panel" role="note" aria-label="本机抓包环境提示">
                 <div className="mlite-empty">
-                  {(lanSync.supported || lanHost.supported)
-                    ? '当前环境未检测到安卓原生抓包桥（本机实时战报需在 Android 客户端 APK 中启用）。可在右上角菜单连接电脑端「无线副屏」，或使用下方手动记牌战报。'
-                    : '当前环境未检测到安卓原生抓包桥（本机实时战报需在 Android 客户端 APK 中启用）。可使用下方手动记牌战报，或在电脑端开启「副屏」扫码连接网页副屏。'}
+                  当前环境不支持本机抓包。可使用下方手动记牌战报，或用微信、浏览器扫描主机二维码查看对局。
                 </div>
               </section>
             )}
@@ -2287,7 +2206,7 @@ export default function MobileApp(props: MobileAppProps) {
               <summary>手动记牌战报（旧版备用）</summary>
               <div className="m-legacy-manual-report-body">
                 <Suspense fallback={<div style={{ padding: 16 }}>正在载入战报…</div>}>
-                  <MatchReport sharedLanSync={lanSync} hasActiveComp={Boolean(comp)} embedded />
+                  <MatchReport hasActiveComp={Boolean(comp)} embedded />
                 </Suspense>
               </div>
             </details>
@@ -2478,6 +2397,7 @@ export default function MobileApp(props: MobileAppProps) {
                 })}
               </div>
             </div>
+            <OcclusionSettings />
             {overlay && hasNativeHudV2 && (
               <div className="m-sysmenu-theme-row">
                 <span className="m-sysmenu-row-label"><SlidersHorizontal size={13} /><span>悬浮伴生条与丝带</span></span>
@@ -2544,11 +2464,11 @@ export default function MobileApp(props: MobileAppProps) {
                 <span className="m-sysmenu-item-text">工单与意见反馈</span>
                 {adminOpenTickets > 0 ? <span className="m-sysmenu-badge is-alert">{adminOpenTickets} 待处理</span> : <span className="m-sysmenu-badge">截图 / 视频</span>}
               </button>
-              {(lanSync.supported || lanHost.supported) && (
+              {lanHost.supported && (
                 <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setLanModal(true); }}>
                   <Wifi size={14} />
-                  <span className="m-sysmenu-item-text">无线 / USB 副屏与投屏</span>
-                  <span className="m-sysmenu-badge">{lanSync.lan?.status === 'connected' ? '已连接' : lanHost.hostState?.enabled ? `广播中(${lanHost.hostState.peerCount})` : '配对'}</span>
+                  <span className="m-sysmenu-item-text">无线网页副屏主机</span>
+                  <span className="m-sysmenu-badge">{lanHost.hostState?.enabled ? `已连 ${lanHost.hostState.peerCount} 台` : '未开启'}</span>
                 </button>
               )}
               {window.PRTSUpdate && (
@@ -2625,14 +2545,11 @@ export default function MobileApp(props: MobileAppProps) {
       <div className="m-modal-backdrop" onClick={() => setLanModal(false)}>
         <section className="m-confirm m-lan-modal" role="dialog" aria-modal="true" aria-label="无线副屏配对" onClick={e => e.stopPropagation()}>
           <div className="m-lan-modal-head">
-            <h2>无线 / USB 副屏与平板投屏</h2>
+            <h2>无线网页副屏主机</h2>
             <button type="button" className="m-icon-button m-close" aria-label="关闭无线副屏设置" onClick={() => setLanModal(false)}><X size={18} /></button>
           </div>
           <MobileLanPanel
             defaultExpanded
-            sharedLan={lanSync.lan}
-            onConnect={lanSync.connect}
-            onDisconnect={lanSync.disconnect}
             sharedHost={lanHost.hostState}
             hostSupported={lanHost.supported}
             onToggleHost={lanHost.setEnabled}

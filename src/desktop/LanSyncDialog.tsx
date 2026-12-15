@@ -112,8 +112,6 @@ export function LanSyncDialog({
 
   const isTelemetryProduct = productMode === 'telemetry';
   const safePort = Number.isFinite(Number(state.port)) && Number(state.port) > 0 ? Number(state.port) : 39527;
-  const primaryHost = selectedIp ? `${selectedIp}:${safePort}` : `127.0.0.1:${safePort}`;
-  const legacyPrimaryHost = safeAddresses[0] ? `${safeAddresses[0]}:${safePort}` : `127.0.0.1:${safePort}`;
   const usb = state.usbReverse;
   const loopbackTarget = usb?.loopbackTarget || `127.0.0.1:${safePort}`;
   const usbWebUrl = buildLanCompanionUrl('127.0.0.1', safePort, state.pin);
@@ -205,8 +203,8 @@ export function LanSyncDialog({
     ? '当前客户端版本未内置自动 USB 隧道检测，可使用下方免调试或手动 ADB 命令直连'
     : usb.status === 'ready'
       ? hasWebCompanion
-        ? `已自动转发 ${usbDevicesCount} 台 USB 真机 → 手机浏览器打开 ${usbWebUrl} 或安卓客户端直连`
-        : `已自动转发 ${usbDevicesCount} 台 USB 真机 → 手机端点击「填入 USB 直连 ${loopbackTarget}」输入配对码即连`
+        ? `已自动转发 ${usbDevicesCount} 台 USB 设备，手机浏览器打开 ${usbWebUrl}`
+        : `已自动转发 ${usbDevicesCount} 台 USB 设备，地址 ${loopbackTarget}`
       : usb.status === 'unauthorized'
         ? `检测到未授权 USB 设备（${usbUnauthCount || 1} 台）：请在手机弹窗点击「允许 USB 调试」后重新检测`
         : usb.status === 'no-adb'
@@ -221,7 +219,7 @@ export function LanSyncDialog({
 
   const dialogTitle = hasWebCompanion || hasCloudRelay
     ? '无线战术副屏 · 手机 / iPad 扫码免装网页直连 & USB'
-    : '无线战术副屏 · PC ↔ 安卓局域网 / USB 直连';
+    : '无线战术副屏 · 局域网 / USB 直连';
 
   const cloudTransportLabel = cloud?.status === 'fallback-http' || cloud?.transport === 'http'
     ? 'HTTPS 兼容通道'
@@ -393,11 +391,9 @@ export function LanSyncDialog({
             <p className="d-muted d-lan-intro">
               {hasWebCompanion
                 ? isTelemetryProduct
-                  ? `支持 iPhone / iPad / 安卓手机相机或微信直接扫码，免装软件从浏览器秒开 ${PRODUCT_BRAND.shortName} 实时战报副屏（同步四席血量兜底、牌库概率、出怪预告与首领/干员伤害，支持导出战报长图），同时兼容安卓客户端与 USB 直连。数据仅在局域网或 USB 传输，绝不出公网。`
-                  : `支持 iPhone / iPad / 安卓手机相机或微信直接扫码，免装软件从浏览器秒开 ${PRODUCT_BRAND.shortName} 实时战术副屏（同步开局 Ban、回合跟打、牌库概率、四席血量兜底与干员伤害，支持导出战报长图），同时兼容安卓客户端与 USB 直连。数据仅在局域网或 USB 传输，绝不出公网。`
-                : isTelemetryProduct
-                  ? `免 Root 将手机或平板变为 ${PRODUCT_BRAND.shortName} 实体战报副屏：电脑全屏打游戏无需切窗，安卓客户端实时同步四席血量兜底、牌库概率、出怪预告与干员伤害，并支持战报一键存入手机相册。数据仅在家庭/内网或 USB 隧道传输，绝不出公网。`
-                  : `免 Root 将手机或平板变为 ${PRODUCT_BRAND.shortName} 实体战术副屏：电脑全屏打游戏无需切窗，手机实时镜像开局 Ban、自动跟打回合、同步干员算力榜，并支持战报一键存入手机相册。数据仅在家庭/内网或 USB 隧道传输，绝不出公网。`}
+                  ? `用微信或浏览器扫码打开 ${PRODUCT_BRAND.shortName} 实时战报副屏，查看四席血量、出怪预告和伤害。数据仅在局域网或 USB 传输。`
+                  : `用微信或浏览器扫码打开 ${PRODUCT_BRAND.shortName} 实时战术副屏，查看开局 Ban、跟打回合和四席战况。数据仅在局域网或 USB 传输。`
+                : '当前电脑端仅支持旧版局域网协议。'}
             </p>
 
             <div className={`d-lan-status-card${state.enabled ? ' is-live' : ''}`}>
@@ -412,7 +408,7 @@ export function LanSyncDialog({
                       ? '手机 / iPad 与电脑连同一 Wi-Fi 后，直接扫下方二维码即可免输 IP 和配对码秒连'
                       : '点击右侧开启广播，立即生成内置离线直连二维码'
                     : state.enabled
-                      ? '手机与电脑连接同一 Wi-Fi 后输入下方地址与 4 位配对码'
+                      ? '已开启旧版局域网配对通道'
                       : '点击右侧开启本机内网配对通道'}
                 </small>
               </div>
@@ -527,7 +523,7 @@ export function LanSyncDialog({
                   <div className="d-lan-pin-box">
                     <div className="d-lan-pin-meta">
                       <span className="d-lan-pin-label">4 位安全配对码</span>
-                      <small className="d-lan-pin-sub">扫码免填 · 安卓 App 手连可用</small>
+                      <small className="d-lan-pin-sub">扫码免填 · 换码后需重新连接</small>
                     </div>
                     <div className="d-lan-pin-right">
                       <strong className="d-lan-pin-code">{state.pin}</strong>
@@ -541,7 +537,7 @@ export function LanSyncDialog({
             ) : (
               <div className="d-lan-pair-card is-legacy">
                 <div className="d-lan-addr-col">
-                  <span className="d-muted d-lan-addr-label">本机内网地址（任选其一填入手机端）</span>
+                  <span className="d-muted d-lan-addr-label">本机内网地址</span>
                   {safeAddresses.length > 0 ? (
                     <div className="d-lan-addr-list">
                       {safeAddresses.map(ip => {
@@ -622,12 +618,12 @@ export function LanSyncDialog({
                   {hasWebCompanion ? (
                     <span>
                       <strong className="d-lan-step-tag is-secondary">② 安卓 USB 调试：</strong>
-                      打通隧道后手机浏览器访问 <code className="d-lan-inline-code">{usbWebUrl}</code> 或安卓端填 <code className="d-lan-inline-code">{loopbackTarget}</code>
+                      打通隧道后手机浏览器访问 <code className="d-lan-inline-code">{usbWebUrl}</code>
                     </span>
                   ) : (
                     <span>
                       <strong className="d-lan-step-tag is-secondary">② USB 调试：</strong>
-                      开启手机 USB 调试，手机副屏填 <code className="d-lan-inline-code">{loopbackTarget}</code>
+                      本机转发地址 <code className="d-lan-inline-code">{loopbackTarget}</code>
                     </span>
                   )}
                   <button
@@ -646,15 +642,7 @@ export function LanSyncDialog({
             <div className="d-lan-foot">
               <Smartphone size={14} className="d-lan-foot-icon" />
               <span className="d-muted">
-                {hasWebCompanion ? (
-                  <>
-                    免装软件：手机 / iPad 扫上方二维码自动打开网页副屏；已装安卓客户端亦可填入 <code className="d-lan-inline-code">{primaryHost}</code> 与配对码 <code className="d-lan-inline-code">{state.pin}</code> 连接
-                  </>
-                ) : (
-                  <>
-                    在手机端打开「无线副屏同步」填入 <code className="d-lan-inline-code">{legacyPrimaryHost}</code>（或 USB <code className="d-lan-inline-code">{loopbackTarget}</code>）与配对码 <code className="d-lan-inline-code">{state.pin}</code>
-                  </>
-                )}
+                {hasWebCompanion ? '微信扫码打不开时，可复制链接到手机浏览器打开。' : '请升级电脑端后再连接新副屏。'}
               </span>
             </div>
           </>

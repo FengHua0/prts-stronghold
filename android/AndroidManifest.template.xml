@@ -30,6 +30,13 @@
         <activity android:name=".CapturePermissionActivity" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="${package}.capture" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".VpnPermissionActivity" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="${package}.vpn" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service android:name=".CovenantScanService" android:exported="false" android:foregroundServiceType="mediaProjection" android:stopWithTask="true" />
+        <service android:name=".PrtsOcclusionAccessibilityService" android:enabled="@bool/occlusion_supported"
+            android:label="@string/app_name" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/prts_occlusion_accessibility_service" />
+        </service>
         <service android:name=".OverlayService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started offline tactical guide with a draggable floating ball and collapsible guide panel while playing a game; ends on user request." />
         </service>

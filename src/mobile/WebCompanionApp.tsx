@@ -44,6 +44,7 @@ import {
   buildCloudCompanionUrl,
   extractCloudCompanionCredentials,
   extractInitialWebPin,
+  isSecondScreenActive,
   normalizeCompanionOrientation,
   normalizePinDigits,
   parseLanCompanionInput,
@@ -183,7 +184,8 @@ function resolveInitialEndpoint(): { origin: string; host: string; port: number 
 export default function WebCompanionApp() {
   const endpoint = useMemo(resolveInitialEndpoint, []);
   const isCloudOrigin = useMemo(
-    () => typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/companion',
+    () => typeof window !== 'undefined' && !window.__PRTS_LAN_WEB__
+      && window.location.pathname.replace(/\/+$/, '') === '/companion',
     [],
   );
   const hasExplicitLanHostOverride = useMemo(() => {
@@ -442,7 +444,7 @@ export default function WebCompanionApp() {
         ...prev,
         active: false,
         status: 'error',
-        error: '请输入电脑端显示的 4 位数字配对码',
+        error: '请输入主机显示的 4 位数字配对码',
       }));
       return;
     }
@@ -995,7 +997,7 @@ export default function WebCompanionApp() {
             status: 'error',
             error: res.status === 403
               ? '访问被拒绝或配对码已失效，请重新扫码或输入最新配对码'
-              : '4 位配对码不正确或电脑端已换码，请重新扫码或输入最新配对码',
+              : '4 位配对码不正确或主机已换码，请重新扫码或输入最新配对码',
             payload: null,
           }));
           return;
@@ -1075,7 +1077,7 @@ export default function WebCompanionApp() {
             ...prev,
             active: true,
             status: 'reconnecting',
-            error: '网络波动或电脑端暂停广播，正在自动重连…',
+            error: '网络波动或主机暂停广播，正在自动重连…',
           }));
           scheduleNext(document.hidden ? 4000 : 1600);
         } else if (initialFailures < 2) {
@@ -1088,7 +1090,7 @@ export default function WebCompanionApp() {
             ...prev,
             active: false,
             status: 'error',
-            error: '无法连接电脑端（请确认电脑已开启「无线副屏」，且手机与电脑处于同一 Wi-Fi / 热点）',
+            error: '无法连接主机，请确认主机已开启副屏且两台设备连接同一 Wi-Fi 或热点',
           }));
         }
       } finally {
@@ -1172,7 +1174,7 @@ export default function WebCompanionApp() {
     [orientationMode, viewport.vw, viewport.vh],
   );
   const isLandscapePref = orientationMode !== 'portrait';
-  const showLiveScreen = active && (lan.status === 'connected' || (lan.status === 'reconnecting' && Boolean(lan.payload)));
+  const showLiveScreen = active && isSecondScreenActive(lan);
   const isConnecting = active && lan.status === 'connecting';
   const isLite = effectiveProductMode === 'telemetry';
 
@@ -1281,7 +1283,7 @@ export default function WebCompanionApp() {
                           onClick={handleEnableFollowTheme}
                         >
                           {followHostTheme ? <Check size={11} /> : null}
-                          <span>跟随电脑端</span>
+                          <span>跟随主机</span>
                         </button>
                       </div>
                       <div className="wc-theme-grid" role="radiogroup" aria-label="选择终端主题">
@@ -1350,7 +1352,7 @@ export default function WebCompanionApp() {
                 <div className="wc-pair-head-tools">
                   <span
                     className="wc-host-badge"
-                    title={activeCloudCreds || isCloudOrigin ? '跨网端到端 AES-256-GCM 加密通道' : '当前连接的电脑局域网地址'}
+                    title={activeCloudCreds || isCloudOrigin ? '跨网端到端 AES-256-GCM 加密通道' : '当前连接的主机局域网地址'}
                   >
                     {activeCloudCreds || isCloudOrigin ? <Lock size={12} /> : <Wifi size={12} />}
                     <code>{activeCloudCreds || isCloudOrigin ? 'E2EE 跨网加密' : `${endpoint.host}:${endpoint.port}`}</code>
@@ -1388,7 +1390,7 @@ export default function WebCompanionApp() {
                       )
                     ) : (
                       <>
-                        <strong>正在连接电脑端实时战术副屏…</strong>
+                        <strong>正在连接主机实时战术副屏…</strong>
                         <small>正在校验安全配对码并拉取对局态势（{endpoint.host}:{endpoint.port}）</small>
                       </>
                     )}
@@ -1457,8 +1459,8 @@ export default function WebCompanionApp() {
                     }}
                   >
                     <label className="wc-pin-label" htmlFor="wc-pin-input">
-                      <span>输入电脑端 4 位安全配对码（同 Wi-Fi）</span>
-                      <small>重新扫电脑二维码可免输自动连接</small>
+                      <span>输入主机 4 位配对码（同 Wi-Fi）</span>
+                      <small>重新扫主机二维码可自动连接</small>
                     </label>
 
                     <div className="wc-pin-row">
@@ -1570,7 +1572,7 @@ export default function WebCompanionApp() {
                   <div className="wc-tips-grid">
                     <div className="wc-tip-item">
                       <QrCode size={15} />
-                      <span>在电脑端打开「无线战术副屏」，同 Wi-Fi 或校园网 / 5G 均可用手机相机或微信扫码<strong>免输直连</strong>。</span>
+                      <span>{isCloudOrigin ? '在电脑端打开跨网副屏，用手机相机或微信扫码。' : '两台设备连接同一 Wi-Fi，用微信或浏览器扫描主机二维码。'}</span>
                     </div>
                     <div className="wc-tip-item">
                       <Smartphone size={15} />

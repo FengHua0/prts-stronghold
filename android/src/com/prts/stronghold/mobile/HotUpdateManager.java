@@ -748,7 +748,7 @@ final class HotUpdateManager {
         int size = entry.getInt("size");
         return payload(entry, count -> progress = (int)(100L * count / size));
     }
-    private static byte[] readLimited(InputStream in, int limit) throws IOException {
+    static byte[] readLimited(InputStream in, int limit) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buffer = new byte[16384];
         for (int n; (n = in.read(buffer)) != -1;) {

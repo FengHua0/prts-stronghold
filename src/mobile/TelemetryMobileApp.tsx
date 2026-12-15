@@ -32,7 +32,6 @@ import {
 import { applyDesktopTheme, readDesktopTheme, subscribeDesktopTheme, TERMINAL_THEMES, type DesktopThemeId } from '../desktop/desktopTheme';
 import { applyFontScale, FONT_SCALES, readFontScale, subscribeFontScale, type FontScaleId } from '../shared/fontScale';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
-import type { BattleReport } from '../desktop/battleReportData';
 import { CareerArchiveView } from '../desktop/CareerArchiveView';
 import { extractCareerEntryFromMobileCapture } from '../desktop/careerLedger';
 import { useCareerLedger } from '../desktop/useCareerLedger';
@@ -40,11 +39,8 @@ import { useMobileMetaTelemetryReporter } from '../desktop/useMetaTelemetryRepor
 import { TelemetryPrivacyToggle } from '../shared/TelemetryPrivacyToggle';
 import { computeMobilePrepReadyState } from '../desktop/hudTelemetryViewModel';
 import {
-  buildLanJournalImportPayload,
-  isSecondScreenActive,
   MobileLanPanel,
   useMobileLanHost,
-  useMobileLanSync,
   useOverlayInputFocus,
 } from './MobileLanPanel';
 import {
@@ -72,6 +68,7 @@ import {
 } from '../desktop/shopTargetStore';
 import type { AndroidHudBridge } from './androidHudPrefs';
 import { useAndroidHudPrefs } from './useAndroidHudPrefs';
+import { OcclusionSettings } from './OcclusionSettings';
 import { OverlayCutoutControls } from './MobileCalibrationPanel';
 import {
   buildAndroidShopTargetsPayload,
@@ -80,9 +77,6 @@ import {
 import { isOverlayRuntime } from './RoundSync';
 
 const MatchReport = lazy(() => import('./MatchReport'));
-const MobileSecondScreen = lazy(() =>
-  import('./MobileSecondScreen').then(m => ({ default: m.MobileSecondScreen })),
-);
 
 type LiteMobileTab = 'live' | 'waves' | 'report';
 export const MOBILE_LITE_UI_STATE_KEY = 'prts:mobile-lite-ui-state:v1';
@@ -166,7 +160,6 @@ export default function TelemetryMobileApp() {
     () => (currentCaptureMatchKey ? new Set([currentCaptureMatchKey]) : new Set<string>()),
     [currentCaptureMatchKey],
   );
-  const lanSync = useMobileLanSync();
   const savedLiteUiRef = useRef<MobileLiteUiSnapshot | null | undefined>(undefined);
   if (savedLiteUiRef.current === undefined) {
     savedLiteUiRef.current = readMobileLiteUiState();
@@ -284,22 +277,14 @@ export default function TelemetryMobileApp() {
   useEscapeLayer(sysMenuOpen, ESCAPE_PRIORITY.MODAL, () => setSysMenuOpen(false));
   useEscapeLayer(lanModal, ESCAPE_PRIORITY.MODAL, () => setLanModal(false));
 
-  const secondScreenOn = isSecondScreenActive(lanSync.lan);
-  useEffect(() => {
-    window.PRTSDisplay?.setSecondScreenMode?.(secondScreenOn);
-  }, [secondScreenOn]);
-
-  const pollLan = lanSync.poll;
   useEffect(() => {
     const onExpanded = () => {
       setLightboxImage(null);
       pollCapture(true);
-      pollLan(true);
     };
     const onVisibility = () => {
       if (isOverlayRuntime() || (typeof document !== 'undefined' && !document.hidden)) {
         pollCapture(true);
-        pollLan(true);
       }
     };
     window.addEventListener('prts-overlay-expanded', onExpanded);
@@ -312,16 +297,7 @@ export default function TelemetryMobileApp() {
         document.removeEventListener('visibilitychange', onVisibility);
       }
     };
-  }, [pollCapture, pollLan]);
-
-  const handleImportLanReport = useCallback((reportData: BattleReport) => {
-    const raw = buildLanJournalImportPayload(reportData, lanSync.lan?.payload?.mobileCapture?.boss);
-    if (!raw) return '当前尚无实战回合可导入';
-    if (window.PRTSJournal?.importLanMatch?.(raw)) {
-      return '已同步图形战报，可前往「战报」页存入相册';
-    }
-    return '请在安卓安装版中使用一键导入';
-  }, [lanSync.lan?.payload?.mobileCapture?.boss]);
+  }, [pollCapture]);
 
   useEffect(() => {
     const existing = loadStoredPlazaSession();
@@ -421,22 +397,6 @@ export default function TelemetryMobileApp() {
     setSelectedRound(prev => Math.max(1, Math.min(curRound, prev + delta)));
   };
 
-  if (secondScreenOn && lanSync.lan) {
-    return (
-      <>
-        <MobileHotUpdateControl variant="lite" overlay={true} silent />
-        <Suspense fallback={<div style={{ padding: 16 }}>正在载入双屏看板…</div>}>
-          <MobileSecondScreen
-            lan={lanSync.lan}
-            onDisconnect={lanSync.disconnect}
-            onImportReport={handleImportLanReport}
-            productMode="telemetry"
-          />
-        </Suspense>
-      </>
-    );
-  }
-
   return (
     <div className="mlite-root" data-overlay={overlay ? '1' : undefined}>
       <MobileHotUpdateControl
@@ -462,21 +422,17 @@ export default function TelemetryMobileApp() {
             <Crosshair size={12} />
             <span>描框</span>
           </button>
-          {(lanSync.supported || lanHost.supported) && (
+          {lanHost.supported && (
             <button
               type="button"
-              className={`mlite-top-btn is-lan${(lanSync.lan?.status === 'connected' || lanHost.hostState?.enabled) ? ' is-connected' : ''}`}
-              aria-label="无线 / USB 副屏与投屏"
-              title="无线 / USB 副屏与投屏"
+              className={`mlite-top-btn is-lan${lanHost.hostState?.enabled ? ' is-connected' : ''}`}
+              aria-label="无线网页副屏主机"
+              title="无线网页副屏主机"
               onClick={() => setLanModal(true)}
             >
               <Wifi size={12} />
               <span>
-                {lanSync.lan?.status === 'connected'
-                  ? '已连'
-                  : lanHost.hostState?.enabled
-                    ? `广播(${lanHost.hostState.peerCount})`
-                    : '副屏'}
+                {lanHost.hostState?.enabled ? `已连 ${lanHost.hostState.peerCount} 台` : '副屏'}
               </span>
             </button>
           )}
@@ -584,9 +540,7 @@ export default function TelemetryMobileApp() {
                 <div className="mlite-empty">
                   {supported
                     ? '开启上方「本机实时抓包」进入对局后，自动显示 4 人双轨兜漏、本数与实时激活盟约'
-                    : lanSync.supported
-                      ? '当前环境未检测到安卓原生抓包桥（需在 Android 客户端 APK 内开启本机实时抓包）；可点击顶部「副屏」连接电脑端同步实时战报'
-                      : '当前环境未检测到安卓原生抓包桥（需在 Android 客户端 APK 内开启本机实时抓包）；若需同步电脑对局，可在电脑端开启「副屏」扫码连接网页副屏'}
+                    : '当前环境不支持本机抓包。可用微信、浏览器扫描主机二维码查看对局。'}
                 </div>
               </section>
             )}
@@ -731,9 +685,7 @@ export default function TelemetryMobileApp() {
                 <div className="mlite-empty">
                   {supported
                     ? '开启「实况」页本机抓包进入对局后，此处自动生成 R01–R15 回合漏兜汇总矩阵'
-                    : lanSync.supported
-                      ? '当前环境未接入安卓本机抓包桥；可点击顶部「副屏」同步电脑端数据，或展开下方手动记牌备用战报'
-                      : '当前环境未接入安卓本机抓包桥；可展开下方手动记牌备用战报，或在安装 Android APK / 连接电脑网页副屏后自动生成 R01–R15 矩阵'}
+                    : '当前环境不支持本机抓包。可使用下方手动记牌战报，或用微信、浏览器扫描主机二维码查看对局。'}
                 </div>
               </section>
             )}
@@ -741,7 +693,7 @@ export default function TelemetryMobileApp() {
               <summary>手动记牌战报（旧版备用）</summary>
               <div className="mlite-legacy-manual-report-body">
                 <Suspense fallback={<div style={{ padding: 16 }}>正在载入战报…</div>}>
-                  <MatchReport sharedLanSync={lanSync} hasActiveComp={false} embedded />
+                  <MatchReport hasActiveComp={false} embedded />
                 </Suspense>
               </div>
             </details>
@@ -833,6 +785,7 @@ export default function TelemetryMobileApp() {
                   })}
                 </div>
               </div>
+              <OcclusionSettings />
               {overlay && Boolean(getLiteOverlayBridge()?.setRibbonDock) && (
                 <div className="m-sysmenu-theme-row">
                   <span className="m-sysmenu-row-label"><SlidersHorizontal size={13} /><span>悬浮伴生条与丝带</span></span>
@@ -928,16 +881,12 @@ export default function TelemetryMobileApp() {
                   <span className="m-sysmenu-item-text">工单与意见反馈</span>
                   {adminOpenTickets > 0 ? <span className="m-sysmenu-badge is-alert">{adminOpenTickets} 待处理</span> : <span className="m-sysmenu-badge">截图 / 视频</span>}
                 </button>
-                {(lanSync.supported || lanHost.supported) && (
+                {lanHost.supported && (
                   <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setLanModal(true); }}>
                     <Wifi size={14} />
-                    <span className="m-sysmenu-item-text">无线 / USB 副屏与投屏</span>
+                    <span className="m-sysmenu-item-text">无线网页副屏主机</span>
                     <span className="m-sysmenu-badge">
-                      {lanSync.lan?.status === 'connected'
-                        ? '已连接'
-                        : lanHost.hostState?.enabled
-                          ? `广播中(${lanHost.hostState.peerCount})`
-                          : '配对'}
+                      {lanHost.hostState?.enabled ? `已连 ${lanHost.hostState.peerCount} 台` : '未开启'}
                     </span>
                   </button>
                 )}
@@ -975,19 +924,15 @@ export default function TelemetryMobileApp() {
         <div className="m-modal-backdrop" onClick={() => setLanModal(false)}>
           <section className="m-confirm m-lan-modal" role="dialog" aria-modal="true" aria-label="无线副屏配对" onClick={e => e.stopPropagation()}>
             <div className="mr-modal-head">
-              <strong>无线 / USB 副屏与投屏</strong>
+              <strong>无线网页副屏主机</strong>
               <button type="button" className="mlite-top-btn" aria-label="关闭无线副屏设置" onClick={() => setLanModal(false)}><X size={14} /></button>
             </div>
             <MobileLanPanel
               defaultExpanded
-              sharedLan={lanSync.lan}
-              onConnect={lanSync.connect}
-              onDisconnect={lanSync.disconnect}
               sharedHost={lanHost.hostState}
               hostSupported={lanHost.supported}
               onToggleHost={lanHost.setEnabled}
               onRefreshHostPin={lanHost.refreshPin}
-              onImportReport={handleImportLanReport}
             />
           </section>
         </div>

@@ -2,6 +2,8 @@ package com.prts.stronghold.mobile;
 
 import android.content.Context;
 import android.content.Intent;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.OutputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -56,6 +58,21 @@ final class LanHostServer {
 
     private LanHostServer() {}
 
+    static boolean isPrivateLanIpv4(String ip) {
+        if (ip == null) return false;
+        if ("127.0.0.1".equals(ip)) return true;
+        String[] fields = ip.split("\\.", -1);
+        if (fields.length != 4) return false;
+        int[] octets = new int[4];
+        for (int i = 0; i < 4; i++) {
+            if (!fields[i].matches("0|[1-9][0-9]{0,2}")) return false;
+            octets[i] = Integer.parseInt(fields[i]);
+            if (octets[i] > 255) return false;
+        }
+        return octets[0] == 10 || (octets[0] == 192 && octets[1] == 168)
+                || (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31);
+    }
+
     static boolean isExcludedInterfaceName(String name) {
         return name != null && name.toLowerCase(Locale.ROOT).matches("^(tun|tap|ppp|dummy|rmnet|ccmni|clat|lo).*");
     }
@@ -72,7 +89,7 @@ final class LanHostServer {
                 while (addresses.hasMoreElements()) {
                     InetAddress address = addresses.nextElement();
                     String ip = address.getHostAddress();
-                    if (address instanceof Inet4Address && LanSyncBridge.isPrivateLanIpv4(ip)) found.add(new String[] {name, ip});
+                    if (address instanceof Inet4Address && isPrivateLanIpv4(ip)) found.add(new String[] {name, ip});
                 }
             }
         } catch (Exception ignored) {}
@@ -106,7 +123,8 @@ final class LanHostServer {
 
     static String setEnabled(Context context, boolean value) {
         Context app = context.getApplicationContext();
-        String state = setListening(value, app.getString(R.string.product_id), app.getString(R.string.app_name));
+        String state = setListening(value, app.getString(R.string.product_id), app.getString(R.string.app_name),
+                name -> openWebAsset(HotUpdateManager.getInstance(app).currentSlot(), app.getAssets()::open, name));
         if (!value) OverlayService.releaseHostKeepalive();
         else if (enabled && !StrongholdVpnService.isRunning() && !OverlayService.isServiceRunning()) {
             try {
@@ -123,7 +141,7 @@ final class LanHostServer {
 
     static boolean isEnabled() { return enabled; }
 
-    static String setListening(boolean value, String productId, String displayName) {
+    static String setListening(boolean value, String productId, String displayName, HotUpdateManager.Assets assets) {
         synchronized (LOCK) {
             if (!value) {
                 enabled = false;
@@ -145,7 +163,7 @@ final class LanHostServer {
                 enabled = true;
                 error = "";
                 pin = newPin();
-                Thread worker = new Thread(() -> serve(socket), "PRTS-LanHost");
+                Thread worker = new Thread(() -> serve(socket, assets), "PRTS-LanHost");
                 worker.setDaemon(true);
                 worker.start();
             } catch (Exception failure) {
@@ -201,8 +219,8 @@ final class LanHostServer {
         try {
             long now = System.currentTimeMillis();
             PEERS.values().removeIf(at -> now - at > 15_000L);
-            return new JSONObject().put("enabled", enabled).put("port", port).put("pin", pin)
-                .put("addresses", new JSONArray(listLocalAddresses())).put("peerCount", PEERS.size())
+            return new JSONObject().put("enabled", enabled).put("webCompanion", true).put("port", port).put("pin", pin)
+                .put("addresses", enabled ? new JSONArray(listLocalAddresses()) : new JSONArray()).put("peerCount", PEERS.size())
                 .put("lastSyncAt", lastSyncAt).put("error", error);
         } catch (Exception ignored) { return new JSONObject(); }
     }
@@ -219,36 +237,62 @@ final class LanHostServer {
         return MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII), input.getBytes(StandardCharsets.US_ASCII));
     }
 
-    private static void serve(ServerSocket listener) {
+    private static void serve(ServerSocket listener, HotUpdateManager.Assets assets) {
         while (!listener.isClosed()) {
             try {
                 final Socket client = listener.accept();
-                CLIENT_POOL.execute(() -> handleClient(listener, client));
+                CLIENT_POOL.execute(() -> handleClient(listener, client, assets));
             } catch (Exception ignored) { /* Closed listener or transient accept error */ }
         }
     }
 
-    private static void handleClient(ServerSocket listener, Socket client) {
+    private static void handleClient(ServerSocket listener, Socket client, HotUpdateManager.Assets assets) {
         try (Socket sock = client) {
             sock.setSoTimeout(2200);
             String remote = sock.getInetAddress().getHostAddress();
-            if (!LanSyncBridge.isPrivateLanIpv4(remote)) {
+            if (!isPrivateLanIpv4(remote) || !isPrivateLanIpv4(sock.getLocalAddress().getHostAddress())) {
                 send(sock, 403, failure("仅允许局域网访问"));
                 return;
             }
-            String request = readRequest(sock.getInputStream());
-            String[] parts = request.split(" ", 3);
-            if (parts.length != 3 || !"GET".equals(parts[0])) {
-                send(sock, 405, failure("仅支持 GET"));
+            String[] request = readRequest(sock.getInputStream()).split("\r\n");
+            String[] parts = request[0].split(" ", 3);
+            boolean head = "HEAD".equals(parts[0]);
+            if (parts.length != 3 || (!head && !"GET".equals(parts[0]))) {
+                send(sock, 405, failure("仅支持 GET / HEAD"));
                 return;
             }
-            URI uri = new URI(parts[1]);
+            String host = null;
+            for (int i = 1; i < request.length; i++) {
+                if (!request[i].regionMatches(true, 0, "Host:", 0, 5)) continue;
+                if (host != null) { host = null; break; }
+                host = request[i].substring(5).trim();
+            }
+            String local = sock.getLocalAddress().getHostAddress();
+            if (!local.equals(host) && !(local + ":" + sock.getLocalPort()).equals(host)) {
+                sendError(sock, 403, head);
+                return;
+            }
+            URI uri;
+            try { uri = new URI(parts[1]); }
+            catch (java.net.URISyntaxException invalid) { sendError(sock, 400, head); return; }
+            if (uri.isAbsolute() || uri.getRawAuthority() != null || uri.getRawFragment() != null
+                    || !parts[1].startsWith("/") || parts[1].startsWith("//")) {
+                sendError(sock, 400, head);
+                return;
+            }
+            String path = uri.getPath();
+            if (!path.startsWith("/api/")) {
+                if (!listener.isClosed()) serveCompanion(sock, assets, path, head);
+                return;
+            }
+            if (head) { sendError(sock, 405, true); return; }
             String provided = "";
             for (String pair : String.valueOf(uri.getRawQuery()).split("&")) {
                 if (pair.startsWith("pin=")) provided = pair.substring(4);
             }
-            boolean stateRequest = "/api/v1/state".equals(uri.getPath());
-            boolean pairRequest = "/api/v1/pair".equals(uri.getPath());
+            boolean stateRequest = "/api/v1/state".equals(path);
+            boolean pairRequest = "/api/v1/pair".equals(path);
+            boolean disconnect = "/api/v1/disconnect".equals(path);
             JSONObject body;
             long now = System.currentTimeMillis();
             int code;
@@ -260,10 +304,11 @@ final class LanHostServer {
                 else if (!validPin(provided)) {
                     attempts.add(now);
                     code = attempts.size() >= 8 ? 429 : 401;
-                } else if (!stateRequest && !pairRequest) code = 404;
+                } else if (!stateRequest && !pairRequest && !disconnect) code = 404;
                 else code = 200;
                 if (code == 200) {
-                    PEERS.put(remote, now);
+                    if (disconnect) PEERS.remove(remote);
+                    else PEERS.put(remote, now);
                     FAILURES.remove(remote);
                     lastSyncAt = now;
                     body = new JSONObject().put("ok", true).put("at", now).put("seq", seq.get())
@@ -294,7 +339,7 @@ final class LanHostServer {
             if (next == -1) break;
             header.write(next);
             tail = (tail << 8) | next;
-            if (tail == 0x0d0a0d0a) return header.toString("US-ASCII").split("\r\n", 2)[0];
+            if (tail == 0x0d0a0d0a) return header.toString("US-ASCII");
         }
         throw new IOException("请求头无效");
     }
@@ -305,13 +350,91 @@ final class LanHostServer {
 
     private static void send(Socket client, int code, JSONObject body) throws IOException {
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
-        String headers = "HTTP/1.1 " + code + (code == 200 ? " OK" : " Error")
-            + "\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "
-            + bytes.length + "\r\n\r\n";
-        OutputStream out = client.getOutputStream();
-        out.write(headers.getBytes(StandardCharsets.US_ASCII));
+        OutputStream out = sendHeaders(client, code, "application/json; charset=utf-8", bytes.length, false);
         out.write(bytes);
         out.flush();
+    }
+
+    private static void sendError(Socket client, int code, boolean head) throws IOException {
+        if (head) sendHeaders(client, code, "application/json", 0, false);
+        else try { send(client, code, failure("请求无效或资源不存在")); }
+        catch (org.json.JSONException invalid) { throw new IOException(invalid); }
+    }
+
+    private static OutputStream sendHeaders(Socket client, int code, String type, int length, boolean cache) throws IOException {
+        String headers = "HTTP/1.1 " + code + (code == 200 ? " OK" : " Error")
+            + "\r\nContent-Type: " + type + "\r\nCache-Control: " + (cache ? "public, max-age=3600" : "no-store")
+            + "\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: "
+            + length + "\r\n\r\n";
+        OutputStream out = client.getOutputStream();
+        out.write(headers.getBytes(StandardCharsets.US_ASCII));
+        return out;
+    }
+
+    // 只读当前槽；不能用 openUiAsset(index.html) 触发主机待激活版本或记一次启动失败。
+    static InputStream openWebAsset(File slot, HotUpdateManager.Assets builtin, String name) throws IOException {
+        if (slot != null) {
+            File file = HotUpdateFiles.child(slot, name);
+            if (file.isFile()) return new FileInputStream(file);
+        }
+        return builtin.open(name);
+    }
+
+    private static String webMime(String name) {
+        if (name.isEmpty() || name.contains("..") || name.contains("\\") || name.contains("%")
+                || name.contains(":") || name.contains("//") || name.startsWith("/")
+                || name.indexOf('\0') >= 0 || name.contains("/.")) return null;
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.equals("product.json") || lower.endsWith("/product.json")) return null;
+        if (!(name.startsWith("assets/") || name.startsWith("fonts/") || name.startsWith("js/")
+                || name.startsWith("catalog/") || name.startsWith("images/")
+                || name.equals("app-icon.svg") || name.equals("favicon.svg") || name.equals("favicon.ico"))) return null;
+        switch (lower.substring(lower.lastIndexOf('.') + 1)) {
+            case "js": case "mjs": return "text/javascript; charset=utf-8";
+            case "css": return "text/css; charset=utf-8";
+            case "json": return "application/json; charset=utf-8";
+            case "woff2": return "font/woff2";
+            case "woff": return "font/woff";
+            case "ttf": return "font/ttf";
+            case "otf": return "font/otf";
+            case "svg": return "image/svg+xml";
+            case "png": return "image/png";
+            case "webp": return "image/webp";
+            case "jpg": case "jpeg": return "image/jpeg";
+            case "gif": return "image/gif";
+            case "avif": return "image/avif";
+            case "ico": return "image/x-icon";
+            default: return null;
+        }
+    }
+
+    private static void serveCompanion(Socket client, HotUpdateManager.Assets assets, String path, boolean head)
+            throws IOException {
+        boolean html = "/".equals(path) || "/index.html".equals(path) || "/companion".equals(path) || "/screen".equals(path);
+        String name = html ? "index.html" : path.substring(1);
+        String mime = html ? "text/html; charset=utf-8" : webMime(name);
+        if (mime == null) { sendError(client, 404, head); return; }
+        InputStream opened;
+        try { opened = assets.open(name); }
+        catch (IOException missing) { sendError(client, 404, head); return; }
+        try (InputStream input = opened) {
+            if (html) {
+                String text = new String(HotUpdateManager.readLimited(input, 1024 * 1024), StandardCharsets.UTF_8);
+                String marker = "<script>window.__PRTS_LAN_WEB__=true;</script>";
+                int at = text.indexOf("</head>");
+                if (at < 0) at = 0;
+                byte[] page = (text.substring(0, at) + marker + text.substring(at)).getBytes(StandardCharsets.UTF_8);
+                OutputStream out = sendHeaders(client, 200, mime, page.length, false);
+                if (!head) out.write(page);
+                out.flush();
+            } else {
+                // APK 压缩资源的 AssetInputStream.available() 不保证等于完整解压字节数；按上限读满确保 Content-Length 精确且不被截断。
+                byte[] body = HotUpdateManager.readLimited(input, 16 * 1024 * 1024);
+                OutputStream out = sendHeaders(client, 200, mime, body.length, true);
+                if (!head) out.write(body);
+                out.flush();
+            }
+        }
     }
 
     private static final Map<String, String> BOND_IDS = bondIds();

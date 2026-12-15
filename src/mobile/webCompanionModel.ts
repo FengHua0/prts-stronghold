@@ -2,12 +2,17 @@
 import type { DesktopThemeId } from '../desktop/desktopTheme';
 import type { MetaCompGuide } from '../data/strongholdData';
 import { isTerminalThemeId } from '../shared/terminalThemes';
+import type { MobileLanBridgeState } from './MobileLanPanel';
 
 export const DEFAULT_COMPANION_PORT = 39527;
 export const WEB_COMPANION_ORIENT_KEY = 'prts-web-companion-orient-v1';
 const MAX_EXTRA_SAFE_BYTES = 14 * 1024;
 const CLOUD_ROOM_ID_RE = /^[0-9a-f]{32}$/;
 const CLOUD_KEY_B64U_RE = /^[A-Za-z0-9_-]{43}$/;
+
+export function isSecondScreenActive(lan: MobileLanBridgeState | null): boolean {
+  return Boolean(lan?.active && (lan.status === 'connected' || (lan.status === 'reconnecting' && lan.payload)));
+}
 
 export interface CloudCompanionCredentials {
   roomId: string;

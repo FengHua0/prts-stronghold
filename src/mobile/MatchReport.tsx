@@ -1,19 +1,13 @@
 // 青逝痕 Tenkinoko 制作
-import {lazy, Suspense, useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {ArrowDownLeft, ArrowUpRight, BookOpen, ChevronDown, FileDown, Flag, ImageDown, Plus, ScanText, X} from 'lucide-react';
 import {RoundSync, type RoundSyncProgress} from './RoundSync';
-import {buildLanJournalImportPayload, isSecondScreenActive, MobileLanPanel, useMobileLanSync} from './MobileLanPanel';
 import {parseSettlementQuickText} from './settlementQuickParse';
-import type {BattleReport} from '../desktop/battleReportData';
 import atlas from '../desktop/enemyPortraits.json';
 import atlasUrl from '../desktop/enemyPortraits.webp';
 import catalog from './reportEnemyNames.json';
 import {PRODUCT_BRAND, REPORT_BRAND} from '../brand/productBrand';
 import './matchReport.css';
-
-const MobileSecondScreen = lazy(() =>
-  import('./MobileSecondScreen').then((m) => ({ default: m.MobileSecondScreen })),
-);
 
 type Spawn = {id:string;name:string;batch:number;count:number};
 type AssistEntry = {name:string;count:number};
@@ -34,7 +28,6 @@ declare global { interface Window {
     start():boolean;
     finish(id:string):boolean;
     record(id:string,round:number,data:string):boolean;
-    importLanMatch?(raw:string):boolean;
   };
   PRTSFiles?: {save(kind:string,name:string,base64:string):string};
 } }
@@ -332,12 +325,10 @@ export function syncManualReportOverlayStrip(
 
 export default function MatchReport({
   onGuide,
-  sharedLanSync,
   hasActiveComp,
   embedded = false,
 }: {
   onGuide?: () => void;
-  sharedLanSync?: ReturnType<typeof useMobileLanSync>;
   hasActiveComp?: boolean;
   embedded?: boolean;
 }){
@@ -380,29 +371,6 @@ export default function MatchReport({
   },[live,round,match,hasActiveComp]);
 
   const standalone = PRODUCT_BRAND.mode === 'telemetry';
-  const internalLanSync = useMobileLanSync(undefined, !sharedLanSync);
-  const lanSync = sharedLanSync ?? internalLanSync;
-
-  const handleImportLanReport = useCallback((pcReport: BattleReport) => {
-    const raw = buildLanJournalImportPayload(pcReport, lanSync.lan?.payload?.mobileCapture?.boss);
-    if (!raw) {
-      const msg = '当前尚无实战回合可导入';
-      notify(msg);
-      return msg;
-    }
-    if (journal?.importLanMatch?.(raw)) {
-      select(0);
-      edit(false);
-      refresh(true);
-      const msg = '已同步图形战报，可一键存入相册';
-      notify(msg);
-      return msg;
-    }
-    const msg = '请在安卓安装版中使用一键导入';
-    notify(msg);
-    return msg;
-  }, [journal, lanSync.lan?.payload?.mobileCapture?.boss, refresh]);
-
   const roundList = match ? sorted(match) : [];
   const count = roundList.length;
   const previous = match?.rounds?.[round];
@@ -418,25 +386,6 @@ export default function MatchReport({
   const start=()=>{if(!journal){notify('请在安卓安装版中使用手动记牌');return;}if(!journal.start()){notify('无法开始记录，请重试');return;}
     window.PRTSRound?.stop();setRound(1);select(0);edit(false);notify('已开始记录本局');refresh(true);};
   const save=async(kind:'image'|'document')=>{if(!match||busy)return;setBusy(true);try{notify(await exportMatch(match,kind));}catch{notify('战报导出失败，请重试');}finally{setBusy(false);}};
-  const secondScreenOn = !sharedLanSync && isSecondScreenActive(lanSync.lan);
-  useEffect(() => {
-    if (sharedLanSync) return;
-    window.PRTSDisplay?.setSecondScreenMode?.(secondScreenOn);
-  }, [sharedLanSync, secondScreenOn]);
-
-  if (secondScreenOn && lanSync.lan) {
-    return (
-      <Suspense fallback={<div style={{ padding: 16 }}>正在载入双屏看板…</div>}>
-        <MobileSecondScreen
-          lan={lanSync.lan}
-          onDisconnect={lanSync.disconnect}
-          onImportReport={handleImportLanReport}
-          productMode={standalone ? 'telemetry' : 'full'}
-        />
-      </Suspense>
-    );
-  }
-
   const historyList = [...(snap.history ?? [])].reverse();
   const activeMatchLabel = active?.ended ? '最近对局' : '当前对局';
   const selectedMatchLabel = selected === 0 ? activeMatchLabel : date(selected);
@@ -445,12 +394,6 @@ export default function MatchReport({
     {!embedded && (
       <>
         <header>{standalone ? <img src={`${import.meta.env.BASE_URL}${PRODUCT_BRAND.faviconFile}`} width="28" height="28" alt=""/> : <strong>{REPORT_BRAND.name}</strong>}<h1>{REPORT_BRAND.mobileHeaderTitle}</h1>{onGuide && <button onClick={onGuide}><BookOpen size={16}/>游戏攻略</button>}</header>
-        <MobileLanPanel
-          sharedLan={lanSync.lan}
-          onConnect={lanSync.connect}
-          onDisconnect={lanSync.disconnect}
-          onImportReport={handleImportLanReport}
-        />
       </>
     )}
     <section>

@@ -5,7 +5,7 @@
     <string name="home_subtitle">识别盟约 Ban → 选方案 → 逐回合跟进</string>
     <string name="home_body">阵容攻略 · 离线资料库 · 局内战报\n进游默认显示顶栏与左框，点「收球」缩为悬浮球；单击悬浮球展开顶栏，点顶栏展开抽屉。</string>
     <string name="home_open_button">在应用内查看攻略</string>
-    <string name="home_tips">使用提示\n• 首次开启需允许「显示在其他应用上层」，建议同时允许通知与后台保活防系统杀进程。\n• 进游默认显示顶栏丝带与左侧 4 席伴生条，点「收球」缩为迷你悬浮球；单击悬浮球展开顶栏，点顶栏展开侧边抽屉，切回桌面自动收球。\n• 开启本机实时抓包自动同步禁选、回合、4 席态势与商店描框；支持局域网与电脑端/平板配对无线战术副屏。\n• 所有数据仅在本机与内网处理，不上传公网，无需无障碍权限与 Root。</string>
+    <string name="home_tips">使用提示\n• 首次开启需允许「显示在其他应用上层」，建议同时允许通知与后台保活防系统杀进程。\n• 点「收球」缩为悬浮球；单击悬浮球展开顶栏，点顶栏展开侧边抽屉。开启智能避让后切出游戏自动隐藏。\n• 本机抓包可同步禁选、回合、4 席态势与商店描框，无需无障碍权限或 Root。\n• 开启网页副屏主机后，另一台设备连同一 Wi-Fi，用微信或浏览器扫码查看对局。</string>
     <string name="permission_hint">尚未允许悬浮窗，仍可在应用内查看攻略</string>
     <string name="overlay_channel">悬浮攻略</string>
     <string name="overlay_title">PRTS 卫戍终端正在悬浮</string>

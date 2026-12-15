@@ -90,11 +90,12 @@ try {
     $manifestInput = Join-Path $projectRoot "$buildRoot\AndroidManifest.input.xml"
     [IO.File]::WriteAllText($manifestInput, $renderedManifest, [Text.UTF8Encoding]::new($false))
 
+    Invoke-BuildTool "$buildTools\aapt2.exe" @('compile', '--dir', 'android\res', '-o', "$buildRoot\shared-resources.zip")
     Invoke-BuildTool "$buildTools\aapt2.exe" @('compile', '--dir', "products\$Product\android\res", '-o', "$buildRoot\resources.zip")
     $ocr = Prepare-OcrDependencies $projectRoot $buildRoot $buildTools $manifestInput
     $linkArgs = @('link', '-o', "$buildRoot\base.apk", '-I', $androidJar, '--manifest', $ocr.Manifest, '--java', "$buildRoot\generated", '--extra-packages', ($ocr.Packages -join ':'), '--auto-add-overlay')
     foreach ($resource in $ocr.Resources) { $linkArgs += @('-R', $resource) }
-    $linkArgs += @('-R', "$buildRoot\resources.zip")
+    $linkArgs += @('-R', "$buildRoot\shared-resources.zip", '-R', "$buildRoot\resources.zip")
     Invoke-BuildTool "$buildTools\aapt2.exe" $linkArgs
 
     # 源码保持单一包名 com.prts.stronghold.mobile；构建其他产品包时在临时目录适配包名，不污染工作树。

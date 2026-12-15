@@ -178,6 +178,12 @@
   border: 1px solid #263848;
   background: #15212c;
 }
+.m-sysmenu-theme-row.m-occlusion { display: block; font-size: 12px; line-height: 1.55; }
+.m-occlusion summary { cursor: pointer; font-weight: 700; }
+.m-occlusion summary svg { display: inline; vertical-align: middle; }
+.m-occlusion p, .m-occlusion ol { margin: 6px 0; }
+.m-occlusion ol { padding-inline-start: 18px; list-style: decimal; }
+.m-occlusion .m-sysmenu-item { margin-top: 4px; justify-content: center; }
 .m-sysmenu-row-label {
   display: inline-flex;
   align-items: center;
@@ -1691,6 +1697,26 @@ html[data-theme="closure"] .m-ref-modal-close {
   background: rgba(19, 23, 62, 0.92);
   border-color: #3647b8;
   color: #eef3ff;
+}
+.m-lan-web-host {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-block: 10px;
+  text-align: left;
+}
+.m-lan-qr-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+.m-lan-qr { display: block; width: min(100%, 196px); aspect-ratio: 1; justify-self: center; }
+.m-lan-link { font: 12px/1.5 var(--font-mono); overflow-wrap: anywhere; user-select: text; }
+.m-lan-web-host .m-lan-ip-btn[aria-pressed="true"] { border-color: currentColor; }
+@container (min-width: 358px) {
+  .m-lan-qr-layout { grid-template-columns: minmax(160px, 1fr) minmax(0, 1fr); }
 }
 html[data-theme="closure"] .m-ref-drawer-bond.is-selected,
 html[data-theme="closure"] .m-dps-modal-item[aria-pressed="true"] {

@@ -27,7 +27,7 @@ const isWebCompanion =
   && (
     Boolean(window.__PRTS_LAN_WEB__)
     || searchParams.get('companion') === '1'
-    || (!window.electronAPI && !window.PRTSLan && searchParams.has('pin'))
+    || (!window.electronAPI && !window.PRTSLanHost && searchParams.has('pin'))
   );
 const skipBootSplash =
   isHud

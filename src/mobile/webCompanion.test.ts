@@ -10,7 +10,7 @@ import type { LanSyncBridge, LanSyncState } from '../desktop/battleReports';
 import { getLanSyncMenuPresentation, LanSyncDialog } from '../desktop/LanSyncDialog';
 import { encodeQrCode } from '../shared/qrCode';
 import type { MobileCaptureState } from './MobileCapturePanel';
-import type { MobileLanBridgeState } from './MobileLanPanel';
+import { MobileLanPanel, type MobileLanBridgeState, type MobileLanHostState } from './MobileLanPanel';
 
 const assetHook = `
 const ASSET_EXTS = ['.css', '.webp', '.png', '.jpg', '.jpeg', '.svg', '.woff2'];
@@ -87,6 +87,30 @@ test('buildLanCompanionUrl and parseLanCompanionInput handle multi-NIC IPs, sche
   });
   assert.equal(parseLanCompanionInput(''), null);
   assert.equal(parseLanCompanionInput('192.168.1.10:99999'), null);
+});
+
+test('安卓主机 /companion 区分同名广场路由，扫码直连并在换码后保留本地配对入口', async () => {
+  const { default: WebCompanionApp } = await import('./WebCompanionApp');
+  const globals = globalThis as Record<string, unknown>;
+  const old = globals.window;
+  const render = (url: string, local: boolean) => {
+    globals.window = { location: new URL(url), __PRTS_LAN_WEB__: local, innerWidth: 844, innerHeight: 390 };
+    return renderToStaticMarkup(createElement(WebCompanionApp));
+  };
+  try {
+    const host = 'http://192.168.1.20:39527/companion';
+    const connecting = render(`${host}?pin=0042`, true);
+    assert.match(connecting, /正在连接主机实时战术副屏/);
+    assert.match(connecting, /192\.168\.1\.20:39527/);
+    assert.doesNotMatch(connecting, /E2EE 跨网加密/);
+    assert.match(render(host, true), /输入主机 4 位配对码/);
+    const cloud = render('https://plaza.prts325.top/companion', false);
+    assert.match(cloud, /E2EE 跨网加密/);
+    assert.doesNotMatch(cloud, /输入主机 4 位配对码/);
+  } finally {
+    if (old === undefined) delete globals.window;
+    else globals.window = old;
+  }
 });
 
 test('extractInitialWebPin prioritizes URL query over hash over sessionStorage and validates 4 digits', () => {
@@ -203,7 +227,30 @@ test('getLanSyncMenuPresentation gates QR/no-install menu copy strictly on Boole
   });
 });
 
-test('LanSyncDialog renders classic Android IP+PIN UI on legacy v3.0.1 shell (!state.webCompanion) and offline QR UI on 3.1.2+ shell (state.webCompanion === true)', () => {
+test('手机与平板网页主机只在启用且可用时展示当前地址和配对码，不再渲染接收表单', () => {
+  const state: MobileLanHostState = {
+    enabled: true, webCompanion: true, port: 40127, pin: '4829', peerCount: 2,
+    addresses: ['192.168.124.65', '192.168.5.50'], lastSyncAt: 0, error: '',
+  };
+  const render = (patch: Partial<MobileLanHostState>) => renderToStaticMarkup(createElement(MobileLanPanel, {
+    sharedHost: { ...state, ...patch }, defaultExpanded: true, hostSupported: true,
+    onToggleHost: () => state, onRefreshHostPin: () => state,
+  }));
+  const live = render({});
+  assert.match(live, /aria-label="网页副屏二维码：http:\/\/192\.168\.124\.65:40127\/companion\?pin=4829"/);
+  for (const token of ['已连接 2 台', '换配对码', '复制链接', '192.168.5.50', '关闭主机']) assert.ok(live.includes(token));
+  assert.doesNotMatch(live, /<input|连接电脑|USB 直连/);
+  const rotated = render({ pin: '0042', addresses: ['192.168.5.50'] });
+  assert.ok(rotated.includes('http://192.168.5.50:40127/companion?pin=0042'));
+  assert.doesNotMatch(rotated, /pin=4829/);
+  for (const patch of [{ enabled: false }, { webCompanion: false }, { addresses: [] }, { pin: '' }]) {
+    assert.doesNotMatch(render(patch), /m-lan-qr|复制链接|[?]pin=/);
+  }
+  assert.match(render({ enabled: false }), /开启主机/);
+  assert.match(render({ addresses: [] }), /未找到局域网地址/);
+});
+
+test('LanSyncDialog gates offline QR on webCompanion and no longer directs users to the removed Android receiver', () => {
   const noopState: LanSyncState = {
     enabled: false,
     port: 39527,
@@ -267,13 +314,13 @@ test('LanSyncDialog renders classic Android IP+PIN UI on legacy v3.0.1 shell (!s
           onClose: () => {},
         }),
       );
-      assert.ok(legacyIdleHtml.includes('无线战术副屏 · PC ↔ 安卓局域网 / USB 直连'));
+      assert.ok(legacyIdleHtml.includes('无线战术副屏 · 局域网 / USB 直连'));
       assert.ok(legacyIdleHtml.includes('d-lan-pair-card is-legacy'));
-      assert.ok(legacyIdleHtml.includes('本机内网地址（任选其一填入手机端）'));
+      assert.ok(legacyIdleHtml.includes('本机内网地址'));
       assert.ok(legacyIdleHtml.includes('192.168.124.65:39527'));
       assert.ok(legacyIdleHtml.includes('192.168.5.50:39527'));
       assert.ok(legacyIdleHtml.includes('4829'));
-      assert.ok(legacyIdleHtml.includes('在手机端打开「无线副屏同步」填入'));
+      assert.ok(legacyIdleHtml.includes('请升级电脑端后再连接新副屏'));
       for (const token of forbiddenLegacyTokens) {
         assert.equal(legacyIdleHtml.includes(token), false, `legacy idle (${String(webCompanion)}/${productMode}) leaked "${token}"`);
       }
@@ -300,8 +347,9 @@ test('LanSyncDialog renders classic Android IP+PIN UI on legacy v3.0.1 shell (!s
           onClose: () => {},
         }),
       );
-      assert.ok(legacyLiveUsbHtml.includes('手机与电脑连接同一 Wi-Fi 后输入下方地址与 4 位配对码'));
-      assert.ok(legacyLiveUsbHtml.includes('手机端点击「填入 USB 直连 127.0.0.1:39527」输入配对码即连'));
+      assert.ok(legacyLiveUsbHtml.includes('已开启旧版局域网配对通道'));
+      assert.ok(legacyLiveUsbHtml.includes('已自动转发 1 台 USB 设备，地址 127.0.0.1:39527'));
+      assert.doesNotMatch(legacyLiveUsbHtml, /无线副屏同步|手机副屏填|安卓客户端/);
       assert.equal(legacyLiveUsbHtml.includes('127.0.0.1:39527 (USB)'), false);
       for (const token of forbiddenLegacyTokens) {
         assert.equal(legacyLiveUsbHtml.includes(token), false, `legacy live (${String(webCompanion)}/${productMode}) leaked "${token}"`);
@@ -336,7 +384,7 @@ test('LanSyncDialog renders classic Android IP+PIN UI on legacy v3.0.1 shell (!s
   assert.ok(newIdleHtml.includes('d-lan-qr-placeholder'));
   assert.ok(newIdleHtml.includes('自动生成离线直连二维码'));
   assert.ok(newIdleHtml.includes('role="radiogroup"'));
-  assert.ok(newIdleHtml.includes('扫码免填 · 安卓 App 手连可用'));
+  assert.ok(newIdleHtml.includes('扫码免填 · 换码后需重新连接'));
 
   const newLiveHtml = renderToStaticMarkup(
     createElement(LanSyncDialog, {
@@ -363,6 +411,7 @@ test('LanSyncDialog renders classic Android IP+PIN UI on legacy v3.0.1 shell (!s
   assert.ok(newLiveHtml.includes('aria-label="无线战术副屏网页直连二维码：http://192.168.124.65:39527/?pin=4829"'));
   assert.ok(newLiveHtml.includes('相机 / 微信扫码免装直连'));
   assert.ok(newLiveHtml.includes('复制网页链接'));
+  assert.doesNotMatch(newLiveHtml, /安卓 App|安卓客户端|安卓端填/);
   assert.ok(newLiveHtml.includes('127.0.0.1:39527 (USB)'));
   assert.ok(newLiveHtml.includes('http://127.0.0.1:39527/?pin=4829'));
 

@@ -21,6 +21,14 @@
 - **涉事文件**：`android/.../OverlayService.java`、`GuideWebView.java`、`src/mobile/mobile.css`、`src/mobile/telemetryMobile.css`。
 - **正确模式**：统一带 `FLAG_HARDWARE_ACCELERATED`；对局内收起改为 `View.GONE` 保活 + `onPause/onResume` 对称（仅切出游戏/销毁才 `removeView`）；展开与撤遮罩后做受拖拽保护的原生 1px relayout 轻推 + Web 2-rAF 刷新；CSS 改为 `position: fixed; inset: 0; width: 100%; height: 100%`；补齐 `onRenderProcessGone` 安全重建。
 
+### 1.4 无障碍仅按点击补充遮挡判断，不接管协议与校准
+- **边界**：Android 11+ 的 `PrtsOcclusionAccessibilityService` 只订阅窗口状态变化，用前台包名控制切出收隐；截图只由顶栏（穿透锁定时用解锁钮）收到的外点触发。没有点击就没有截图，未开启、撤权和不可用画面均按协议显示。禁止读窗口节点、模拟操作、保存或上传帧。
+- **正确模式**：前台游戏局内、抽屉收起、未取点且有目标框时，从最近一次点击计时 `+180/+550ms`，单飞、间隔至少 `360ms`。只对同一次点击的两帧投票；切局、切阶段、旋转或退后台使旧采样失效。详情、弹窗命中时左标根视图和底框一起 `GONE` 并卸窗，恢复仍走协议。静帧回放验证检测器，不能替代 ROM 外点分发、耗电和实战时序实测。
+
+### 1.5 抽屉输入必须等系统窗口真正获焦
+- **根因**：等网页 `focusin` 才申请悬浮窗焦点，立刻 `showSoftInput` 时窗口可能尚未获焦，第一次点击只挪动光标。
+- **正确模式**：两款产品用 `useOverlayInputFocus` 捕获文本控件的 `pointerdown` / `touchstart`，保留 `focusin` 兜底。原生 `PanelImeState` 在窗口获焦后再请求 WebView 焦点和键盘，下一帧重试要核对请求代次与 WebView 实例。外点、失焦、键盘收起、抽屉收起或渲染重建必须取消待弹、还原 `FLAG_NOT_FOCUSABLE`，保留 1.3 的硬件加速与保活。
+
 ---
 
 ## M2 · PC 悬浮层、抓屏与视觉门控
@@ -73,6 +81,10 @@
 ### 5.1 改原生可见性/门控默认行为时，必须同步更新内置与云端 `catalog/*.json`
 - **历史踩坑**：仅修改 `OverlayVisibilityRules.java` 默认值而漏改 `public/catalog/android-overlay-rules.json`，会导致加载 JSON 时旧字段（如 `requireVisualAnchorWhenIdle: true`）把新行为静默覆写回老逻辑。
 - **正确模式**：Java/Electron 规则默认值、`public/catalog/*.json` 及关联单测必须同批修改并验证生效来源。
+
+### 5.2 安卓网页副屏主机只读已激活的网页资源
+- **边界**：`LanHostServer` 只为本地私网提供网页，优先 `currentSlot()` + `HotUpdateFiles.child`，再回退 APK `assets/` 根目录。不要为副屏打开 `openUiAsset("index.html")`，以免代替主机激活待更新版本或登记启动尝试；不要另打第二份网页。静态资源按路径与类型白名单开放，不提供 `product.json`。
+- **正确模式**：`/companion?pin=…` 与广场共用路径，局域网页必须注入 `__PRTS_LAN_WEB__`，否则会误标为跨网加密并隐藏换码输入。`WebCompanionApp` 可直接请求带配对码的 `/api/v1/state`，不要求先调用 `/pair`。以 `PRTSLanHost.getState()` 返回的 `webCompanion` 判断能力，旧壳没有该能力时不生成二维码。App 不再作为接收端，保留 `MobileSecondScreen` 和网页断开确认。
 
 ---
 

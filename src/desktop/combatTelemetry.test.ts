@@ -42,7 +42,7 @@ import { buildSmoothSplinePath, contrastInkForHex, formatAxisNumber, getThemeCha
 import { observeDocumentTheme, RoundMatrix } from './BattleReportRounds';
 import { resolveEquipIconIndex } from './EquipIcon';
 import { resolveOperatorAvatars } from '../data/prtsAvatars';
-import { isSecondScreenActive } from '../mobile/MobileLanPanel';
+import { isSecondScreenActive } from '../mobile/webCompanionModel';
 import { demoReport } from './demo/battleReportFixture';
 import { buildHudDemoPreview } from './demo/hudDemoFixture';
 import { computeEffectiveDps } from '../mobile/MobileDpsEstimator';
@@ -121,7 +121,7 @@ test('midstream coverage uses >= lower-bound prefix and seat lineups parse banne
   assert.equal(lineups[2].squad[1].isBanned, true);
 });
 
-test('mobile effective DPS estimator flags physical polishing and mobile quick-fill / LAN reducer work accurately', () => {
+test('mobile effective DPS estimator flags physical polishing and mobile quick-fill / capture reducer work accurately', () => {
   const polished = computeEffectiveDps({
     damageType: 'physical',
     baseAtk: 600,
@@ -162,7 +162,9 @@ test('mobile effective DPS estimator flags physical polishing and mobile quick-f
   });
 
   const synced = mobileReducer(emptySession(), {
-    type: 'applyLanSync',
+    type: 'applyCaptureSync',
+    matchSerial: 1,
+    bansConfirmed: true,
     bannedCovenants: ['阿戈尔', '奥术', '未知假词条'],
     round: 9,
   });
