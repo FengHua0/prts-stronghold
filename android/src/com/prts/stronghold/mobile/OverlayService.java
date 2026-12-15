@@ -2655,6 +2655,10 @@ public class OverlayService extends Service {
         notifyWebHudPrefsChanged();
     }
 
+    static boolean hiddenBossPrep(int round, String phase) {
+        return round == 15 && ("prep".equals(phase) || "special_prep".equals(phase));
+    }
+
     private void refreshRibbonContent() {
         if (ribbonView == null) return;
         HudThemePalette pal = currentPalette();
@@ -2697,6 +2701,9 @@ public class OverlayService extends Service {
             applyRibbonPill(ribbonRoundBox, 0xff582811, 4, 0xffffb54b, 7);
         } else if (activeRound <= 0) {
             roundBadge = "待开局";
+            ribbonRoundText.setTextColor(pal.sec);
+        } else if (snap != null && hiddenBossPrep(activeRound, snap.phase)) {
+            roundBadge = "R15·隐藏备战";
             ribbonRoundText.setTextColor(pal.sec);
         } else if (isBossContext) {
             roundBadge = String.format(Locale.US, "R%02d·BOSS", curRound);

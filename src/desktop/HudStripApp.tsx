@@ -70,6 +70,7 @@ import {
   resolveHudChosenWaveRound,
   resolveHudLegacySyncLockTransition,
   resolveHudV2BossStageTransition,
+  isHiddenBossPrep,
   shouldAutoSwitchDpsOnHudV2Expand,
   stepHudV2GuideFontPx,
   tokenizeHudTacticalText,
@@ -1263,6 +1264,7 @@ export default function HudStripApp({
     [bossElapsedSec, bossLeader, bossPool, bossRound, parsed, selfSeat, soloMode],
   );
 
+  const hiddenPrep = isHiddenBossPrep(roundNo, parsed?.livePhase, activeRound);
   const isBossContext = Boolean(
     activeRound?.phase === 'boss'
     || (parsed && bossRounds.includes(roundNo) && (hasBossDamage(activeRound) || activeRound?.bossEnded || Boolean(bossPool)))
@@ -1280,7 +1282,7 @@ export default function HudStripApp({
       activeRound?.phase === 'boss'
       || (parsed && bossRounds.includes(roundNo) && (hasBossDamage(activeRound) || Boolean(bossPool))),
     );
-    if (activeBossActive && autoSwitchedBossRoundRef.current !== roundNo) {
+    if (!hiddenPrep && activeBossActive && autoSwitchedBossRoundRef.current !== roundNo) {
       autoSwitchedBossRoundRef.current = roundNo;
       setActiveTab('dps');
       setDpsSub(
@@ -1291,7 +1293,7 @@ export default function HudStripApp({
     } else if (!activeBossActive && autoSwitchedBossRoundRef.current !== 0 && roundNo < primaryBossRound) {
       autoSwitchedBossRoundRef.current = 0;
     }
-  }, [activeBossSeatCount, activeRound, bossPool, bossRounds, bossTeamData.hasServerTotals, bossTeamData.teamTotal, opRows.length, parsed, previewState, primaryBossRound, roundNo, soloMode]);
+  }, [activeBossSeatCount, activeRound, bossPool, bossRounds, bossTeamData.hasServerTotals, bossTeamData.teamTotal, hiddenPrep, opRows.length, parsed, previewState, primaryBossRound, roundNo, soloMode]);
 
   // Keep leakSelectedRound synced to latest round when viewing cumulative
   useEffect(() => {
@@ -1848,7 +1850,7 @@ export default function HudStripApp({
   const isRibbonBossRound = isLiveHudReport && (effectiveRibbonRound >= 14 || activeRound?.phase === 'boss' || bossRoundSet.has(effectiveRibbonRound));
   const livePhaseLower = (parsed?.livePhase ?? '').toLowerCase();
   const isLiveBossCombat = Boolean(
-    parsed
+    parsed && !hiddenPrep
     && (
       livePhaseLower === 'boss'
       || activeRound?.phase === 'boss'
@@ -1857,7 +1859,7 @@ export default function HudStripApp({
     ),
   );
   const isLiveBossRibbon = Boolean(
-    parsed
+    parsed && !hiddenPrep
     && (
       isRibbonBossRound
       || isLiveBossCombat
@@ -2487,7 +2489,7 @@ export default function HudStripApp({
 
   if (isRibbonV2) {
     const ribbonLevelNum = parsed ? liveShopLevel : (activeCompPace?.recommendedTier ?? (effectiveRibbonRound >= 13 ? 6 : effectiveRibbonRound >= 10 ? 5 : 4));
-    const ribbonRoundLabel = !isLiveHudReport ? '待开局' : isRibbonBossRound
+    const ribbonRoundLabel = !isLiveHudReport ? '待开局' : hiddenPrep ? 'R15·隐藏备战' : isRibbonBossRound
       ? `R${String(effectiveRibbonRound).padStart(2, '0')}·BOSS`
       : `R${String(effectiveRibbonRound).padStart(2, '0')}·${ribbonLevelNum}本`;
     const effectiveTabV2: HudRibbonTab = resolveHudV2EffectiveTab(ribbonTab, isLiteBrand);

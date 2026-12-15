@@ -968,6 +968,11 @@ export function stripStrategistOverlaySuffix(raw?: string | null): string {
  * 统一口径：首领战中存活且尚未上报任何伤害的队友（如未达到服务端播报门槛或未进官方 Top-3），
  * 不得误导性地显示 "0 · 0%"，应统一提示「伤害未能达到触发要求」。
  */
+export function isHiddenBossPrep(round: number, phase: string | undefined, row?: BattleRound) {
+  return round === 15 && (phase === 'prep' || phase === 'special_prep')
+    && !(row?.number === round && (row.bossEnded || hasBossDamage(row) || row.bossStatus === 'combat'));
+}
+
 export function isBossSeatBelowThreshold({
   ko,
   damage,
@@ -1286,12 +1291,12 @@ export function buildHudCompanionOverlayData({
 
   const hasCurrentBossDamage = hasBossDamage(currentRoundRow)
     || (Boolean(bossRound) && bossRound!.number === roundNo && hasBossDamage(bossRound));
-  const isBossPhase =
+  const isBossPhase = !isHiddenBossPrep(roundNo, livePhase, currentRoundRow) && (
     roundNo >= 14
     || livePhase === 'boss'
     || currentRoundRow?.phase === 'boss'
     || hasCurrentBossDamage
-    || (bossRounds.includes(roundNo) && (hasBossDamage(bossRound) || Boolean(parsed.telemetry?.enemyPool?.boss)));
+    || (bossRounds.includes(roundNo) && (hasBossDamage(bossRound) || Boolean(parsed.telemetry?.enemyPool?.boss))));
 
   const currentRoundHasLeakOrAssist = Boolean(
     currentRoundRow && (

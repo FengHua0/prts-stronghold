@@ -793,10 +793,13 @@ class MatchStats:
             'pos_meta': dict(pos_meta),
             'deployed_count': deployed_count,
             'shop_level': prev.get('shop_level') or self.shop_levels.get(seat, 0),
-            'raw_bonds': list(raw_bonds),
-            'board_bonds_received': True,  # 空棋盘快照也应清掉已撤下的盟约
         }
-        loadout.pop('live_bonds', None)
+        # 328 操作帧可能只带位置；新实例也可能先于商店棋子表到达。
+        occupied = deployed_count or any(_is_deployed_position(p, has_packed) for p in positions.values())
+        if raw_bonds or not occupied or eff_round != prev.get('round') or not prev.get('raw_bonds'):
+            loadout['raw_bonds'] = list(raw_bonds)
+            loadout['board_bonds_received'] = bool(raw_bonds) or not occupied
+            loadout.pop('live_bonds', None)
         self.seat_loadouts[seat] = loadout
         if 1 <= eff_round <= 15:
             self.rounds.setdefault(eff_round, RoundStats()).seat_loadouts[seat] = dict(loadout)

@@ -73,11 +73,23 @@ public final class OverlayRoundContinuityTest {
         BattleCaptureState.accept(echo);
         check(BattleCaptureState.getSeatBonds(1).get(0).stacks == 3, "replayed event must not undo a lower correction");
         StrongholdWireDecoder.Event fourth = new StrongholdWireDecoder.Event("board_position");
+        check(OverlayService.hiddenBossPrep(15, "special_prep") && OverlayService.hiddenBossPrep(15, "prep")
+            && !OverlayService.hiddenBossPrep(15, "boss"), "hidden boss ribbon distinguishes prep from combat");
         fourth.seat = 4; fourth.round = 4;
         fourth.wireBondsBySeat.put(4, Arrays.asList(
             new StrongholdWireDecoder.WireBond("siracusaShip", 15, 15, 30, 3, true),
             new StrongholdWireDecoder.WireBond("preciShip", 0, 2, true),
             new StrongholdWireDecoder.WireBond("soloShip", 0, 1, true)));
+        BattleCaptureState.accept(fourth);
+        StrongholdWireDecoder.Event delta = new StrongholdWireDecoder.Event("board_position");
+        delta.seat = 4; delta.round = 4; delta.messageId = 328;
+        delta.wireBondsBySeat.put(4, Collections.emptyList());
+        delta.positions.put(4, Collections.singletonMap(401, 2));
+        BattleCaptureState.accept(delta);
+        check(BattleCaptureState.getSeatBonds(4).size() == 3, "occupied 328 preserves bonds");
+        delta.positions.put(4, Collections.emptyMap());
+        BattleCaptureState.accept(delta);
+        check(BattleCaptureState.getSeatBonds(4).isEmpty(), "empty 328 clears bonds");
         BattleCaptureState.accept(fourth);
         StrongholdWireDecoder.Event refresh = new StrongholdWireDecoder.Event("preparation");
         refresh.seat = 4; refresh.round = 4;

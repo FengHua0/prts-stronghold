@@ -95,7 +95,11 @@ function withSceneRules(script, root) {
         && row[0] >= 0 && row[0] < row[2] && row[2] <= 384 && row[1] >= 0 && row[1] < row[3] && row[3] <= 216
         && row[4] > 0 && row[4] <= 255 && row[5] > 0 && row[5] <= 100)) return script;
     return script.replace('/*scene-config*/',
-      `SceneConfirm = ${cfg.enabled ? cfg.confirmFrames : 0}; SceneRules = new int[] { ${rows.flat().join(',')} };`);
+      `SceneConfirm = ${cfg.enabled ? cfg.confirmFrames : 0}; SceneRules = new int[] { ${rows.flat().join(',')} };` +
+      (Number.isInteger(cfg.priceOffsetV31) && cfg.priceOffsetV31 >= 140 && cfg.priceOffsetV31 <= 160
+        ? ` PriceOffsetV31 = ${cfg.priceOffsetV31};` : '') +
+      (Number.isInteger(cfg.detailProbeX) && cfg.detailProbeX >= 455 && cfg.detailProbeX <= 470
+        ? ` DetailProbeX = ${cfg.detailProbeX};` : ''));
   } catch { return script; }
 }
 
@@ -1300,6 +1304,7 @@ public static class PrtsGameViewportWatcher {
 
   // The HP track ends at x=552 before the numeric label. Ignore the middle
   // covered by our own rail and require both ends across two thick rows.
+  static int DetailProbeX = 470;
   static bool HasDualSideDetailBlueRow(byte[] bgra, int stripW, int stripH, int py, int offsetX, double xScale) {
     if (py < 0 || py >= stripH) return false;
     int rowOff = py * stripW * 4;
@@ -1319,7 +1324,7 @@ public static class PrtsGameViewportWatcher {
       lTot++;
     }
     for (int i = 0; i < 6; i++) {
-      int px = (int)Math.Round(offsetX + (470.0 + 5 * i) * xScale);
+      int px = (int)Math.Round(offsetX + (DetailProbeX + 2.5 * i) * xScale);
       if (px < 0 || px >= stripW) continue;
       if (IsDetailBlueBarPixel(bgra, rowOff + px * 4)) rHit++;
       rTot++;
@@ -1342,8 +1347,8 @@ public static class PrtsGameViewportWatcher {
 
       // Both the blue segment and the dark panel must be outside the rail.
       int bottom = (int)Math.Round((yRef + 3) * yScale) - stripTopOffset;
-      int from = (int)Math.Round(offsetX + 470 * xScale);
-      int to = (int)Math.Round(offsetX + 492 * xScale);
+      int from = (int)Math.Round(offsetX + DetailProbeX * xScale);
+      int to = (int)Math.Round(offsetX + (DetailProbeX + 13) * xScale);
       if (from < 0 || to >= stripW || bottom >= stripH) continue;
       bool solid = true;
       for (int px = from; px <= to; px++) {
@@ -1359,6 +1364,18 @@ public static class PrtsGameViewportWatcher {
       int py2 = (int)Math.Round((yRef + 6) * yScale) - stripTopOffset;
       bool thick = HasDualSideDetailBlueRow(bgra, stripW, stripH, py, offsetX, xScale)
         && HasDualSideDetailBlueRow(bgra, stripW, stripH, py2, offsetX, xScale);
+      // 装备详情左端可能被头像覆盖，另验屏边短条和下方生命数值蓝底。
+      if (!thick && py2 < stripH) {
+        int label = 0, edge = 0;
+        for (int i = 0; i < 8; i++) {
+          int x = (int)Math.Round(offsetX + (2 + i * 2) * xScale);
+          if (IsDetailBlueBarPixel(bgra, rowOff + x*4) && IsDetailBlueBarPixel(bgra, (py2*stripW+x)*4)) edge++;
+          x = (int)Math.Round(offsetX + (498 + i * 15) * xScale);
+          int y = (int)Math.Round((yRef + 12) * yScale) - stripTopOffset;
+          if (x < stripW && y < stripH && IsDetailBlueBarPixel(bgra, (y*stripW+x)*4)) label++;
+        }
+        thick = edge >= 4 && label >= 5;
+      }
       if (!thick) {
         int end = (int)Math.Round(offsetX + 610 * xScale);
         if (end >= stripW) continue;
@@ -1900,18 +1917,21 @@ public static class PrtsGameViewportWatcher {
   // A narrow price centre or a dark gap flanked by two card faces is
   // scale-specific. Probe a few pixels on the existing capture, not eleven
   // full sets of ROIs. This is a refinement gate, never a visibility vote.
+  static int PriceOffsetV31 = 150;
   static bool HasFineShopGrid(byte[] pixels, int w, int h, double x, double y, double scale) {
     int prices = 0, gaps = 0;
     for (int i = 0; i < 4; i++) {
       double start = x - i * 220.0 * scale;
-      int cx = (int)Math.Round(start + 105 * scale);
-      if (cx >= 0 && cx < w) {
+      bool found = false;
+      for (int variant = 0; variant < 2 && !found; variant++) {
+        int cx = (int)Math.Round(start + (variant == 0 ? 105 : PriceOffsetV31) * scale);
+        if (cx < 0 || cx >= w) continue;
         for (int dy = 13; dy <= 25; dy += 4) {
           int py = (int)Math.Round(y + dy * scale);
           if (py < 0 || py >= h) continue;
           int p = (py * w + cx) * 4;
           int r = pixels[p+2], g = pixels[p+1], b = pixels[p];
-          if (r > 155 && g >= 85 && g <= 235 && b < 110 && r - b > 75) { prices++; break; }
+          if (r > 155 && g >= 85 && g <= 235 && b < 110 && r - b > 75) { prices++; found = true; break; }
         }
       }
       if (i == 3) continue;
@@ -1997,7 +2017,7 @@ public static class PrtsGameViewportWatcher {
       double colW = coinW - 10.0 * scale;
       double colY = s5y + s5h - 68.0 * scale;
       double colH = 46.0 * scale;
-      bool collapseOk = false, tintedCollapse = false;
+      bool collapseOk = false, tintedCollapse = false, keyedCollapse = false;
       if (!rightCornerBlockedByPrts && colW > 8.0 && colH > 4.0) {
         RoiStats colStats = SampleRoi(bgra, stripW, stripH, colX, colY, colX + colW, colY + colH, 16, 8);
         bool collapseShape = colStats.Count > 0
@@ -2011,14 +2031,16 @@ public static class PrtsGameViewportWatcher {
         // Saturated lettering can skew the mean on a mostly neutral button.
         // Require independent price alignment before accepting this variant.
         tintedCollapse = collapseShape && colStats.GreyPct >= 2.0 / 3.0;
+        keyedCollapse = colStats.AchromBrightPct >= 0.02 && colStats.MeanSat <= 55
+          && colStats.StdLum >= 22 && colStats.DarkPct >= 0.10 && colStats.MaxLum >= 160;
       }
 
       // Fast-path: composite requires (coinOk || collapseOk) unless PRTS window covers right corner
-      if (!rightCornerBlockedByPrts && !coinOk && !collapseOk) continue;
+      if (!rightCornerBlockedByPrts && !coinOk && !collapseOk && !keyedCollapse) continue;
       cornerSeen = true;
 
       // Anchor 3: LEVEL button
-      bool levelOk = false;
+      bool levelOk = false, keyedLevel = false;
       for (int li = 0; li < slotCandidateCount; li++) {
         int tot = slotCandidates[li];
         int firstSlot = Math.Max(0, Math.Min(5, 6 - tot));
@@ -2031,6 +2053,8 @@ public static class PrtsGameViewportWatcher {
 
         RoiStats upper = SampleRoi(bgra, stripW, stripH, upX + 0.16 * upW, upY + 0.22 * upH, upX + 0.84 * upW, upY + 0.64 * upH, 12, 10);
         RoiStats lower = SampleRoi(bgra, stripW, stripH, upX + 0.16 * upW, upY + 0.70 * upH, upX + 0.84 * upW, upY + 0.93 * upH, 10, 6);
+        keyedLevel |= upper.AchromBrightPct >= 0.075 && upper.MeanSat <= 45
+          && upper.MinLum <= 80 && upper.MaxLum >= 160 && upper.StdLum >= 20 && lower.MeanLum <= 175;
         if (upper.Count > 0 && lower.Count > 0
           && upper.AchromBrightPct >= 0.22
           && upper.MeanSat <= 34.0
@@ -2047,15 +2071,21 @@ public static class PrtsGameViewportWatcher {
       }
 
       // Anchor 4: Shop cards (slots 2, 3, 4, 5)
-      int cardHits = 0, priceHits = 0;
+      int cardHits = 0, priceHits = 0, keyedHits = 0;
       for (int slot = 2; slot <= 5; slot++) {
         double cx = rightEdge - 960.0 * scale + (-599.0 + slot * 220.0) * scale - 72.0 * anchor;
         double cy = s5y;
         double cw = 210.0 * scale;
         double ch = s5h;
 
-        // The price digit is centred on the card, unlike the dark tier/gap
-        // regions that often overlap across neighbouring scale candidates.
+        // V3.1 的价格右移，阶数贴左上角。两处必须在同一张卡同时命中。
+        RoiStats badge = SampleRoi(bgra, stripW, stripH, cx + (PriceOffsetV31-12)*scale, cy,
+          cx + (PriceOffsetV31+12)*scale, cy + 24*scale, 8, 8);
+        RoiStats corner = SampleRoi(bgra, stripW, stripH, cx + .02*cw, cy + .02*ch, cx + .22*cw, cy + .14*ch, 8, 8);
+        bool priceVisible = (badge.GoldPct >= 0.05 && badge.DarkPct >= 0.20)
+          || (badge.MinLum < 85 && badge.MaxLum >= 160 && badge.GreyPct >= 0.55);
+        bool keyed = priceVisible && corner.DarkPct >= 0.15 && corner.MaxLum >= 150;
+        if (keyed) keyedHits++;
         if (coinOk) {
           RoiStats price = SampleRoi(bgra, stripW, stripH, cx + 93 * scale, cy + 7 * scale,
               cx + 117 * scale, cy + 31 * scale, 8, 8);
@@ -2073,7 +2103,7 @@ public static class PrtsGameViewportWatcher {
           && midBox.MeanLum >= 10.0
           && midBox.MeanLum <= 78.0
           && tierBox.DarkPct >= 0.28;
-        if (unbought || bought) {
+        if (unbought || bought || keyed) {
           cardHits++;
           // A neighbouring grid can still hit the dark gaps between cards. Rank
           // by the tier/interior contrast, not just the binary anchor count.
@@ -2081,7 +2111,9 @@ public static class PrtsGameViewportWatcher {
         }
       }
       bool cardsOk = (cardHits >= 3);
-      bool alignedPrices = cardsOk && priceHits >= 3;
+      if (!rightCornerBlockedByPrts && !coinOk && !collapseOk && keyedHits < 3) continue;
+      if (keyedHits >= 3) { levelOk |= keyedLevel; collapseOk |= keyedCollapse; }
+      bool alignedPrices = cardsOk && (priceHits >= 3 || keyedHits >= 3);
       if (alignedPrices && tintedCollapse) collapseOk = true;
 
       int score = (coinOk ? 1 : 0) + (collapseOk ? 1 : 0) + (levelOk ? 1 : 0) + (cardsOk ? 1 : 0);

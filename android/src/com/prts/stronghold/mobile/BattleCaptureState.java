@@ -2255,6 +2255,12 @@ final class BattleCaptureState {
             List<StrongholdWireDecoder.WireBond> wireBonds = ev.wireBondsBySeat.get(s);
             if (wireBonds != null) {
                 if (ev.round > 0 && ev.round < bondRoundBySeat[s]) continue;
+                if ("board_position".equals(ev.kind) && wireBonds.isEmpty() && ev.rawBonds.isEmpty()
+                        && bondRoundBySeat[s] == (ev.round > 0 ? ev.round : currentRound)) {
+                    Map<Integer, Integer> board = ev.positions.getOrDefault(s, Collections.emptyMap());
+                    boolean packed = StrongholdWireDecoder.hasPackedBoardPositions(board);
+                    if (board.values().stream().anyMatch(p -> StrongholdWireDecoder.isDeployedPosition(p, packed))) continue;
+                }
                 Map<String, BondStatus> merged = new LinkedHashMap<>();
                 for (StrongholdWireDecoder.WireBond wb : wireBonds) {
                     if (wb == null) continue;

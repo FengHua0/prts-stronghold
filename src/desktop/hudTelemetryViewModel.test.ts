@@ -13,7 +13,7 @@ import { BOND_ID_TO_COVENANT } from './covenantBonds';
 import { META_COMPS } from '../data/strongholdData';
 import { CURRENT_SEQUENCE_ID, resolveCompSequence } from '../data/seasonMeta';
 import { computeFlooredBossHpPct } from './bossAttribution';
-import { readBattleReport } from './battleReportData';
+import { readBattleReport, type BattleRound } from './battleReportData';
 import {
   HUD_PREP_REMINDERS_STORAGE_KEY,
   HUD_V2_GUIDE_FONT_DEFAULT_PX,
@@ -22,6 +22,7 @@ import {
   HUD_V2_GUIDE_FONT_STORAGE_KEY,
   HUD_WAVE_ROW_MAX_ITEMS,
   buildHudBossTeamData,
+  isHiddenBossPrep,
   buildHudCompanionOverlayData,
   computeMobilePrepReadyState,
   computeHudV2BossStageKey,
@@ -51,6 +52,14 @@ import {
   writeHudPrepRemindersEnabled,
   writeHudV2GuideFontPx,
 } from './hudTelemetryViewModel';
+
+test('R15 preparation does not inherit a defeated R14 boss', () => {
+  for (const phase of ['prep', 'special_prep']) {
+    assert.equal(isHiddenBossPrep(15, phase, { number: 14, bossEnded: true } as BattleRound), true);
+    assert.equal(isHiddenBossPrep(15, phase, { number: 15, bossEnded: true } as BattleRound), false);
+  }
+  assert.equal(isHiddenBossPrep(15, 'boss'), false);
+});
 
 const cssStub = `export async function load(url, context, nextLoad) {
   if (url.split('?')[0].endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
@@ -3077,6 +3086,8 @@ test('HUD 2.0 auto-switches to「漏兜·DPS -> 首领 DPS」on Boss round entry
   }));
   assert.match(r15Html, /aria-selected="true"[^>]*>漏兜·DPS<\/button>/);
   assert.match(r15Html, /aria-selected="true"[^>]*>首领 DPS<\/button>/);
+  assert.match(r15Html, /R15·隐藏备战/);
+  assert.doesNotMatch(r15Html, /R15·BOSS|hud-v2-boss-ticker/);
 });
 
 test('HUD 2.0 prioritizes pool-alert chip when deck alerts concur with 3-waiting-1 and prep reminders without squashing labels', async () => {

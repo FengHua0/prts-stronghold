@@ -3432,6 +3432,8 @@ test('scene guard: hot config accepts bounded numeric rows only', () => {
     const config = require('../public/catalog/pc-overlay-rules.json');
     const defaults = PS_VIEWPORT_WATCHER_SCRIPT.match(/static int\[\] SceneRules = \{([^}]+)\}/)[1].split(',').map(Number);
     assert.deepEqual(defaults, Object.values(config.regions).flat());
+    assert.ok(PS_VIEWPORT_WATCHER_SCRIPT.includes(`static int PriceOffsetV31 = ${config.priceOffsetV31};`));
+    assert.ok(PS_VIEWPORT_WATCHER_SCRIPT.includes(`static int DetailProbeX = ${config.detailProbeX};`));
     const legacy = { ...config, regions: Object.fromEntries(Object.entries(config.regions).slice(0, 15)) };
     fs.writeFileSync(file, JSON.stringify(legacy));
     assert.ok(withSceneRules(PS_VIEWPORT_WATCHER_SCRIPT, root).includes(`SceneRules = new int[] { ${defaults.join(',')} }`));

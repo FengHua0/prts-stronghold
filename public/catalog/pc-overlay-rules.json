@@ -2,6 +2,8 @@
   "schema": 1,
   "enabled": true,
   "confirmFrames": 2,
+  "priceOffsetV31": 150,
+  "detailProbeX": 470,
   "regions": {
     "exitRed": [6,5,28,24,48,30],
     "exitGlyph": [6,5,28,24,91,3],
