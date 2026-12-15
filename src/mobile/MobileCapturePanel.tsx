@@ -345,7 +345,7 @@ export function useMobileCaptureSync(
   useEffect(() => {
     if (!bridge || !visible) return;
     emitAutoSyncIfNeeded(lastParsedStateRef.current);
-    poll(true);
+    poll(false);
     const timer = window.setInterval(() => poll(false), 350);
     return () => window.clearInterval(timer);
   }, [bridge, emitAutoSyncIfNeeded, poll, visible]);

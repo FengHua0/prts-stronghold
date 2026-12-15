@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, RefreshCw, Wifi } from 'lucide-react';
+import { usePanelVisible } from './usePanelVisible';
 import type { MobileCaptureState } from './MobileCapturePanel';
 import { copyTextWithFallback } from '../shared/clipboard';
 import { encodeQrCode, renderQrSvgPath } from '../shared/qrCode';
@@ -147,6 +148,7 @@ export function useMobileLanHost() {
   const lastRawRef = useRef(initialRaw);
   const lastGuideJsonRef = useRef('');
   const hostActive = Boolean(hostState?.enabled);
+  const visible = usePanelVisible();
 
   const poll = useCallback((force = false) => {
     if (!bridge) return;
@@ -163,26 +165,12 @@ export function useMobileLanHost() {
   }, [bridge]);
 
   useEffect(() => {
-    if (!bridge) return;
-    const timer = hostActive ? setInterval(() => poll(false), 1000) : undefined;
-    const onVisible = () => {
-      if (!document.hidden) poll(true);
-    };
-    const onExpanded = () => {
-      poll(true);
-    };
-    window.addEventListener('prts-overlay-expanded', onExpanded);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisible);
-    }
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener('prts-overlay-expanded', onExpanded);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisible);
-      }
-    };
-  }, [bridge, poll, hostActive]);
+    if (!bridge || !visible) return;
+    poll(false);
+    if (!hostActive) return;
+    const timer = window.setInterval(() => poll(false), 1000);
+    return () => window.clearInterval(timer);
+  }, [bridge, poll, hostActive, visible]);
 
   const setEnabled = useCallback((enabled: boolean) => {
     if (!bridge) return null;
