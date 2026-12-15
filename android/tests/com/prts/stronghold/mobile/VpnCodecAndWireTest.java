@@ -1016,7 +1016,7 @@ public final class VpnCodecAndWireTest {
         StrongholdVpnService.clearBoundedQueue(vpnQ, vpnQSize);
         check(vpnQ.isEmpty() && vpnQSize.get() == 0, "clearBoundedQueue resets queue and counter to 0");
 
-        // 100ms Coalescing Throttle 纯 JVM 状态机回归（首帧立即渲染 + 窗口内只保留最新 + 窗口尾补刷）
+        // 首帧立即渲染 + 窗口内只保留最新 + 窗口尾补刷
         final long[] clock = { 0L };
         final java.util.List<String> rendered = new java.util.ArrayList<>();
         final java.util.List<Runnable> delayedTasks = new java.util.ArrayList<>();
@@ -1041,18 +1041,18 @@ public final class VpnCodecAndWireTest {
         throttle.submit("F3");
         clock[0] = 90L;
         throttle.submit("F4");
-        check(rendered.size() == 1 && delayedTasks.size() == 1 && delayedAt.get(0) == 100L,
-            "burst inside 100ms schedules single trailing flush at t=100");
-        clock[0] = 100L;
+        check(rendered.size() == 1 && delayedTasks.size() == 1 && delayedAt.get(0) == 250L,
+            "burst schedules single trailing flush at t=250");
+        clock[0] = 250L;
         delayedTasks.get(0).run();
         check(rendered.equals(Arrays.asList("F1", "F4")), "trailing flush delivers only latest snapshot F4: " + rendered);
 
         // New window burst followed by leading-edge takeover before delayed task runs
-        clock[0] = 110L;
+        clock[0] = 260L;
         throttle.submit("F5");
-        check(rendered.size() == 2 && delayedTasks.size() == 2 && delayedAt.get(1) == 200L,
-            "F5 inside new window scheduled for t=200");
-        clock[0] = 215L;
+        check(rendered.size() == 2 && delayedTasks.size() == 2 && delayedAt.get(1) == 500L,
+            "F5 inside new window scheduled for t=500");
+        clock[0] = 515L;
         throttle.submit("F6");
         delayedTasks.get(1).run(); // stale delayed flush must be no-op
         check(rendered.equals(Arrays.asList("F1", "F4", "F6")), "leading-edge F6 supersedes stale F5 without duplicate flush: " + rendered);

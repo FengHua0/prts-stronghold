@@ -12,7 +12,10 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
-import java.nio.ByteBuffer;
+import android.graphics.HardwareRenderer;
+import android.graphics.RenderNode;
+import android.media.Image;
+import android.media.ImageReader;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -21,6 +24,50 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
     private static volatile PrtsOcclusionAccessibilityService connected;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    // 仅截图工作线程持有；直接读取缩小后的 RGBA 平面，避免全屏软件副本。
+    private ImageReader target;
+    private HardwareRenderer renderer;
+    private RenderNode node;
+
+    private void releaseTarget() {
+        if (renderer != null) renderer.destroy();
+        if (target != null) target.close();
+        renderer = null;
+        target = null;
+        node = null;
+    }
+
+    private int probe(Bitmap source, int left, int right, int cutL, int cutR, boolean exit, boolean clock, int scale) {
+        int w = source.getWidth(), h = source.getHeight();
+        float ratio = Math.min(1f, 960f / Math.max(w, h));
+        int width = Math.round(w * ratio), height = Math.round(h * ratio);
+        if (renderer == null || target == null || target.getWidth() != width || target.getHeight() != height) {
+            releaseTarget();
+            target = ImageReader.newInstance(width, height, android.graphics.PixelFormat.RGBA_8888, 2,
+                HardwareBuffer.USAGE_GPU_COLOR_OUTPUT | HardwareBuffer.USAGE_CPU_READ_OFTEN);
+            node = new RenderNode("overlay-probe");
+            node.setPosition(0, 0, width, height);
+            renderer = new HardwareRenderer();
+            renderer.setSurface(target.getSurface());
+            renderer.setContentRoot(node);
+        }
+        android.graphics.Canvas canvas = node.beginRecording();
+        try {
+            canvas.drawBitmap(source, null, new android.graphics.Rect(0, 0, width, height),
+                new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG));
+        } finally { node.endRecording(); }
+        try {
+            renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
+            try (Image frame = target.acquireLatestImage()) {
+                if (frame == null) return -1;
+                Image.Plane rgba = frame.getPlanes()[0];
+                if (rgba.getPixelStride() != 4) return -1;
+                return OverlayFrameVisibility.occlusion(rgba.getBuffer(), width, height, rgba.getRowStride(),
+                    Math.round(left*ratio), Math.round(right*ratio), Math.round(cutL*ratio), Math.round(cutR*ratio),
+                    exit, clock, scale, OverlayVisibilityRules.loadActive(this));
+            }
+        } finally { node.discardDisplayList(); }
+    }
     private final OverlayOcclusion gate = new OverlayOcclusion();
     private int foreground = OverlayOcclusion.UNKNOWN;
     private volatile long epoch;
@@ -108,22 +155,16 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
                     try {
                         worker.execute(() -> {
                             int mask = -1;
-                            Bitmap hardware = null, bitmap = null;
+                            Bitmap hardware = null;
                             try (HardwareBuffer owned = buffer) {
                                 if (epoch != ticket || owned.getWidth() != w || owned.getHeight() != h) return;
                                 hardware = Bitmap.wrapHardwareBuffer(owned, result.getColorSpace());
                                 if (hardware == null) return;
-                                bitmap = hardware.copy(Bitmap.Config.ARGB_8888, false);
-                                if (bitmap == null) return;
-                                ByteBuffer pixels = ByteBuffer.allocate(bitmap.getByteCount());
-                                bitmap.copyPixelsToBuffer(pixels);
-                                pixels.flip();
-                                mask = OverlayFrameVisibility.occlusion(pixels, w, h, bitmap.getRowBytes(),
-                                        left, right, cutL, cutR, exit, clock, scale, OverlayVisibilityRules.loadActive(PrtsOcclusionAccessibilityService.this));
+                                mask = probe(hardware, left, right, cutL, cutR, exit, clock, scale);
                             } catch (RuntimeException | OutOfMemoryError ignored) {
                                 // 受保护画面或低内存均退回协议显示。
+                                releaseTarget();
                             } finally {
-                                if (bitmap != null) bitmap.recycle();
                                 if (hardware != null) hardware.recycle();
                                 final int outcome = mask;
                                 main.post(() -> complete(ticket, fit, outcome));
@@ -168,6 +209,7 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
 
     @Override public void onDestroy() {
         disconnect();
+        worker.execute(this::releaseTarget);
         worker.shutdown();
         super.onDestroy();
     }

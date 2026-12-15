@@ -1,4 +1,5 @@
 // 青逝痕 Tenkinoko 制作
+import { usePanelVisible } from './usePanelVisible';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScanLine, Square } from 'lucide-react';
 import { isOverlayRuntime } from './RoundSync';
@@ -11,7 +12,7 @@ export function useCovenantScanner(
 ) {
   const [scan, setScan] = useState<CovenantScan | null>(null);
   const [error, setError] = useState('');
-  const [docHidden, setDocHidden] = useState(() => typeof document !== 'undefined' && Boolean(document.hidden));
+  const visible = usePanelVisible();
   const lastRawRef = useRef('');
   const lastParsedRef = useRef<CovenantScan | null>(null);
   const native = window.PRTSScan;
@@ -35,40 +36,18 @@ export function useCovenantScanner(
   const overlayRuntime = isOverlayRuntime();
   const isScanning = scan?.status === 'scanning' || scan?.status === 'permission';
   const shouldPoll = active || isScanning || overlayRuntime;
-  const pollIntervalMs = overlayRuntime && docHidden && !isScanning ? 1400 : (active || isScanning ? 320 : 1000);
+  const pollIntervalMs = active || isScanning ? 320 : 1000;
   useEffect(() => {
-    if (!native) return;
+    if (!native || !visible || !shouldPoll) return;
     const poll = (force = false) => {
       if (!force && !overlayRuntime && typeof document !== 'undefined' && document.hidden) return;
       const result = read(force);
       if (result?.status === 'ready' && result.id && result.id !== appliedId) onApply(result);
     };
-    const onVisible = () => {
-      const hidden = typeof document !== 'undefined' && Boolean(document.hidden);
-      setDocHidden(hidden);
-      if (!hidden) {
-        poll(true);
-      }
-    };
-    const onExpanded = () => {
-      poll(true);
-    };
-    if (shouldPoll) {
-      poll(false);
-    }
-    const timer = shouldPoll ? window.setInterval(() => poll(false), pollIntervalMs) : null;
-    window.addEventListener('prts-overlay-expanded', onExpanded);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisible);
-    }
-    return () => {
-      if (timer !== null) window.clearInterval(timer);
-      window.removeEventListener('prts-overlay-expanded', onExpanded);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisible);
-      }
-    };
-  }, [native, read, appliedId, onApply, shouldPoll, overlayRuntime, pollIntervalMs]);
+    poll(false);
+    const timer = window.setInterval(() => poll(false), pollIntervalMs);
+    return () => window.clearInterval(timer);
+  }, [native, read, appliedId, onApply, shouldPoll, overlayRuntime, pollIntervalMs, visible]);
   const control = (action: 'start' | 'stop') => {
     try { setError(''); native?.[action](); read(true); }
     catch { setError('识别操作未完成，请重试。'); }

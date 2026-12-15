@@ -1,4 +1,5 @@
 // 青逝痕 Tenkinoko 制作
+import { usePanelVisible } from './usePanelVisible';
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { ScanLine, X } from 'lucide-react';
 
@@ -128,7 +129,7 @@ export function useRoundScannerSync(
   const [scan, setScan] = useState<RoundScan | null>(null);
   const [preview, setPreview] = useState('');
   const [pending, updatePending] = useState<number | null>(progress.current.pending);
-  const [docHidden, setDocHidden] = useState(() => typeof document !== 'undefined' && Boolean(document.hidden));
+  const visible = usePanelVisible();
   const lastRawRef = useRef('');
   const lastPreviewRef = useRef('');
   const prevCompIdRef = useRef<string | null | undefined>(compId);
@@ -139,11 +140,7 @@ export function useRoundScannerSync(
     updatePending(value);
   }, [progress]);
   const native = typeof window !== 'undefined' ? window.PRTSRound : undefined;
-  const isActiveScan = Boolean(
-    scan && ['permission', 'capturing', 'calibrating', 'scanning'].includes(scan.status),
-  );
   const overlayRuntime = isOverlayRuntime();
-  const pollIntervalMs = overlayRuntime && docHidden && !isActiveScan ? 1400 : 700;
 
   useEffect(() => {
     if (!native || !enabled) return;
@@ -188,27 +185,14 @@ export function useRoundScannerSync(
       }
       resetAndPoll();
     };
-    const onVisibility = () => {
-      const hidden = typeof document !== 'undefined' && Boolean(document.hidden);
-      setDocHidden(hidden);
-      if (!hidden) {
-        resetAndPoll();
-      }
-    };
-    poll(false);
-    const timer = window.setInterval(() => poll(false), pollIntervalMs);
+    if (visible) poll(false);
+    const timer = visible ? window.setInterval(() => poll(false), 700) : null;
     window.addEventListener('prts-overlay-expanded', onExpanded);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibility);
-    }
     return () => {
-      window.clearInterval(timer);
+      if (timer !== null) window.clearInterval(timer);
       window.removeEventListener('prts-overlay-expanded', onExpanded);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibility);
-      }
     };
-  }, [enabled, native, overlayRuntime, pollIntervalMs, progress]);
+  }, [enabled, native, overlayRuntime, visible, progress]);
 
   useEffect(() => {
     if (prevCompIdRef.current !== compId) {

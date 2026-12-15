@@ -1,4 +1,5 @@
 // 青逝痕 Tenkinoko 制作
+import { usePanelVisible } from './usePanelVisible';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopThemeId } from '../desktop/desktopTheme';
 import {
@@ -63,19 +64,16 @@ export function useAndroidHudPrefs(
     return () => window.removeEventListener('prts-hud-prefs-changed', onChanged);
   }, [refresh]);
 
+  const visible = usePanelVisible();
   useEffect(() => {
+    if (!visible) return;
     setCalibrationError('');
     if (!sheetOpen || !bridge?.getHudPrefsJson) return;
     // 主应用不一定收到悬浮窗事件；只在面板可见时补读，不重放任何写请求。
-    const syncVisible = () => { if (!document.hidden) refresh(); };
-    syncVisible();
-    document.addEventListener('visibilitychange', syncVisible);
-    const timer = window.setInterval(syncVisible, 1000);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', syncVisible);
-    };
-  }, [sheetOpen, bridge, refresh]);
+    refresh();
+    const timer = window.setInterval(refresh, 1000);
+    return () => window.clearInterval(timer);
+  }, [sheetOpen, bridge, refresh, visible]);
 
   const submit = (send: () => boolean) => {
     try {

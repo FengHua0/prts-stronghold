@@ -186,7 +186,7 @@ public class OverlayService extends Service {
     }
 
     private static volatile OverlayService active;
-    static final long TELEMETRY_THROTTLE_MS = 100L;
+    static final long TELEMETRY_THROTTLE_MS = 250L;
 
     interface ThrottleScheduler {
         long nowMs();
@@ -199,7 +199,7 @@ public class OverlayService extends Service {
         private final ThrottleScheduler scheduler;
         private final java.util.function.Consumer<T> consumer;
         private final Object lock = new Object();
-        private final Runnable tailTask;
+        private int generation;
         private long lastDispatchAtMs = -1L;
         private T pendingItem;
         private boolean flushScheduled;
@@ -208,12 +208,12 @@ public class OverlayService extends Service {
             this.windowMs = Math.max(1L, windowMs);
             this.scheduler = scheduler;
             this.consumer = consumer;
-            this.tailTask = this::runTailFlush;
         }
 
-        private void runTailFlush() {
+        private void runTailFlush(int ticket) {
             final T item;
             synchronized (lock) {
+                if (ticket != generation) return;
                 flushScheduled = false;
                 item = pendingItem;
                 pendingItem = null;
@@ -237,7 +237,8 @@ public class OverlayService extends Service {
                     if (!flushScheduled) {
                         flushScheduled = true;
                         long delay = Math.max(1L, windowMs - (now - lastDispatchAtMs));
-                        scheduler.postDelayed(tailTask, delay);
+                        int ticket = ++generation;
+                        scheduler.postDelayed(() -> runTailFlush(ticket), delay);
                     }
                     return;
                 }
@@ -247,6 +248,7 @@ public class OverlayService extends Service {
 
         void reset() {
             synchronized (lock) {
+                generation++;
                 pendingItem = null;
                 flushScheduled = false;
                 lastDispatchAtMs = -1L;
@@ -622,10 +624,7 @@ public class OverlayService extends Service {
                 applyMeasuredOrientationChange(wasLandscape);
                 if (!shouldShowFloatingChrome()) return;
             }
-            if (!shouldShowFloatingChrome()) {
-                mainHandler().postDelayed(this, 800L);
-                return;
-            }
+            if (!shouldShowFloatingChrome()) return;
             if (BattleCaptureState.getStateVersion() != lastSyncedCaptureVersion || liveTelemetry == null
                     || liveTelemetry.vpnRunning != BattleCaptureState.isRunning()) {
                 applyTelemetrySnapshotOnMain(BattleCaptureState.buildTelemetrySnapshot());
@@ -731,9 +730,7 @@ public class OverlayService extends Service {
                 ribbonParams.alpha = 1f;
             }
         }
-        if (hudInitialized && !hostAppForeground && !hiddenForCapture) {
-            mainHandler().postDelayed(telemetryWatchdogTask, shouldShowFloatingChrome() ? 0L : 800L);
-        }
+        if (shouldShowFloatingChrome()) mainHandler().post(telemetryWatchdogTask);
     }
     private int webViewRecoverCount = 0;
     private long lastWebViewCrashMs = 0;
@@ -1836,6 +1833,19 @@ public class OverlayService extends Service {
         });
     }
 
+    static boolean urgentTelemetry(BattleCaptureState.TelemetrySnapshot a, BattleCaptureState.TelemetrySnapshot b) {
+        if (a == null || b == null || !b.inMatch() || a.currentRound != b.currentRound
+                || !java.util.Objects.equals(a.phase, b.phase) || a.selfSeat != b.selfSeat
+                || !a.selfOwnedCounts.equals(b.selfOwnedCounts) || !a.selfGoldenNames.equals(b.selfGoldenNames)
+                || a.selfShopGoods.size() != b.selfShopGoods.size()) return true;
+        for (int i = 0; i < a.selfShopGoods.size(); i++) {
+            BattleCaptureState.ShopGoodSnapshot x = a.selfShopGoods.get(i), y = b.selfShopGoods.get(i);
+            if (x.slot != y.slot || x.identifier != y.identifier || x.purchased != y.purchased || x.price != y.price
+                    || x.isEquip != y.isEquip || !java.util.Objects.equals(x.name, y.name)) return true;
+        }
+        return false;
+    }
+
     static void updateTelemetrySnapshot(final BattleCaptureState.TelemetrySnapshot snap) {
         frames.observe(snap);
         if (snap == null || !snap.inMatch()) {
@@ -1844,6 +1854,7 @@ public class OverlayService extends Service {
             mainHandler().post(() -> applyTelemetrySnapshotOnMain(snap));
             return;
         }
+        if (urgentTelemetry(liveTelemetry, snap)) MainHolder.TELEMETRY_THROTTLE.reset();
         MainHolder.TELEMETRY_THROTTLE.submit(snap);
     }
 
@@ -2049,11 +2060,6 @@ public class OverlayService extends Service {
             synchronized (HUD_PREFS_LOCK) { hudLegacyBall = false; }
             createRibbon();
             createBall();
-            mainHandler().postDelayed(() -> {
-                if (active == this && panel == null && hudInitialized) {
-                    try { createPanel(); } catch (RuntimeException ignored) {}
-                }
-            }, 350);
         } else {
             measureScreen();
             if (!isLandscapeScreen()) portraitBallCollapsed = true;
@@ -2659,6 +2665,7 @@ public class OverlayService extends Service {
         return round == 15 && ("prep".equals(phase) || "special_prep".equals(phase));
     }
 
+    private List<Object> lastRibbonContent;
     private void refreshRibbonContent() {
         if (ribbonView == null) return;
         HudThemePalette pal = currentPalette();
@@ -2684,6 +2691,18 @@ public class OverlayService extends Service {
             || (snap != null && ("boss".equals(snap.phase) || snap.currentRound >= 14
                 || (snap.boss != null && (snap.boss.teamDamage > 0 || snap.boss.bossHp >= 0))));
 
+        List<Object> key = java.util.Arrays.asList(ribbonView, pal, liteMode, vpnRunning, activeRound, displayTier,
+            isBossContext, snap == null ? "" : snap.phase, snap == null ? -1 : snap.banCount, pendingHeadline,
+            landscape, usableWidth, stripLocked, expanded, leftMenuOpen, currentLeftMode(), hasMultiSeatTelemetry(snap),
+            detailQuickHidden, detailAutoHidden, PrtsOcclusionAccessibilityService.hideLeft(), pickLayer != null,
+            visibility.isAutoHiddenForLeft(SystemClock.elapsedRealtime(), currentRules(this)), visibility.leftStatus(currentRules(this)),
+            currentDock(), unlockChip, getResources().getDisplayMetrics().density);
+        if (key.equals(lastRibbonContent)) {
+            updateRibbonLayoutIfChanged();
+            refreshFlyingBar();
+            return;
+        }
+        lastRibbonContent = key;
         int borderCol = stripLocked ? withAlpha(pal.border, 0x88) : pal.border;
         ribbonView.setBackground(background(pal.headBg, 6, borderCol));
         ribbonView.setPadding(dp(8), dp(4), dp(8), dp(4));
@@ -2955,12 +2974,17 @@ public class OverlayService extends Service {
         if (leftCompanionParams == null) return;
         AndroidOverlayGeometry.ScreenLayout layout = resolved.layout;
         AndroidOverlayGeometry.OverlayCalibration cal = resolved.cal;
+        int x = AndroidOverlayGeometry.leftCompanionX(layout, cal);
+        int y = AndroidOverlayGeometry.leftCompanionSlotY(layout, 0, totalSlots, cal);
+        if (visiblePickWindow(leftCompanionView) && leftCompanionParams.x == x && leftCompanionParams.y == y
+                && lastLeftCompanionRowLimit == totalSlots
+                && lastLeftCompanionSlotPitchPx == AndroidOverlayGeometry.leftCompanionSlotPitch(layout, cal)) return;
         lastLeftCompanionRowLimit = Math.max(1, totalSlots);
         lastLeftCompanionSlotPitchPx = AndroidOverlayGeometry.leftCompanionSlotPitch(layout, cal);
         leftCompanionParams.width = WindowManager.LayoutParams.WRAP_CONTENT;
         leftCompanionParams.height = WindowManager.LayoutParams.WRAP_CONTENT;
-        leftCompanionParams.x = AndroidOverlayGeometry.leftCompanionX(layout, cal);
-        leftCompanionParams.y = AndroidOverlayGeometry.leftCompanionSlotY(layout, 0, totalSlots, cal);
+        leftCompanionParams.x = x;
+        leftCompanionParams.y = y;
         leftCompanionParams.gravity = Gravity.TOP | Gravity.LEFT;
         leftCompanionParams.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
             | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -2971,6 +2995,7 @@ public class OverlayService extends Service {
     }
 
     private void detachLeftCompanion() {
+        if (leftCompanionView == null || (!isOverlayWindowAdded(leftCompanionView) && leftCompanionView.getVisibility() == View.GONE)) return;
         if (leftCompanionView != null) leftCompanionView.setVisibility(View.GONE);
         removeOverlayWindow(leftCompanionView, false);
         if (shopOverlayParams == null) removeFirstFrameBar();
@@ -3358,12 +3383,12 @@ public class OverlayService extends Service {
         }
 
         try {
-            if (!isOverlayWindowAdded(leftCompanionView) || oldX != leftCompanionParams.x
+            if (!visiblePickWindow(leftCompanionView) || oldX != leftCompanionParams.x
                     || oldY != leftCompanionParams.y || oldAlpha != leftCompanionParams.alpha) {
                 addOrUpdateOverlayWindow(leftCompanionView, leftCompanionParams);
+                leftCompanionView.setVisibility(View.VISIBLE);
+                reconcilePassThroughOverlayAlphas(null, null);
             }
-            leftCompanionView.setVisibility(View.VISIBLE);
-            reconcilePassThroughOverlayAlphas(null, null);
         } catch (RuntimeException ignored) {}
     }
 
@@ -3579,6 +3604,8 @@ public class OverlayService extends Service {
     }
 
     private void detachShopOverlay() {
+        lastShopRender = null;
+        if (shopOverlayParams == null && !isOverlayWindowAdded(shopOverlayView)) return;
         if (shopOverlayView != null) shopOverlayView.setVisibility(View.GONE);
         removeOverlayWindow(shopOverlayView, true);
         shopOverlayParams = null;
@@ -4197,6 +4224,8 @@ public class OverlayService extends Service {
         }
     }
 
+    private List<Object> lastShopRender;
+    private float lastShopAlpha;
     private void refreshShopOverlay() {
         long now = SystemClock.elapsedRealtime();
         OverlayVisibilityRules rules = currentRules(this);
@@ -4223,6 +4252,12 @@ public class OverlayService extends Service {
             detachShopOverlay();
             return;
         }
+        List<Object> key = java.util.Arrays.asList(matches, bounds.x, bounds.y, bounds.width, bounds.height,
+            layout.fullW, layout.fullH, layout.gameLeft, layout.gameW, layout.gameH, layout.scale,
+            cal.uiScalePct, cal.shopScalePct, cal.shopOffsetXRef, cal.shopOffsetYRef,
+            currentPalette(), maxObscuringOpacityForTouch(), getResources().getDisplayMetrics().density);
+        if (key.equals(lastShopRender) && visiblePickWindow(shopOverlayView) && shopOverlayParams != null
+                && shopOverlayParams.alpha == lastShopAlpha) return;
         if (shopOverlayView == null) shopOverlayView = new ShopHighlightOverlayView();
         shopOverlayView.matches = matches;
         shopOverlayView.layout = layout;
@@ -4236,9 +4271,11 @@ public class OverlayService extends Service {
         shopOverlayParams = lp;
         try {
             shopOverlayView.setVisibility(View.VISIBLE);
-            addOrUpdateOverlayWindow(shopOverlayView, lp);
+            if (!addOrUpdateOverlayWindow(shopOverlayView, lp)) return;
             reconcilePassThroughOverlayAlphas(null, null);
             shopOverlayView.invalidate();
+            lastShopRender = key;
+            lastShopAlpha = lp.alpha;
         } catch (RuntimeException ignored) {}
     }
 
@@ -4526,6 +4563,14 @@ public class OverlayService extends Service {
         int flags(boolean expanded) { return buildPanelWindowFlags(focusable, !expanded); }
     }
 
+    private void panelVisibility(boolean visible) {
+        if (web == null) return;
+        try {
+            web.evaluateJavascript("window.prtsPanelVisible=" + visible
+                + ";window.dispatchEvent(new CustomEvent('prts-overlay-visibility',{detail:{visible:window.prtsPanelVisible}}))", null);
+        } catch (RuntimeException ignored) {}
+    }
+
     private void hidePanel() {
         cancelDrawerCheck();
         cancelOutsideDismiss();
@@ -4534,6 +4579,7 @@ public class OverlayService extends Service {
         panelDragging = false;
         setPanelFocusable(false);
         if (panel == null || panel.getVisibility() == View.GONE) return;
+        panelVisibility(false);
         panel.setVisibility(View.GONE);
         panelParams.flags = buildPanelWindowFlags(false, true);
         try { updateOverlayWindowIfAdded(panel, panelParams); } catch (RuntimeException ignored) {}
@@ -5132,6 +5178,7 @@ public class OverlayService extends Service {
             updateForegroundNotification();
             if (web != null) {
                 web.onResume();
+                panelVisibility(true);
                 wakePanel(true);
                 startDrawerCheck();
             }
@@ -5198,7 +5245,14 @@ public class OverlayService extends Service {
     private void handleDisplayMetricsChanged() {
         if (!hudInitialized) return;
         boolean wasLandscape = isLandscapeScreen();
-        if (measureScreen()) applyMeasuredOrientationChange(wasLandscape);
+        boolean wasInteractive = displayInteractive;
+        if (measureScreen()) {
+            applyMeasuredOrientationChange(wasLandscape);
+            if (!wasInteractive && shouldShowFloatingChrome()) {
+                mainHandler().removeCallbacks(telemetryWatchdogTask);
+                mainHandler().post(telemetryWatchdogTask);
+            }
+        }
     }
 
     private void applyMeasuredOrientationChange(boolean wasLandscape) {

@@ -26,6 +26,17 @@ public final class VpnTransportTest {
     }
 
     public static void main(String[] args) throws Exception {
+        TcpSession flow = session(20, null);
+        java.util.List<TcpSession> flows = Arrays.asList(flow);
+        check(selectTimeout(flows, 0) == 200, "connecting");
+        flow.state = TcpSession.STATE_ESTABLISHED;
+        check(selectTimeout(flows, 0) == 1500, "idle");
+        check(selectTimeout(flows, 1) == 200, "disconnect grace");
+        flow.clientWindow = 0;
+        check(selectTimeout(flows, 0) == 200, "zero window probe");
+        flow.clientWindow = 4096;
+        flow.track(new SentSegment(1, new byte[]{1}, false, 0));
+        check(selectTimeout(flows, 0) == 200, "pending retransmit");
         testOptions();
         testWindowNegotiation();
         testReadBudget();

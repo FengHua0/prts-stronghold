@@ -1,4 +1,5 @@
 // 青逝痕 Tenkinoko 制作
+import { usePanelVisible } from './usePanelVisible';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
@@ -98,6 +99,8 @@ export function MobileHotUpdateControl({
   const lastPatchRef = useRef<HotUpdatePatchInfo | null>(null);
   const autoPromptedKeysRef = useRef<Set<string>>(new Set());
   const lastSignalRef = useRef(externalOpenSignal);
+  const visible = usePanelVisible();
+  const lastCheckAt = useRef(0);
 
   const sync = useCallback(function read(): HotUpdateState | undefined {
     window.clearTimeout(timer.current);
@@ -145,17 +148,16 @@ export function MobileHotUpdateControl({
   useEffect(() => {
     if (!bridge) return;
     bridge.confirmHealthy?.();
-    if (silent) return;
+    if (silent || !visible) return;
     sync();
-    let lastCheckAt = 0;
     const silentCheck = (minGapMs: number) => {
       const now = Date.now();
-      if (now - lastCheckAt < minGapMs) return;
-      lastCheckAt = now;
+      if (now - lastCheckAt.current < minGapMs) return;
+      lastCheckAt.current = now;
       bridge.check();
       sync();
     };
-    const initial = window.setTimeout(() => silentCheck(0), 1500);
+    const initial = window.setTimeout(() => silentCheck(60_000), 1500);
     const poll = window.setInterval(() => silentCheck(150_000), 180_000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') silentCheck(60_000);
@@ -175,7 +177,7 @@ export function MobileHotUpdateControl({
       window.removeEventListener('prts-overlay-expanded', onFocus);
       window.clearTimeout(timer.current);
     };
-  }, [bridge, overlay, silent, sync]);
+  }, [bridge, overlay, silent, sync, visible]);
 
   useEffect(() => {
     if (silent || !state) return;

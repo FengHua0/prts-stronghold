@@ -1,4 +1,5 @@
 // 青逝痕 Tenkinoko 制作
+import { usePanelVisible } from './usePanelVisible';
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {ArrowDownLeft, ArrowUpRight, BookOpen, ChevronDown, FileDown, Flag, ImageDown, Plus, ScanText, X} from 'lucide-react';
 import {RoundSync, type RoundSyncProgress} from './RoundSync';
@@ -351,16 +352,13 @@ export default function MatchReport({
     lastRawRef.current=raw;
     try{setSnap(JSON.parse(raw));}catch{notify('无法读取本机对局');}
   },[journal]);
+  const visible = usePanelVisible();
   useEffect(()=>{
+    if(!visible)return;
     refresh(true);
     const timer=setInterval(()=>refresh(false),1200);
-    const onVisibility=()=>{if(!document.hidden)refresh(true);};
-    document.addEventListener('visibilitychange',onVisibility);
-    return()=>{
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange',onVisibility);
-    };
-  },[refresh]);
+    return()=>clearInterval(timer);
+  },[refresh,visible]);
   const active=snap.active?.started?snap.active:undefined;
   const match=selected?snap.history?.find(m=>m.started===selected)??active:active;
   const live=!!active && !active.ended && match===active;

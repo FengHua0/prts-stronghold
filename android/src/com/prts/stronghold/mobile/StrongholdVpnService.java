@@ -629,6 +629,15 @@ public final class StrongholdVpnService extends VpnService {
         }
     }
 
+    static long selectTimeout(Iterable<TcpSession> sessions, long disconnectedAt) {
+        if (disconnectedAt > 0) return 200L;
+        for (TcpSession session : sessions) {
+            if (session.state != TcpSession.STATE_ESTABLISHED || !session.unacked.isEmpty()
+                    || session.clientWindow == 0) return 200L;
+        }
+        return 1500L;
+    }
+
     private void runReactor(TunnelRun run) {
         PacketCodec.ParsedPacket pkt = new PacketCodec.ParsedPacket();
         long lastSweep = System.currentTimeMillis();
@@ -636,7 +645,7 @@ public final class StrongholdVpnService extends VpnService {
             while (run.open && currentRun == run) {
                 drainInbound(run, pkt);
                 if (!run.selector.isOpen()) break;
-                int ready = run.selector.select(200);
+                int ready = run.selector.select(selectTimeout(run.tcpSessions.values(), run.strongholdDisconnectedAtMs));
                 if (!run.open || currentRun != run) break;
                 if (ready > 0) {
                     Iterator<SelectionKey> it = run.selector.selectedKeys().iterator();
