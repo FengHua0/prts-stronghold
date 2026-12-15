@@ -153,8 +153,7 @@ export type MobileAction =
   | { type: 'round'; round: number }
   | { type: 'toggleOwned'; compId: string; name: string }
   | { type: 'clearOwned'; compId: string }
-  | { type: 'clearBans' }
-  | { type: 'newMatch' };
+  | { type: 'clearBans' };
 
 function sameStringArray(a: readonly string[] | undefined, b: readonly string[]): boolean {
   if (!a) return b.length === 0;
@@ -307,6 +306,5 @@ export function mobileReducer(state: MobileSession, action: MobileAction): Mobil
       return { ...state, ownedOperators: prevAll };
     }
     case 'clearBans': return { ...state, scanId: undefined, scanComplete: undefined, confirmedCovenants: undefined, bans: emptySession().bans };
-    case 'newMatch': return emptySession();
   }
 }

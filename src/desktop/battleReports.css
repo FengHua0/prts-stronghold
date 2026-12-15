@@ -4521,102 +4521,56 @@ html.prts-hud-safe-gpu #root {
   }
 }
 
-/* 4. R1 Loadout Guard Alert Strip (Desktop Main + HUD V2) */
-.d-r1-loadout-guard {
+/* 4. Wave warning shares the ribbon's height budget with prep and the drawer. */
+.d-hud-v2-shell.is-expanded:has(.d-hud-flying-alert) {
+  box-sizing: border-box;
+  max-height: 494px;
+}
+.d-hud-flying-alert ~ .d-hud-v2-card,
+.d-hud-flying-alert ~ .d-hud-v2-card .d-hud-v2-body {
+  min-height: 0;
+}
+.d-hud-flying-alert ~ .d-hud-v2-card .d-hud-v2-body {
+  overflow-y: auto;
+}
+.d-hud-flying-alert {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 14px;
-  background: color-mix(in srgb, var(--partial) 14%, var(--bg-panel));
-  border-bottom: 1px solid color-mix(in srgb, var(--partial) 45%, var(--border-hairline));
-  border-left: 3px solid var(--partial);
-  color: var(--rp-text);
-  font-size: 12px;
-  line-height: 1.4;
-}
-.d-r1-loadout-guard-ico {
-  flex: none;
-  color: var(--partial);
-}
-.d-r1-loadout-guard-tag {
-  flex: none;
-  padding: 1px 6px;
+  padding: 2px 5px 2px 8px;
+  border-left: 3px solid;
   border-radius: 2px;
-  border: 1px solid color-mix(in srgb, var(--partial) 52%, transparent);
-  background: color-mix(in srgb, var(--partial) 18%, var(--rp-card-inner));
-  color: var(--partial);
-  font: 700 11px/1.35 var(--font-sans);
   white-space: nowrap;
-}
-.d-r1-loadout-guard-text {
-  flex: 1;
-  min-width: 0;
-  color: var(--rp-text);
-  font-weight: 550;
-}
-.d-r1-loadout-guard-dismiss {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 2px 8px;
-  border: 1px solid color-mix(in srgb, var(--partial) 50%, var(--rp-card-border));
-  border-radius: 2px;
-  background: var(--rp-card-inner);
-  color: var(--rp-text);
-  font: 600 11.5px/1.3 var(--font-sans);
-  cursor: pointer;
-}
-.d-r1-loadout-guard-dismiss:hover {
-  border-color: var(--partial);
-  background: var(--rp-card-hover);
-}
-
-.d-hud-v2-r1-guard {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 8px;
-  background: color-mix(in srgb, var(--hud2-warn, #f59e0b) 18%, var(--hud2-bg, #0d121c));
-  border-top: 1px solid color-mix(in srgb, var(--hud2-warn, #f59e0b) 42%, transparent);
-  border-bottom: 1px solid color-mix(in srgb, var(--hud2-warn, #f59e0b) 42%, transparent);
-  border-left: 3px solid var(--hud2-warn, #f59e0b);
-  border-radius: 2px;
-  font-size: 10.5px;
   line-height: 1.3;
-  color: var(--hud2-text, #f1f5f9);
+  -webkit-app-region: no-drag;
 }
-.d-hud-v2-r1-guard-tag {
-  flex: none;
+.d-hud-flying-alert strong {
   font-weight: 800;
-  color: var(--hud2-warn, #f59e0b);
-  white-space: nowrap;
+  color: var(--hud2-warn, currentColor);
 }
-.d-hud-v2-r1-guard-text {
+.d-hud-flying-alert span {
   flex: 1;
   min-width: 0;
-  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.d-hud-v2-r1-guard-close {
+.d-hud-flying-alert button {
   flex: none;
-  appearance: none;
-  border: 1px solid color-mix(in srgb, var(--hud2-warn, #f59e0b) 45%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
   border-radius: 2px;
   background: transparent;
-  color: var(--hud2-text-sec, #cbd5e1);
+  color: inherit;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 24px;
+  height: 22px;
   padding: 0;
   cursor: pointer;
 }
-.d-hud-v2-r1-guard-close:hover {
-  color: var(--hud2-text, #fff);
-  background: color-mix(in srgb, var(--hud2-warn, #f59e0b) 22%, transparent);
+.d-hud-flying-alert button:hover {
+  background: color-mix(in srgb, currentColor 15%, transparent);
 }
 
 /* 5. Clone-to-Workshop Trigger Button & Dialog */

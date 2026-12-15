@@ -406,23 +406,6 @@ html:is([data-theme="protocol"], [data-theme="ursus"]) .m-notice {
   border-color: var(--mtt-danger);
   color: var(--mtt-text);
 }
-html:is([data-theme="protocol"], [data-theme="ursus"]) .m-waves-toggle {
-  border-color: var(--mtt-accent);
-  background: var(--mtt-accent-soft);
-  color: var(--mtt-accent);
-}
-html:is([data-theme="protocol"], [data-theme="ursus"]) .m-waves-toggle.is-open {
-  background: var(--mtt-accent);
-  color: var(--mtt-accent-fg);
-}
-html:is([data-theme="protocol"], [data-theme="ursus"]) .m-all-waves-list {
-  background: var(--mtt-canvas);
-  border-color: var(--mtt-line);
-}
-html:is([data-theme="protocol"], [data-theme="ursus"]) .m-all-wave-item {
-  background: var(--mtt-surface);
-  border-left-color: var(--mtt-line);
-}
 html:is([data-theme="protocol"], [data-theme="ursus"]) .m-round-controls,
 html:is([data-theme="protocol"], [data-theme="ursus"]) .m-bottom-nav {
   background: var(--mtt-topbar);

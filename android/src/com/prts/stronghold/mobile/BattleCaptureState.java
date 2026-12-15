@@ -33,9 +33,11 @@ final class BattleCaptureState {
     }
 
     static final class RoundWave {
+        final String matchKey;
         final int round;
         final List<EnemyCount> enemies;
-        RoundWave(int round, List<EnemyCount> enemies) {
+        RoundWave(String matchKey, int round, List<EnemyCount> enemies) {
+            this.matchKey = matchKey;
             this.round = round;
             this.enemies = enemies;
         }
@@ -2556,6 +2558,12 @@ final class BattleCaptureState {
         return rows;
     }
 
+    private static String currentMatchKey() {
+        if (matchSerial <= 0) return "";
+        if (careerMatchKey.isEmpty()) careerMatchKey = "mobile:" + java.util.UUID.randomUUID();
+        return careerMatchKey;
+    }
+
     static synchronized List<RoundWave> buildAllWaves() {
         if (spawnPlanByRound.isEmpty()) return Collections.emptyList();
         List<Integer> rounds = new ArrayList<>(spawnPlanByRound.keySet());
@@ -2563,7 +2571,7 @@ final class BattleCaptureState {
         List<RoundWave> waves = new ArrayList<>();
         for (Integer r : rounds) {
             List<EnemyCount> list = getSpawnList(r);
-            if (!list.isEmpty()) waves.add(new RoundWave(r, list));
+            if (!list.isEmpty()) waves.add(new RoundWave(currentMatchKey(), r, list));
         }
         return waves;
     }
@@ -3108,10 +3116,7 @@ final class BattleCaptureState {
             obj.put("packets", packetCount);
             obj.put("messages", messageCount);
             obj.put("matchSerial", matchSerial);
-            if (matchSerial > 0) {
-                if (careerMatchKey.isEmpty()) careerMatchKey = "mobile:" + java.util.UUID.randomUUID();
-                obj.put("matchKey", careerMatchKey);
-            }
+            if (matchSerial > 0) obj.put("matchKey", currentMatchKey());
             obj.put("boss_id", bossIdRaw).put("hidden_boss_id", hiddenBossIdRaw)
                 .put("prep_trace_count", prepTrace.length());
             if (prepTraceTruncated) obj.put("prep_trace_truncated", true);

@@ -13,9 +13,9 @@ import { TacticalRichText } from '../components/TacticalRichText';
 import { loadoutSummary, summarizeBlockedReasons } from '../components/guidePresentation';
 import { TacticalOperatorCard } from '../components/TacticalOperatorCard';
 import {
-  MobileLiveWaveStrip,
+  MobileLiveLeakStrip,
   MobileNextWavesPanel,
-  resolveMobileNextTwoWaves,
+  resolveMobileWaves,
   type MobileCaptureState,
 } from './MobileCapturePanel';
 import type { OperatorOwnership } from './mobileSession';
@@ -135,7 +135,6 @@ export const MobileGuide = memo(function MobileGuide({
   seasonCatalog,
   onStartCapture,
   captureSupported = false,
-  onNewMatch,
   onOpenMenu,
   hasMenuAlert = false,
 }: {
@@ -158,7 +157,6 @@ export const MobileGuide = memo(function MobileGuide({
   seasonCatalog?: SeasonCatalog;
   onStartCapture?: () => void;
   captureSupported?: boolean;
-  onNewMatch?: () => void;
   onOpenMenu?: () => void;
   hasMenuAlert?: boolean;
 }) {
@@ -267,22 +265,24 @@ export const MobileGuide = memo(function MobileGuide({
       : null),
     [overlayMode, comp, phaseIndex, bans, evaluation, activeCatalog],
   );
-  const nextTwoWaves = useMemo(
-    () => (overlayMode ? resolveMobileNextTwoWaves(liveCapture, round) : []),
-    [overlayMode, liveCapture, round],
+  const [syncRevision, setSyncRevision] = useState(0);
+  const waves = useMemo(() => resolveMobileWaves(liveCapture), [liveCapture]);
+  const syncButton = (
+    <RoundSync round={round} progress={roundSyncProgress} onRound={onRound} sync={roundSync}
+      onSync={() => setSyncRevision(revision => revision + 1)} />
   );
-  const ended = liveCapture?.running && liveCapture.phase === 'end';
-  const resetButton = onNewMatch && (
-    <button type="button" className="m-guide-reset" onClick={onNewMatch}>
-      <RotateCcw size={13} aria-hidden="true" />
-      {ended ? '重置阵容 · 准备新局' : '重置阵容'}
-    </button>
-  );
-  const endNotice = ended && onNewMatch && (
-    <div className="m-guide-ended" role="status">
-      <strong>上局已结束</strong>
-      {resetButton}
-    </div>
+  const wavePanel = liveCapture?.running && liveCapture.phase !== 'end' && (
+    <>
+      <MobileNextWavesPanel
+        waves={waves}
+        currentRound={round}
+        syncRevision={syncRevision}
+        emptyText={liveCapture.forecastText || '等待服务端同步出怪清单…'}
+        waveIconSize={14}
+        iconClassName="m-enemy-icon"
+      />
+      <MobileLiveLeakStrip capture={liveCapture} />
+    </>
   );
 
   if (overlayMode) {
@@ -351,8 +351,6 @@ export const MobileGuide = memo(function MobileGuide({
 
     return (
       <div className="m-ov-guide-root" data-ov-tab={overlayTab}>
-        {endNotice}
-        {!ended && overlayTab !== 'round' && resetButton}
         {overlayTab === 'round' && (
           <>
             <div className="m-ov-round-bar">
@@ -383,8 +381,7 @@ export const MobileGuide = memo(function MobileGuide({
                 </button>
               </div>
               <span className="m-ov-tier-pill">参考 {pace.recommendedTier} 本</span>
-              <RoundSync round={round} progress={roundSyncProgress} onRound={onRound} sync={roundSync} />
-              {!ended && resetButton}
+              {syncButton}
               <button type="button" className="m-ov-expand-btn" aria-label="放大本回合完整指令" title="放大指令" onClick={() => setFullAction(true)}>
                 <Expand size={12} />
               </button>
@@ -419,40 +416,22 @@ export const MobileGuide = memo(function MobileGuide({
               {operators.map((op, idx) => renderOverlayOpCard(op, idx, 'ov-round'))}
             </div>
 
-            <div className="m-ov-sec-head">
-              <span>近两波敌情预警</span>
-              {liveCapture?.running && nextTwoWaves.length > 0 && (
-                <span>{nextTwoWaves.map(w => `R${String(w.round).padStart(2, '0')}`).join(' · ')}</span>
-              )}
-            </div>
-
-            {liveCapture?.running && nextTwoWaves.length > 0 ? (
+            {liveCapture?.running ? wavePanel : (
               <>
-                <MobileNextWavesPanel
-                  waves={nextTwoWaves}
-                  totalWavesCount={liveCapture.allWaves?.length ?? 0}
-                  waveIconSize={14}
-                  iconClassName="m-enemy-icon"
-                />
-                {liveCapture.leak && (liveCapture.leak.totalLeaks > 0 || liveCapture.leak.assistKills > 0) && (
-                  <MobileLiveWaveStrip capture={liveCapture} hideNextWave />
-                )}
+                <div className="m-ov-sec-head"><span>全程出怪预告</span></div>
+                <div className={`m-ov-wave-hint${liveCapture?.status === 'error' ? ' is-error' : ''}`}>
+                  <span>
+                    {liveCapture?.status === 'error' && liveCapture.message
+                      ? liveCapture.message
+                      : '开启本机实时抓包后，可查看各波出怪与 4 席实时漏兜预警。'}
+                  </span>
+                  {captureSupported && onStartCapture && (
+                    <button type="button" className="m-ov-inline-cta" onClick={onStartCapture}>
+                      <Radio size={11} /> {liveCapture?.status === 'error' ? '重试抓包' : '开启抓包'}
+                    </button>
+                  )}
+                </div>
               </>
-            ) : liveCapture?.running ? (
-              <MobileLiveWaveStrip capture={liveCapture} />
-            ) : (
-              <div className={`m-ov-wave-hint${liveCapture?.status === 'error' ? ' is-error' : ''}`}>
-                <span>
-                  {liveCapture?.status === 'error' && liveCapture.message
-                    ? liveCapture.message
-                    : '开启本机实时抓包后，自动推送近两波出怪实机图标与 4 席实时漏兜预警。'}
-                </span>
-                {captureSupported && onStartCapture && (
-                  <button type="button" className="m-ov-inline-cta" onClick={onStartCapture}>
-                    <Radio size={11} /> {liveCapture?.status === 'error' ? '重试抓包' : '开启抓包'}
-                  </button>
-                )}
-              </div>
             )}
           </>
         )}
@@ -749,7 +728,7 @@ export const MobileGuide = memo(function MobileGuide({
         <button className="m-round-trigger ak-skew-tag" aria-label={`选择回合，当前 R${round}`} aria-expanded={quickPick} onClick={() => setQuickPick(open => !open)}>R{String(round).padStart(2, '0')}/15 <ChevronDown size={12} /></button>
         {quickPick && <div className="m-round-menu" role="group" aria-label="回合快选">{Array.from({ length: 15 }, (_, i) => i + 1).map(value => <button key={value} aria-pressed={round === value} onClick={() => manualRound(value)}>R{value}</button>)}</div>}
       </div>
-      <RoundSync round={round} progress={roundSyncProgress} onRound={onRound} sync={roundSync} />
+      {syncButton}
       <div className="m-hud-round-nav">
         <button className="m-icon-button" aria-label="上一回合" disabled={round <= 1} onClick={() => manualRound(round - 1)}><ChevronLeft size={16} /></button>
         <button className="m-icon-button m-primary chamfer-box" aria-label="下一回合" disabled={round >= 15} onClick={() => manualRound(round + 1)}><ChevronRight size={16} /></button>
@@ -769,17 +748,15 @@ export const MobileGuide = memo(function MobileGuide({
       )}
       <div className="m-guide-tabs" aria-label="攻略内容">{guideTabs.map((label, index) => <button key={label} className="ak-skew-tag" aria-pressed={tab === label} onClick={() => selectTab(label)}><small>0{index + 1}</small>{label}</button>)}</div>
     </header>
-    {endNotice}
     <div className="m-guide-layout">
     <section className="m-guide-action m-round-card" aria-label="本回合指令">
       <div className="m-action-heading">
         <strong>本回合指令</strong>
         <span className="m-tier">参考 {pace.recommendedTier} 本</span>
-        {!ended && resetButton}
         <button aria-label="展开本回合完整指令" title="放大指令" onClick={() => setFullAction(true)}><Expand size={13} /></button>
       </div>
       <p className="m-action-text round-signal" key={round}><TacticalRichText text={action} /></p>
-      <MobileLiveWaveStrip capture={liveCapture} />
+      {wavePanel}
       <div className="m-tactical-strip-bar">
         <div className="m-missing-bar" aria-label="已抓核心与缺卡清单">
           <span className="m-missing-count">核心 <b>{ownedCount}/{phaseTargets.length}</b></span>

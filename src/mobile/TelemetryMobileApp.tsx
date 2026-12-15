@@ -51,7 +51,7 @@ import {
   MobileNextWavesPanel,
   MobileSeatCards,
   resolveMobileLeakEnemies,
-  resolveMobileNextTwoWaves,
+  resolveMobileWaves,
   useMobileCaptureSync,
   type MobileCaptureWave,
 } from './MobileCapturePanel';
@@ -192,6 +192,7 @@ export default function TelemetryMobileApp() {
   type LiteOverlayBridge = AndroidHudBridge & {
     stopOverlay?(): void;
     setHudTheme?(theme: DesktopThemeId): void;
+    setHudFontScale?(scale: FontScaleId): void;
     setRibbonDock?(dock: 'center' | 'right' | 'left'): void;
     setLeftCompanionStyle?(style: 'minimal' | 'frosted'): void;
     setShopTargets?(json: string): void;
@@ -224,6 +225,7 @@ export default function TelemetryMobileApp() {
   const lanHost = useMobileLanHost();
   const [fontScale, setFontScale] = useState<FontScaleId>(() => readFontScale());
   useEffect(() => subscribeFontScale(setFontScale), []);
+  useEffect(() => { getLiteOverlayBridge()?.setHudFontScale?.(fontScale); }, [fontScale]);
   const [plazaSession, setPlazaSession] = useState<PlazaSession | null>(() => loadStoredPlazaSession());
   const [sysMenuOpen, setSysMenuOpen] = useState(false);
   const [lanModal, setLanModal] = useState(false);
@@ -369,11 +371,7 @@ export default function TelemetryMobileApp() {
     bridge.setShopTargets(liteShopTargetsJson);
   }, [liteShopTargetsJson]);
   const rounds = useMemo(() => (Array.isArray(capture?.rounds) ? capture.rounds : []), [capture?.rounds]);
-  const allWaves: MobileCaptureWave[] = useMemo(() => (Array.isArray(capture?.allWaves) ? capture.allWaves : []), [capture?.allWaves]);
-  const nextTwoWaves: MobileCaptureWave[] = useMemo(
-    () => resolveMobileNextTwoWaves(capture, curRound),
-    [capture, curRound],
-  );
+  const allWaves: MobileCaptureWave[] = useMemo(() => resolveMobileWaves(capture), [capture]);
 
   const effectiveRound = cumulative ? 0 : Math.max(1, Math.min(curRound, selectedRound));
 
@@ -553,12 +551,11 @@ export default function TelemetryMobileApp() {
               iconClassName="mlite-enemy-icon"
             />
 
-            {/* 3. Next 2 Waves Forecast (未来两波怪潮预计) */}
             <MobileNextWavesPanel
-              waves={nextTwoWaves}
-              totalWavesCount={allWaves.length}
+              waves={allWaves}
+              currentRound={curRound}
               onOpenAllWaves={() => switchTab('waves')}
-              emptyText="等待服务端同步下两波出怪清单…"
+              emptyText="等待服务端同步出怪清单…"
               waveIconSize={14}
               iconClassName="mlite-enemy-icon"
             />
@@ -597,7 +594,7 @@ export default function TelemetryMobileApp() {
                 allWaves.map(w => {
                   const isBoss = w.round >= 14;
                   const isCur = w.round === curRound;
-                  const nextIdx = nextTwoWaves.findIndex(nw => nw.round === w.round);
+                  const nextIdx = capture?.nextTwoWaves?.findIndex(nw => nw.round === w.round) ?? -1;
                   const isPast = w.round < curRound;
                   const rowCls = isBoss
                     ? 'is-boss'

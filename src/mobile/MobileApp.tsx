@@ -17,7 +17,6 @@ import {
   MessageSquarePlus,
   MessageSquareWarning,
   Palette,
-  RotateCcw,
   Search,
   ShieldBan,
   SlidersHorizontal,
@@ -82,7 +81,7 @@ import {
   MobileNextWavesPanel,
   MobileSeatCards,
   resolveMobileLeakEnemies,
-  resolveMobileNextTwoWaves,
+  resolveMobileWaves,
   shouldEmitMobileAutoSync,
   useMobileCaptureSync,
 } from './MobileCapturePanel';
@@ -90,7 +89,7 @@ import { buildMobileReportMetrics, MobileLeakPills, MobileReportMatrix } from '.
 import { isOverlayRuntime, parseOverlayExpandEvent, readBestNativeLiveRound, useRoundScannerSync, type RoundSyncProgress } from './RoundSync';
 import { StrategyBadge } from '../components/StrategyBadge';
 import { OperatorAvatar } from '../components/OperatorAvatar';
-import { loadoutSummary, summarizeBlockedReasons } from '../components/guidePresentation';
+import { summarizeBlockedReasons } from '../components/guidePresentation';
 
 const MobileReference = lazy(() =>
   import('./MobileReference').then(m => ({ default: m.MobileReference })),
@@ -219,12 +218,11 @@ type PlanPoolTab = 's1' | 's0' | 'local';
 type OverlayDrawerTab = 'round' | 'roster' | 'equip' | 'board' | 'telem';
 interface PrtsOverlayHudV2Bridge extends AndroidHudBridge {
   getCurrentRound?(): number;
-  resetGuide?(): void;
   updateStrip?(round: number, headline: string, detail: string): void;
   updateStripFull?(round: number, tier: number, headline: string, grabHint: string, detail: string): void;
   updateStripV2?(
     round: number, tier: number, prevTier: number, headline: string, grabHint: string,
-    progressText: string, banWarning: string, loadoutHint: string, fallbackAdvice: string, detail: string,
+    progressText: string, banWarning: string, reserved: string, fallbackAdvice: string, detail: string,
   ): void;
   enterStrip?(locked: boolean): void;
   setFocusable?(focusable: boolean): void;
@@ -233,6 +231,7 @@ interface PrtsOverlayHudV2Bridge extends AndroidHudBridge {
   setLeftCompanionMode?(mode: HudLeftMode): void;
   setLeftCompanionStyle?(style: HudLeftStyle): void;
   setHudTheme?(theme: DesktopThemeId): void;
+  setHudFontScale?(scale: FontScaleId): void;
   toggleWidePanel?(): boolean;
   cyclePanelAlpha?(): number;
   toggleLegacyBall?(): boolean;
@@ -401,6 +400,7 @@ export default function MobileApp(props: MobileAppProps) {
   }, [overlay, themeId]);
   const [fontScale, setFontScale] = useState<FontScaleId>(() => readFontScale());
   useEffect(() => subscribeFontScale(setFontScale), []);
+  useEffect(() => { getOverlayBridge()?.setHudFontScale?.(fontScale); }, [fontScale]);
   const [plazaSession, setPlazaSession] = useState<PlazaSession | null>(() => loadStoredPlazaSession());
   const [plazaCache, setPlazaCache] = useState<PlazaCacheState>(EMPTY_PLAZA_CACHE);
   const [plazaSyncing, setPlazaSyncing] = useState(false);
@@ -752,30 +752,6 @@ export default function MobileApp(props: MobileAppProps) {
     window.PRTSRound?.stop();
     roundSyncProgress.current = { id: '', handled: '', synchronized: false, pending: null };
   }, []);
-  const resetGuide = useCallback(() => {
-    resetRoundSync();
-    lastManualStepAtRef.current = 0;
-    bootRoundCaughtUpRef.current = false;
-    setSysMenuOpen(false);
-    setCorrecting(false);
-    setImage(null);
-    if (overlay) {
-      setOvPickerPool('s1');
-      setOvPickerQuery('');
-      setOvTab('round');
-      setOvPickerOpen(true);
-    }
-    dispatch({ type: 'newMatch' });
-  }, [overlay, resetRoundSync]);
-  const handleNewMatch = useCallback(() => {
-    // PRTSScan.reset() 还会重置抓包对局；这里只清攻略与悬浮条。
-    getOverlayBridge()?.resetGuide?.();
-    resetGuide();
-  }, [resetGuide]);
-  useEffect(() => {
-    window.addEventListener('prts-guide-reset', resetGuide);
-    return () => window.removeEventListener('prts-guide-reset', resetGuide);
-  }, [resetGuide]);
   const applyScan = useCallback((scan: CovenantScan) => {
     if (scan.status === 'ready') {
       resetRoundSync();
@@ -838,7 +814,6 @@ export default function MobileApp(props: MobileAppProps) {
     const banWarning = evaluation.blockedReasons.length > 0
       ? summarizeBlockedReasons(evaluation.blockedReasons, evaluation.statusLabel)
       : '';
-    const loadout = loadoutSummary(comp);
     const fallbackAdvice = evaluation.pivotAdvice
       ? `${evaluation.pivotAdvice}；应急止损：①停升本 D 牌提即时战力 ②散件装备全穿上 ③备战留快活拦漏`
       : '应急止损：①停升本把钱 D 完提即时战力 ②散件装备立即全穿上不留备战席 ③主核卡死时转副核保血稳前四';
@@ -850,7 +825,6 @@ export default function MobileApp(props: MobileAppProps) {
       grabHint,
       progressText,
       banWarning,
-      loadoutHint: loadout,
       fallbackAdvice,
       action,
     };
@@ -867,7 +841,7 @@ export default function MobileApp(props: MobileAppProps) {
         stripPayload.grabHint,
         stripPayload.progressText,
         stripPayload.banWarning,
-        stripPayload.loadoutHint,
+        '', // 旧底壳的第八个参数仍须占位。
         stripPayload.fallbackAdvice,
         stripPayload.action,
       );
@@ -1237,7 +1211,7 @@ export default function MobileApp(props: MobileAppProps) {
     const effRound = reportCum ? 0 : Math.max(1, Math.min(capRound, reportRound));
     const { displaySeats: dispSeats, maxMetric: maxM, totals } = buildMobileReportMetrics(cap, effRound);
     const leakEnemies = resolveMobileLeakEnemies(cap, reportCum, effRound, capRound);
-    const nextTwoWaves = resolveMobileNextTwoWaves(cap, capRound);
+    const waves = resolveMobileWaves(cap);
     const boss = cap?.boss;
     const hasBossMetrics = Boolean(boss && ((boss.teamDamage ?? 0) > 0 || (boss.hp ?? -1) >= 0));
 
@@ -1334,10 +1308,10 @@ export default function MobileApp(props: MobileAppProps) {
               effectiveRound={effRound}
               iconClassName="m-enemy-icon"
             />
-            {nextTwoWaves.length > 0 && (
+            {waves.length > 0 && (
               <MobileNextWavesPanel
-                waves={nextTwoWaves}
-                totalWavesCount={cap?.allWaves?.length ?? 0}
+                waves={waves}
+                currentRound={capRound}
                 waveIconSize={14}
                 iconClassName="m-enemy-icon"
               />
@@ -1620,7 +1594,6 @@ export default function MobileApp(props: MobileAppProps) {
                 onToggleOwned={handleToggleOwned}
                 onClearOwned={handleClearOwned}
                 onBack={() => setOvPickerOpen(true)}
-                onNewMatch={handleNewMatch}
                 onOpenImage={openImage}
                 onStartCapture={captureSync.start}
                 captureSupported={captureSync.supported}
@@ -2090,7 +2063,6 @@ export default function MobileApp(props: MobileAppProps) {
                 onToggleOwned={handleToggleOwned}
                 onClearOwned={handleClearOwned}
                 onBack={handleGuideBack}
-                onNewMatch={handleNewMatch}
                 onOpenImage={openImage}
                 onOpenMenu={() => setSysMenuOpen(true)}
                 hasMenuAlert={Boolean(adminOpenTickets > 0 || hotUpdateSummary?.hasUpdate)}
@@ -2146,7 +2118,7 @@ export default function MobileApp(props: MobileAppProps) {
         const effRound = reportCum ? 0 : Math.max(1, Math.min(capRound, reportRound));
         const { displaySeats: dispSeats, maxMetric: maxM, totals } = buildMobileReportMetrics(cap, effRound);
         const leakEnemies = resolveMobileLeakEnemies(cap, reportCum, effRound, capRound);
-        const nextTwoWaves = resolveMobileNextTwoWaves(cap, capRound);
+        const waves = resolveMobileWaves(cap);
         const boss = cap?.boss;
         return (
           <div className="mlite-full-brand" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -2189,11 +2161,11 @@ export default function MobileApp(props: MobileAppProps) {
               effectiveRound={effRound}
               iconClassName="m-enemy-icon"
             />
-            {(nextTwoWaves.length > 0 || Boolean(cap?.running)) && (
+            {(waves.length > 0 || Boolean(cap?.running)) && (
               <MobileNextWavesPanel
-                waves={nextTwoWaves}
-                totalWavesCount={cap?.allWaves?.length ?? 0}
-                emptyText={cap?.running ? '等待服务端同步下两波出怪清单…' : undefined}
+                waves={waves}
+                currentRound={capRound}
+                emptyText={cap?.running ? '等待服务端同步出怪清单…' : undefined}
                 waveIconSize={15}
                 iconClassName="m-enemy-icon"
               />
@@ -2441,12 +2413,6 @@ export default function MobileApp(props: MobileAppProps) {
             )}
             <TelemetryPrivacyToggle variant="mobile" />
             <div className="m-sysmenu-list">
-              {session.compId && (
-                <button type="button" className="m-sysmenu-item" onClick={handleNewMatch}>
-                  <RotateCcw size={14} />
-                  <span className="m-sysmenu-item-text">重置阵容</span>
-                </button>
-              )}
               {calibrationProps.onUpdateCalibration && (
                 <button type="button" className="m-sysmenu-item" data-testid="mobile-menu-calibration"
                   onClick={() => {

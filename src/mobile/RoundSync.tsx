@@ -258,11 +258,13 @@ export function RoundSync({
   round,
   progress,
   onRound,
+  onSync,
   sync,
 }: {
   round: number;
   progress: RefObject<RoundSyncProgress>;
   onRound(round: number): void;
+  onSync?(): void;
   sync?: RoundScannerController;
 }) {
   const [menu, setMenu] = useState(false);
@@ -274,7 +276,7 @@ export function RoundSync({
   const enabled = scan && ['scanning', 'paused', 'permission', 'capturing', 'calibrating'].includes(scan.status);
   const close = () => { closeScan(); setRegion(null); };
   return <>
-    <button className="m-auto-round" data-pending={pending !== null} aria-label="回合自动同步设置" title="回合自动同步设置" onClick={() => setMenu(true)}><ScanLine size={14} /><span>{pending ? `识别 R${pending}` : scan?.status === 'paused' ? '同步已暂停' : scan?.status === 'scanning' ? '自动回合' : '回合同步'}</span></button>
+    <button className="m-auto-round" data-pending={pending !== null} aria-label="回合自动同步设置" title="回合自动同步设置" onClick={() => { onSync?.(); setMenu(true); }}><ScanLine size={14} /><span>{pending ? `识别 R${pending}` : scan?.status === 'paused' ? '同步已暂停' : scan?.status === 'scanning' ? '自动回合' : '回合同步'}</span></button>
     {menu && !preview && <div className="m-modal-backdrop" onClick={() => setMenu(false)}><section className="m-confirm" role="dialog" aria-modal="true" aria-label="回合自动同步" onClick={e => e.stopPropagation()}>
       <button className="m-icon-button m-close" aria-label="关闭同步设置" onClick={() => setMenu(false)}><X size={18} /></button><h2>回合自动同步</h2>
       <p>在游戏对局中开启，框选只含回合数字的小区域。每 0.9 秒低耗检测一次，连续三次一致即同步；侧边抽屉不遮挡回合区时展开也能实时跟进。</p>

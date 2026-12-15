@@ -603,6 +603,40 @@
   cursor: pointer;
 }
 
+.mlite-wave-panel {
+  flex: none;
+  min-width: 0;
+  border-radius: 2px;
+}
+.mlite-wave-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: clamp(112px, 32dvh, 232px);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  overflow-anchor: none;
+}
+.mlite-wave-list .mlite-wave-row {
+  flex: none;
+  border-left-width: 3px;
+  border-radius: 2px;
+}
+.mlite-wave-list .mlite-enemy-chip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.mlite-wave-list .mlite-enemy-chip b { white-space: nowrap; }
+html[data-theme] .mlite-wave-list .mlite-wave-row.is-cur {
+  background: color-mix(in srgb, var(--accent-endfield) 14%, var(--bg-surface));
+  border-left-color: var(--accent-endfield);
+}
+html[data-theme] .mlite-wave-list .mlite-wave-row.is-cur .mlite-wave-badge {
+  background: var(--accent-endfield);
+  color: var(--accent-endfield-fg);
+}
 .mlite-wave-row {
   display: flex;
   align-items: flex-start;

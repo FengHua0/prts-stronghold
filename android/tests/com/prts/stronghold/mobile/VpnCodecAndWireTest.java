@@ -4,6 +4,8 @@ package com.prts.stronghold.mobile;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -292,10 +294,8 @@ public final class VpnCodecAndWireTest {
             "empty piece map delivers sale and clears automatic tracking");
         BattleCaptureState.noteGameConnectionClosed();
         BattleCaptureState.TelemetrySnapshot ended = BattleCaptureState.buildTelemetrySnapshot();
-        OverlayService.resetGuideOnMain();
-        BattleCaptureState.TelemetrySnapshot afterReset = BattleCaptureState.buildTelemetrySnapshot();
-        check(ended.stateVersion == afterReset.stateVersion && afterReset.vpnRunning && "end".equals(afterReset.phase)
-            && afterReset.currentRound == 1 && afterReset.selfSeat == 1, "guide reset preserves the finished capture");
+        check(!ended.inMatch() && ended.vpnRunning && "end".equals(ended.phase)
+            && ended.currentRound == 1 && ended.selfSeat == 1, "exit preserves the finished capture");
         BattleCaptureState.setStatus(false, "idle", "");
         BattleCaptureState.resetMatch();
     }
@@ -366,10 +366,42 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.resetMatch();
     }
 
+    private static void testFlyingWaveAlert() throws Exception {
+        StrongholdEnemyCatalog.loadFromJson(new String(Files.readAllBytes(
+            Paths.get("electron/prts_battle_core/enemy_power.json")), StandardCharsets.UTF_8));
+        StrongholdEnemyCatalog.loadFlyingEnemiesJson(new String(Files.readAllBytes(
+            Paths.get("src/shared/flyingEnemies.json")), StandardCharsets.UTF_8));
+        String flying = "enemy_1005_yokai_2", ground = "enemy_1006_shield_2";
+        check(StrongholdEnemyCatalog.isFlying(flying) && !StrongholdEnemyCatalog.isFlying(ground), "shared flight catalog");
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.setStatus(true, "running", "");
+        String[] bans = { "swiftShip" };
+        BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, buildFrame300(600, bans, 3, 5, flying, 3, 5)));
+        OverlayService.FlyingWaveAlert first = OverlayService.flyingWaveAlert(BattleCaptureState.buildTelemetrySnapshot(), null);
+        check(first != null && first.label.equals("R05 飞行怪") && first.summary.equals("妖怪MKII ×3"), "current prep forecast");
+        BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, buildFrame300(600, bans, 3, 5, flying, 2, 6)));
+        check(OverlayService.flyingWaveAlert(BattleCaptureState.buildTelemetrySnapshot(), first.roundKey) == null,
+            "refresh with a later flying wave does not reopen this wave");
+        BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, buildFrame300(600, bans, 3, 6, flying, 2, 6)));
+        OverlayService.FlyingWaveAlert next = OverlayService.flyingWaveAlert(BattleCaptureState.buildTelemetrySnapshot(), first.roundKey);
+        check(next != null && next.roundKey.equals(first.roundKey.substring(0, first.roundKey.length() - 1) + "6"),
+            "same match reopens the next flying wave");
+        BattleCaptureState.noteGameConnectionClosed();
+        check(OverlayService.flyingWaveAlert(BattleCaptureState.buildTelemetrySnapshot(), null) == null, "no post-match alert");
+        BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, buildFrame300(601, bans, 3, 5, flying, 3, 5)));
+        check(OverlayService.flyingWaveAlert(BattleCaptureState.buildTelemetrySnapshot(), first.roundKey) != null,
+            "new match does not inherit the previous round dismissal");
+        BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, buildFrame300(601, bans, 3, 6, ground, 5, 6)));
+        check(OverlayService.flyingWaveAlert(BattleCaptureState.buildTelemetrySnapshot(), null) == null, "ground wave");
+        BattleCaptureState.setStatus(false, "idle", "");
+        BattleCaptureState.resetMatch();
+    }
+
     public static void main(String[] args) throws Exception {
         testSelfShopTelemetry();
         testShopSnapshotDelivery();
         testOverlayMatchExit();
+        testFlyingWaveAlert();
         // 1. PacketCodec IPv4 + TCP (含 MSS 选项) 与 UDP 往返校验
         int clientIp = (10 << 24) | (215 << 16) | (173 << 8) | 1;
         int serverIp = (47 << 24) | (100 << 16) | (1 << 8) | 2;

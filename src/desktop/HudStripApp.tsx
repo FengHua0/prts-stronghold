@@ -2,6 +2,7 @@
 import { OverlayDiagnosticButton } from '../shared/OverlayDiagnosticButton';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Lock, PanelRightOpen, RotateCcw, Settings2, Skull, Unlock, X, Zap } from 'lucide-react';
+import { flyingWaveAlert } from '../shared/flyingWaveAlert';
 import { DerivedText } from '../components/DerivedText';
 import { CovenantEmblemSvg, TransferEquipmentSvg } from '../components/StrongholdSvgIcons';
 import { PRODUCT_BRAND } from '../brand/productBrand';
@@ -59,7 +60,6 @@ import {
   computeHudV2BossStageKey,
   computePrepReadyState,
   computePrepReminders,
-  computeR1LoadoutMismatches,
   formatHudCnNumber,
   isBossSeatBelowThreshold,
   isHudPointInsideRect,
@@ -170,7 +170,6 @@ interface HudV2SessionSnapshot {
   showAllWaves?: boolean;
   leakCumulative?: boolean;
   leakSelectedRound?: number;
-  r1GuardDismissedKey?: string | null;
 }
 
 const VALID_HUD_V2_TABS = new Set<HudRibbonTab>(['round', 'global', 'equip', 'waves', 'telem', 'targets', 'intel', 'stacks']);
@@ -206,9 +205,6 @@ function readSavedHudV2Session(isLiteBrand: boolean): HudV2SessionSnapshot | nul
       leakSelectedRound: typeof obj.leakSelectedRound === 'number' && Number.isFinite(obj.leakSelectedRound)
         ? Math.max(1, Math.min(15, Math.trunc(obj.leakSelectedRound)))
         : undefined,
-      r1GuardDismissedKey: typeof obj.r1GuardDismissedKey === 'string'
-        ? obj.r1GuardDismissedKey
-        : obj.r1GuardDismissedKey === null ? null : undefined,
     };
   } catch {
     return null;
@@ -1447,7 +1443,8 @@ export default function HudStripApp({
         round: r,
         enemies: [...m.values()].sort((a, b) => Number(Boolean(b.boss)) - Number(Boolean(a.boss)) || (b.count ?? 0) - (a.count ?? 0)),
       }));
-    const isSettled = activeRound?.phase === 'settle' || activeRound?.phase === 'end';
+    // 与 Android pickForecastRound 一致：备战先看本波，已开打或结算后先看下波。
+    const isSettled = !['prep', 'special_prep'].includes(parsed.livePhase || activeRound?.phase || '');
     const chosenRound = resolveHudChosenWaveRound({
       waveRounds: rawWaves.map(w => w.round),
       currentRound: roundNo,
@@ -1484,7 +1481,7 @@ export default function HudStripApp({
       spawnRound: chosenRound,
       spawnIsNext: chosenRound > roundNo,
       allWaveRounds: plan.enrichedWaves,
-      firstUpcomingWave: upcoming[0] ?? plan.enrichedWaves.at(-1) ?? null,
+      firstUpcomingWave: upcoming[0] ?? null,
     };
   }, [activeRound?.phase, activeScale, bossRounds, fullGuideText, parsed, primaryBossRound, roundNo, trackedOps.length]);
 
@@ -1723,7 +1720,27 @@ export default function HudStripApp({
     [activeRibbonComp, workshopByCompId],
   );
 
-  const [r1GuardDismissedKey, setR1GuardDismissedKey] = useState<string | null>(() => savedHudV2?.r1GuardDismissedKey ?? null);
+  const [dismissedRoundKey, setDismissedRoundKey] = useState<string | null>(null);
+  // 原生前台检测把 HUD 和主窗都算作 PRTS。点关闭时 HUD 获焦，不能提前卸载按钮。
+  const [hudFocused, setHudFocused] = useState(false);
+  useEffect(() => {
+    if (!gameOverlayApi) return;
+    const syncFocus = () => setHudFocused(document.hasFocus());
+    syncFocus();
+    window.addEventListener('focus', syncFocus);
+    window.addEventListener('blur', syncFocus);
+    return () => {
+      window.removeEventListener('focus', syncFocus);
+      window.removeEventListener('blur', syncFocus);
+    };
+  }, [gameOverlayApi]);
+  const flyingAlert = state.open && !effectivelyCollapsed && parsed && (parsed.current || latestReportRound)
+    && gameOverlayState?.foreground !== false && (!gameOverlayState?.prtsFocused || hudFocused)
+    ? flyingWaveAlert(String(parsed.match ?? matchKey), firstUpcomingWave, dismissedRoundKey)
+    : null;
+  useEffect(() => {
+    if (!isLiveHudReport) setDismissedRoundKey(null);
+  }, [isLiveHudReport]);
   const lastPersistedMatchKeyRef = useRef<string>(savedHudV2?.matchKey ?? '');
   useEffect(() => {
     if (!isRibbonV2 || previewState) return;
@@ -1732,7 +1749,6 @@ export default function HudStripApp({
       setSelectedStackBondId('');
       setLeakCumulative(true);
       setLeakSelectedRound(1);
-      setR1GuardDismissedKey(null);
       setExpandedBondSeat(null);
       setHoveredStackRound(null);
       setPinnedStackRound(null);
@@ -1757,7 +1773,6 @@ export default function HudStripApp({
       showAllWaves,
       leakCumulative,
       leakSelectedRound,
-      r1GuardDismissedKey,
     });
   }, [
     globalPhaseOverride,
@@ -1766,7 +1781,6 @@ export default function HudStripApp({
     leakSelectedRound,
     matchKey,
     previewState,
-    r1GuardDismissedKey,
     ribbonExpanded,
     ribbonTab,
     selectedStackBondId,
@@ -1775,17 +1789,22 @@ export default function HudStripApp({
     targetTierFilter,
     telemSubView,
   ]);
-  const r1LoadoutMismatches = useMemo(
-    () => computeR1LoadoutMismatches({
-      report: parsed,
-      liveView: isLiveHudReport,
-      guideLocked: Boolean(activeRibbonComp),
-      workshopLineup: activeRibbonWorkshop,
-      comp: activeRibbonComp,
-    }),
-    [activeRibbonComp, activeRibbonWorkshop, isLiveHudReport, parsed],
+  const flyingAlertBar = flyingAlert && (
+    <div className="d-hud-flying-alert" role="status" data-testid="hud-flying-alert"
+      style={{ fontSize: fs(12), color: hudTheme.text, background: hudTheme.cardBg, borderColor: hudTheme.warn }}>
+      <strong>{flyingAlert.label}</strong>
+      <span title={flyingAlert.summary}>{flyingAlert.summary}</span>
+      <b>注意防空</b>
+      <button
+        type="button"
+        aria-label="关闭本波飞行怪提醒"
+        title="仅关闭本波提醒"
+        onClick={() => setDismissedRoundKey(flyingAlert.roundKey)}
+      >
+        <X size={14} aria-hidden="true" />
+      </button>
+    </div>
   );
-  const showR1LoadoutGuard = !isLiteBrand && r1LoadoutMismatches.length > 0 && r1GuardDismissedKey !== matchKey;
 
   const prepReadyState = useMemo(
     () => computePrepReadyState(parsed, { live: isLiveHudReport }),
@@ -2393,7 +2412,7 @@ export default function HudStripApp({
     ribbonTab,
     selectedStackBondId,
     showPrepRemindersBar,
-    showR1LoadoutGuard,
+    flyingAlert?.roundKey,
     showTempEnvelope,
     state.open,
     targetCatalogKind,
@@ -3860,6 +3879,7 @@ export default function HudStripApp({
 
           </div>
 
+          {flyingAlertBar}
           {showPrepRemindersBar && (
             <div
               className="d-hud-v2-prep-rem-bar"
@@ -3885,27 +3905,6 @@ export default function HudStripApp({
                 onClick={() => handleTogglePrepReminders(false)}
               >
                 ✕ 关闭提示
-              </button>
-            </div>
-          )}
-
-          {showR1LoadoutGuard && (
-            <div className="d-hud-v2-r1-guard" role="alert" data-testid="hud-v2-r1-loadout-guard">
-              <span className="d-hud-v2-r1-guard-tag">R1 技能/模组提示</span>
-              <span
-                className="d-hud-v2-r1-guard-text"
-                title={r1LoadoutMismatches.map(m => m.reasonText).join('；')}
-              >
-                {r1LoadoutMismatches.map(m => m.reasonText).join(' · ')}
-              </span>
-              <button
-                type="button"
-                className="d-hud-v2-r1-guard-close"
-                aria-label="关闭开局技能模组提醒"
-                title="我知道了（本局不再提示）"
-                onClick={() => setR1GuardDismissedKey(matchKey)}
-              >
-                <X size={10} />
               </button>
             </div>
           )}
@@ -4854,51 +4853,7 @@ export default function HudStripApp({
             fontFamily: 'var(--font-sans)',
           }}
         >
-          {showR1LoadoutGuard && parsed && (
-            <div
-              role="alert"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '3px 8px',
-                background: 'color-mix(in srgb, var(--partial, #f59e0b) 16%, transparent)',
-                borderBottom: `1px solid color-mix(in srgb, var(--partial, #f59e0b) 48%, transparent)`,
-                borderLeft: '3px solid var(--partial, #f59e0b)',
-                fontSize: fs(11),
-                lineHeight: 1.25,
-                color: hudTheme.text,
-                flexShrink: 0,
-              }}
-            >
-              <b style={{ color: hudTheme.warn, flexShrink: 0 }}>R1 提示</b>
-              <span
-                style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                title={r1LoadoutMismatches.map(m => m.reasonText).join('；')}
-              >
-                {r1LoadoutMismatches.map(m => m.reasonText).join(' · ')}
-              </span>
-              {!isUiLocked && (
-                <button
-                  type="button"
-                  aria-label="关闭开局技能模组提醒"
-                  onClick={() => setR1GuardDismissedKey(matchKey)}
-                  style={{
-                    border: 'none',
-                    background: 'transparent',
-                    color: hudTheme.textSec,
-                    cursor: 'pointer',
-                    padding: '0 2px',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    flexShrink: 0,
-                  }}
-                >
-                  <X size={11} />
-                </button>
-              )}
-            </div>
-          )}
+          {flyingAlertBar}
           {!parsed ? (
             !isLiteBrand && state.guide?.compTitle ? (
               <div

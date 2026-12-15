@@ -1,7 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, AlertTriangle, BarChart3, Crosshair, FileDown, Layers, ListTree, Radio, RotateCcw, ShieldCheck, Sparkles, Swords, X } from 'lucide-react';
-import type { MetaCompGuide } from '../data/strongholdData';
+import { Activity, BarChart3, Crosshair, FileDown, Layers, ListTree, Radio, RotateCcw, ShieldCheck, Sparkles, Swords } from 'lucide-react';
 import { defaultBossRound, isHiddenBossRound, readBattleReport, reportLeader, reportProgress, type PreviewRoundFilter } from './battleReportData';
 import { BossDamage, DarkSelectMenu, LeaderInlineBar, MidgameGrowthAndAssistPanel } from './BattleReportPanels';
 import { RoundMatrix } from './BattleReportRounds';
@@ -16,7 +15,6 @@ import { ReportStorageButton } from './ReportStorageDialog';
 import { useReportPersistence, type ReportStorageController } from './useReportPersistence';
 import { isSoloStageMode } from './combatTelemetry';
 import { isCombatRound, summarizeBattleReport, type ReportSummary } from './battleReportExport';
-import { computeR1LoadoutMismatches } from './hudTelemetryViewModel';
 import type { WorkshopLineup } from './lineupWorkshopModel';
 import { hasCloneableSeat, WorkshopCloneFromReportModal } from './WorkshopCloneFromReportModal';
 import { recordStorageId, reportWithPlayerNames, setReportPlayerNames, setReportSelfSeat, updateLiveReport, type BattleReportsBridge, type NpcapInstallState, type ReportFeed,
@@ -83,9 +81,6 @@ function BattleReportsViewInner({
   suggestedEquipNames = [],
   compTitle = '',
   activeCompId,
-  guideLocked = false,
-  activeComp,
-  activeWorkshopLineup,
   compTargetIds,
   resolvedTargetIds,
   onOpenShopTargets,
@@ -101,9 +96,6 @@ function BattleReportsViewInner({
   suggestedEquipNames?: string[];
   compTitle?: string;
   activeCompId?: string;
-  guideLocked?: boolean;
-  activeComp?: MetaCompGuide;
-  activeWorkshopLineup?: WorkshopLineup | null;
   compTargetIds?: readonly string[];
   resolvedTargetIds?: readonly string[];
   onOpenShopTargets?: () => void;
@@ -157,7 +149,6 @@ function BattleReportsViewInner({
       setCloneOpen(false);
     }
   }, [visible]);
-  const [r1GuardDismissedKey, setR1GuardDismissedKey] = useState<string | null>(null);
   const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<Tab>>(() => new Set<Tab>([tab]));
   const reportPageRef = useRef<HTMLElement>(null);
   const reportBodyRef = useRef<HTMLDivElement>(null);
@@ -233,17 +224,6 @@ function BattleReportsViewInner({
   const isFullMode = PRODUCT_BRAND.mode === 'full';
   const canClone = isFullMode && hasCloneableSeat(report);
   const cloneReason = '需至少有 1 个席位含 3 名及以上干员后才可复刻。';
-  const r1LoadoutMismatches = useMemo(
-    () => computeR1LoadoutMismatches({
-      report,
-      liveView,
-      guideLocked: Boolean(guideLocked),
-      workshopLineup: activeWorkshopLineup,
-      comp: activeComp,
-    }),
-    [activeComp, activeWorkshopLineup, guideLocked, liveView, report],
-  );
-  const showR1LoadoutGuard = isFullMode && r1LoadoutMismatches.length > 0 && r1GuardDismissedKey !== key;
   const soloStage = isSoloStageMode(report?.mode);
   const activeTab: Tab = soloStage ? 'telemetry' : tab;
   const visibleTabs = soloStage
@@ -390,22 +370,6 @@ function BattleReportsViewInner({
           onSave={names => setRecords(previous => setReportPlayerNames(previous, entry.key, names))}
           onSetSelfSeat={value => { setRecords(previous => setReportSelfSeat(previous, entry.key, value)); setPerspective(null); }} />}
       </header>
-      {showR1LoadoutGuard && (
-        <div className="d-r1-loadout-guard" role="alert" data-testid="r1-loadout-guard">
-          <AlertTriangle size={14} className="d-r1-loadout-guard-ico" aria-hidden="true" />
-          <strong className="d-r1-loadout-guard-tag">R1 开局技能/模组核对</strong>
-          <span className="d-r1-loadout-guard-text">
-            {r1LoadoutMismatches.map(item => item.reasonText).join(' · ')}
-          </span>
-          <button
-            type="button"
-            className="d-r1-loadout-guard-dismiss"
-            onClick={() => setR1GuardDismissedKey(key)}
-          >
-            我知道了 <X size={12} aria-hidden="true" />
-          </button>
-        </div>
-      )}
       {!sourceLabel && (restarting || ['failed', 'permission', 'unavailable', 'incompatible'].includes(status)) && (
         <div className="d-warning d-report-error" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
           <span>{failureReason || STATUS[status]}</span>

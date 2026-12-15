@@ -1,7 +1,9 @@
 // 青逝痕 Tenkinoko 制作
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { flying } from '../shared/flyingEnemies.json';
+import { flyingWaveAlert } from '../shared/flyingWaveAlert';
 import { join } from 'node:path';
 import { register } from 'node:module';
 import { createElement } from 'react';
@@ -49,6 +51,12 @@ import {
   writeHudPrepRemindersEnabled,
   writeHudV2GuideFontPx,
 } from './hudTelemetryViewModel';
+
+const cssStub = `export async function load(url, context, nextLoad) {
+  if (url.split('?')[0].endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
+  return nextLoad(url, context);
+}`;
+register(`data:text/javascript;base64,${Buffer.from(cssStub).toString('base64')}`, import.meta.url);
 
 test('formatHudCnNumber formats 10M+ and 10K+ values cleanly matching HUD compact style', () => {
   assert.equal(formatHudCnNumber(16_200_000), '1,620万');
@@ -1390,11 +1398,6 @@ test('R5A-P1-2: buildHudWavePlan & HudStripApp cap single-line spawn capsules by
     assert.equal(plan.displayRows[0].maxItems, expectedMax);
   }
 
-  const cssStub = `export async function load(url, context, nextLoad) {
-    if (url.split('?')[0].endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
-    return nextLoad(url, context);
-  }`;
-  register(`data:text/javascript;base64,${Buffer.from(cssStub).toString('base64')}`, import.meta.url);
   const { default: HudStripApp } = await import('./HudStripApp');
   const previewState = {
     open: true,
@@ -2433,63 +2436,46 @@ test('P0-2 / P1-1 / P1-2 / P1-5: companion width & prefixes, cap/exact across HU
   assert.equal(barSlice.indexOf('同场二') < barSlice.indexOf('本机三'), true, 'bar must sort segments strictly descending by effectiveDamage');
 });
 
-test('3.1.2: computeR1LoadoutMismatches triggers only in full mode + guideLocked + live R1 with explicit mismatch and hides on R2', async () => {
-  const { computeR1LoadoutMismatches } = await import('./hudTelemetryViewModel');
-  const { createDefaultWorkshopLineup, addUnitToStage, updateStageUnit } = await import('./lineupWorkshopModel');
+test('飞行敌人只按解包 ID 命中，关闭仅作用于当前对局的目标波次', () => {
+  const { enemies } = JSON.parse(readFileSync('electron/prts_battle_core/enemy_power.json', 'utf8'));
+  assert.deepEqual(flying, [...new Set(flying)].sort());
+  assert.ok(flying.every(id => Object.hasOwn(enemies, id)));
+  for (const id of ['enemy_1005_yokai_2', 'enemy_1112_emppnt', 'enemy_10026_vtzepl']) assert.ok(flying.includes(id));
+  for (const id of ['enemy_1006_shield_2', 'enemy_10001_trslim']) assert.ok(!flying.includes(id));
+  const ground = { id: 'enemy_1006_shield_2', name: '无人机', count: 8 };
+  const wave = { round: 6, enemies: [ground, { id: 'enemy_1005_yokai_2', name: '妖怪MKII', count: 3 }] };
+  const alert = flyingWaveAlert('a', wave, null);
+  assert.deepEqual(alert, { roundKey: 'a:6', label: 'R06 飞行怪', summary: '妖怪MKII ×3' });
+  assert.equal(flyingWaveAlert('a', { ...wave }, alert.roundKey), null);
+  assert.equal(flyingWaveAlert('a', { ...wave, round: 7 }, alert.roundKey)?.roundKey, 'a:7');
+  assert.equal(flyingWaveAlert('b', wave, alert.roundKey)?.roundKey, 'b:6');
+  assert.equal(flyingWaveAlert('a', { round: 7, enemies: [ground] }, null), null);
+  assert.equal(flyingWaveAlert('a', null, null), null);
+});
 
-  let lineup = createDefaultWorkshopLineup();
-  const stageId = lineup.stages[2].id;
-  lineup = addUnitToStage(lineup, stageId, '艾丽妮').lineup;
-  lineup = updateStageUnit(lineup, stageId, '艾丽妮', { skill: 3, module: 'Y' });
-  lineup = addUnitToStage(lineup, stageId, '斥罪').lineup;
-  lineup = updateStageUnit(lineup, stageId, '斥罪', { skill: 0, module: '' }); // Unspecified -> must never warn
-  lineup = addUnitToStage(lineup, stageId, '温蒂').lineup;
-  lineup = updateStageUnit(lineup, stageId, '温蒂', { skill: 3, module: 'Y' });
-
-  const makeReport = (roundNo: number, phase = 'prep') => readBattleReport({
-    capture: { match: 950, round: roundNo, self: 1, phase },
-    battle_config: { mode_id: 'mode_multi_abyss' },
-    players: { 1: '本机测试席' },
-    rounds: { [roundNo]: { phase } },
-    lineups: {
-      1: {
-        round: roundNo,
-        shop_level: 1,
-        deployed: [],
-        bench: [],
-        equips: [],
-        shop_goods: [],
-        squad: [
-          { chess_id: '', char_id: 'char_4009_irene', name: '艾丽妮', bonds: [], is_banned: false, skill_index: 2, uniequip_id: 'uniequip_001_irene' },
-          { chess_id: '', char_id: 'char_4065_judge', name: '斥罪', bonds: [], is_banned: false, skill_index: 1, uniequip_id: 'uniequip_002_judge' },
-          { chess_id: '', char_id: 'char_400_weedy', name: '温蒂', bonds: [], is_banned: false, skill_index: 3, uniequip_id: 'uniequip_003_weedy' },
+test('HUD 飞行条跟随预告，不越过地面波；切出、待机、终局和过期波次不显示', async () => {
+  const { default: HudStripApp } = await import('./HudStripApp');
+  const { DEFAULT_SHOP_OVERLAY_PREFS } = await import('./shopTargetStore');
+  const render = (round: number, phase: string, foreground = true) => renderToStaticMarkup(createElement(HudStripApp, {
+    previewState: { open: true, locked: false, shortcut: '', status: 'listening', dock: 'center', leftMode: 'auto',
+      guide: { compTitle: '', paceTip: '', round }, report: {
+        capture: { match: 950, round, self: 1, phase }, players: { 1: '甲' }, rounds: { [round]: { phase } },
+        battle_config: { mode_id: 'mode_multi_hard' },
+        spawn_plan: [
+          { round: 5, enemy_id: 'enemy_1006_shield_2', name: '重装防御组长', count: 4, action: 0 },
+          { round: 6, enemy_id: 'enemy_1005_yokai_2', name: '妖怪MKII', count: 3, action: 0 },
         ],
-      },
-    },
-  });
-
-  const r1Report = makeReport(1, 'prep');
-  const hit = computeR1LoadoutMismatches({
-    report: r1Report,
-    liveView: true,
-    guideLocked: true,
-    workshopLineup: lineup,
-    productMode: 'full',
-  });
-  assert.equal(hit.length, 1);
-  assert.equal(hit[0].name, '艾丽妮');
-  assert.equal(hit[0].expectedSkill, 3);
-  assert.equal(hit[0].actualSkill, 2);
-  assert.equal(hit[0].expectedModule, 'Y');
-  assert.equal(hit[0].actualModule, 'none');
-  assert.match(hit[0].reasonText, /艾丽妮：推 S3·Y模（当前 S2·卸模组）/);
-
-  // Auto-hides on R2, settle phase, telemetry Lite mode, unlocked guide, or replay
-  assert.deepEqual(computeR1LoadoutMismatches({ report: makeReport(2, 'prep'), liveView: true, guideLocked: true, workshopLineup: lineup, productMode: 'full' }), []);
-  assert.deepEqual(computeR1LoadoutMismatches({ report: makeReport(1, 'settle'), liveView: true, guideLocked: true, workshopLineup: lineup, productMode: 'full' }), []);
-  assert.deepEqual(computeR1LoadoutMismatches({ report: r1Report, liveView: true, guideLocked: true, workshopLineup: lineup, productMode: 'telemetry' }), []);
-  assert.deepEqual(computeR1LoadoutMismatches({ report: r1Report, liveView: true, guideLocked: false, workshopLineup: lineup, productMode: 'full' }), []);
-  assert.deepEqual(computeR1LoadoutMismatches({ report: r1Report, liveView: false, guideLocked: true, workshopLineup: lineup, productMode: 'full' }), []);
+      } },
+    initialGameOverlayState: { ...DEFAULT_SHOP_OVERLAY_PREFS, available: true, safeGpu: false,
+      visible: true, hasVisibleContent: true, dragging: false, foreground },
+    ribbonV2: true, initialExpanded: false,
+  }));
+  for (const html of [render(5, 'self'), render(5, 'settle'), render(6, 'prep')]) {
+    assert.match(html, /R06 飞行怪.*妖怪MKII ×3.*注意防空.*关闭本波飞行怪提醒/);
+  }
+  for (const html of [render(5, 'prep'), render(6, 'prep', false), render(6, 'idle'), render(6, 'end'), render(7, 'prep')]) {
+    assert.doesNotMatch(html, /hud-flying-alert/);
+  }
 });
 
 test('HUD ignores stale boss and prep data after end, including an old R15 guide and a held mouse', async () => {

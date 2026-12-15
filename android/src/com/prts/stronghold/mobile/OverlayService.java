@@ -398,6 +398,11 @@ public class OverlayService extends Service {
     private static final FirstFrameConfirmation firstFrame = new FirstFrameConfirmation();
     private LinearLayout firstFrameBar;
     private boolean firstFrameCheckPosted;
+    private LinearLayout flyingBar;
+    private WindowManager.LayoutParams flyingParams;
+    private String flyingBarKey = "";
+    private String dismissedRoundKey;
+    private static int hudAlertFontDp = 11;
 
     private static boolean hudPrefsLoaded = false;
     private static String hudDock = "center";
@@ -420,7 +425,6 @@ public class OverlayService extends Service {
     private static String pendingGrabHint = "";
     private static String pendingProgress = "";
     private static String pendingBanWarning = "";
-    private static String pendingLoadoutHint = "";
     private static String pendingDetail = "";
 
     // 来自免 Root 本机 VPN 抓包的实时结构化战报快照
@@ -712,6 +716,7 @@ public class OverlayService extends Service {
             cancelOutsideDismiss();
             dismissLeftModeMenu();
             removeFirstFrameBar();
+            removeFlyingBar();
             hidePanel();
             PrtsOcclusionAccessibilityService.reset();
             detachLeftCompanion();
@@ -1571,6 +1576,15 @@ public class OverlayService extends Service {
         });
     }
 
+    static void setHudFontScaleFromBridge(String scale) {
+        int size = "xl".equals(scale) ? 13 : "lg".equals(scale) ? 12 : 11;
+        mainHandler().post(() -> {
+            if (hudAlertFontDp == size) return;
+            hudAlertFontDp = size;
+            if (active != null) active.refreshFlyingBar();
+        });
+    }
+
     static boolean toggleWidePanelFromBridge(Context context) {
         ensureHudPrefsLoaded(context);
         final boolean nextWide;
@@ -1734,7 +1748,7 @@ public class OverlayService extends Service {
     }
 
     static void updateStripFromBridge(final int round, final int tier, final String headline, final String grabHint, final String detail) {
-        updateStripV2(round, tier, tier, headline, grabHint, "", "", "", "", detail);
+        updateStripV2(round, tier, tier, headline, grabHint, "", "", detail);
     }
 
     static void setManualRoundFromBridge(boolean manual) {
@@ -1768,35 +1782,18 @@ public class OverlayService extends Service {
         return (round >= 1 && round <= 15) ? round : current;
     }
 
-    static void resetGuideOnMain() {
-        pendingRound = 0;
-        pendingTier = 0;
-        pendingPrevTier = 0;
-        pendingHeadline = "";
-        pendingGrabHint = "";
-        pendingProgress = "";
-        pendingBanWarning = "";
-        pendingLoadoutHint = "";
-        pendingDetail = "";
-        if (active != null) {
-            active.stripManualStepped = false;
-            active.refreshStripAndBallContent();
-        }
-    }
-
     static int getPendingTierForTests() { return pendingTier; }
     static int getPendingPrevTierForTests() { return pendingPrevTier; }
     static String getPendingHeadlineForTests() { return pendingHeadline; }
     static String getPendingGrabHintForTests() { return pendingGrabHint; }
     static String getPendingProgressForTests() { return pendingProgress; }
     static String getPendingBanWarningForTests() { return pendingBanWarning; }
-    static String getPendingLoadoutHintForTests() { return pendingLoadoutHint; }
     static String getPendingDetailForTests() { return pendingDetail; }
 
     static boolean applyPendingStripUpdate(
         int round, int tier, int prevTier, String headline,
         String grabHint, String progressText, String banWarning,
-        String loadoutHint, String detail,
+        String detail,
         boolean manual, boolean following, boolean justExpanded
     ) {
         boolean isStale = staleStripRound(round, pendingRound, manual, following, justExpanded);
@@ -1815,7 +1812,6 @@ public class OverlayService extends Service {
         if (grabHint != null) pendingGrabHint = grabHint.trim();
         if (progressText != null) pendingProgress = progressText.trim();
         if (banWarning != null) pendingBanWarning = banWarning.trim();
-        if (loadoutHint != null) pendingLoadoutHint = loadoutHint.trim();
         if (detail != null) pendingDetail = cleanDerivedPrefix(detail);
         return true;
     }
@@ -1823,7 +1819,7 @@ public class OverlayService extends Service {
     static void updateStripV2(
         final int round, final int tier, final int prevTier, final String headline,
         final String grabHint, final String progressText, final String banWarning,
-        final String loadoutHint, final String fallbackAdvice, final String detail
+        final String detail
     ) {
         mainHandler().post(() -> {
             boolean manual = active != null && active.stripManualStepped;
@@ -1833,7 +1829,7 @@ public class OverlayService extends Service {
                 && SystemClock.elapsedRealtime() - lastExpandElapsedMs < 1800L;
             if (applyPendingStripUpdate(
                 round, tier, prevTier, headline, grabHint, progressText,
-                banWarning, loadoutHint, detail, manual, following, justExpanded
+                banWarning, detail, manual, following, justExpanded
             )) {
                 if (active != null) active.refreshStripAndBallContent();
             }
@@ -1862,8 +1858,10 @@ public class OverlayService extends Service {
         liveTelemetry = snap;
         if (snap == null || !snap.inMatch()) {
             pendingRound = pendingTier = pendingPrevTier = 0;
-            pendingGrabHint = pendingProgress = pendingBanWarning = pendingLoadoutHint = pendingDetail = "";
+            pendingGrabHint = pendingProgress = pendingBanWarning = pendingDetail = "";
             if (active != null) {
+                active.dismissedRoundKey = null;
+                active.removeFlyingBar();
                 active.finishHiddenUntil = 0L;
                 active.detailQuickHidden = false;
                 if (active.leftCompanionView != null) active.leftCompanionView.removeAllViews();
@@ -2792,6 +2790,7 @@ public class OverlayService extends Service {
         applyRibbonWidthBudget(hideTitleOnUltraNarrow);
         ribbonView.requestLayout();
         updateRibbonLayoutIfChanged();
+        refreshFlyingBar();
     }
 
     private static int measureRibbonChildWidth(View view, boolean includeMargins) {
@@ -2881,7 +2880,11 @@ public class OverlayService extends Service {
             : (leftCompanionView != null && leftCompanionView.getVisibility() == View.VISIBLE && isOverlayWindowAdded(leftCompanionView) ? currentLeftCompanionBounds(0, 0) : null);
         AndroidOverlayGeometry.RectInt rShop = pendingShop != null ? pendingShop : currentShopOverlayBounds();
         AndroidOverlayGeometry.RectInt rRibbon = currentLockedRibbonBounds();
-        AndroidOverlayGeometry.RectInt[] rects = { rLeft, rShop, rRibbon };
+        AndroidOverlayGeometry.RectInt rFlying = stripLocked && flyingParams != null
+            ? AndroidOverlayGeometry.computeDockedRibbonBounds(currentDock(), flyingParams.x, flyingParams.y,
+                flyingParams.width, flyingParams.height, fullScreenWidth, cutoutInsetLeft, cutoutInsetRight)
+            : null;
+        AndroidOverlayGeometry.RectInt[] rects = { rLeft, rShop, rRibbon, rFlying };
 
         float leftAlpha = rLeft == null ? 0f : AndroidOverlayGeometry.passThroughOverlayAlpha(0.79f, maxLimit,
             AndroidOverlayGeometry.maxOverlapDepthForIndex(rects, 0));
@@ -2906,6 +2909,14 @@ public class OverlayService extends Service {
             if (Math.abs(ribbonParams.alpha - ribbonAlpha) > 0.004f) {
                 ribbonParams.alpha = ribbonAlpha;
                 try { updateOverlayWindowIfAdded(ribbonView, ribbonParams); } catch (RuntimeException ignored) {}
+            }
+        }
+        if (rFlying != null) {
+            float alpha = AndroidOverlayGeometry.passThroughOverlayAlpha(0.72f, maxLimit,
+                AndroidOverlayGeometry.maxOverlapDepthForIndex(rects, 3));
+            if (Math.abs(flyingParams.alpha - alpha) > 0.004f) {
+                flyingParams.alpha = alpha;
+                try { updateOverlayWindowIfAdded(flyingBar, flyingParams); } catch (RuntimeException ignored) {}
             }
         }
         return pendingLeft != null ? leftAlpha : shopAlpha;
@@ -3603,6 +3614,120 @@ public class OverlayService extends Service {
         }
     }
 
+    static final class FlyingWaveAlert {
+        final String roundKey, label, summary;
+
+        FlyingWaveAlert(String roundKey, int round, BattleCaptureState.EnemyCount lead, int kinds) {
+            this.roundKey = roundKey;
+            label = "R" + (round < 10 ? "0" : "") + round + " 飞行怪";
+            summary = lead.name + " ×" + lead.count + (kinds > 1 ? " 等" + kinds + "种" : "");
+        }
+    }
+
+    static FlyingWaveAlert flyingWaveAlert(BattleCaptureState.TelemetrySnapshot snap, String dismissedRoundKey) {
+        if (snap == null || !snap.inMatch() || snap.allWaves == null || snap.forecastRound < snap.currentRound) return null;
+        for (BattleCaptureState.RoundWave wave : snap.allWaves) {
+            if (wave.round != snap.forecastRound) continue;
+            String roundKey = wave.matchKey + ":" + wave.round;
+            if (wave.matchKey.isEmpty() || roundKey.equals(dismissedRoundKey)) return null;
+            BattleCaptureState.EnemyCount lead = null;
+            int kinds = 0;
+            for (BattleCaptureState.EnemyCount enemy : wave.enemies) {
+                if (enemy.count <= 0 || !StrongholdEnemyCatalog.isFlying(enemy.enemyId)) continue;
+                if (lead == null) lead = enemy;
+                kinds++;
+            }
+            return lead == null ? null : new FlyingWaveAlert(roundKey, wave.round, lead, kinds);
+        }
+        return null;
+    }
+
+    private void removeFlyingBar() {
+        if (flyingBar == null) return;
+        safeRemoveView(flyingBar);
+        flyingBar = null;
+        flyingParams = null;
+        flyingBarKey = "";
+        if (stripLocked && !disposed) reconcilePassThroughOverlayAlphas(null, null);
+        positionFirstFrameBar();
+    }
+
+    private void refreshFlyingBar() {
+        FlyingWaveAlert alert = liveHudReady() && !leftMenuOpen && isOverlayWindowAdded(ribbonView)
+                && ribbonView.getVisibility() == View.VISIBLE ? flyingWaveAlert(liveTelemetry, dismissedRoundKey) : null;
+        if (alert == null) {
+            removeFlyingBar();
+            return;
+        }
+        int width = Math.min(usableWidth - 2 * ribbonParams.x, Math.min(dp(360), Math.max(dp(292), ribbonParams.width)));
+        int y = ribbonParams.y + ribbonView.getMeasuredHeight();
+        HudThemePalette pal = currentPalette();
+        String key = alert.roundKey + "|" + alert.summary + "|" + width + "|" + y + "|" + ribbonParams.gravity
+            + "|" + ribbonParams.x + "|" + hudAlertFontDp + "|" + pal.headBg + "|" + stripLocked;
+        if (key.equals(flyingBarKey) && isOverlayWindowAdded(flyingBar)) return;
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setBackground(background(pal.headBg, 2, pal.line));
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        View stripe = new View(this);
+        stripe.setBackgroundColor(pal.warn);
+        bar.addView(stripe, new LinearLayout.LayoutParams(dp(3), -1));
+        flyingBarText(bar, alert.label, pal.warn, false);
+        flyingBarText(bar, alert.summary, pal.text, true);
+        flyingBarText(bar, "注意防空", pal.text, false);
+        if (!stripLocked) {
+            TextView close = flyingBarText(bar, "×", pal.text, false);
+            close.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+            close.setMinimumWidth(dp(30));
+            close.setContentDescription("关闭本波飞行怪提醒");
+            close.setOnClickListener(v -> {
+                if (bar != flyingBar) return;
+                dismissedRoundKey = alert.roundKey;
+                removeFlyingBar();
+            });
+        }
+        WindowManager.LayoutParams lp = params(width, dp(26), false, !stripLocked);
+        if (stripLocked) lp.alpha = ribbonParams.alpha;
+        lp.gravity = ribbonParams.gravity;
+        lp.x = ribbonParams.x;
+        lp.y = y;
+        safeRemoveView(flyingBar);
+        flyingBar = bar;
+        flyingParams = lp;
+        flyingBarKey = key;
+        try {
+            if (stripLocked) reconcilePassThroughOverlayAlphas(null, null);
+            addOrUpdateOverlayWindow(bar, lp);
+            positionFirstFrameBar();
+        } catch (RuntimeException unavailable) { removeFlyingBar(); }
+    }
+
+    private TextView flyingBarText(LinearLayout bar, String value, int color, boolean flexible) {
+        TextView text = new TextView(this);
+        text.setText(value);
+        text.setTextColor(color);
+        text.setTypeface(prtsSans(!flexible));
+        text.setGravity(flexible ? Gravity.START | Gravity.CENTER_VERTICAL : Gravity.CENTER);
+        text.setPadding(dp(4), 0, dp(4), 0);
+        text.setMaxLines(1);
+        text.setEllipsize(TextUtils.TruncateAt.END);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_DIP, hudAlertFontDp);
+        if (flexible) text.setAutoSizeTextTypeUniformWithConfiguration(9, hudAlertFontDp, 1, TypedValue.COMPLEX_UNIT_DIP);
+        bar.addView(text, new LinearLayout.LayoutParams(flexible ? 0 : -2, -1, flexible ? 1 : 0));
+        return text;
+    }
+
+    private int firstFrameBarY() {
+        return ribbonParams.y + ribbonView.getMeasuredHeight() + dp(flyingBar == null ? 3 : 29);
+    }
+
+    private void positionFirstFrameBar() {
+        if (firstFrameBar == null || !(firstFrameBar.getLayoutParams() instanceof WindowManager.LayoutParams)) return;
+        WindowManager.LayoutParams lp = (WindowManager.LayoutParams) firstFrameBar.getLayoutParams();
+        lp.y = firstFrameBarY();
+        updateOverlayWindowIfAdded(firstFrameBar, lp);
+    }
+
     private boolean canAskFirstFrame() {
         return firstFrame.shouldAsk(liveHudReady() && !leftMenuOpen && !stripLocked && visiblePickWindow(ribbonView),
                 visiblePickWindow(leftCompanionView), shopOverlayParams != null && visiblePickWindow(shopOverlayView));
@@ -3647,7 +3772,7 @@ public class OverlayService extends Service {
             WindowManager.LayoutParams lp = params(Math.min(dp(370), usableWidth - dp(12)), dp(32), false, true);
             lp.gravity = ribbonParams.gravity;
             lp.x = ribbonParams.x;
-            lp.y = ribbonParams.y + ribbonView.getHeight() + dp(3);
+            lp.y = firstFrameBarY();
             firstFrameBar = bar;
             try { addOrUpdateOverlayWindow(bar, lp); }
             catch (RuntimeException unavailable) { removeFirstFrameBar(); }
@@ -4335,6 +4460,7 @@ public class OverlayService extends Service {
         try {
             if (ballMode) {
                 dismissLeftModeMenu();
+                removeFlyingBar();
                 lastRibbonLayoutKey = "";
                 removeOverlayWindow(ribbonView, false);
                 if (ball != null) {
@@ -4351,6 +4477,7 @@ public class OverlayService extends Service {
                     refreshRibbonContent();
                     addOrUpdateOverlayWindow(ribbonView, ribbonParams);
                     lastRibbonLayoutKey = computeRibbonLayoutKey();
+                    refreshFlyingBar();
                 }
                 stripMode = true;
             }
@@ -5132,6 +5259,7 @@ public class OverlayService extends Service {
         if (CovenantScanState.permissionPending()) CovenantScanState.set("cancelled", "助手已关闭，本次识别已取消");
         RoundScanState.stop("悬浮助手已关闭，回合同步已停止");
         removeFirstFrameBar();
+        removeFlyingBar();
         try { stopService(new Intent(this, CovenantScanService.class)); } catch (RuntimeException ignored) {}
         detachLeftCompanion();
         for (View view : new View[]{leftMenuView, unlockChip, ribbonView, panel, ball}) {

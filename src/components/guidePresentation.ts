@@ -142,7 +142,7 @@ const routeLoadouts: Record<string, string> = {
   'leithanien-shapeshifter-standard': '小鼓与同构体到手先给空弦；空弦精锐、霍尔海雅到位后再转交。',
   'harmony-yan-victoria-chen': '维式重锤＋变形同构体用于主C转职；先开三维，再分配有效装备。',
   'jessica-precision-arcane-foresight': '霍尔海雅转远见或灵巧按现有组件选；优先补主C伤害与生存，不强等转职。',
-  'yan-bison-shop-four': '仇白1技能配华法琳叠层，群怪压线可试2技能。缺火陈先强化仇白。',
+  'yan-bison-shop-four': '仇白全程1技能配华法琳叠层，群怪压线先补阻挡。缺火陈先强化仇白。',
   'suzuran-low-tier-acquisition': '狙击镜优先给实际主输出；雪猎作为输出候选，按当前成型情况分配。',
   'siracusa-precision-six': '有精准转职可给贝洛内；先取得装备、核对三精准，不预支转职收益。',
   'siracusa-bastion-roberta': '罗比菈塔保底，装备按当前生存与输出补；没有固定必出神装要求。',

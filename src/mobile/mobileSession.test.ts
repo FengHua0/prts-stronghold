@@ -62,7 +62,6 @@ test('损坏或旧进度不会进入无阵容页面，回合范围限制 R1–R1
   let session = mobileReducer(emptySession(), { type: 'choose', id: META_COMPS[0].id });
   session = mobileReducer(session, { type: 'round', round: -2 });
   assert.equal(1, session.rounds[META_COMPS[0].id]);
-  assert.deepEqual(emptySession(), mobileReducer(session, { type: 'newMatch' }));
 });
 
 test('常用阵容收藏置顶持久化与无效 ID 过滤', () => {
@@ -76,7 +75,7 @@ test('常用阵容收藏置顶持久化与无效 ID 过滤', () => {
   assert.deepEqual([], restoreFavorites('{bad json'));
 });
 
-test('已抓核心干员打卡三态循环、持久化恢复与开新局重置', () => {
+test('已抓核心干员打卡三态循环、持久化恢复与单独清空打卡', () => {
   const cid = META_COMPS[0].id;
   assert.equal('owned', nextOwnershipState(undefined));
   assert.equal('elite', nextOwnershipState('owned'));
@@ -105,9 +104,7 @@ test('已抓核心干员打卡三态循环、持久化恢复与开新局重置',
   session = mobileReducer(session, { type: 'clearOwned', compId: cid });
   assert.equal(undefined, session.ownedOperators?.[cid]);
 
-  session = mobileReducer(session, { type: 'toggleOwned', compId: cid, name: '铃兰' });
-  session = mobileReducer(session, { type: 'newMatch' });
-  assert.deepEqual({}, session.ownedOperators);
+  assert.equal(session.compId, cid);
 });
 
 test('本机 VPN 抓包自动同步 26 项 Ban 选、回合推进与新局自动重置', () => {
@@ -305,7 +302,7 @@ test('Full 与 Lite 手机入口仅访问主机桥，旧壳即使残留接收桥
   }
 });
 
-test('非 VPN 回合推进（OCR/手动步进）记录对局现场回合，未选阵或切新阵自动继承并在新局清零', () => {
+test('非 VPN 回合推进（OCR/手动步进）记录对局现场回合，未选阵或切新阵自动继承', () => {
   const a = META_COMPS[0].id;
   const b = META_COMPS[1].id;
   const c = META_COMPS[2].id;
@@ -329,11 +326,6 @@ test('非 VPN 回合推进（OCR/手动步进）记录对局现场回合，未�
   assert.equal(session.rounds[a], 9);
   assert.equal(session.rounds[c], 4);
 
-  // 3. 新开局清零 liveRound，新阵容从 R1 起步
-  const reset = mobileReducer(session, { type: 'newMatch' });
-  assert.equal(reset.liveRound, undefined);
-  const nextMatch = mobileReducer(reset, { type: 'choose', id: b });
-  assert.equal(nextMatch.rounds[b], undefined);
 });
 
 test('captureMatchSerial 独立判新局（不依赖 bansConfirmed），进入实战清空赛前手动翻阅旧回合', () => {
@@ -464,7 +456,6 @@ test('移动端支持全量 142 名干员禁选、持久化恢复、抓包同步
   assert.deepEqual(capNewMatch.bans.bannedOperators, ['蕾缪安']);
 
   assert.deepEqual(mobileReducer(capNewMatch, { type: 'clearBans' }).bans.bannedOperators, []);
-  assert.deepEqual(mobileReducer(capNewMatch, { type: 'newMatch' }).bans.bannedOperators, []);
 });
 
 test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与五页签渲染', async () => {
@@ -582,7 +573,6 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
     onRound: () => {},
     onToggleOwned: () => {},
     onClearOwned: () => {},
-    onNewMatch: () => {},
     onBack: () => {},
     onOpenImage: () => {},
     overlayMode: true,
@@ -590,7 +580,9 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
   const roundTabHtml = withEnv('?mobile=1&overlay=1', fullV2Bridge, null, () =>
     renderToStaticMarkup(createElement(MobileGuide, { ...baseProps, overlayTab: 'round' })));
   assert.match(roundTabHtml, /R08 节奏要点/);
-  assert.match(roundTabHtml, /近两波敌情预警/);
+  assert.match(roundTabHtml, /全程出怪预告/);
+  assert.doesNotMatch(roundTabHtml, /近两波|未来两波/);
+  assert.match(roundTabHtml, /清空已抓打卡/);
 
   const rosterTabHtml = withEnv('?mobile=1&overlay=1', fullV2Bridge, null, () =>
     renderToStaticMarkup(createElement(MobileGuide, { ...baseProps, overlayTab: 'roster' })));
@@ -607,7 +599,7 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
   assert.match(boardTabHtml, /地面近战/);
   assert.match(boardTabHtml, /R01~R15 全程节奏轴/);
 
-  // 6. 常规攻略与抽屉四页均提供重置入口，未结束不提示准备新局。
+  // 6. 常规攻略与抽屉四页都不再提供整局重置。
   const normalGuideHtml = withEnv('?mobile=1', fullV2Bridge, null, () =>
     renderToStaticMarkup(createElement(MobileGuide, {
       ...baseProps,
@@ -616,8 +608,7 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
       hasMenuAlert: true,
     })));
   for (const html of [normalGuideHtml, roundTabHtml, rosterTabHtml, equipTabHtml, boardTabHtml]) {
-    assert.match(html, /重置阵容/);
-    assert.doesNotMatch(html, /上局已结束|准备新局/);
+    assert.doesNotMatch(html, /重置阵容|上局已结束|准备新局/);
   }
   assert.match(normalGuideHtml, /打开终端菜单/);
 });

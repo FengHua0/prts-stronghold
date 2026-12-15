@@ -28,6 +28,7 @@ final class StrongholdEnemyCatalog {
     );
 
     private static final Map<String, String> ENEMY_NAMES = new HashMap<>();
+    private static volatile Set<String> flyingEnemies = Collections.emptySet();
     private static final Map<String, Double> ENEMY_POWERS = new HashMap<>();
     private static final Map<Integer, String> TOKEN_ENEMY_IDS = new HashMap<>();
     private static final Map<String, String> BOND_TO_COVENANT = new HashMap<>();
@@ -137,14 +138,11 @@ final class StrongholdEnemyCatalog {
     static synchronized void ensureLoaded(Context context) {
         if (context == null) return;
         if (!loaded) {
-            try (InputStream in = context.getAssets().open("enemy_power.json")) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                loadFromJson(new String(out.toByteArray(), StandardCharsets.UTF_8));
+            try {
+                loadFromJson(readEnemyAsset(context, "enemy_power.json"));
+                loadFlyingEnemiesJson(readEnemyAsset(context, "flying_enemies.json"));
             } catch (Exception ignored) {
-                // 无资产时安全降级为原始 enemyId
+                // 词表缺失时保留原始 enemyId，不根据显示名猜测飞行单位。
             }
         }
         HotUpdateManager manager = HotUpdateManager.getInstance(context);
@@ -181,6 +179,25 @@ final class StrongholdEnemyCatalog {
             }
         }
     }
+
+    private static String readEnemyAsset(Context context, String path) throws java.io.IOException {
+        try (InputStream in = context.getAssets().open(path)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    static void loadFlyingEnemiesJson(String rawJson) throws org.json.JSONException {
+        JSONArray ids = new JSONObject(rawJson).getJSONArray("flying");
+        Set<String> known = new LinkedHashSet<>();
+        for (int i = 0; i < ids.length(); i++) known.add(ids.getString(i));
+        flyingEnemies = Collections.unmodifiableSet(known);
+    }
+
+    static boolean isFlying(String enemyId) { return flyingEnemies.contains(enemyId); }
 
     static String normalizeOperatorName(String name) {
         if (name == null) return "";

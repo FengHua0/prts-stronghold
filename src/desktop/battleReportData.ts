@@ -34,11 +34,11 @@ const bossIds = [
   'enemy_9029_acfnc', 'enemy_9035_acspider', 'enemy_9037_aceel', 'enemy_9029_acfnc_2', 'enemy_9035_acspider_2',
   'enemy_9037_aceel_2', 'enemy_2124_dyjsfg',
 ];
-const bossToken = (id: string) => {
+export const bossToken = (id: string) => {
   const match = /^boss_([1-9]\d?)$/.exec(id);
   return match ? bossIds[Number(match[1]) - 1] ?? '' : id;
 };
-const bossEncounter = (id: string, isHidden: boolean) => {
+export const bossEncounter = (id: string, isHidden: boolean) => {
   const token = bossToken(id);
   return BOSS_ENCOUNTERS.find(encounter =>
     encounter.rounds[isHidden ? 15 : 14] && (isHidden ? `${encounter.id}_2` : encounter.id) === token)
@@ -1076,12 +1076,8 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
   const observedBossRounds = result
     .filter(r => r.phase === 'boss' || r.bossEnded || hasBossDamage(r) || Boolean(r.bossPlanId))
     .map(r => r.number);
-  const defaultModeBossRounds = mode === 'mode_single_funny' ? [9]
-    : mode === 'mode_training_2' ? [4]
-    : mode === 'mode_multi_funny' || /^mode_single_[1-4]$/.test(mode) ? [14]
-    : [14, 15];
   const bossRounds = [...new Set([
-    ...(declaredBossRounds.length ? declaredBossRounds : defaultModeBossRounds),
+    ...(declaredBossRounds.length ? declaredBossRounds : modeBossRounds(mode)),
     ...observedBossRounds,
     ...defeatedBossRounds,
   ])].sort((a, b) => a - b);
@@ -2324,6 +2320,13 @@ export function mergeBossRound(old: BattleRound, row: BattleRound, defeated = fa
     ...(selfKillsByOperator?.length ? { selfKillsByOperator } : {}),
     ...(assistKillsByOperator?.length ? { assistKillsByOperator } : {}),
   };
+}
+
+export function modeBossRounds(mode: string): number[] {
+  if (mode === 'mode_single_funny') return [9];
+  if (mode === 'mode_training_2') return [4];
+  if (mode === 'mode_multi_funny' || /^mode_single_[1-4]$/.test(mode)) return [14];
+  return [14, 15];
 }
 
 export function reportBossRounds(report: BattleReport | undefined): number[] {

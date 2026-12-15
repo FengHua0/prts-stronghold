@@ -1,32 +1,12 @@
 // 青逝痕 Tenkinoko 制作
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Activity, AlertTriangle, ListTree, Radio, ShieldAlert, Square, Swords } from 'lucide-react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
-import type { ReportSeat } from '../desktop/battleReportData';
+import { bossEncounter, bossToken, modeBossRounds, type ReportSeat } from '../desktop/battleReportData';
 import type { PrepReadySummary } from '../desktop/hudTelemetryViewModel';
 import { isOverlayRuntime } from './RoundSync';
 import enemyPortraitsJson from '../desktop/enemyPortraits.json';
 import enemyPortraitsUrl from '../desktop/enemyPortraits.webp';
-
-const BOSS_IDS = [
-  'enemy_9013_acstmk',
-  'enemy_9017_achunt',
-  'enemy_9021_acduml',
-  'enemy_1521_dslily',
-  'enemy_2016_csphtm',
-  'enemy_9032_aclionk',
-  'enemy_9033_acdeer',
-  'enemy_9013_acstmk_2',
-  'enemy_9017_achunt_2',
-  'enemy_9021_acduml_2',
-  'enemy_9029_acfnc',
-  'enemy_9035_acspider',
-  'enemy_9037_aceel',
-  'enemy_9029_acfnc_2',
-  'enemy_9035_acspider_2',
-  'enemy_9037_aceel_2',
-  'enemy_2124_dyjsfg',
-] as const;
 
 const portraitSlots = new Map(enemyPortraitsJson.ids.map((id, index) => [id, index]));
 const portraitRows = Math.ceil(enemyPortraitsJson.ids.length / enemyPortraitsJson.columns);
@@ -35,14 +15,7 @@ export function resolveEnemyPortraitIndex(rawId?: string): number | undefined {
   if (!rawId) return undefined;
   const trimmed = rawId.trim();
   if (!trimmed) return undefined;
-  let enemyId = trimmed;
-  const bossMatch = /^boss_(\d+)$/.exec(trimmed);
-  if (bossMatch) {
-    const idx = Number(bossMatch[1]) - 1;
-    if (idx >= 0 && idx < BOSS_IDS.length) {
-      enemyId = BOSS_IDS[idx];
-    }
-  }
+  const enemyId = bossToken(trimmed);
   const direct = portraitSlots.get(enemyId);
   if (direct !== undefined) return direct;
   if (enemyId.endsWith('_2') || enemyId.endsWith('_3')) {
@@ -531,19 +504,8 @@ export function MobileCaptureToggle({
   );
 }
 
-export function MobileLiveWaveStrip({
-  capture,
-  hideNextWave = false,
-}: {
-  capture?: MobileCaptureState | null;
-  hideNextWave?: boolean;
-}) {
-  const [showAllWaves, setShowAllWaves] = useState(false);
+export function MobileLiveLeakStrip({ capture }: { capture?: MobileCaptureState | null }) {
   if (!capture || !capture.running) return null;
-  const forecastList = capture.forecastEnemies || [];
-  const allWaves = capture.allWaves || [];
-  const hasForecast = !hideNextWave && (forecastList.length > 0 || Boolean(capture.forecastText));
-  const showWaveSection = !hideNextWave && (hasForecast || allWaves.length > 0);
   const leakEnemies = capture.leak?.enemies || [];
   const hasLeak = Boolean(capture.leak) && (
     (capture.leak.selfLeaks ?? 0) > 0
@@ -551,81 +513,23 @@ export function MobileLiveWaveStrip({
     || capture.leak.assistKills > 0
     || capture.leak.uncoveredLeaks > 0
   );
-  if (!showWaveSection && !hasLeak) return null;
+  if (!hasLeak) return null;
 
   return (
     <div className="m-live-wave" aria-label="本机实时战报">
-      {showWaveSection && (
-        <div className="m-live-row is-spawn">
-          <span className="m-live-tag">
-            {capture.forecastRound > capture.round ? `下波 R${capture.forecastRound}` : `本波 R${capture.forecastRound || capture.round || 1}`}
-          </span>
-          {forecastList.length > 0 ? (
-            <div className="m-live-chips">
-              {forecastList.slice(0, 6).map((enemy, idx) => (
-                <span className="m-enemy-chip" key={`${enemy.id || enemy.name}-${idx}`}>
-                  <MobileEnemyIcon id={enemy.id} size={16} />
-                  <span>{enemy.name}</span>
-                  <b>×{enemy.count}</b>
-                </span>
-              ))}
-            </div>
-          ) : (
-            <span className="m-live-val">{capture.forecastText || `已同步 ${allWaves.length} 波`}</span>
-          )}
-          {allWaves.length > 0 && (
-            <button
-              type="button"
-              className={`m-waves-toggle${showAllWaves ? ' is-open' : ''}`}
-              onClick={() => setShowAllWaves(v => !v)}
-            >
-              {showAllWaves ? '收起' : `完整(${allWaves.length})`}
-            </button>
-          )}
+      <div className="m-live-row is-leak">
+        <span className="m-live-tag"><ShieldAlert size={11} /> 漏兜</span>
+        <div className="m-live-chips">
+          {capture.leak.summary && <span className="m-live-leak-stat">{capture.leak.summary}</span>}
+          {leakEnemies.slice(0, 5).map((enemy, idx) => (
+            <span className="m-enemy-chip is-leak" key={`${enemy.id || enemy.name}-${idx}`}>
+              <MobileEnemyIcon id={enemy.id} size={15} />
+              <span>{enemy.name}</span>
+              <b>×{enemy.count}</b>
+            </span>
+          ))}
         </div>
-      )}
-      {showAllWaves && allWaves.length > 0 && (
-        <div className="m-all-waves-list" aria-label="所有波次出怪总览">
-          {allWaves.map(w => {
-            const isCur = w.round === capture.round;
-            const isNext = w.round === capture.forecastRound && w.round > capture.round;
-            const isBoss = w.round >= 14;
-            const isPast = capture.round > 0 && w.round < capture.round;
-            return (
-              <div
-                key={w.round}
-                className={`m-all-wave-item${isCur ? ' is-cur' : isNext ? ' is-next' : isBoss ? ' is-boss' : ''}${isPast ? ' is-past' : ''}`}
-              >
-                <span className="m-all-wave-r">R{String(w.round).padStart(2, '0')}</span>
-                <div className="m-live-chips">
-                  {(Array.isArray(w.enemies) ? w.enemies : []).map((enemy, idx) => (
-                    <span className={`m-enemy-chip${isBoss ? ' is-leak' : ''}`} key={`${w.round}-${enemy.id || enemy.name}-${idx}`}>
-                      <MobileEnemyIcon id={enemy.id} size={14} />
-                      <span>{enemy.name}</span>
-                      <b>×{enemy.count}</b>
-                    </span>
-                  ))}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-      {hasLeak && (
-        <div className="m-live-row is-leak">
-          <span className="m-live-tag"><ShieldAlert size={11} /> 漏兜</span>
-          <div className="m-live-chips">
-            {capture.leak.summary && <span className="m-live-leak-stat">{capture.leak.summary}</span>}
-            {leakEnemies.slice(0, 5).map((enemy, idx) => (
-              <span className="m-enemy-chip is-leak" key={`${enemy.id || enemy.name}-${idx}`}>
-                <MobileEnemyIcon id={enemy.id} size={15} />
-                <span>{enemy.name}</span>
-                <b>×{enemy.count}</b>
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -718,16 +622,28 @@ export function resolveMobileLeakEnemies(
   return effectiveRound === curRound ? (capture?.leak?.enemies ?? []) : [];
 }
 
-export function resolveMobileNextTwoWaves(
-  capture: MobileCaptureState | null | undefined,
-  curRound: number,
-): MobileCaptureWave[] {
-  if (capture?.nextTwoWaves && capture.nextTwoWaves.length > 0) {
-    return capture.nextTwoWaves;
+export function resolveMobileWaves(capture?: MobileCaptureState | null): MobileCaptureWave[] {
+  if (!capture) return [];
+  const byRound = new Map<number, MobileCaptureWave>();
+  if (capture.forecastRound > 0 && capture.forecastEnemies?.length) {
+    byRound.set(capture.forecastRound, { round: capture.forecastRound, enemies: capture.forecastEnemies });
   }
-  const allWaves = capture?.allWaves ?? [];
-  const upcoming = allWaves.filter(w => w.round >= curRound).slice(0, 2);
-  return upcoming.length > 0 ? upcoming : allWaves.slice(-2);
+  for (const waves of [capture.nextTwoWaves, capture.allWaves]) {
+    if (Array.isArray(waves)) for (const wave of waves) byRound.set(wave.round, wave);
+  }
+  // 部分场次只在对局配置里下发首领，不能把短局补成 15 波。
+  const rounds = Array.isArray(capture.bossRounds) && capture.bossRounds.length
+    ? capture.bossRounds : modeBossRounds(capture.mode_id ?? '');
+  for (const [index, id] of [capture.boss_id, capture.hidden_boss_id].entries()) {
+    const round = rounds[index];
+    if (!id || !round) continue;
+    const boss = bossEncounter(id, index === 1);
+    if (!boss) continue;
+    const enemies = byRound.get(round)?.enemies ?? [];
+    if (enemies.some(e => bossToken(e.id ?? '') === bossToken(id) || e.name === boss.name)) continue;
+    byRound.set(round, { round, enemies: [{ id, name: boss.name, count: 1 }, ...enemies] });
+  }
+  return [...byRound.values()].sort((a, b) => a.round - b.round);
 }
 
 function fmtTelemetryWan(n: number): string {
@@ -903,53 +819,100 @@ export function MobileLeakEnemiesPanel({
   );
 }
 
+export function mobileWaveFocusKey(waves: MobileCaptureWave[], round: number, syncRevision: number) {
+  return waves.some(w => w.round === round) ? `${round}:${syncRevision}` : '';
+}
+
+export function listenForWaveExpand(focus: () => void) {
+  let frame = 0;
+  const expand = () => {
+    window.cancelAnimationFrame(frame);
+    frame = window.requestAnimationFrame(focus);
+  };
+  window.addEventListener('prts-overlay-expanded', expand);
+  return () => {
+    window.cancelAnimationFrame(frame);
+    window.removeEventListener('prts-overlay-expanded', expand);
+  };
+}
+
 export function MobileNextWavesPanel({
   waves,
-  totalWavesCount,
+  currentRound,
+  syncRevision = 0,
   onOpenAllWaves,
   emptyText,
   waveIconSize = 15,
   iconClassName = 'mlite-enemy-icon',
 }: {
   waves: MobileCaptureWave[];
-  totalWavesCount: number;
+  currentRound: number;
+  syncRevision?: number;
   onOpenAllWaves?: () => void;
   emptyText?: string;
   waveIconSize?: number;
   iconClassName?: string;
 }) {
+  const list = useRef<HTMLDivElement>(null);
+  const current = useRef<HTMLDivElement>(null);
+  const focusKey = mobileWaveFocusKey(waves, currentRound, syncRevision);
+  // 仅依赖目标回合和主动同步；轮询换掉整个 waves 数组也不应打断手动翻阅。
+  useLayoutEffect(() => {
+    const viewport = list.current;
+    if (!focusKey || !viewport) return;
+    const focus = () => {
+      if (current.current) viewport.scrollTop = current.current.offsetTop;
+    };
+    focus();
+    // 首次加载分片字体可能改变前几波的换行数；手动翻页后不再纠偏。
+    const initialTop = viewport.scrollTop;
+    let active = true;
+    if (document.fonts?.status === 'loading') {
+      void document.fonts.ready.then(() => {
+        if (active && viewport.scrollTop === initialTop) focus();
+      });
+    }
+    const unsubscribe = listenForWaveExpand(focus);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [focusKey]);
+
   return (
-    <section className="mlite-panel" aria-label="未来两波怪潮预计">
+    <section className="mlite-panel mlite-wave-panel" aria-label="全程出怪预告">
       <div className="mlite-panel-head">
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <ListTree size={12} />未来两波怪潮预计
+          <ListTree size={12} />全程出怪预告
         </span>
-        {onOpenAllWaves && totalWavesCount > 0 && (
+        {onOpenAllWaves && waves.length > 0 && (
           <button type="button" className="mlite-link-btn" onClick={onOpenAllWaves}>
-            完整({totalWavesCount}) →
+            总览({waves.length}) →
           </button>
         )}
       </div>
       {waves.length > 0 ? (
-        waves.map((w, idx) => (
-          <div
-            key={w.round}
-            className={`mlite-wave-row${w.round >= 14 ? ' is-boss' : idx === 0 ? ' is-next1' : ' is-next2'}`}
-          >
-            <span className="mlite-wave-badge">
-              {idx === 0 ? `下波 R${String(w.round).padStart(2, '0')}` : `预 R${String(w.round).padStart(2, '0')}`}
-            </span>
-            <div className="mlite-enemy-chips">
-              {(Array.isArray(w.enemies) ? w.enemies : []).map((e, eIdx) => (
-                <span key={`${w.round}-${e.id || e.name}-${eIdx}`} className="mlite-enemy-chip">
-                  <MobileEnemyIcon id={e.id} size={waveIconSize} className={iconClassName} />
-                  <span>{e.name}</span>
-                  <b>×{e.count}</b>
-                </span>
-              ))}
+        <div ref={list} className="mlite-wave-list">
+          {waves.map(w => (
+            <div
+              key={w.round}
+              ref={w.round === currentRound ? current : undefined}
+              aria-current={w.round === currentRound ? 'step' : undefined}
+              className={`mlite-wave-row${w.round === currentRound ? ' is-cur' : w.round < currentRound ? ' is-past' : w.round >= 14 ? ' is-boss' : ''}`}
+            >
+              <span className="mlite-wave-badge">R{String(w.round).padStart(2, '0')}</span>
+              <div className="mlite-enemy-chips">
+                {(Array.isArray(w.enemies) ? w.enemies : []).map((e, eIdx) => (
+                  <span key={`${w.round}-${e.id || e.name}-${eIdx}`} className="mlite-enemy-chip">
+                    <MobileEnemyIcon id={e.id} size={waveIconSize} className={iconClassName} />
+                    <span>{e.name}</span>
+                    <b>×{e.count}</b>
+                  </span>
+                ))}
+              </div>
             </div>
-          </div>
-        ))
+          ))}
+        </div>
       ) : (
         emptyText ? <div className="mlite-empty" style={{ padding: '8px 6px' }}>{emptyText}</div> : null
       )}

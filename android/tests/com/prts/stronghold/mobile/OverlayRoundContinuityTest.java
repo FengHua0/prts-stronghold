@@ -334,15 +334,14 @@ public final class OverlayRoundContinuityTest {
             "cleanDerivedPrefix keeps leading 推导： stripping");
 
         // 切阵首包携带过期 R1 时仅刷新标题，不覆盖当前 R7 的 tier/grabHint/detail
-        OverlayService.resetGuideOnMain();
         check(OverlayService.applyPendingStripUpdate(
-            7, 4, 3, "旧阵容A", "干员A", "核心 2/4", "", "装备A", "R7 升四本",
+            7, 4, 3, "旧阵容A", "干员A", "核心 2/4", "", "R7 升四本",
             false, true, false), "seed comp A at R7");
         check(OverlayService.getCurrentRound() == 7, "round at 7");
         check(OverlayService.getPendingTierForTests() == 4, "tier at 4");
 
         check(OverlayService.applyPendingStripUpdate(
-            1, 1, 1, "新阵容B", "干员B1", "核心 0/4", "警告", "装备B", "R1 一本找低星",
+            1, 1, 1, "新阵容B", "干员B1", "核心 0/4", "警告", "R1 一本找低星",
             false, true, false), "stale comp switch refreshes headline");
         check(OverlayService.getCurrentRound() == 7, "stale comp switch keeps R7");
         check("新阵容B".equals(OverlayService.getPendingHeadlineForTests()), "headline updated to 新阵容B");
@@ -351,30 +350,22 @@ public final class OverlayRoundContinuityTest {
         check("干员A".equals(OverlayService.getPendingGrabHintForTests()), "stale R1 grabHint does not overwrite R7 grabHint");
         check("核心 2/4".equals(OverlayService.getPendingProgressForTests()), "stale R1 progress does not overwrite R7 progress");
         check("".equals(OverlayService.getPendingBanWarningForTests()), "stale R1 banWarning does not overwrite R7");
-        check("装备A".equals(OverlayService.getPendingLoadoutHintForTests()), "stale R1 loadout does not overwrite R7");
         check("R7 升四本".equals(OverlayService.getPendingDetailForTests()), "stale R1 detail does not overwrite R7 detail");
 
         // 同阵容过期 R1 包仍整包丢弃
         check(!OverlayService.applyPendingStripUpdate(
-            1, 1, 1, "新阵容B", "干员B1", "核心 0/4", "", "", "R1 过期",
+            1, 1, 1, "新阵容B", "干员B1", "核心 0/4", "", "R1 过期",
             false, true, false), "same comp stale R1 packet dropped");
 
         // 紧随其后的 R7 同步包完整更新新阵容 B 的 R7 指令
         check(OverlayService.applyPendingStripUpdate(
-            7, 5, 4, "新阵容B", "干员B7", "核心 3/4", "", "装备B7", "R7 新阵升五本",
+            7, 5, 4, "新阵容B", "干员B7", "核心 3/4", "", "R7 新阵升五本",
             false, true, false), "follow-up R7 packet applies full comp B state");
         check(OverlayService.getCurrentRound() == 7, "round stays 7");
         check(OverlayService.getPendingTierForTests() == 5, "tier updated to 5");
         check(OverlayService.getPendingPrevTierForTests() == 4, "prevTier updated to 4");
         check("干员B7".equals(OverlayService.getPendingGrabHintForTests()), "grabHint updated to R7");
         check("R7 新阵升五本".equals(OverlayService.getPendingDetailForTests()), "detail updated to R7");
-
-        OverlayService.resetGuideOnMain();
-        check(OverlayService.getCurrentRound() == 0, "guide reset drops the manual round");
-        check(OverlayService.getPendingHeadlineForTests().isEmpty()
-            && OverlayService.getPendingProgressForTests().isEmpty()
-            && OverlayService.getPendingGrabHintForTests().isEmpty()
-            && OverlayService.getPendingDetailForTests().isEmpty(), "guide reset drops all old strip content");
 
         // ===== HUD 2.0 状态归一化与展示标签 =====
         check("center".equals(OverlayService.normalizeHudDock(null)), "dock null -> center");

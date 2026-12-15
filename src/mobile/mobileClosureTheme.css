@@ -740,7 +740,6 @@ html[data-theme="closure"] :is(
   .m-plan-diff,
   .m-tags span,
   .m-round-trigger,
-  .m-all-wave-r,
   .mlite-pill,
   .mlite-wave-badge
 ) {
@@ -1063,23 +1062,6 @@ html[data-theme="closure"] .m-notice {
   background: rgba(68, 20, 56, 0.55);
   border-color: rgba(255, 46, 147, 0.55);
   color: #ffd6eb;
-}
-html[data-theme="closure"] .m-waves-toggle {
-  border-color: #1cf2ff;
-  background: rgba(28, 242, 255, 0.14);
-  color: #1cf2ff;
-}
-html[data-theme="closure"] .m-waves-toggle.is-open {
-  background: #1cf2ff;
-  color: #091026;
-}
-html[data-theme="closure"] .m-all-waves-list {
-  background: #0a0c28;
-  border-color: #3647b8;
-}
-html[data-theme="closure"] .m-all-wave-item {
-  background: rgba(16, 20, 56, 0.92);
-  border-left-color: #3647b8;
 }
 html[data-theme="closure"] .m-round-controls,
 html[data-theme="closure"] .m-bottom-nav {

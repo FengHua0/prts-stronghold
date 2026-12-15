@@ -1899,9 +1899,6 @@ export default function App() {
               visible={windowMode !== 'mumu-drawer' && activeDomain === 'reports'}
               compTitle={guideStage === 'detail' ? activeComp.title : ''}
               activeCompId={activeCompIdForSync}
-              guideLocked={guideStage === 'detail'}
-              activeComp={guideStage === 'detail' ? activeComp : undefined}
-              activeWorkshopLineup={guideStage === 'detail' ? activeWorkshopLineup : null}
               suggestedOperatorNames={guideStage === 'detail' ? suggestedOperatorNames : EMPTY_STRING_LIST}
               suggestedEquipNames={guideStage === 'detail' ? suggestedEquipNames : EMPTY_STRING_LIST}
               compTargetIds={hasShopOverlayUi ? shopOverlay.compTargetIds : undefined}

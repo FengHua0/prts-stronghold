@@ -29,6 +29,7 @@ import type { MobileCaptureState } from './MobileCapturePanel';
 
 const {
   MobileEnemyIcon,
+  MobileNextWavesPanel,
   MobileSeatCards,
   buildMobileAutoSyncKey,
   clampBondCount,
@@ -36,6 +37,9 @@ const {
   formatMobileBondTitle,
   resolveEnemyPortraitIndex,
   resolveMobileLeakEnemies,
+  resolveMobileWaves,
+  mobileWaveFocusKey,
+  listenForWaveExpand,
   shouldEmitMobileAutoSync,
   visibleMobileBonds,
 } = await import('./MobileCapturePanel');
@@ -311,6 +315,74 @@ test('clampBondCount, visibleMobileBonds and resolveMobileLeakEnemies handle 999
   assert.equal(resolveMobileLeakEnemies(fallbackCap, false, 6, 8).length, 0);
 });
 
+test('全程预告保留首尾和历史波次，焦点只跟随实际回合、首包与主动同步', () => {
+  const cap = buildTestCaptureState();
+  const allWaves = Array.from({ length: 15 }, (_, i) => ({
+    round: i + 1, enemies: [{ id: 'enemy_1006_shield_2', name: '重装防御组长', count: i + 1 }],
+  })).reverse();
+  const waves = resolveMobileWaves({ ...cap, allWaves });
+  assert.deepEqual(waves.map(w => w.round), Array.from({ length: 15 }, (_, i) => i + 1));
+  assert.equal(allWaves[0].round, 15);
+  const html = renderToStaticMarkup(createElement(MobileNextWavesPanel, {
+    waves, currentRound: 8, syncRevision: 0, waveIconSize: 14, iconClassName: 'm-enemy-icon',
+  }));
+  assert.match(html, /全程出怪预告.*R01.*R07.*aria-current="step" class="mlite-wave-row is-cur".*R08.*R09.*R15/);
+  assert.equal(html.match(/aria-current="step"/g)?.length, 1);
+  assert.equal(html.match(/class="mlite-wave-row/g)?.length, 15);
+  const key = mobileWaveFocusKey(waves, 8, 0);
+  const refreshed = resolveMobileWaves({ ...cap, packets: cap.packets + 1, allWaves: structuredClone(allWaves) });
+  assert.equal(mobileWaveFocusKey(refreshed, 8, 0), key);
+  assert.notEqual(mobileWaveFocusKey(waves, 9, 0), key);
+  assert.notEqual(mobileWaveFocusKey(waves, 8, 1), key);
+  assert.notEqual(mobileWaveFocusKey([], 8, 0), key);
+  assert.deepEqual(resolveMobileWaves({ ...cap, allWaves: [] }), cap.nextTwoWaves);
+  assert.deepEqual(resolveMobileWaves({ ...cap, allWaves: [], nextTwoWaves: [] }),
+    [{ round: 9, enemies: cap.forecastEnemies }]);
+});
+
+test('预告列表仅响应抽屉展开，合并重复唤醒并在卸载时取消定位', () => {
+  const globals = globalThis as Record<string, unknown>;
+  const previous = globals.window;
+  const events = new EventTarget();
+  const frames = new Map<number, () => void>();
+  let id = 0, focused = 0;
+  try {
+    globals.window = Object.assign(events, {
+      requestAnimationFrame(run: () => void) { frames.set(++id, run); return id; },
+      cancelAnimationFrame(key: number) { frames.delete(key); },
+    });
+    const dispose = listenForWaveExpand(() => { focused++; });
+    events.dispatchEvent(new Event('resize'));
+    assert.equal(frames.size, 0);
+    const expand = () => events.dispatchEvent(new CustomEvent('prts-overlay-expanded', {
+      detail: { round: 8, manualStepped: false, stripTab: 'guide', hasComp: true },
+    }));
+    expand();
+    expand();
+    assert.equal(frames.size, 1);
+    for (const run of frames.values()) run();
+    frames.clear();
+    assert.equal(focused, 1);
+    expand();
+    dispose();
+    expand();
+    assert.equal(frames.size, 0);
+  } finally {
+    if (previous === undefined) delete globals.window;
+    else globals.window = previous;
+  }
+});
+
+test('配置中的首领补齐缺失波次，短局不补 R15，重复首领只显示一次', () => {
+  const cap = { ...buildTestCaptureState(), allWaves: [], nextTwoWaves: [], forecastEnemies: [],
+    mode_id: 'mode_multi_hard', boss_id: 'boss_1', hidden_boss_id: 'boss_8' };
+  const waves = resolveMobileWaves(cap);
+  assert.deepEqual(waves.map(w => w.round), [14, 15]);
+  assert.deepEqual(resolveMobileWaves({ ...cap, allWaves: waves }), waves);
+  assert.deepEqual(resolveMobileWaves({ ...cap, mode_id: 'mode_training_2' }).map(w => w.round), [4]);
+  assert.deepEqual(resolveMobileWaves({ ...cap, mode_id: 'mode_single_funny' }).map(w => w.round), [9]);
+});
+
 test('TelemetryMobileApp renders leak monster icons, wave icons, boss icon and 999-stack +N covenants', () => {
   const cap = buildTestCaptureState();
   const html = withMockBrowser(cap, null, () => renderToStaticMarkup(createElement(TelemetryMobileApp)));
@@ -321,7 +393,7 @@ test('TelemetryMobileApp renders leak monster icons, wave icons, boss icon and 9
   assert.match(html, /class="mlite-enemy-icon"[^>]*style="width:15px;height:15px/);
   assert.match(html, /重装防御组长.*×2/);
   assert.match(html, /恶魔精锐.*×1/);
-  assert.match(html, /未来两波怪潮预计/);
+  assert.match(html, /全程出怪预告/);
   assert.match(html, /蒸汽骑士·改/);
 
   // 999-stack covenant clamp & tier classes + overflow +N with full title
@@ -331,7 +403,7 @@ test('TelemetryMobileApp renders leak monster icons, wave icons, boss icon and 9
   assert.match(html, /class="mlite-bond-more"[^>]*title="[^"]*迅捷 4[^"]*灵巧 2"[^>]*>\+2/);
 });
 
-test('MobileApp report tab renders Full-brand leak icons, nextTwoWaves icons, Boss icon and 999-stack +N covenants', () => {
+test('MobileApp report tab renders Full-brand leak icons, all wave icons, Boss icon and 999-stack +N covenants', () => {
   const cap = buildTestCaptureState();
   const reportSession = JSON.stringify({
     step: 'report',
@@ -345,9 +417,7 @@ test('MobileApp report tab renders Full-brand leak icons, nextTwoWaves icons, Bo
   assert.match(html, /mlite-leak-panel/);
   assert.match(html, /累计高漏怪种（共 3 只）/);
   assert.match(html, /class="m-enemy-icon"[^>]*style="width:15px;height:15px/);
-  assert.match(html, /未来两波怪潮预计/);
-  assert.match(html, /下波 R09/);
-  assert.match(html, /预 R14/);
+  assert.match(html, /全程出怪预告.*R08.*R09.*R14/);
   assert.match(html, /蒸汽骑士·改 · HP 26%/);
   assert.match(html, /class="m-enemy-icon"[^>]*style="width:16px;height:16px/);
   assert.match(html, /class="mlite-bond-chip is-active is-max"[^>]*>奥术999/);
@@ -460,11 +530,10 @@ test('终局保留战报数据，但不将上局禁选和抽屉末回合回填�
         bans: { bannedCovenants: cap.bannedCovenants, bannedOperators: cap.bannedOperators },
         ownedMap: {}, liveCapture,
         roundSyncProgress: { current: { id: '', handled: '', synchronized: false, pending: null } },
-        onRound() {}, onToggleOwned() {}, onClearOwned() {}, onNewMatch() {}, onBack() {}, onOpenImage() {},
+        onRound() {}, onToggleOwned() {}, onClearOwned() {}, onBack() {}, onOpenImage() {},
       })));
     const html = render(cap);
-    assert.match(html, /上局已结束.*重置阵容 · 准备新局/);
-    assert.equal(html.match(/重置阵容/g)?.length, 1);
+    assert.doesNotMatch(html, /重置阵容|上局已结束|准备新局|全程出怪预告/);
     assert.doesNotMatch(render({ ...cap, running: false }), /上局已结束/);
     assert.doesNotMatch(render({ ...cap, phase: 'settle' }), /上局已结束/);
     assert.doesNotMatch(render(next), /上局已结束/);
