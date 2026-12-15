@@ -384,6 +384,11 @@ test('LAN sync restricts access to RFC1918/loopback IPs and enforces 4-digit PIN
     assert.equal(body.ok, true);
     assert.equal(body.guide.currentRound, 6);
     assert.deepEqual(body.guide.bannedCovenants, ['炎', '奥术']);
+    const report = { capture: { match: 8, round: 15, phase: 'boss' }, rounds: { 15: { phase: 'boss' } } };
+    lan.updateBattleFeed({ status: 'listening', report, reportEnded: true, reportRun: 1 });
+    const ended = await (await fetch(`http://127.0.0.1:${started.port}/api/v1/state?pin=${started.pin}`)).json();
+    assert.equal(ended.reportEnded, true);
+    assert.deepEqual(ended.report, report);
     const usb = await handlers.get('lan-sync-usb-reverse')(senderEvent);
     assert.equal(usb.usbReverse.status, 'no-adb');
     await assert.rejects(handlers.get('lan-sync-usb-reverse')({ ...senderEvent, sender: {} }), /Forbidden/);
@@ -2310,7 +2315,7 @@ test('HUD automatic passthrough changes window flags silently and respects manua
     [false],
   ]);
 
-  // HUD 2.0 dynamic ribbon sizing NEVER installs Windows WH_MOUSE_LL ({ forward: true }) during Ghost Drag passthrough
+  // Dynamic ribbon sizing must not install Windows WH_MOUSE_LL ({ forward: true }) during passthrough.
   win.setIgnoreMouseEvents.mock.resetCalls();
   invoke('hud-overlay-content-height', { height: 34, width: 500, ribbon: true }, win.webContents);
   assert.deepEqual(win.setIgnoreMouseEvents.mock.calls.map(call => call.arguments), [[true]]);
@@ -2714,12 +2719,12 @@ test('focus loss, brief disconnect, bounded resume and confirmed end', t => {
   const win = Object.assign(new EventEmitter(), {
     isDestroyed: () => false, webContents: Object.assign(new EventEmitter(), { send() {} }),
   });
-  let latest, status;
+  let latest, status, ended;
   const service = installBattleReports({
     app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
     mainWindow: win, ipcMain: { handle() {}, removeHandler() {} }, product: loadProduct('stronghold'),
     hasNpcapFn: () => true, spawnFn: () => child, telemetryCoalesceMs: 0,
-    onPublish: state => { latest = state.report; status = state.status; },
+    onPublish: state => { latest = state.report; status = state.status; ended = state.reportEnded; },
   });
   t.after(() => service.dispose());
   service.start();
@@ -2733,13 +2738,41 @@ test('focus loss, brief disconnect, bounded resume and confirmed end', t => {
   emit({ kind: 'status', status: 'connecting' }); t.mock.timers.tick(2500);
   assert.equal(status, 'listening');
   emit({ kind: 'status', status: 'listening' });
-  send(null); t.mock.timers.tick(12000);
+  send(null);
+  assert.equal(ended, true, 'the HUD stops immediately even during the continuity grace period');
+  emit({ kind: 'status', status: 'listening' });
+  assert.equal(ended, true, 'status alone cannot resume the retained report');
+  t.mock.timers.tick(12000);
   assert.equal(latest.capture.round, 8);
   win.emit('focus'); send(9); t.mock.timers.tick(31000);
   assert.equal(latest.capture.round, 9);
+  assert.equal(ended, false);
   send(null); t.mock.timers.tick(29000); send(null); t.mock.timers.tick(1001);
   assert.equal(latest, null);
-  send(15, 'end'); send(null); assert.equal(latest, null);
+  send(15, 'settle');
+  assert.equal(ended, false, 'an ordinary round settlement is not a match end');
+  for (const flags of [{ phase: 'end' }, { ended: true }, { phase: 'lobby' }]) {
+    const report = { ...latest, capture: { ...latest.capture, ...flags } };
+    emit({ kind: 'report', report });
+    assert.equal(ended, true);
+    assert.deepEqual(latest, report, 'terminal stats are retained for review');
+    send(null);
+    assert.equal(latest, null);
+    send(1);
+    assert.equal(ended, false);
+  }
+  emit({ kind: 'report', report: latest, reportEnded: true });
+  assert.equal(ended, true);
+  send(null);
+  assert.equal(latest, null);
+  send(14, 'boss');
+  emit({ kind: 'report', report: { ...latest, rounds: { ...latest.rounds, 15: { phase: 'end' } } } });
+  assert.equal(ended, true, 'the last round can receive the terminal phase ahead of capture.round');
+  send(1);
+  emit({ kind: 'source', client: 'pc' });
+  send(null);
+  service.stop();
+  assert.equal(ended, true, 'clearing the source during a restart cannot reactivate a pending leave');
 });
 
 test('overlay headers collapse only; exit requires separate confirmation', () => {

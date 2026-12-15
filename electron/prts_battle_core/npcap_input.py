@@ -65,9 +65,13 @@ def _device_for(lib, address: bytes, error) -> bytes | None:
     if lib.pcap_findalldevs(ct.byref(devices), error) != 0:
         return None
     try:
+        loopback = None
         item = devices
         while item:
             device = item.contents
+            # Npcap 的专用回环设备可能没有绑定地址，只接受已枚举到的设备。
+            if address[:1] == b'\x7f' and (device.name or b'').lower() == b'\\device\\npf_loopback':
+                loopback = device.name
             ptr = device.addresses
             while ptr:
                 addr = ptr.contents.addr
@@ -76,9 +80,9 @@ def _device_for(lib, address: bytes, error) -> bytes | None:
                     return device.name
                 ptr = ptr.contents.next
             item = device.next
+        return loopback
     finally:
         lib.pcap_freealldevs(devices)
-    return None
 
 
 def ipv4_payload(frame: bytes, link: int) -> bytes:

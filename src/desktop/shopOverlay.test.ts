@@ -1295,7 +1295,6 @@ test('GameOverlayApp renders board+shop layers, all 5 marker tiers, upgrade box,
     createElement(GameOverlayApp, {
       initialPayload: buildDemoOverlayPayload(95),
       initialCalibrationPreview: true,
-      initialDragging: true,
       initialViewport: { width: 1440, height: 900 },
       demoMode: true,
     }),
@@ -1303,7 +1302,7 @@ test('GameOverlayApp renders board+shop layers, all 5 marker tiers, upgrade box,
 
   assert.match(html, /data-layer="board"/);
   assert.match(html, /data-layer="shop"/);
-  assert.match(html, /data-dragging="1"/);
+  assert.doesNotMatch(html, /data-dragging/);
   assert.match(html, /go-callout/);
   assert.match(html, /go-callout-badge/);
   assert.match(html, /go-callout-arrow/);

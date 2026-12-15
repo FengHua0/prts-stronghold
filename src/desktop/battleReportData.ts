@@ -1092,7 +1092,9 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
   const modeName = text(config?.mode_name);
   const stageName = text(config?.stage_name);
   const catalogVersion = text(config?.catalog_version);
-  const livePhase = text(capture?.phase) || result.at(-1)?.phase || '';
+  const ended = capture?.ended === true || capture?.reportEnded === true || root.ended === true
+    || root.reportEnded === true || root.phase === 'end';
+  const livePhase = ended ? 'end' : text(capture?.phase) || result.at(-1)?.phase || '';
   const liveStateRaw = capture?.state;
   const liveState = typeof liveStateRaw === 'number' && Number.isInteger(liveStateRaw) && liveStateRaw >= 0
     ? liveStateRaw

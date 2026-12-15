@@ -1056,7 +1056,8 @@ test('PS_VIEWPORT_WATCHER_SCRIPT and createWin32ViewportWatcher cover v2 DPI awa
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /IDLE_POLL_MS = 1000/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /REDISCOVERY_MS = 2500/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /SHOP_STEADY_INTERVAL_MS = 450/);
-  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /DRAG_HOLD_MS = 140/);
+  assert.doesNotMatch(PS_VIEWPORT_WATCHER_SCRIPT, /DRAG_HOLD_MS|prtsOccluded \|\| dragging/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /dragging = lbtnDown && gameFocused;/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /ShopStripCapture : IDisposable/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /CreateDIBSection/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /SRCCOPY = 0x00CC0020/);
@@ -2117,8 +2118,8 @@ test('companionUiVisible auto-hides left companion strip when operator detail dr
     assert.equal(f.shopConfigWrites.at(-1).checkCompanionUi, false);
 
     // The last assignment in the watcher must not overwrite the veto with a pixel vote.
-    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /companionUiVisible = companionGate\.CompanionVisible\(checkCompanionUi, windowClear, sampledCompanion, exitBlocked, detailOrPopup\)/);
-    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /bool windowClear = !occluded && !prtsOccluded && foregroundClear && !dragging && !inFocusSettle;/);
+    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /companionUiVisible = companionGate\.CompanionVisible\(checkCompanionUi, windowClear, sampledCompanion, exitBlocked, detailOrPopup \|\| obstructed\)/);
+    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /bool windowClear = !occluded && !prtsOccluded && foregroundClear && !inFocusSettle;/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /EvaluateOperatorDetailBlueBar/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /EvaluateBoardHudState/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /IsRoiCoveredByOwnPrtsWindow/);
@@ -2386,9 +2387,9 @@ test('shop fallback waits for the window, rearms after occlusion and resets on a
     payload('first');
     await wait();
     assert.equal(f.overlay.getState().shopVisualDegraded, false);
-    viewport({ dragging: true });
+    viewport({ dragging: true, shopColdPause: true });
     await wait();
-    assert.equal(f.overlay.getState().shopVisualDegraded, false, 'long press cannot start a cold fallback');
+    assert.equal(f.overlay.getState().shopVisualDegraded, false, 'a cold unconfirmed shelf waits for the first grid');
     viewport({ shopColdPause: true });
     await wait();
     assert.equal(f.overlay.getState().visible, false, 'wait for the release animation before starting fallback');
@@ -3141,7 +3142,8 @@ public static class OverlayRegression {
       int vote=PrtsGameViewportWatcher.SceneMask(frame,false);
       if(frame==waiting) Require(vote==0,"waiting and darkened board fail the old positive vote");
       gate.Observe(vote);
-      bool veto=PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(rail,1010,640,1920,1080,165,0)
+      bool veto=PrtsGameViewportWatcher.CompanionObstructed(frame,false)
+        || PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(rail,1010,640,1920,1080,165,0)
         || PrtsGameViewportWatcher.TextureVeto(rail,1010,640,1920,1080,165,0,frame);
       Require(!veto && companion.CompanionVisible(true,true,true,false,veto),"own PRTS strip or waiting flickered at "+i);
     }
@@ -3157,6 +3159,25 @@ public static class OverlayRegression {
     Require(!companion.CompanionVisible(true,false,false,false,false),"obscured window resets evidence");
     Require(companion.CompanionVisible(true,true,true,false,false),"restored window uses protocol");
     Require(!companion.CompanionVisible(false,true,true,false,false),"no match/no companion");
+    byte[] lobby=(byte[])scene.Clone(), modal=(byte[])scene.Clone(), chat=(byte[])scene.Clone(), watch=(byte[])scene.Clone();
+    Fill(lobby,384,6,5,22,19,120,120,120);
+    Require(!PrtsGameViewportWatcher.CompanionObstructed(lobby,true),"covered exit cannot vote on red pixels");
+    Fill(modal,384,115,94,154,38,20,20,20);
+    Fill(chat,384,7,150,80,35,18,18,18);
+    Fill(watch,384,147,181,90,8,125,137,131);
+    Require(!PrtsGameViewportWatcher.CompanionObstructed(chat,false)
+      && !PrtsGameViewportWatcher.CompanionObstructed(watch,false),"dark floor or plain gray bar is not enough");
+    Fill(chat,384,15,153,10,28,0,158,239);
+    Fill(watch,384,181,183,16,4,240,240,240);
+    foreach(byte[] screen in new[]{lobby,modal,chat,watch}) {
+      bool blocked=PrtsGameViewportWatcher.CompanionObstructed(screen,false);
+      Require(blocked && companion.CompanionVisible(true,true,true,false,blocked)
+        && !companion.CompanionVisible(true,true,true,false,blocked),"hide on second obstructed sample");
+      Require(!companion.CompanionVisible(true,true,true,false,false)
+        && !companion.CompanionVisible(true,true,true,false,true)
+        && !companion.CompanionVisible(true,true,true,false,false)
+        && companion.CompanionVisible(true,true,true,false,false),"opposite sample resets recovery streak");
+    }
     byte[] popup=(byte[])waiting.Clone(), patch=Convert.FromBase64String("${texture}");
     for(int j=0;j<${height};j++) for(int i=0;i<${width};i++) {
       int v=patch[j*${width}+i];
@@ -3237,6 +3258,13 @@ public static class OverlayRegression {
     Fill(occludedDetail,1010,0,390,175,11,0,159,255);
     Fill(occludedDetail,1010,468,390,210,11,0,159,255);
     Require(PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(occludedDetail,1010,640,1920,1080,165,0),"companion-occluded thick detail bar still hides");
+    byte[] shortBar = new byte[1010*640*4];
+    Fill(shortBar,1010,0,327,552,10,0,159,255);
+    Fill(shortBar,1010,142,327,323,10,42,44,53);
+    Fill(shortBar,1010,470,344,96,58,212,201,176);
+    Require(PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(shortBar,1010,640,1920,1080,165,0),"device bar stops before numbers, transparent skill header");
+    Fill(shortBar,1010,0,327,30,10,0,0,0);
+    Require(!PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(shortBar,1010,640,1920,1080,165,0),"short blue goal lacks left edge");
     // Thin 3px portrait rim at x=32..142 + thick blue goal at x=468..678 must NOT trigger (misses left edge & thickness).
     byte[] thinRimGoal = new byte[1010*640*4];
     Fill(thinRimGoal,1010,32,390,110,3,0,159,255);
@@ -3350,7 +3378,49 @@ test('scene guard: locks and protocol timeout cannot override a rejected area', 
   viewport.shopUiVisible = true;
   assert.equal(computeGameOverlayShouldShow(request), true);
   viewport.dragging = true;
-  assert.equal(computeGameOverlayShouldShow(request), false);
+  assert.equal(computeGameOverlayShouldShow(request), true);
+  viewport.shopUiVisible = false;
+  viewport.companionUiVisible = true;
+  assert.equal(computeGameOverlayShouldShow(request), true);
+  assert.equal(computeGameOverlayShouldShow({ ...request, picking: true }), false);
+});
+
+test('live feed clears both layers, rejects late payloads and resumes after a new game', () => {
+  const f = createFixture({ withShopCheckWatcher: true });
+  try {
+    const report = { capture: { match: 1, round: 15, phase: 'prep' }, rounds: { 15: { phase: 'prep' } } };
+    const live = { status: 'listening', report, reportEnded: false, reportRun: 1 };
+    const shop = { active: true, matchKey: '1:std:', totalSlots: 5, uiScale: 100, upgradeTargetLevel: null,
+      shopMarkers: [{ visualSlot: 2, kind: 'operator', tier: 'key', name: '测试', badge: '核心', subtag: '' }] };
+    const rail = { visible: true, view: 'bonds', mode: 'auto', style: 'minimal', themeId: 'closure', sortMode: 'seat',
+      round: 15, lockVisible: true, rows: [{ seat: 1, shopLevel: 6 }, { seat: 2, shopLevel: 5 }] };
+    for (const signal of [{ reportEnded: true }, { report: null }, { status: 'paused' }]) {
+      f.overlay.updateBattleFeed(live);
+      f.overlay.syncPayload(shop);
+      f.overlay.syncCompanions(rail);
+      const view = { ...fittedFrame, sceneGuard: true, shopUiVisible: true, companionUiVisible: true,
+        shopCheckSeq: f.shopConfigWrites.at(-1).seq };
+      f.emitViewport(view);
+      f.emitViewport({ ...view, dragging: true });
+      assert.equal(f.overlay.isVisible(), true);
+      f.overlay.updateBattleFeed({ ...live, ...signal });
+      const push = f.instances[0].sent.filter(m => m.channel === 'game-overlay-payload-push').at(-1).payload;
+      assert.equal(push.payload.active, false);
+      assert.deepEqual(push.payload.shopMarkers, []);
+      assert.equal(push.companions, null);
+      f.overlay.syncCompanions(rail);
+      f.overlay.syncPayload(shop);
+      f.emitViewport(view);
+      assert.equal(f.overlay.isVisible(), false);
+      assert.equal(f.shopConfigWrites.at(-1).checkShopUi, false);
+      assert.equal(f.shopConfigWrites.at(-1).checkCompanionUi, false);
+    }
+    f.overlay.updateBattleFeed({ ...live, report: { capture: { match: 2, round: 1, phase: 'prep' }, rounds: { 1: { phase: 'prep' } } } });
+    assert.equal(f.overlay.isVisible(), false);
+    f.overlay.syncCompanions({ ...rail, round: 1 });
+    f.emitViewport({ ...fittedFrame, sceneGuard: true, companionUiVisible: true, shopUiVisible: false });
+    assert.equal(f.overlay.isVisible(), true);
+  } finally { f.cleanup(); }
 });
 
 test('scene guard: hot config accepts bounded numeric rows only', () => {
@@ -3360,6 +3430,11 @@ test('scene guard: hot config accepts bounded numeric rows only', () => {
     fs.mkdirSync(path.join(root, 'catalog'));
     const file = path.join(root, 'catalog', 'pc-overlay-rules.json');
     const config = require('../public/catalog/pc-overlay-rules.json');
+    const defaults = PS_VIEWPORT_WATCHER_SCRIPT.match(/static int\[\] SceneRules = \{([^}]+)\}/)[1].split(',').map(Number);
+    assert.deepEqual(defaults, Object.values(config.regions).flat());
+    const legacy = { ...config, regions: Object.fromEntries(Object.entries(config.regions).slice(0, 15)) };
+    fs.writeFileSync(file, JSON.stringify(legacy));
+    assert.ok(withSceneRules(PS_VIEWPORT_WATCHER_SCRIPT, root).includes(`SceneRules = new int[] { ${defaults.join(',')} }`));
     fs.writeFileSync(file, JSON.stringify({ ...config, enabled: false }));
     assert.match(withSceneRules(PS_VIEWPORT_WATCHER_SCRIPT, root), /SceneConfirm = 0; SceneRules/);
     const bad = { ...config, regions: { ...config.regions, clock: [1, 1, 999, 22, 3, 1] } };

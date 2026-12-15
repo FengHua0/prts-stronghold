@@ -166,10 +166,6 @@ html.prts-game-overlay #root {
   transition: opacity 90ms linear;
 }
 
-.go-shop-layer[data-dragging="1"] {
-  opacity: 0.24;
-}
-
 /* Left 4-Teammate Tier-Reactive Avatar Frames + Top-Right Streaming Companion Strips (100% click-through) */
 .go-left-companions {
   position: absolute;
@@ -179,11 +175,6 @@ html.prts-game-overlay #root {
   user-select: none;
   contain: layout style;
   backface-visibility: hidden;
-}
-
-.go-left-companions[data-dragging="1"] {
-  opacity: 0.26;
-  transition: opacity 90ms linear;
 }
 
 /* 1. Tier-Reactive Portrait Frame wrapping native square avatar + Top-Left Shop Level Corner Tag */

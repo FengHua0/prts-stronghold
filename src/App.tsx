@@ -691,6 +691,7 @@ export default function App() {
     let mounted = true;
     let latestReport: unknown;
     let latestRun: number | undefined;
+    let latestEnded: boolean | undefined;
     let prevStatus: ReportStatus | undefined;
     let prevClientSource: ClientSource | undefined;
     let prevNpcapInstalled: boolean | undefined;
@@ -702,7 +703,7 @@ export default function App() {
       const mumuKey = feed.mumuWindow
         ? `${feed.mumuWindow.x},${feed.mumuWindow.y},${feed.mumuWindow.width},${feed.mumuWindow.height}`
         : '';
-      const metaChanged = prevStatus !== feed.status
+      const metaChanged = latestEnded !== feed.reportEnded || prevStatus !== feed.status
         || prevClientSource !== feed.clientSource
         || prevNpcapInstalled !== feed.npcapInstalled
         || prevRestarting !== feed.restarting
@@ -712,6 +713,7 @@ export default function App() {
       const reportChanged = latestReport !== feed.report || latestRun !== feed.reportRun;
       if (!metaChanged && !reportChanged) return;
       prevStatus = feed.status;
+      latestEnded = feed.reportEnded;
       prevClientSource = feed.clientSource;
       prevNpcapInstalled = feed.npcapInstalled;
       prevRestarting = feed.restarting;
@@ -1148,7 +1150,7 @@ export default function App() {
     [savedWorkshopLineups, plazaCache.itemsById, activeComp.id],
   );
 
-  const isLiveMatch = reportStatus === 'listening' && Boolean(records.live?.report);
+  const isLiveMatch = reportStatus === 'listening' && !latestFeed?.reportEnded && Boolean(records.live?.report);
   const rawLiveRound = liveReportWithNames?.current
     ?? banSync.liveRound
     ?? liveReportWithNames?.rounds.at(-1)?.number

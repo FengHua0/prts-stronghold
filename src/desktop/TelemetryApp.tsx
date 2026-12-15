@@ -324,6 +324,7 @@ export default function TelemetryApp({
   }, [desktopTheme, lanState?.enabled]);
 
   const lanMenu = getLanSyncMenuPresentation(lanState);
+  const [reportEnded, setReportEnded] = useState(false);
 
   useEffect(() => {
     if (!reportsApi) return;
@@ -333,6 +334,7 @@ export default function TelemetryApp({
     let latestRun: number | undefined;
     const accept = (feed: ReportFeed) => {
       setStatus(feed.status);
+      setReportEnded(Boolean(feed.reportEnded));
       setFailureReason(feed.failureReason ?? '');
       setRestarting(Boolean(feed.restarting));
       if (feed.clientSource !== undefined) setClientSource(feed.clientSource);
@@ -420,7 +422,7 @@ export default function TelemetryApp({
     () => (records.live ? reportWithPlayerNames(records.live) : null),
     [records.live],
   );
-  const isLiveMatch = status === 'listening' && Boolean(records.live?.report);
+  const isLiveMatch = status === 'listening' && !reportEnded && Boolean(records.live?.report);
   const hudIsOpen = Boolean(hudState?.open);
   const hasShopOverlayUi = Boolean(desktopAPI?.gameOverlay || previewApi);
   const shopOverlay = useShopOverlayController({
@@ -478,7 +480,7 @@ export default function TelemetryApp({
   }, [shopOverlay.openModal]);
   const key = entry?.key ?? '';
   const replay = Boolean(entry && entry.key !== records.live?.key);
-  const liveView = status === 'listening' && Boolean(records.live && entry?.key === records.live.key);
+  const liveView = isLiveMatch && Boolean(records.live && entry?.key === records.live.key);
   const [eventSfxDialogOpen, setEventSfxDialogOpen] = useState(false);
   const eventSfx = useTacticalEventSfx({
     report: liveReport,

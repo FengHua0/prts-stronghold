@@ -484,6 +484,21 @@ def segments(
     unavailable_streak = 0
     table_error_streak = 0
     missing_since = {}
+    loopback_retry_at: dict[str, float] = {}
+
+    def try_open(address: str, now: float) -> bool:
+        # UU 的对局流量可能只走回环。仅在普通网卡可用时退避，避免 TUN 切换后错过唯一通道。
+        optional_loopback = address.startswith("127.") and any(not ip.startswith("127.") for ip in receivers)
+        if optional_loopback and now < loopback_retry_at.get(address, 0):
+            return False
+        try:
+            receivers[address] = open_receiver(address)
+        except OSError:
+            if optional_loopback:
+                loopback_retry_at[address] = now + 15.0
+            return False
+        loopback_retry_at.pop(address, None)
+        return True
 
     def defer_game(segment: Segment) -> None:
         if (segment.src in game_servers or segment.dst in game_servers
@@ -550,16 +565,14 @@ def segments(
                     last_client = client
                     last_window = dict(mumu_window) if mumu_window is not None else None
                 connected = {client_ep[0] for client_ep, _ in connections}
-                non_loopback_connected = {ip for ip in connected if not ip.startswith("127.")}
-                effective_connected = non_loopback_connected or connected
+                effective_connected = connected
                 addresses = effective_connected or ((set(receivers) or local_ipv4()) if pids else set())
+                for address in loopback_retry_at.keys() - connected:
+                    del loopback_retry_at[address]
                 for address in list(receivers.keys() - addresses):
                     receivers.pop(address).close()
-                for address in addresses - receivers.keys():
-                    try:
-                        receivers[address] = open_receiver(address)
-                    except OSError:
-                        continue
+                for address in sorted(addresses - receivers.keys(), key=lambda ip: ip.startswith("127.")):
+                    try_open(address, now)
                 if not receivers and effective_connected:
                     unavailable_streak += 1
                     # 网卡/Clash TUN 瞬时切换或建连初期回环地址暂不可抓时不自杀，持续重探并在恢复后自愈。
@@ -600,10 +613,8 @@ def segments(
                 except OSError:
                     driver.close()
                     del receivers[address]
-                    try:
-                        # 优先重试 Npcap（如 Clash TUN / Wintun 适配器重建），失败再回退 Winsock，均失败时交外层重探自愈。
-                        receivers[address] = open_receiver(address)
-                    except OSError:
+                    # 适配器重建时先重试 Npcap / Winsock，失败再交给外层重探。
+                    if not try_open(address, now):
                         next_refresh = 0.0
             if drivers:
                 timeout = 0 if received else min(timeout, 0.02)

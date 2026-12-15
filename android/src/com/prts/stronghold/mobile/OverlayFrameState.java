@@ -20,14 +20,14 @@ final class OverlayFrameState {
     synchronized void observe(BattleCaptureState.TelemetrySnapshot snap) {
         if (snap != null && snap.stateVersion <= version) return;
         if (snap != null) version = snap.stateVersion;
-        if (snap == null || !snap.vpnRunning || !running) {
+        if (snap == null || !snap.inMatch() || !running) {
             firstLiveVersion = Long.MAX_VALUE;
             running = snap != null && snap.vpnRunning;
             firstShopVersion = version;
             round = widestSlot = 0;
             // setStatus(true) republishes the old round. A status/version bump
             // alone is not evidence that the game has produced a new state.
-            retained = running && snap.currentRound > 0 ? snap : null;
+            retained = running && snap.inMatch() ? snap : null;
             retainedGoods = retained == null || retained.selfShopGoods.isEmpty() ? null : retained.selfShopGoods;
             return;
         }
@@ -65,9 +65,17 @@ final class OverlayFrameState {
         }
     }
 
-    synchronized boolean live(BattleCaptureState.TelemetrySnapshot snap) {
-        return visible() && running && snap != null && snap.vpnRunning && snap.currentRound > 0
+    private boolean current(BattleCaptureState.TelemetrySnapshot snap) {
+        return running && snap != null && snap.inMatch()
                 && snap.currentRound == round && snap.stateVersion >= firstLiveVersion;
+    }
+
+    synchronized BattleCaptureState.TelemetrySnapshot forDisplay(BattleCaptureState.TelemetrySnapshot snap) {
+        return snap == null || current(snap) ? snap : snap.standby();
+    }
+
+    synchronized boolean live(BattleCaptureState.TelemetrySnapshot snap) {
+        return visible() && current(snap);
     }
 
     synchronized boolean shopLive(BattleCaptureState.TelemetrySnapshot snap) {

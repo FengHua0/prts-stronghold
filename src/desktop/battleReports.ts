@@ -42,6 +42,7 @@ export interface NpcapInstallState {
 export interface ReportFeed {
   status: ReportStatus;
   report: unknown;
+  reportEnded?: boolean;
   reportRun: number;
   clientSource?: ClientSource;
   mumuWindow?: MumuWindowBounds | null;
@@ -133,6 +134,7 @@ export interface HudOverlayAction {
 
 export interface HudOverlayState {
   open: boolean;
+  reportEnded?: boolean;
   locked: boolean;
   collapsed?: boolean;
   peeking?: boolean;

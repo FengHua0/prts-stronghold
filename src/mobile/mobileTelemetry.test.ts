@@ -499,7 +499,7 @@ test('MobileSeatCards and MobileSecondScreen render 4-state prep badges only in 
     prepReady,
   }));
   assert.match(cardsHtml, /data-testid="mobile-prep-summary"[^>]*data-solo="true"/);
-  assert.match(cardsHtml, /准备进度 3\/4 · 2席未准备/);
+  assert.match(cardsHtml, /准备进度 3\/4 · 2号未准备/);
   assert.match(cardsHtml, /data-testid="mobile-prep-badge-1"[^>]*data-prep-state="ready"[^>]*>✓ 就绪/);
   assert.match(cardsHtml, /data-testid="mobile-prep-badge-2"[^>]*data-prep-state="unready_solo"[^>]*>未准备</);
 
@@ -527,7 +527,7 @@ test('MobileSeatCards and MobileSecondScreen render 4-state prep badges only in 
     onDisconnect: () => {},
   }));
   assert.match(liveSecondScreenHtml, /data-testid="ms-prep-summary"/);
-  assert.match(liveSecondScreenHtml, /准备进度 3\/4 · 2席未准备/);
+  assert.match(liveSecondScreenHtml, /准备进度 3\/4 · 2号未准备/);
   assert.match(liveSecondScreenHtml, /data-testid="ms-prep-badge-2"[^>]*data-prep-state="unready_solo"[^>]*>未准备</);
 
   // Ended match replay on second screen must hide all prep badges

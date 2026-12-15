@@ -85,7 +85,11 @@ function withSceneRules(script, root) {
     // Existing signed slots predate the ready-state anchors.
     rows.push(cfg.regions.readyButton ?? [325,27,379,42,145,18],
       cfg.regions.readyBanner ?? [125,194,260,210,125,12],
-      cfg.regions.readySeats ?? [338,42,370,56,125,3]);
+      cfg.regions.readySeats ?? [338,42,370,56,125,3],
+      cfg.regions.emoteDark ?? [7,150,87,185,50,25],
+      cfg.regions.emoteCyan ?? [7,150,87,185,145,7],
+      cfg.regions.spectatorBar ?? [147,181,237,189,80,55],
+      cfg.regions.spectatorText ?? [165,181,218,189,195,6]);
     if (!Number.isInteger(cfg.confirmFrames) || cfg.confirmFrames < 1 || cfg.confirmFrames > 5
       || !rows.every(row => Array.isArray(row) && row.length === 6 && row.every(Number.isSafeInteger)
         && row[0] >= 0 && row[0] < row[2] && row[2] <= 384 && row[1] >= 0 && row[1] < row[3] && row[3] <= 216
@@ -127,7 +131,6 @@ public static class PrtsGameViewportWatcher {
   const int ACTIVE_POLL_MS = 100;
   const int IDLE_POLL_MS = 1000;
   const int REDISCOVERY_MS = 2500;
-  const int DRAG_HOLD_MS = 140;
   const int SHOP_CHECK_INTERVAL_MS = 220;
   const int SHOP_STEADY_INTERVAL_MS = 450;
   const int COMPANION_CHECK_INTERVAL_MS = 160;
@@ -1295,10 +1298,8 @@ public static class PrtsGameViewportWatcher {
     return b >= 165 && (b - r) >= 90 && g >= 85 && g <= 230 && r <= 95;
   }
 
-  // When PRTS's own 3rd companion bar overlaps the middle of the detail drawer's
-  // blue bar before hiding, require BOTH the far-left screen-edge segment
-  // (xRef 6..24, left of any avatar rim at xRef >= 32) and the right segment
-  // across >= 6 ref-px vertical thickness to stay immune to the 3px portrait rim.
+  // The HP track ends at x=552 before the numeric label. Ignore the middle
+  // covered by our own rail and require both ends across two thick rows.
   static bool HasDualSideDetailBlueRow(byte[] bgra, int stripW, int stripH, int py, int offsetX, double xScale) {
     if (py < 0 || py >= stripH) return false;
     int rowOff = py * stripW * 4;
@@ -1317,8 +1318,8 @@ public static class PrtsGameViewportWatcher {
       if (IsDetailBlueBarPixel(bgra, rowOff + px * 4)) lHit++;
       lTot++;
     }
-    for (int i = 15; i < 23; i++) {
-      int px = (int)Math.Round(offsetX + (20.0 + 680.0 * (i + 0.5) / 24.0) * xScale);
+    for (int i = 0; i < 6; i++) {
+      int px = (int)Math.Round(offsetX + (470.0 + 5 * i) * xScale);
       if (px < 0 || px >= stripW) continue;
       if (IsDetailBlueBarPixel(bgra, rowOff + px * 4)) rHit++;
       rTot++;
@@ -1339,10 +1340,10 @@ public static class PrtsGameViewportWatcher {
       if (py < 0 || py >= stripH) continue;
       int rowOff = py * stripW * 4;
 
-      // xRef 470..610 在左条右侧。蓝条和下方信息区都必须在这一侧成立。
+      // Both the blue segment and the dark panel must be outside the rail.
       int bottom = (int)Math.Round((yRef + 3) * yScale) - stripTopOffset;
       int from = (int)Math.Round(offsetX + 470 * xScale);
-      int to = (int)Math.Round(offsetX + 610 * xScale);
+      int to = (int)Math.Round(offsetX + 492 * xScale);
       if (from < 0 || to >= stripW || bottom >= stripH) continue;
       bool solid = true;
       for (int px = from; px <= to; px++) {
@@ -1355,31 +1356,36 @@ public static class PrtsGameViewportWatcher {
       // thin disconnected pixels made the overlay trigger its own hide/show loop.
       // Match either an unobstructed connected bar OR a thick (>=6 ref-px) bar
       // anchored at the left screen edge when PRTS's 3rd companion bar covers the middle.
-      int run = 0;
-      bool matched = false;
-      for (int i = 0; i < 24; i++) {
-        int px = (int)Math.Round(offsetX + (20.0 + 680.0 * (i + 0.5) / 24.0) * xScale);
-        if (px < 0 || px >= stripW) { run = 0; continue; }
-        if (IsDetailBlueBarPixel(bgra, rowOff + px * 4)) {
+      int py2 = (int)Math.Round((yRef + 6) * yScale) - stripTopOffset;
+      bool thick = HasDualSideDetailBlueRow(bgra, stripW, stripH, py, offsetX, xScale)
+        && HasDualSideDetailBlueRow(bgra, stripW, stripH, py2, offsetX, xScale);
+      if (!thick) {
+        int end = (int)Math.Round(offsetX + 610 * xScale);
+        if (end >= stripW) continue;
+        for (int px = to + 1; px <= end; px++) {
+          if (!IsDetailBlueBarPixel(bgra, rowOff + px * 4)
+            || !IsDetailBlueBarPixel(bgra, (bottom * stripW + px) * 4)) { solid = false; break; }
+        }
+        if (!solid) continue;
+        int run = 0;
+        for (int i = 15; i >= 0; i--) {
+          int px = (int)Math.Round(offsetX + (20.0 + 680.0 * (i + 0.5) / 24.0) * xScale);
+          if (px < 0 || px >= stripW || !IsDetailBlueBarPixel(bgra, rowOff + px * 4)) break;
           run++;
-          if (run >= 8 && i >= 15 && i - run + 1 <= 10) { matched = true; break; }
-        } else run = 0;
+        }
+        if (run < 8) continue;
       }
-      if (!matched) {
-        int py2 = (int)Math.Round((yRef + 6) * yScale) - stripTopOffset;
-        matched = HasDualSideDetailBlueRow(bgra, stripW, stripH, py, offsetX, xScale)
-          && HasDualSideDetailBlueRow(bgra, stripW, stripH, py2, offsetX, xScale);
-      }
-      if (!matched) continue;
 
       int darkCnt = 0;
       int darkTot = 0;
-      for (int dy = 26; dy <= 58; dy += 16) {
+      // Device drawers have a transparent skill heading above the dark body.
+      int panelTop = thick ? 90 : 26;
+      for (int dy = panelTop; dy <= panelTop + 32; dy += 16) {
         int pyD = (int)Math.Round((yRef + dy) * yScale) - stripTopOffset;
         if (pyD < 0 || pyD >= stripH) continue;
         int dRowOff = pyD * stripW * 4;
         for (int ix = 0; ix < 10; ix++) {
-          int pxD = (int)Math.Round(offsetX + (470.0 + 160.0 * (ix + 0.5) / 10.0) * xScale);
+          int pxD = (int)Math.Round(offsetX + (470.0 + 64.0 * (ix + 0.5) / 10.0) * xScale);
           if (pxD < 0 || pxD >= stripW) continue;
           int off = dRowOff + pxD * 4;
           int b = bgra[off];
@@ -1456,7 +1462,8 @@ public static class PrtsGameViewportWatcher {
     6,5,28,24,48,30, 6,5,28,24,91,3, 340,2,384,32,130,4, 6,41,27,140,145,4,
     70,50,106,138,68,36, 290,50,346,138,68,36, 115,94,269,132,50,58, 201,94,260,130,140,55,
     6,41,27,140,55,6, 6,5,28,24,55,3, 327,162,383,198,55,10, 2,178,55,215,55,4,
-    325,27,379,42,145,18, 125,194,260,210,125,12, 338,42,370,56,125,3
+    325,27,379,42,145,18, 125,194,260,210,125,12, 338,42,370,56,125,3,
+    7,150,87,185,50,25, 7,150,87,185,145,7, 147,181,237,189,80,55, 165,181,218,189,195,6
   };
   static PrtsGameViewportWatcher() { /*scene-config*/ }
 
@@ -1470,7 +1477,10 @@ public static class PrtsGameViewportWatcher {
         int i = (384*y+x)*4, b = pixels[i], g = pixels[i+1], r = pixels[i+2];
         int light = (r+g+b)/3;
         bool hit = id == 0 ? r >= threshold && IsCrimsonExitPixel(r,g,b)
-          : id == 12 ? light >= threshold
+          : id == 12 || id == 18 ? light >= threshold
+          : id == 15 ? light < threshold
+          : id == 16 ? b >= threshold && b-r > 80 && g-r > 40
+          : id == 17 ? r >= threshold && r <= 160 && g-r > 5 && g-r < 25 && Math.Abs(b-g) < 14
           : id == 13 || id == 14 ? g >= threshold && b >= threshold && g-r > 60
           : id >= 8 ? x > 0 && Math.Abs(light - (pixels[i-4]+pixels[i-3]+pixels[i-2])/3) >= threshold
           : id == 6 ? light < threshold
@@ -1480,6 +1490,14 @@ public static class PrtsGameViewportWatcher {
       }
     }
     return count > 0 && matches*100 >= count*SceneRules[k+5];
+  }
+
+  // No rail/boardWest/clock vote here: those pixels can belong to PRTS itself.
+  public static bool CompanionObstructed(byte[] thumb, bool exitBlocked) {
+    if (thumb == null || thumb.Length < 384*216*4) return false;
+    return (!exitBlocked && !Region(thumb,0)) || Region(thumb,6)
+      || (Region(thumb,15) && Region(thumb,16))
+      || (Region(thumb,17) && Region(thumb,18));
   }
 
   // Bit 1 describes the native rail for scene sampling only. Bit 2 allows a shelf probe.
@@ -2129,7 +2147,7 @@ public static class PrtsGameViewportWatcher {
     bool minimizedTarget = false;
     IntPtr minimizedHwnd = IntPtr.Zero;
     long lastDiscoveryMs = -10000;
-    long lbtnDownSinceMs = -1, shelfSettleUntilMs = -1;
+    long shelfSettleUntilMs = -1;
     string lastPreferredClient = _preferredClient;
 
     IntPtr lastTrimHwnd = IntPtr.Zero;
@@ -2278,19 +2296,10 @@ public static class PrtsGameViewportWatcher {
             foreground = gameFocused || prtsFocused;
 
             bool lbtnDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-            if (lbtnDown && gameFocused) {
-              if (lbtnDownSinceMs < 0) lbtnDownSinceMs = nowMs;
-              dragging = (nowMs - lbtnDownSinceMs) >= DRAG_HOLD_MS;
-            } else {
-              lbtnDownSinceMs = -1;
-              dragging = false;
-            }
-
-            // Suppress sampling from the first press through the release animation,
-            // not just after the slower HUD drag indicator switches on.
-            if (lbtnDown && gameFocused) {
+            // Freeze learning during a press and release animation, never visibility.
+            dragging = lbtnDown && gameFocused;
+            if (dragging) {
               shelfSettleUntilMs = nowMs + SHOP_CHECK_INTERVAL_MS;
-              burstUntil = nowMs + BurstMs;
             }
             bool shelfInMotion = nowMs < shelfSettleUntilMs;
 
@@ -2387,10 +2396,10 @@ public static class PrtsGameViewportWatcher {
               shelf.Freeze();
               freezeShelfFit = true;
             }
-            bool windowClear = !occluded && !prtsOccluded && foregroundClear && !dragging && !inFocusSettle;
+            bool windowClear = !occluded && !prtsOccluded && foregroundClear && !inFocusSettle;
             if (!probeBoard || !windowClear) sceneMask = sceneGate.Reset();
             if (!checkCompanionUi) sceneGate.ObserveExit(false, false);
-            bool sampledCompanion = false, exitBlocked = false, detailOrPopup = false;
+            bool sampledCompanion = false, exitBlocked = false, detailOrPopup = false, obstructed = false;
             if (probeBoard && windowClear) {
               int compIntervalMs = CompanionInterval(nowMs < burstUntil, companionGate.SteadyTicks, board.Locked, sceneMask);
               if (nowMs - lastCompanionCheckMs >= compIntervalMs) {
@@ -2413,14 +2422,15 @@ public static class PrtsGameViewportWatcher {
                 int dStripW = Math.Min(width, Math.Max(160, (int)Math.Round(width * 0.14 + 740.0 * bScale)));
                 byte[] detailBuf;
                 if (detailCapture.Capture(cr.Left, cr.Top + stripTop, dStripW, dStripH, out detailBuf)) {
-                  sampledCompanion = true;
                   byte[] thumb = null;
                   int right = board.Locked ? board.Right : naturalInset;
                   bool hasThumb = !exitBlocked && sceneCapture.Thumbnail(cr.Left + insetX, cr.Top, width-insetX-right, height, out thumb);
                   detailOrPopup = EvaluateOperatorDetailBlueBar(detailBuf, dStripW, dStripH, width, height, stripTop, insetX)
                     || (insetX > 0 && EvaluateOperatorDetailBlueBar(detailBuf, dStripW, dStripH, width, height, stripTop, 0))
                     || TextureVeto(detailBuf, dStripW, dStripH, width, height, stripTop, insetX, thumb);
-                  int mask = hasThumb ? SceneMask(thumb, detailOrPopup) : 0;
+                  obstructed = hasThumb && CompanionObstructed(thumb, exitBlocked);
+                  sampledCompanion = hasThumb || exitBlocked || detailOrPopup;
+                  int mask = hasThumb && !obstructed ? SceneMask(thumb, detailOrPopup) : 0;
                   sceneMask = sceneGate.Observe(mask, detailOrPopup);
                   if (mask != 0 && sceneMask != 0 && (lightMap.Length == 0 || nowMs - lastMapMs >= 1000)) {
                     lightMap = LightMap(thumb);
@@ -2450,7 +2460,9 @@ public static class PrtsGameViewportWatcher {
               lastCompanionCheckMs = -10000;
             }
 
-            companionUiVisible = companionGate.CompanionVisible(checkCompanionUi, windowClear, sampledCompanion, exitBlocked, detailOrPopup);
+            companionUiVisible = companionGate.CompanionVisible(checkCompanionUi, windowClear, sampledCompanion, exitBlocked, detailOrPopup || obstructed);
+            if (checkCompanionUi && sampledCompanion && companionGate.SteadyTicks == 0)
+              burstUntil = nowMs + BurstMs;
             if (!checkShopUi || shelfInMotion || freezeShelfFit) shelf.Freeze();
             if (checkShopUi && (sceneMask & 2) != 0 && !occluded && !prtsOccluded) {
               bool seqChanged = (seenCfgSeq != lastCheckedSeq);
@@ -2540,7 +2552,6 @@ public static class PrtsGameViewportWatcher {
             }
           }
         } else {
-          lbtnDownSinceMs = -1;
           lastTargetRenderHwnd = IntPtr.Zero;
           lastTrimActive = false;
           trimConfirmStreak = 0;
@@ -2563,7 +2574,7 @@ public static class PrtsGameViewportWatcher {
           }
         }
 
-        if (current == null || minimizedTarget || occluded || prtsOccluded || dragging) {
+        if (current == null || minimizedTarget || occluded || prtsOccluded) {
           sceneMask = sceneGate.Reset();
           companionGate.Reset();
           companionUiVisible = shopUiVisible = false;
@@ -2996,7 +3007,6 @@ function computeGameOverlayShouldShow({
   if (viewport.occluded || viewport.prtsOccluded) return false;
   if (picking) return Boolean((viewport.foreground || viewport.prtsFocused) && !viewport.scenePaused && !viewport.dragging);
   if (!viewport.foreground && !keepVisibleWhenUnfocused) return false;
-  if (viewport.sceneGuard && viewport.dragging) return false;
   const resolvedShopContent = typeof hasShopContent === 'boolean' ? hasShopContent : Boolean(hasVisibleContent);
   const effectiveShopVisible = viewport.shopUiVisible !== false || Boolean(!viewport.sceneGuard && shopProtocolPriority && shopVisualDegraded);
   const showShop = Boolean(enabled) && resolvedShopContent && effectiveShopVisible;
@@ -3415,6 +3425,7 @@ function installGameOverlay({
 
   let latestPayload = null;
   let latestCompanions = null;
+  let battleInactive = false;
   let lastCompanionsJson = '';
   let payloadUpdatedAt = 0;
   let hasShopContent = false;
@@ -3448,7 +3459,7 @@ function installGameOverlay({
     return Boolean(!currentViewport?.sceneGuard && watcher?.setShopCheckConfig && computeCheckShopUi() && prefs.shopProtocolPriority
       && !shopVisualConfirmed && !shopVisualDegraded && shopProtocolFallbackMs > 0
       && currentViewport?.dipRect && !currentViewport.occluded && !currentViewport.prtsOccluded
-      && !currentViewport.dragging && !currentViewport.shopColdPause
+      && !currentViewport.shopColdPause
       && (currentViewport.foreground || prefs.keepVisibleWhenUnfocused));
   }
 
@@ -4357,8 +4368,25 @@ function installGameOverlay({
     return broadcastState();
   }
 
+  function updateBattleFeed(feed) {
+    if (disposed) return;
+    if (feed.report && !feed.reportEnded && feed.status === 'listening') {
+      battleInactive = false;
+      observeRoundFinish(feed.report.capture);
+      return;
+    }
+    if (battleInactive) return;
+    battleInactive = true;
+    if (finishTimer) clearTimeout(finishTimer);
+    finishTimer = null;
+    finishedKey = lastMatchKey = '';
+    // Clear both renderer channels in the same push, including the closed-HUD path.
+    syncPayload({ active: false, shopMarkers: [], companions: null });
+  }
+
   function syncPayload(payload) {
     if (disposed) return getState();
+    if (battleInactive && hasVisibleOverlayPayload(payload)) return getState();
     latestPayload = payload && typeof payload === 'object' ? payload : null;
     if (latestPayload && Object.prototype.hasOwnProperty.call(latestPayload, 'companions')) {
       latestCompanions = latestPayload.companions && typeof latestPayload.companions === 'object'
@@ -4398,6 +4426,7 @@ function installGameOverlay({
 
   function syncCompanions(companions) {
     if (disposed) return getState();
+    if (battleInactive && hasVisibleCompanionPayload(companions)) return getState();
     const nextCompanions = companions && typeof companions === 'object' ? companions : null;
     let nextJson = '';
     try {
@@ -4850,6 +4879,7 @@ function installGameOverlay({
     updatePrefs,
     syncPayload,
     syncCompanions,
+    updateBattleFeed,
     setPreferredClient,
     handleViewportUpdate,
     observeRoundFinish,

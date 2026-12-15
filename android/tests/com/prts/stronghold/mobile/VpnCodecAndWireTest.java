@@ -300,9 +300,76 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.resetMatch();
     }
 
+    private static void testOverlayMatchExit() throws Exception {
+        java.lang.reflect.Field field = OverlayService.class.getDeclaredField("frames");
+        field.setAccessible(true);
+        OverlayFrameState frames = (OverlayFrameState) field.get(null);
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.setStatus(true, "running", "");
+        StrongholdWireDecoder.Event phase = new StrongholdWireDecoder.Event("phase");
+        phase.round = 15;
+        phase.phase = "boss";
+        phase.selfUid = 2;
+        phase.bossHp = 10000;
+        phase.stageSeed = 100;
+        BattleCaptureState.accept(phase);
+        BattleCaptureState.TelemetrySnapshot boss = BattleCaptureState.buildTelemetrySnapshot();
+        check(frames.live(boss) && boss.boss != null && OverlayService.resolveActiveMatchRound(boss, 0) == 15,
+            "live R15 boss reaches the overlay");
+
+        phase.phase = "end";
+        BattleCaptureState.accept(phase);
+        BattleCaptureState.TelemetrySnapshot end = BattleCaptureState.buildTelemetrySnapshot();
+        BattleCaptureState.TelemetrySnapshot idle = frames.forDisplay(end);
+        check(idle.vpnRunning && idle.currentRound == 0 && idle.selfSeat == 0 && idle.boss == null
+            && idle.cumulativeLeak == null && idle.recentLogs.isEmpty() && idle.selfShopGoods.isEmpty()
+            && idle.selfOwnedCounts.isEmpty() && idle.selfGoldenNames.isEmpty()
+            && OverlayService.resolveActiveMatchRound(end, 15) == 0, "settlement has no previous match HUD");
+        frames.observe(boss);
+        check(!frames.live(boss) && !frames.shopLive(boss) && frames.forDisplay(boss).currentRound == 0,
+            "late throttled boss frame cannot revive settlement");
+        org.json.JSONObject report = new org.json.JSONObject(BattleCaptureState.json());
+        check(report.getInt("round") == 15 && "end".equals(report.getString("phase")),
+            "display reset keeps the archived round and phase");
+
+        StrongholdWireDecoder.Event opening = new StrongholdWireDecoder.Event("phase");
+        opening.phase = "prep";
+        opening.round = 1;
+        opening.selfUid = 1;
+        opening.stageSeed = 101;
+        BattleCaptureState.accept(opening);
+        byte[] prep = buildPrep306(1, 1, new int[]{10}, new int[]{9101}, new int[1][0],
+            new int[]{65537}, new int[0], new int[0], 9101);
+        BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, prep));
+        BattleCaptureState.TelemetrySnapshot shop = BattleCaptureState.buildTelemetrySnapshot();
+        check(frames.shopLive(shop) && !shop.selfShopGoods.isEmpty() && !shop.selfOwnedCounts.isEmpty()
+            && OverlayService.resolveActiveMatchRound(shop, 15) == 1, "new R1 opens a fresh shelf");
+        BattleCaptureState.noteGameConnectionClosed();
+        check(!frames.live(shop) && frames.forDisplay(shop).selfShopGoods.isEmpty()
+            && BattleCaptureState.buildTelemetrySnapshot().selfShopGoods.isEmpty(), "disconnect clears the entire shelf");
+        opening.stageSeed = 102;
+        BattleCaptureState.accept(opening);
+        BattleCaptureState.TelemetrySnapshot next = BattleCaptureState.buildTelemetrySnapshot();
+        check(frames.live(next) && !frames.shopLive(shop) && next.selfOwnedCounts.isEmpty()
+            && next.selfShopGoods.isEmpty(), "R1 to R1 clears previous pieces and rejects old shelf");
+        BattleCaptureState.setStatus(false, "idle", "");
+        BattleCaptureState.TelemetrySnapshot stopped = BattleCaptureState.buildTelemetrySnapshot();
+        check(!frames.live(next) && !frames.forDisplay(stopped).vpnRunning
+            && OverlayService.resolveActiveMatchRound(stopped, 15) == 0, "stopped capture ignores pending round");
+        BattleCaptureState.setStatus(true, "running", "");
+        check(frames.forDisplay(BattleCaptureState.buildTelemetrySnapshot()).currentRound == 0,
+            "status-only restart cannot reopen the retained round");
+        opening.round = 2;
+        BattleCaptureState.accept(opening);
+        check(frames.live(BattleCaptureState.buildTelemetrySnapshot()), "new game data reopens HUD");
+        BattleCaptureState.setStatus(false, "idle", "");
+        BattleCaptureState.resetMatch();
+    }
+
     public static void main(String[] args) throws Exception {
         testSelfShopTelemetry();
         testShopSnapshotDelivery();
+        testOverlayMatchExit();
         // 1. PacketCodec IPv4 + TCP (含 MSS 选项) 与 UDP 往返校验
         int clientIp = (10 << 24) | (215 << 16) | (173 << 8) | 1;
         int serverIp = (47 << 24) | (100 << 16) | (1 << 8) | 2;

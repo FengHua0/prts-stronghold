@@ -1146,12 +1146,18 @@ export default function HudStripApp({
   };
 
   const parsed = useMemo(() => {
+    if (!state.report || state.reportEnded || (!previewState && state.status !== 'listening')) return null;
     try {
-      return state.report ? readBattleReport(state.report, { assumeCurrentSeason: true }) : null;
+      const report = readBattleReport(state.report, { assumeCurrentSeason: true });
+      if (['end', 'idle', 'lobby', 'result'].includes(report.livePhase ?? '')
+        || report.rounds.at(-1)?.phase === 'end'
+        || report.rounds.some(row => row.number === report.current && row.phase === 'end')) return null;
+      return report;
     } catch {
       return null;
     }
-  }, [state.report]);
+  }, [previewState, state.report, state.reportEnded, state.status]);
+  const isLiveHudReport = parsed !== null;
 
   const latestReportRound = parsed?.rounds.at(-1);
   const latestRoundSettled = Boolean(
@@ -1169,7 +1175,7 @@ export default function HudStripApp({
     ? (latestRoundSettled && latestReportRound.number < modeMax
         ? (state.guide.round > latestReportRound.number ? state.guide.round : latestReportRound.number + 1)
         : latestReportRound.number)
-    : (state.guide.round || 1);
+    : (parsed ? state.guide.round || 1 : 1);
   const roundNo = parsed?.current || fallbackReportRound || 1;
   const activeRound = parsed?.rounds.find(r => r.number === roundNo) ?? latestReportRound;
   const soloMode = isSoloMode(parsed?.mode);
@@ -1635,7 +1641,6 @@ export default function HudStripApp({
   const dock: HudDockPosition = state.dock ?? localDock;
   const leftMode: HudLeftCompanionMode = state.leftMode ?? localLeftMode;
   const leftEnabled = leftMode !== 'off';
-  const isGhostDrag = Boolean(gameOverlayState?.dragging);
 
   useEffect(() => {
     if (state.dock) setLocalDock(state.dock);
@@ -1722,14 +1727,22 @@ export default function HudStripApp({
   const lastPersistedMatchKeyRef = useRef<string>(savedHudV2?.matchKey ?? '');
   useEffect(() => {
     if (!isRibbonV2 || previewState) return;
-    if (matchKey && lastPersistedMatchKeyRef.current && matchKey !== lastPersistedMatchKeyRef.current) {
+    if (lastPersistedMatchKeyRef.current && matchKey !== lastPersistedMatchKeyRef.current) {
       setGlobalPhaseOverride(null);
       setSelectedStackBondId('');
       setLeakCumulative(true);
       setLeakSelectedRound(1);
+      setR1GuardDismissedKey(null);
+      setExpandedBondSeat(null);
+      setHoveredStackRound(null);
+      setPinnedStackRound(null);
+      if (!isLiveHudReport) {
+        setTelemSubView('auto');
+        setDpsSub('team');
+      }
     }
-    if (matchKey) lastPersistedMatchKeyRef.current = matchKey;
-  }, [isRibbonV2, matchKey, previewState]);
+    lastPersistedMatchKeyRef.current = matchKey;
+  }, [isLiveHudReport, isRibbonV2, matchKey, previewState]);
   useEffect(() => {
     if (!isRibbonV2 || previewState) return;
     writeSavedHudV2Session({
@@ -1762,7 +1775,6 @@ export default function HudStripApp({
     targetTierFilter,
     telemSubView,
   ]);
-  const isLiveHudReport = Boolean(parsed) && (Boolean(previewState) || state.status === 'listening');
   const r1LoadoutMismatches = useMemo(
     () => computeR1LoadoutMismatches({
       report: parsed,
@@ -1814,7 +1826,7 @@ export default function HudStripApp({
   }, [activeStackCurve?.bondId, matchKey]);
 
   const effectiveRibbonRound = Math.max(1, Math.min(15, roundNo));
-  const isRibbonBossRound = effectiveRibbonRound >= 14 || activeRound?.phase === 'boss' || bossRoundSet.has(effectiveRibbonRound);
+  const isRibbonBossRound = isLiveHudReport && (effectiveRibbonRound >= 14 || activeRound?.phase === 'boss' || bossRoundSet.has(effectiveRibbonRound));
   const livePhaseLower = (parsed?.livePhase ?? '').toLowerCase();
   const isLiveBossCombat = Boolean(
     parsed
@@ -2240,14 +2252,6 @@ export default function HudStripApp({
     setStorageTick(t => t + 1);
   };
 
-  // Ghost drag: keep renderer & main-process passthrough state strictly in sync
-  useEffect(() => {
-    if (!isRibbonV2) return;
-    if (!previewState && !isSafeGpu && hudApi?.setPassthrough) {
-      engageAutoPassthrough(isGhostDrag);
-    }
-  }, [hudApi, isGhostDrag, isRibbonV2, isSafeGpu, previewState]);
-
   const setRibbonExpandedAnimated = (next: boolean, opts?: { preserveTab?: boolean }) => {
     if (closeAnimTimerRef.current !== null) {
       window.clearTimeout(closeAnimTimerRef.current);
@@ -2311,8 +2315,7 @@ export default function HudStripApp({
     };
   }, [companionCalOpen, isRibbonV2, ribbonExpanded]);
 
-  // HUD 2.0 unified-width tight window sizing (identical width collapsed & expanded so buttons never shift;
-  // click-through is enabled ONLY during in-game operator ghost-drag or explicit manual lock)
+  // Keep the same width when collapsed and expanded so buttons never shift.
   useEffect(() => {
     if (!isRibbonV2 || previewState || !hudApi || !state.open) return;
     lastRibbonSizeKeyRef.current = '';
@@ -2335,7 +2338,7 @@ export default function HudStripApp({
         }
       }
       if (!isSafeGpu && !manualLockedRef.current && hasNativePassthrough) {
-        engageAutoPassthrough(isGhostDrag);
+        engageAutoPassthrough(false);
       }
     };
 
@@ -2378,7 +2381,6 @@ export default function HudStripApp({
     hasNativeContentHeight,
     hasNativePassthrough,
     hudApi,
-    isGhostDrag,
     isLiteBrand,
     isRibbonV2,
     isSafeGpu,
@@ -2466,7 +2468,7 @@ export default function HudStripApp({
 
   if (isRibbonV2) {
     const ribbonLevelNum = parsed ? liveShopLevel : (activeCompPace?.recommendedTier ?? (effectiveRibbonRound >= 13 ? 6 : effectiveRibbonRound >= 10 ? 5 : 4));
-    const ribbonRoundLabel = isRibbonBossRound
+    const ribbonRoundLabel = !isLiveHudReport ? '待开局' : isRibbonBossRound
       ? `R${String(effectiveRibbonRound).padStart(2, '0')}·BOSS`
       : `R${String(effectiveRibbonRound).padStart(2, '0')}·${ribbonLevelNum}本`;
     const effectiveTabV2: HudRibbonTab = resolveHudV2EffectiveTab(ribbonTab, isLiteBrand);
@@ -3621,15 +3623,15 @@ export default function HudStripApp({
         {/* Unified PRTS Tactical HUD Terminal Shell (Compact Ribbon when collapsed, Full-Width Flush Panel when expanded) */}
         <div
           ref={shellRef}
-          className={`d-hud-v2-shell${ribbonExpanded ? ' is-expanded' : ''}${isGhostDrag ? ' is-ghost-drag' : ''}`}
+          className={`d-hud-v2-shell${ribbonExpanded ? ' is-expanded' : ''}`}
         >
           {/* Unified Top Header / Collapsed Top-Edge Ribbon (Draggable with Auto Position Memory) */}
           <div
             ref={ribbonRef}
-            className={`d-hud-v2-ribbon${isGhostDrag ? ' is-ghost-drag' : ''}${isLiveBossRibbon ? ' is-boss-live' : ''}`}
+            className={`d-hud-v2-ribbon${isLiveBossRibbon ? ' is-boss-live' : ''}`}
             data-testid="hud-v2-ribbon"
             data-dock={dock}
-            data-stage={isLiveBossRibbon ? 'boss' : isLiveCombatLeakRibbon ? 'combat' : 'prep'}
+            data-stage={!isLiveHudReport ? 'idle' : isLiveBossRibbon ? 'boss' : isLiveCombatLeakRibbon ? 'combat' : 'prep'}
           >
             <span className="d-hud-v2-brand" title="按住此处或标题栏拖动位置（自动记忆）">
               <span className="d-hud-v2-grip" aria-hidden="true">⋮⋮</span>
@@ -3778,11 +3780,11 @@ export default function HudStripApp({
               <span
                 className={`d-hud-v2-prep-solo${hasPoolAlertConcurrency ? ' is-compact' : ''}`}
                 data-testid="hud-v2-prep-solo"
-                title={`当前 ${prepReadyState.readyCount}/${prepReadyState.aliveCount} 席已就绪，仅剩 ${prepReadyState.soloBottleneckSeat}席未准备`}
+                title={`当前 ${prepReadyState.readyCount}/${prepReadyState.aliveCount} 人已就绪，仅剩 ${prepReadyState.soloBottleneckSeat}号未准备`}
               >
                 {hasPoolAlertConcurrency
-                  ? `${prepReadyState.readyCount}/${prepReadyState.aliveCount}·等${prepReadyState.soloBottleneckSeat}席`
-                  : `${prepReadyState.readyCount}/${prepReadyState.aliveCount} · ${prepReadyState.soloBottleneckSeat}席未准备`}
+                  ? `${prepReadyState.readyCount}/${prepReadyState.aliveCount}·等${prepReadyState.soloBottleneckSeat}号`
+                  : `${prepReadyState.readyCount}/${prepReadyState.aliveCount} · ${prepReadyState.soloBottleneckSeat}号未准备`}
               </span>
             )}
 
@@ -3860,7 +3862,7 @@ export default function HudStripApp({
 
           {showPrepRemindersBar && (
             <div
-              className={`d-hud-v2-prep-rem-bar${isGhostDrag ? ' is-ghost-drag' : ''}`}
+              className="d-hud-v2-prep-rem-bar"
               role="status"
               data-testid="hud-v2-prep-reminders-bar"
             >
@@ -3912,7 +3914,7 @@ export default function HudStripApp({
           {ribbonCardMounted && (
             <section
               ref={cardRef}
-              className={`d-hud-v2-card${ribbonClosing ? ' is-closing' : ' is-opening'}${isGhostDrag ? ' is-ghost-drag' : ''}`}
+              className={`d-hud-v2-card${ribbonClosing ? ' is-closing' : ' is-opening'}`}
               data-testid="hud-v2-card"
               data-dock={dock}
             >

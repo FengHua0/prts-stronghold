@@ -1963,7 +1963,7 @@ test('SeatTelemetryStrip renders 4-state prep badges only during live prep and e
     focusSeat: 1,
     live: true,
   }));
-  assert.match(liveHtml, /准备进度 3\/4 · 2席未准备/);
+  assert.match(liveHtml, /准备进度 3\/4 · 2号未准备/);
   assert.match(liveHtml, /data-testid="seat-prep-badge-1"[^>]*data-prep-state="ready"[^>]*>✓ 就绪/);
   assert.match(liveHtml, /data-testid="seat-prep-badge-2"[^>]*data-prep-state="unready_solo"[^>]*>未准备</);
   assert.match(liveHtml, /data-prep-solo="true"/);

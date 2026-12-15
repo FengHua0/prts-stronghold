@@ -904,12 +904,9 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
           latestClientSource = feed?.clientSource || 'none';
           latestMumuWindow = feed?.mumuWindow || null;
 
-          hudOverlay?.updateBattleFeed(feed);
+          hudOverlay?.updateBattleFeed(feed.reportEnded ? { ...feed, report: null } : feed);
           gameOverlay?.setPreferredClient?.(latestClientSource);
-          gameOverlay?.observeRoundFinish?.(feed?.report?.capture);
-          if (!feed?.report) {
-            gameOverlay?.syncCompanions?.(null);
-          }
+          gameOverlay?.updateBattleFeed(feed);
           lanSync?.updateBattleFeed(feed);
 
           if (product.mode === 'telemetry') {

@@ -185,7 +185,7 @@ export function SeatTelemetryStrip({
         >
           <span>
             准备进度 {prepReady.readyCount}/{prepReady.aliveCount}
-            {prepReady.soloBottleneckSeat !== null ? ` · ${prepReady.soloBottleneckSeat}席未准备` : ''}
+            {prepReady.soloBottleneckSeat !== null ? ` · ${prepReady.soloBottleneckSeat}号未准备` : ''}
           </span>
         </div>
       )}

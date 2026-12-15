@@ -303,6 +303,19 @@ final class BattleCaptureState {
             this.boss = boss;
             this.recentLogs = recentLogs != null ? recentLogs : Collections.<EventLogEntry>emptyList();
         }
+
+        boolean inMatch() {
+            return vpnRunning && currentRound > 0 && !"idle".equals(phase) && !"lobby".equals(phase)
+                && !"end".equals(phase) && !"result".equals(phase);
+        }
+
+        // 仅给悬浮窗退回待机态，归档和复盘继续读取完整战报。
+        TelemetrySnapshot standby() {
+            return new TelemetrySnapshot(vpnRunning, 0, "idle", 0, -1, -1,
+                0, Collections.emptyList(), Collections.emptyList(), Collections.emptyList(), false,
+                null, null, null, Collections.emptyList(), "", Collections.emptyList(),
+                Collections.emptyMap(), Collections.emptySet(), stateVersion);
+        }
     }
 
     private static final class HelpKillRecord {
@@ -1102,7 +1115,8 @@ final class BattleCaptureState {
         if (team && (stageSeed != 0 || currentRound > 0)) clearMatch();
         if ("phase".equals(ev.kind) || team) {
             boolean newSeed = ev.messageId == 300 && ev.stageSeed != 0 && stageSeed != 0 && ev.stageSeed != stageSeed;
-            boolean openingReset = ev.round == 1 && currentRound > 1 && ("prep".equals(ev.phase) || "special_prep".equals(ev.phase));
+            boolean openingReset = ev.round == 1 && (currentRound > 1 || "end".equals(phase))
+                && ("prep".equals(ev.phase) || "special_prep".equals(ev.phase));
             if (newSeed || openingReset) {
                 clearMatch();
                 matchSerial = ++lastMatchSerial;
@@ -1491,7 +1505,8 @@ final class BattleCaptureState {
             selfShopGoods = goods;
             shouldPushOverlay = true;
         }
-        if (currentRound > 0 && currentRound != prevRound) {
+        if ("end".equals(phase)) selfShopGoods = Collections.emptyList();
+        if (currentRound > 0 && currentRound != prevRound && !"end".equals(phase)) {
             try { OverlayService.notifyObservedRound(currentRound); } catch (Throwable ignored) {}
         }
         if (shouldPushOverlay) {

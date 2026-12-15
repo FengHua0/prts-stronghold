@@ -1111,12 +1111,7 @@ public class OverlayService extends Service {
     }
 
     static int resolveActiveMatchRound(BattleCaptureState.TelemetrySnapshot snap, int pendingRound) {
-        if (snap != null && snap.currentRound >= 1 && snap.currentRound <= 15) {
-            String p = snap.phase == null ? "" : snap.phase.trim().toLowerCase(Locale.ROOT);
-            if (!"idle".equals(p) && !"lobby".equals(p)) {
-                return snap.currentRound;
-            }
-        }
+        if (snap != null) return snap.inMatch() && snap.currentRound <= 15 ? snap.currentRound : 0;
         return (pendingRound >= 1 && pendingRound <= 15) ? pendingRound : 0;
     }
 
@@ -1827,22 +1822,34 @@ public class OverlayService extends Service {
 
     static void updateTelemetrySnapshot(final BattleCaptureState.TelemetrySnapshot snap) {
         frames.observe(snap);
-        if (snap == null || !snap.vpnRunning) {
-            // A fast restart can replace the trailing stop within the throttle window.
+        if (snap == null || !snap.inMatch()) {
+            // Never let a coalesced live tail overwrite a settlement or a fast restart.
+            MainHolder.TELEMETRY_THROTTLE.reset();
             mainHandler().post(() -> applyTelemetrySnapshotOnMain(snap));
             return;
         }
         MainHolder.TELEMETRY_THROTTLE.submit(snap);
     }
 
-    private static void applyTelemetrySnapshotOnMain(final BattleCaptureState.TelemetrySnapshot snap) {
+    private static void applyTelemetrySnapshotOnMain(final BattleCaptureState.TelemetrySnapshot incoming) {
         BattleCaptureState.TelemetrySnapshot previous = liveTelemetry;
-        if (snap != null && previous != null && snap.stateVersion < previous.stateVersion) return;
+        if (incoming != null && previous != null && incoming.stateVersion < previous.stateVersion) return;
+        frames.observe(incoming);
+        BattleCaptureState.TelemetrySnapshot snap = frames.forDisplay(incoming);
         boolean interrupted = previous != null && previous.vpnRunning && (snap == null || !snap.vpnRunning
                 || snap.currentRound < previous.currentRound);
         if (interrupted) resetVisualFits();
-        frames.observe(snap);
         liveTelemetry = snap;
+        if (snap == null || !snap.inMatch()) {
+            pendingRound = pendingTier = pendingPrevTier = 0;
+            pendingGrabHint = pendingProgress = pendingBanWarning = pendingLoadoutHint = pendingDetail = "";
+            if (active != null) {
+                active.finishHiddenUntil = 0L;
+                active.detailQuickHidden = false;
+                if (active.leftCompanionView != null) active.leftCompanionView.removeAllViews();
+                if (active.shopOverlayView != null) active.shopOverlayView.matches = Collections.emptyMap();
+            }
+        }
         if (active != null) active.lastSyncedCaptureVersion = snap == null ? -1L : snap.stateVersion;
         boolean roundChanged = snap == null || previous == null || snap.currentRound != previous.currentRound;
         if (roundChanged && active != null) active.stripManualStepped = false;
@@ -1865,7 +1872,7 @@ public class OverlayService extends Service {
                     && (interrupted || !frames.live(snap) || "end".equals(snap.phase))) {
                 active.endCalibration("对局已结束，取点已取消");
             }
-            active.refreshStripAndBallContent();
+            if (active.hudInitialized) active.refreshStripAndBallContent();
         }
     }
 
@@ -2012,11 +2019,7 @@ public class OverlayService extends Service {
         hiddenForCapture = false;
         ensureHudPrefsLoaded(this);
         updateForegroundNotification();
-        if (BattleCaptureState.isRunning()) {
-            liveTelemetry = BattleCaptureState.buildTelemetrySnapshot();
-            frames.observe(liveTelemetry);
-            lastSyncedCaptureVersion = liveTelemetry.stateVersion;
-        }
+        applyTelemetrySnapshotOnMain(BattleCaptureState.buildTelemetrySnapshot());
         if (!hudInitialized) {
             OVERLAY_WINDOWS.sweepAll(windowHost, true);
             firstFrame.skipped = false;
@@ -2679,7 +2682,7 @@ public class OverlayService extends Service {
         ribbonCompTitle.setMaxWidth(!landscape ? dp(82) : (usableWidth >= dp(720) ? dp(112) : dp(72)));
 
         // 宽屏横屏下展示最多 2 枚本回合重点拿牌芯片，内容未变时不重建视图避免打断触控
-        boolean showChips = landscape && !liteMode && hasComp && usableWidth >= dp(760)
+        boolean showChips = activeRound > 0 && landscape && !liteMode && hasComp && usableWidth >= dp(760)
             && !pendingGrabHint.isEmpty() && !pendingGrabHint.contains("已齐");
         String chipsKey = showChips ? (pal.accent + "|" + pendingGrabHint) : "NONE";
         if (!chipsKey.equals(lastRibbonChipsKey)) {
@@ -3027,7 +3030,7 @@ public class OverlayService extends Service {
     }
 
     private void detachLeftCompanion() {
-        if (leftCompanionView != null) leftCompanionView.setVisibility(View.INVISIBLE);
+        if (leftCompanionView != null) leftCompanionView.setVisibility(View.GONE);
         removeOverlayWindow(leftCompanionView, false);
         if (shopOverlayParams == null) removeFirstFrameBar();
         reconcilePassThroughOverlayAlphas(null, null);
@@ -3639,6 +3642,7 @@ public class OverlayService extends Service {
     }
 
     private void detachShopOverlay() {
+        if (shopOverlayView != null) shopOverlayView.setVisibility(View.GONE);
         removeOverlayWindow(shopOverlayView, true);
         shopOverlayParams = null;
         if (firstFrameBar != null && !visiblePickWindow(leftCompanionView)) removeFirstFrameBar();
@@ -4179,6 +4183,7 @@ public class OverlayService extends Service {
         lp.alpha = reconcilePassThroughOverlayAlphas(null, bounds);
         shopOverlayParams = lp;
         try {
+            shopOverlayView.setVisibility(View.VISIBLE);
             addOrUpdateOverlayWindow(shopOverlayView, lp);
             reconcilePassThroughOverlayAlphas(null, null);
             shopOverlayView.invalidate();

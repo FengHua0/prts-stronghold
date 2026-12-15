@@ -41,7 +41,6 @@ export interface GameOverlayAppProps {
   initialPayload?: GameOverlayRenderPayload | null;
   initialCompanions?: HudCompanionOverlayPayload | null;
   initialCalibrationPreview?: boolean;
-  initialDragging?: boolean;
   initialShopUiVisible?: boolean;
   initialCompanionUiVisible?: boolean;
   initialShopEnabled?: boolean;
@@ -170,7 +169,6 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   initialPayload,
   initialCompanions,
   initialCalibrationPreview,
-  initialDragging = false,
   initialShopUiVisible = true,
   initialCompanionUiVisible = true,
   initialShopEnabled = true,
@@ -197,7 +195,6 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   const [companionUiVisible, setCompanionUiVisible] = useState<boolean>(initialCompanionUiVisible);
   const [shopEnabled, setShopEnabled] = useState<boolean>(initialShopEnabled);
   const [demoGrid, setDemoGrid] = useState(isDemo && (initialCalibrationPreview ?? queryDemo.initialCal));
-  const [isDragging, setIsDragging] = useState<boolean>(initialDragging);
   const [viewport, setViewport] = useState<{ width: number; height: number }>(() =>
     resolveInitialViewport(initialViewport),
   );
@@ -350,9 +347,6 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       if (!alive || !state) return;
       setSceneGuard(Boolean(state.sceneGuard));
       syncCalibrationState(state);
-      if (typeof state.dragging === 'boolean') {
-        setIsDragging(state.dragging);
-      }
       if (typeof state.shopUiVisible === 'boolean') {
         applyShopVisibility(state.shopUiVisible, Boolean(state.sceneGuard) || state.shopInsets === null);
       }
@@ -420,9 +414,6 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       }
       if (typeof envelope.viewport?.companionUiVisible === 'boolean') {
         applyCompanionVisibility(envelope.viewport.companionUiVisible, envelope.viewport.sceneGuard);
-      }
-      if (typeof envelope.dragging === 'boolean') {
-        setIsDragging(envelope.dragging);
       }
       const nextScale = resolveOverlayEnvelopeUiScale(envelope);
       if (nextScale !== null) {
@@ -514,7 +505,6 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
             data-testid="overlay-left-companions"
             data-bar-style={companions.style}
             data-view={companions.view}
-            data-dragging={isDragging ? '1' : '0'}
           >
             {(() => {
               const finiteNonNeg = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0);
@@ -846,7 +836,6 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       <div
         className="go-shop-layer"
         data-layer="shop"
-        data-dragging={isDragging ? '1' : '0'}
       >
         {/* Active shop card highlight frames */}
         {activeMarkers.map(marker => {

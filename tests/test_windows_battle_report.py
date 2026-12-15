@@ -3225,7 +3225,62 @@ class MumuCaptureDetectionTests(unittest.TestCase):
         self.assertEqual(called, [])
         self.assertEqual(inspector.status, 'standby')
 
-    def test_segments_self_heals_transient_open_and_npcap_reset_and_skips_pc_loopback(self):
+    def test_npcap_loopback_without_bound_address_is_only_used_for_loopback(self):
+        import ctypes as ct
+        import socket
+        from electron.prts_battle_core.npcap_input import _Device, _device_for
+
+        device = _Device(name=b'\\Device\\NPF_Loopback')
+
+        class Devices:
+            def pcap_findalldevs(self, dest, error):
+                ct.cast(dest, ct.POINTER(ct.POINTER(_Device)))[0] = ct.pointer(device)
+                return 0
+
+            def pcap_freealldevs(self, devices):
+                pass
+
+        lib = Devices()
+        self.assertEqual(device.name, _device_for(lib, socket.inet_aton('127.0.0.1'), None))
+        self.assertIsNone(_device_for(lib, socket.inet_aton('198.18.0.1'), None))
+        device.name = b'\\Device\\NPF_OTHER'
+        self.assertIsNone(_device_for(lib, socket.inet_aton('127.0.0.1'), None))
+
+    def test_segments_uu_loopback_and_external_receive_only_game_connections(self):
+        import socket
+        from unittest.mock import Mock
+        from electron.prts_battle_core.npcap_input import NpcapReceiver, ipv4_payload
+
+        uu = (('127.0.0.1', 50857), ('127.0.0.1', 1111))
+        payload = settle_frame(3, 0)
+        ip = socket.inet_aton(uu[0][0])
+
+        def downlink(port):
+            ipv4 = struct.pack('!BBHHHBBH4s4s', 0x45, 0, 40 + len(payload), 0, 0, 64, 6, 0, ip, ip)
+            tcp = struct.pack('!HHIIBBHHH', 1111, port, 100, 10, 0x50, 0x18, 1024, 0, 0)
+            return ipv4_payload(b'\x02\0\0\0' + ipv4 + tcp + payload, 0)
+
+        loopback, external = Mock(spec=NpcapReceiver), Mock(spec=NpcapReceiver)
+        loopback.recv.side_effect = [downlink(50858), downlink(50857), None]
+        external.recv.return_value = None
+        adapters = {uu[0][0]: loopback, OLD[0][0]: external}
+        statuses = []
+        with patch('electron.prts_battle_core.windows_capture.list_process_map', return_value={101: 'arknights.exe'}), \
+             patch('electron.prts_battle_core.windows_capture.game_connections', return_value={uu, OLD}), \
+             patch('electron.prts_battle_core.windows_capture.open_receiver', side_effect=adapters.__getitem__) as opened, \
+             redirect_stderr(io.StringIO()):
+            stream = segments(Event(), statuses.append)
+            try:
+                packet, direction = next(stream)
+                self.assertEqual((uu[1], uu[0], payload, 'down'), (packet.src, packet.dst, packet.payload, direction))
+                self.assertEqual('listening', statuses[-1])
+                self.assertEqual(set(adapters), {call.args[0] for call in opened.call_args_list})
+            finally:
+                stream.close()
+        loopback.close.assert_called_once()
+        external.close.assert_called_once()
+
+    def test_segments_clash_loopback_cools_down_while_tun_self_heals(self):
         from electron.prts_battle_core.npcap_input import NpcapReceiver
 
         class _FlakyNpcap(NpcapReceiver):
@@ -3245,13 +3300,16 @@ class MumuCaptureDetectionTests(unittest.TestCase):
             (('127.0.0.1', 50857), ('127.0.0.1', 7897)),
             (('198.18.0.1', 64944), ('106.14.143.69', 6100)),
         }
-        opened_ips = []
+        attempts = []
         flaky = _FlakyNpcap(fail_recv=True)
         healthy = _FlakyNpcap(fail_recv=False)
         open_plan = iter([OSError('TUN initializing'), flaky, healthy])
+        now = 0.0
 
         def fake_open(addr):
-            opened_ips.append(addr)
+            attempts.append((addr, now))
+            if addr.startswith('127.'):
+                raise OSError('No loopback adapter')
             nxt = next(open_plan)
             if isinstance(nxt, Exception):
                 raise nxt
@@ -3259,29 +3317,34 @@ class MumuCaptureDetectionTests(unittest.TestCase):
 
         stopped = Event()
         statuses = []
-        times = iter([0.0, 0.3, 0.35, 0.65, 0.7])
         with patch('electron.prts_battle_core.windows_capture.list_process_map', return_value={101: 'arknights.exe'}), \
              patch('electron.prts_battle_core.windows_capture.game_connections', return_value=pc_conns), \
-             patch('electron.prts_battle_core.windows_capture.monotonic', side_effect=lambda: next(times, 1.0)), \
+             patch('electron.prts_battle_core.windows_capture.monotonic', side_effect=lambda: now), \
              patch('electron.prts_battle_core.windows_capture.open_receiver', side_effect=fake_open), \
              patch.object(stopped, 'wait', return_value=False), \
              redirect_stderr(io.StringIO()):
             stream = segments(stopped, statuses.append)
             try:
-                # Tick 1: open_receiver fails transiently -> stays connecting (does NOT raise OSError/exit!)
                 self.assertIsNone(next(stream))
                 self.assertEqual(statuses[-1], 'connecting')
-                # Tick 2: open_receiver returns flaky Npcap -> listening -> recv raises OSError -> immediately recovers via open_receiver(healthy)!
+                now = 0.5
                 self.assertIsNone(next(stream))
                 self.assertEqual(statuses[-1], 'listening')
                 self.assertTrue(flaky.closed)
-                # Tick 3: healthy receiver continues normally
+                for now in (1.0, 2.0, 14.0, 15.0, 15.5, 16.0):
+                    self.assertIsNone(next(stream))
+                    self.assertEqual('listening', statuses[-1])
+                self.assertEqual([0.0, 0.5, 15.5], [t for ip, t in attempts if ip.startswith('127.')])
+                self.assertEqual([0.0, 0.5, 0.5], [t for ip, t in attempts if ip == '198.18.0.1'])
+                # The remaining loopback must be retried immediately when the TUN disappears.
+                pc_conns.remove((('198.18.0.1', 64944), ('106.14.143.69', 6100)))
+                now = 16.5
                 self.assertIsNone(next(stream))
+                self.assertEqual(('127.0.0.1', 16.5), attempts[-1])
+                self.assertEqual('connecting', statuses[-1])
+                self.assertTrue(healthy.closed)
             finally:
                 stream.close()
-        # Never opened 127.0.0.1 when non-loopback 198.18.0.1 existed
-        self.assertEqual(opened_ips, ['198.18.0.1', '198.18.0.1', '198.18.0.1'])
-        self.assertTrue(healthy.closed)
 
     def test_non_stronghold_reassembly_overflow_does_not_kill_worker_as_incompatible(self):
         from electron.prts_battle_core.live import collect_reports

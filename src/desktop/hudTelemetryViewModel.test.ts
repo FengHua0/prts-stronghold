@@ -21,6 +21,7 @@ import {
   HUD_WAVE_ROW_MAX_ITEMS,
   buildHudBossTeamData,
   buildHudCompanionOverlayData,
+  computeMobilePrepReadyState,
   computeHudV2BossStageKey,
   computePrepReadyState,
   computePrepReminders,
@@ -1737,7 +1738,6 @@ test('HUD 2.0: GameOverlayApp renders left 4-teammate companion bars and hides s
     initialCompanions: companions,
     initialShopUiVisible: false,
     initialShopEnabled: true,
-    initialDragging: true,
   }));
   assert.match(combatHtml, /data-testid="overlay-left-companions"/);
   assert.match(combatHtml, /data-testid="overlay-avatar-frame-1"/);
@@ -1746,7 +1746,7 @@ test('HUD 2.0: GameOverlayApp renders left 4-teammate companion bars and hides s
   assert.match(combatHtml, />4本</);
   assert.match(combatHtml, />5本</);
   assert.match(combatHtml, /data-bar-style="minimal"/);
-  assert.match(combatHtml, /data-dragging="1"/);
+  assert.doesNotMatch(combatHtml, /data-dragging/);
   assert.match(combatHtml, /\/assets\/bonds\/yan\.png/);
   assert.match(combatHtml, /炎4撞/);
   assert.match(combatHtml, /兜\+2/);
@@ -2492,6 +2492,66 @@ test('3.1.2: computeR1LoadoutMismatches triggers only in full mode + guideLocked
   assert.deepEqual(computeR1LoadoutMismatches({ report: r1Report, liveView: false, guideLocked: true, workshopLineup: lineup, productMode: 'full' }), []);
 });
 
+test('HUD ignores stale boss and prep data after end, including an old R15 guide and a held mouse', async () => {
+  const { default: HudStripApp } = await import('./HudStripApp');
+  const { DEFAULT_SHOP_OVERLAY_PREFS } = await import('./shopTargetStore');
+  const report = {
+    capture: { match: 7, round: 15, self: 1, phase: 'boss' },
+    players: { 1: '甲', 2: '乙', 3: '丙' }, battle_config: { mode_id: 'mode_multi_hard' },
+    rounds: { 15: { phase: 'boss', boss_status: 'combat', boss_hp: 123, boss_damage: { 1: 7890 } } },
+    player_game_states: { 1: 3, 2: 2, 3: 3 }, player_conn_states: { 1: 1, 2: 1, 3: 1 },
+  };
+  const render = (raw: unknown, reportEnded = false) => renderToStaticMarkup(createElement(HudStripApp, {
+    previewState: { open: true, locked: false, shortcut: '', status: 'listening', dock: 'center', leftMode: 'auto',
+      guide: { compTitle: '', paceTip: '', round: 15 }, report: raw, reportEnded },
+    initialGameOverlayState: { ...DEFAULT_SHOP_OVERLAY_PREFS, available: true, safeGpu: false,
+      visible: true, hasVisibleContent: true, dragging: true, sceneGuard: true },
+    ribbonV2: true, initialExpanded: false,
+  }));
+  assert.match(render(report), /R15·BOSS/);
+  assert.doesNotMatch(render(report), /is-ghost-drag/);
+  const prep = { ...report, capture: { ...report.capture, match: 8, round: 1, phase: 'prep' }, rounds: { 1: { phase: 'prep' } } };
+  for (const html of [
+    render(null), render(report, true), render(prep, true), render({ ...report, reportEnded: true }),
+    render({ ...report, capture: { ...report.capture, ended: true } }),
+    render({ ...report, capture: { ...report.capture, phase: 'end' } }),
+    render({ ...report, rounds: { 15: { phase: 'end' } } }),
+  ]) {
+    assert.match(html, /data-stage="idle"/);
+    assert.match(html, /待开局/);
+    assert.doesNotMatch(html, /R15·BOSS|hud-v2-boss-ticker|hud-v2-prep-solo|hud-v2-combat-ticker/);
+  }
+  assert.match(render(prep), /2\/3 · 2号未准备/);
+});
+
+test('desktop and mobile count each living seat once, including disconnected seats', () => {
+  for (const alive of [4, 3, 2]) {
+    for (const missing of [[], [2], [1, 2], [3, 4]]) {
+      for (const conn of [1, 2, 3]) {
+        const seats = [1, 2, 3, 4].map(seat => ({
+          seat, hp: seat <= alive ? 20 : 0, eliminated: seat > alive,
+          connState: seat === 2 ? conn : 1, gameState: missing.includes(seat) ? 2 : 3,
+        }));
+        const waiting = seats.filter(s => !s.eliminated && (missing.includes(s.seat) || s.connState !== 1));
+        const desktop = readBattleReport({
+          capture: { match: 7, round: 5, self: 1, phase: 'prep' }, rounds: { 5: { phase: 'prep' } },
+          battle_config: { mode_id: 'mode_multi_hard' }, players: { 1: '甲', 2: '乙', 3: '丙', 4: '丁' },
+          hp: Object.fromEntries(seats.map(s => [s.seat, s.hp])),
+          player_game_states: Object.fromEntries(seats.map(s => [s.seat, s.gameState])),
+          player_conn_states: Object.fromEntries(seats.map(s => [s.seat, s.connState])),
+        }, { assumeCurrentSeason: true });
+        const summary = computePrepReadyState(desktop, { live: true });
+        assert.ok(summary);
+        assert.equal(summary.aliveCount, alive);
+        assert.equal(summary.readyCount + summary.unreadyCount, alive);
+        assert.equal(summary.unreadyCount, waiting.length);
+        assert.equal(summary.soloBottleneckSeat, waiting.length === 1 ? waiting[0].seat : null);
+        assert.deepEqual(computeMobilePrepReadyState({ running: true, phase: 'prep', seats }, { live: true }), summary);
+      }
+    }
+  }
+});
+
 test('prep ready 4-state badges, self-phase exit, and companion overlay integration', async () => {
   const makePrepReport = (overrides: Record<string, unknown> = {}) => readBattleReport({
     capture: { match: 700, round: 6, self: 1, phase: 'prep' },
@@ -2768,7 +2828,7 @@ test('HudStripApp v2 renders 3-waiting-1 ribbon chip, prep reminder bar, and sta
     initialExpanded: true,
     initialRibbonTab: 'stacks',
   }));
-  assert.match(stacksHtml, /data-testid="hud-v2-prep-solo"[^>]*>3\/4 · 2席未准备/);
+  assert.match(stacksHtml, /data-testid="hud-v2-prep-solo"[^>]*>3\/4 · 2号未准备/);
   assert.match(stacksHtml, /data-testid="hud-v2-prep-reminders-toggle"[^>]*>⚡ 主动技未用 \+1 ▴/);
   assert.match(stacksHtml, /data-testid="hud-v2-prep-reminders-bar"/);
   assert.match(stacksHtml, /⚡ 策略主动技可用（3费 · 0\/1）/);
@@ -3095,7 +3155,7 @@ test('HUD 2.0 prioritizes pool-alert chip when deck alerts concur with 3-waiting
   assert.doesNotMatch(html, /data-testid="hud-v2-comp-title"/);
   assert.match(html, /data-testid="hud-v2-pool-alert-chip"/);
   assert.match(html, /✕ 维什戴尔 库空\(0\/5\)/);
-  assert.match(html, /data-testid="hud-v2-prep-solo"[^>]*>3\/4·等3席/);
+  assert.match(html, /data-testid="hud-v2-prep-solo"[^>]*>3\/4·等3号/);
   assert.match(html, /data-testid="hud-v2-prep-reminders-toggle"[^>]*>⚡×2 ▴/);
 });
 
@@ -3145,7 +3205,7 @@ test('HUD 收起时 R1 只显示本阶段可拿的干员，空位不从终盘或
       },
       ribbonV2: true, initialExpanded: false, initialRibbonTab: 'round',
     }));
-    assert.match(html, /R01·1本/);
+    assert.match(html, /待开局/);
     return [...html.matchAll(/title="本回合优先拿牌：([^"]+)"/g)].map(m => m[1]);
   };
   assert.deepEqual(picks('aegir-clemencia-erosion'), ['幽灵鲨']);

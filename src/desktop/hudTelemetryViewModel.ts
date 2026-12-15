@@ -1688,6 +1688,7 @@ export interface PrepReadySeatBadge {
 
 export interface PrepReadySummary {
   readyCount: number;
+  unreadyCount: number;
   aliveCount: number;
   soloBottleneckSeat: ReportSeat | null;
   bySeat: Partial<Record<ReportSeat, PrepReadySeatBadge>>;
@@ -1706,25 +1707,9 @@ function computePrepReadyFromMaps(params: {
   );
   if (!hasAnySignal) return null;
 
-  let readyCount = 0;
-  const notReadySeats: ReportSeat[] = [];
-
-  for (const s of aliveSeats) {
-    const conn = connStates[s] ?? 1;
-    const gs = gameStates[s];
-    if (conn === 1 && gs === 3) {
-      readyCount += 1;
-    } else {
-      notReadySeats.push(s);
-    }
-  }
-
-  const soloBottleneckSeat: ReportSeat | null =
-    aliveSeats.length - readyCount === 1
-    && notReadySeats.length === 1
-    && (connStates[notReadySeats[0]] ?? 1) === 1
-      ? notReadySeats[0]
-      : null;
+  const notReadySeats = aliveSeats.filter(s => (connStates[s] ?? 1) !== 1 || gameStates[s] !== 3);
+  const unreadyCount = notReadySeats.length;
+  const soloBottleneckSeat = unreadyCount === 1 ? notReadySeats[0] : null;
 
   const bySeat: Partial<Record<ReportSeat, PrepReadySeatBadge>> = {};
   for (const s of aliveSeats) {
@@ -1744,7 +1729,8 @@ function computePrepReadyFromMaps(params: {
   }
 
   return {
-    readyCount,
+    readyCount: aliveSeats.length - unreadyCount,
+    unreadyCount,
     aliveCount: aliveSeats.length,
     soloBottleneckSeat,
     bySeat,

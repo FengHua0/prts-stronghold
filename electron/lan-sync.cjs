@@ -838,7 +838,7 @@ function installLanSync({ mainWindow, ipcMain, product, getUiRoot, builtinDistDi
       status: feed.status || payload.status,
       // Keep last finished report on secondary display until a brand-new live match arrives
       report: hasIncomingReport ? feed.report : payload.report,
-      reportEnded: hasIncomingReport ? false : Boolean(payload.report),
+      reportEnded: hasIncomingReport ? Boolean(feed.reportEnded) : Boolean(payload.report),
     };
     scheduleCloud();
   }

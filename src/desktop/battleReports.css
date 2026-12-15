@@ -1688,12 +1688,6 @@ html.prts-hud-safe-gpu #root {
   width: min(580px, 100vw);
 }
 
-.d-hud-v2-shell.is-ghost-drag {
-  opacity: 0.34 !important;
-  pointer-events: none !important;
-  border-style: dashed;
-}
-
 /* Row 1: Unified Top Tactical Bar (Consistent 30px height, zero shift on expand/collapse) */
 .d-hud-v2-ribbon {
   position: relative;
@@ -1715,11 +1709,6 @@ html.prts-hud-safe-gpu #root {
 
 .d-hud-v2-shell.is-expanded .d-hud-v2-ribbon {
   border-bottom-color: var(--hud2-line);
-}
-
-.d-hud-v2-ribbon.is-ghost-drag {
-  opacity: 0.34 !important;
-  pointer-events: none !important;
 }
 
 .d-hud-v2-brand {
@@ -2178,11 +2167,6 @@ html.prts-hud-safe-gpu #root {
   .d-hud-v2-card .d-hud-v2-body {
     animation: none;
   }
-}
-
-.d-hud-v2-card.is-ghost-drag {
-  opacity: 0.3 !important;
-  pointer-events: none !important;
 }
 
 /* Row 2: Unified Single-Row Sub-Navigation (Tabs Left + Terminal Controls Right) */
@@ -4988,11 +4972,6 @@ html.prts-hud-safe-gpu #root {
   line-height: 1.3;
   pointer-events: auto;
   -webkit-app-region: no-drag;
-}
-
-.d-hud-v2-prep-rem-bar.is-ghost-drag {
-  opacity: 0.3 !important;
-  pointer-events: none !important;
 }
 
 .d-hud-v2-prep-rem-items {

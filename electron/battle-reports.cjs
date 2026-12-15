@@ -132,6 +132,14 @@ function diagnosticsDialogTitle(product) {
   return product?.reportBrand?.diagnosticsTitle || 'PRTS · 战报诊断';
 }
 
+function reportEnded(report) {
+  const capture = report?.capture;
+  return report?.reportEnded === true || report?.ended === true || capture?.ended === true
+    || capture?.reportEnded === true || ['end', 'idle', 'lobby', 'result'].includes(capture?.phase)
+    || report?.phase === 'end' || report?.rounds?.[capture?.round]?.phase === 'end'
+    || Object.values(report?.rounds ?? {}).at(-1)?.phase === 'end';
+}
+
 function buildReportStructuralSignature(report, status) {
   if (!report || typeof report !== 'object') return `null|${status || ''}`;
   const capture = report.capture || {};
@@ -197,6 +205,7 @@ function buildReportStructuralSignature(report, status) {
     capture.phase ?? null,
     capture.self ?? null,
     capture.ended ?? null,
+    reportEnded(report),
     bc.mode_id ?? null,
     bc.stage_id ?? report.stage_id ?? null,
     bc.banned_bonds || null,
@@ -335,11 +344,14 @@ function installBattleReports({
 
   function emitReportUpdate(report, childRun, expired = false) {
     const prior = pendingCoalescedReport?.report ?? state.report;
-    if (!expired && report === null && prior?.capture?.continuity && prior.capture.phase !== 'end') {
+    if (!expired && report === null && prior?.capture?.continuity && !reportEnded(prior)) {
       // A transport close isn't a settlement. Keep the original deadline across repeated nulls.
       if (!pendingLeave) {
         pendingLeave = setTimeout(() => emitReportUpdate(null, childRun, true), 30000);
         pendingLeave.unref?.();
+        // Preserve the report for reconnection, but disarm both overlay writers now.
+        clearTelemetryCoalesce();
+        publish({ report: prior, reportRun: childRun });
       }
       return;
     }
@@ -357,6 +369,7 @@ function installBattleReports({
     const elapsed = now - lastReportPublishedAt;
     const structuralChanged = report === null
       || state.report === null
+      || state.reportEnded !== reportEnded(report)
       || nextSig !== lastReportStructuralSig;
 
     if (report === null && pendingCoalescedReport) {
@@ -384,6 +397,8 @@ function installBattleReports({
 
   function publish(patch) {
     state = { ...state, ...patch };
+    // A source/status change during worker restart must not reopen a retained report.
+    if ('report' in patch) state.reportEnded = Boolean(pendingLeave) || reportEnded(state.report);
     if (!mainWindow.isDestroyed()) mainWindow.webContents.send('battle-reports-state', state);
     if (typeof onPublish === 'function') {
       try { onPublish(state); } catch {}
@@ -637,7 +652,7 @@ function installBattleReports({
           // A single process/table refresh miss should not reset the HUD or ban sync.
           // Keep the original deadline even when waiting/connecting alternate.
           if (state.status === 'listening' && state.report?.capture?.continuity
-              && state.report.capture.phase !== 'end' && ['waiting', 'connecting'].includes(message.status)) {
+              && !state.reportEnded && ['waiting', 'connecting'].includes(message.status)) {
             transientStatus = message.status;
             if (!transientTimer) {
               transientTimer = setTimeout(() => {
@@ -666,7 +681,8 @@ function installBattleReports({
           if (parsedSource) publish(parsedSource);
         } else if (message?.kind === 'report'
           && (message.report === null || (message.report?.rounds && message.report?.capture))) {
-          emitReportUpdate(message.report, childRun);
+          const ended = message.reportEnded === true;
+          emitReportUpdate(ended && message.report ? { ...message.report, reportEnded: true } : message.report, childRun, ended);
         }
       }
       if (pending.length > MAX_REPORT) fail('overflow');
