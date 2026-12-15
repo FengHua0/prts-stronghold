@@ -16,3 +16,22 @@ function visible() {
 export function usePanelVisible() {
   return useSyncExternalStore(subscribe, visible, () => true);
 }
+
+export function pollWhileVisible(refresh: () => void, ms: number) {
+  let timer: number | undefined;
+  const sync = () => {
+    if (!visible()) {
+      window.clearInterval(timer);
+      timer = undefined;
+    } else if (timer === undefined) {
+      timer = window.setInterval(refresh, ms);
+      refresh();
+    }
+  };
+  const unsubscribe = subscribe(sync);
+  sync();
+  return () => {
+    unsubscribe();
+    window.clearInterval(timer);
+  };
+}

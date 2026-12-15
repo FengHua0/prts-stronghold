@@ -13,6 +13,7 @@ import {
   type PlazaSession,
 } from '../shared/plazaApi';
 import './plazaWidgets.css';
+import { pollWhileVisible } from '../mobile/usePanelVisible';
 
 interface CompCommentsPanelProps {
   compId: string;
@@ -70,8 +71,7 @@ export function CompCommentsPanel({
 
   useEffect(() => {
     if (cooldownRemainingSec <= 0) return;
-    const timer = window.setInterval(() => setNowTick(Date.now()), 5000);
-    return () => window.clearInterval(timer);
+    return pollWhileVisible(() => setNowTick(Date.now()), 5000);
   }, [cooldownRemainingSec > 0]);
 
   const loadComments = useCallback(async (signal?: AbortSignal, force = false) => {

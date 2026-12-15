@@ -4,6 +4,7 @@ import {createRoot} from 'react-dom/client';
 import {AppErrorBoundary} from './components/AppErrorBoundary';
 import {initDesktopTheme} from './desktop/desktopTheme';
 import {initFontScale} from './shared/fontScale';
+import {pollWhileVisible} from './mobile/usePanelVisible';
 import {BootSplashGate} from './shared/PrtsBootSplash';
 import './index.css';
 import './shared/fontScale.css';
@@ -67,9 +68,8 @@ if (!isGameOverlay && (desktopUpdates || mobileUpdates)) {
         try { applyRuntimeSeasonPatch(JSON.parse(mobileUpdates.getState()).activeData); }
         catch { /* 原生桥尚未就绪时保留当前目录。 */ }
       };
-      refresh();
-      const timer = window.setInterval(refresh, 5000);
-      import.meta.hot?.dispose(() => window.clearInterval(timer));
+      const disconnect = pollWhileVisible(refresh, 5000);
+      import.meta.hot?.dispose(disconnect);
     }
   });
 }
