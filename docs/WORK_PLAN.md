@@ -159,3 +159,25 @@
 ### Wave 8C · 测试线打包与实机验收门禁
 - [x] [测试线] 基于 `74d29c1` 重编双端 Python Worker 与四端 `v3.3.0` 安装包并归档 `release/v3.3.0/`，SDK 36 Android Full `vc=34`（`d891d4a7...`）/ Lite `vc=13`（`f91a34e9...`）签名一致，`dist/` 停留在 `stronghold`；先前 3 批旧测试包（12 文件 / `1001.12 MB`）已从杭州 OSS 清空并 `HEAD 404` 核验；新测试线 `releases/test-v330-74d29c1-7bea2177/` 四条下载链接均经 IPv4 匿名 Range GET 206、总字节数、文件魔数与 ETag 校验通过；未碰公开热更、KV、`README.md` 与 Git tag。
 - [ ] [真机/官服待验] PC 官服实机多地图（谢拉格雪原/荒漠/莱塔尼亚/维多利亚圣堂）左标与商店描框延迟/抗闪灭、HUD 盟约弹窗筛选与排除微调、电台播完即停与大音频 ZIP 往返、2 只星极精锐与多人/DIY 牌池实局核对；安卓真机无线网页副屏两步引导与 Wi-Fi/热点跳转、应用内顶栏安全区、深链免绿屏、及无障碍 `960px` 全地图遮挡实局验证。离线回放、单测与 Electron 离屏检查不替代实机验收。
+
+---
+
+## Batch 9（待审批 · 仅只读排查已沉淀，尚未改代码）· Android 发热根因与双端瘦身/流畅度优化
+
+> 2026-12-16 由 Neon + Astra MAX 交叉只读排查（基于 `HEAD 5c9da66`，下班暂停保存进度；所有项待用户拍板后再开工）。
+
+### 一、Android 发热根因（实锤代码定位）
+- [ ] **[P0 · 发热头号真凶 — `v3.2.5` 就有且现版 `5c9da66` 仍在]** `StrongholdVpnService.java:460-465` 建立 TUN 时**未调用 `builder.setBlocking(true)`**（Android `VpnService.Builder` 默认非阻塞），而 `runTunReader`（`StrongholdVpnService.java:607-612`）在无包空读遇到 `EAGAIN` 返回 `0` 时直接 `continue` 死循环空转（`selectTimeout=1500ms` 只管 `prts-vpn-reactor` 线程，管不到 `prts-vpn-tun-in` 读线程！），导致只要开抓包即持续满载空跑单核 CPU。修复方向：启用 `builder.setBlocking(true)` 并保留 `len == 0` 极短安全退避。
+- [ ] **[P1 · 协议状态与轮询开销]** `BattleCaptureState.java:1113/1514/2817` 在 VPN 反应堆线程持类锁同步构建完整 `TelemetrySnapshot`（含全波次/双漏兜/Boss 快照），且 `OverlayService.java:1858` `urgentTelemetry()` 每次棋盘/商店变动都会 `reset()` 重置 `250ms` 节流；同时抽屉或主应用可见时 `MobileCapturePanel.tsx:349` 每 `350ms` 调 `jsonForLivePoll()`（`BattleCaptureState.java:3114-3198`）全量重拼 `round_lineups` + `allWaves` + `bossRounds`，因 `packets` 跳变导致字符串指纹几乎次次未命中并全量 `JSON.parse`。
+- [ ] **[P1 · 回合 OCR 暂停不释虚拟屏]** `GuideWebView.java:426-429` 手动开启回合 OCR 后点「暂停」仅改 `RoundScanState.pause()`，未释放 `CovenantScanService.java:353/565` 的 `VirtualDisplay`/`ImageReader`，SurfaceFlinger 持续推帧空转。
+- [ ] **[P2 · 无障碍截屏与系统限频]** `OverlayService.java:2241` 外点仅收到首按 `ACTION_OUTSIDE`，`OverlayOcclusion.java:7/25-29` 按末次点击 `+180ms/+550ms` 发起全屏 `takeScreenshot` + `HardwareRenderer.syncAndDraw()` GPU 回读；同时 Android 11（API 30）平台自带 `takeScreenshot` 限频，会直接挡住 `180/550ms` 正常时序下的第二次确认。
+- [ ] **[备注 · 之前版本已修项]** `v3.2.5` 原本的常驻 `MediaProjection` 录屏门禁、首启即建抽屉 WebView、抽屉收起仍跑轮询已在 `df78d1f` / `281fb10` / `2d0a58e` / `3babf4b` 修复；但上述 VPN `tunIn` 非阻塞忙等自 `v3.2.5` 一直留存至今，是“之前版本还很烧、测试版仍需重点核测”的头号原因。
+
+### 二、双端臃肿与过度防御拖慢流畅度（区分“真拖慢”vs“M1–M7 承重护栏不可删”）
+- [ ] **[Android 流畅度与死链路]**
+  - 抽屉冷开仍走启动动画、热开先显旧面但 `OverlayService.java:4807` 等 `120ms` 后才做 `probeDrawer` 与 `syncReadyDrawer`；
+  - `OverlayService.java`（5,384 行）与 `OverlayVisibilityController` / `ShopVisibility` 保留大量解耦常态 `MediaProjection` 后的历史残留监控与 `800ms` `telemetryWatchdogTask` `measureScreen()` / `currentRules()` 空检，可评估按模块瘦身（保留 M1.3 `View.GONE` 保活、M1.4 按需避让、M1.6 显隐停表与 M2 校准/系统栏护栏）。
+- [ ] **[PC 流畅度与防误判]**
+  - 自动禁选 OCR（`electron/covenant-ocr.cjs`）第一层避开了全窗口枚举，但整屏识别失败后第二层仍会枚举窗口，且手动触发识别会等该轮结束造成卡顿；
+  - 真正让 PC 玩家感到等待的项集中在回焦保护（`FOCUS_SETTLE_GRACE_MS=450ms`）、货架首次定位与弱证据撤框确认；而常被疑为拖慢的 `shopProtocolFallbackMs=1200ms` 与渲染端 `420/220ms` 宽限因现行 watcher 固定发 `sceneGuard:true` 实际不进入生产主路径（勿误删承重护栏）。
+  - 下次接续可先按用户拍板直接修 P0（VPN `setBlocking(true)` + 退避）与高收益 P1，再决定是否做 `OverlayService` 结构减法。
