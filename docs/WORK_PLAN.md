@@ -175,9 +175,10 @@
 
 ### 二、双端臃肿与过度防御拖慢流畅度（区分“真拖慢”vs“M1–M7 承重护栏不可删”）
 - [ ] **[Android 流畅度与死链路]**
-  - 抽屉冷开仍走启动动画、热开先显旧面但 `OverlayService.java:4807` 等 `120ms` 后才做 `probeDrawer` 与 `syncReadyDrawer`；
-  - `OverlayService.java`（5,384 行）与 `OverlayVisibilityController` / `ShopVisibility` 保留大量解耦常态 `MediaProjection` 后的历史残留监控与 `800ms` `telemetryWatchdogTask` `measureScreen()` / `currentRules()` 空检，可评估按模块瘦身（保留 M1.3 `View.GONE` 保活、M1.4 按需避让、M1.6 显隐停表与 M2 校准/系统栏护栏）。
+  - 抽屉冷开：`OverlayService.java:4864` 调 3 参 `GuideWebView.create(this, true, ...)` 漏传 `skipSplash = true`，导致悬浮抽屉首次冷开仍播 `BOOT.log` 启动动画；热开先显旧面但 `OverlayService.java:4807` 等 `120ms` 后才做 `probeDrawer` + `postVisualStateCallback` 与 `syncReadyDrawer`；
+  - 无障碍两帧避让（`OverlayOcclusion.java:7` `180/550ms`）导致详情/弹窗避让至少等 `~550ms`，且 Android 11（API 30）平台自带 `takeScreenshot` 限频会直接打断第二次确认；
+  - `OverlayService.java`（5,384 行）与 `OverlayVisibilityController` / `ShopVisibility` 保留大量解耦常态 `MediaProjection` 后的历史残留监控与 `800ms` `telemetryWatchdogTask` `measureScreen()` / `currentRules()` 空检，建议发版后再做结构瘦身（严格保留 M1.3 `View.GONE` 保活、M1.4 按需避让、M1.6 显隐停表与 M2 校准/系统栏护栏）。
 - [ ] **[PC 流畅度与防误判]**
-  - 自动禁选 OCR（`electron/covenant-ocr.cjs`）第一层避开了全窗口枚举，但整屏识别失败后第二层仍会枚举窗口，且手动触发识别会等该轮结束造成卡顿；
-  - 真正让 PC 玩家感到等待的项集中在回焦保护（`FOCUS_SETTLE_GRACE_MS=450ms`）、货架首次定位与弱证据撤框确认；而常被疑为拖慢的 `shopProtocolFallbackMs=1200ms` 与渲染端 `420/220ms` 宽限因现行 watcher 固定发 `sceneGuard:true` 实际不进入生产主路径（勿误删承重护栏）。
+  - 自动禁选 OCR（`electron/covenant-ocr.cjs:3120-3121`）虽在 `captureForAutoPoll` 禁用了后台 `types:['window']`，但整屏 OCR `!validOpening` 时仍回退调 `captureGameOrScreen(false)` 触发全系统窗口枚举（Win11 耗时 `1.5–3.5s` 引发全局鼠标微卡），且手动识别在 `:3328-3330` `await pollPromise` 会被卡住排队；
+  - 真正让 PC 玩家感到等待的项集中在回焦保护（`FOCUS_SETTLE_GRACE_MS=450ms` + `SceneConfirm=2` 共约 `650–800ms`）、冷开商店首次定位（`ShopAnchor` `requiredHits=2` 约 `200–350ms`）与弱证据撤框确认（`hideConfirmTicks=2`）；而常被疑为拖慢的 `shopProtocolFallbackMs=1200ms`（`:3704`）与渲染端 `420/220ms` 宽限（`GameOverlayApp.tsx:153-154`）因现行 watcher 固定发 `sceneGuard:true`（`:2881`）实际不进入生产主路径（勿误删承重护栏）；`hud-overlay.cjs:424` Peek 按键默认为 `'off'`，仅用户主动开启时才会起第二份 `45ms` PowerShell 轮询。
   - 下次接续可先按用户拍板直接修 P0（VPN `setBlocking(true)` + 退避）与高收益 P1，再决定是否做 `OverlayService` 结构减法。
