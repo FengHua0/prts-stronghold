@@ -161,7 +161,7 @@ public final class OverlayRoundContinuityTest {
         check(!OverlayService.areAllPopulatedSeatsEliminated(Arrays.asList(elim1, alive2)), "at least one alive seat keeps left companion visible");
     }
 
-    private static void testShopHighlights() {
+    private static void testShopHighlights() throws java.io.IOException {
         String[] names = {"追金", "核心", "装备", "过渡", "已购", "已金"};
         List<BattleCaptureState.ShopGoodSnapshot> goods = new ArrayList<>();
         for (int i = 0; i < names.length; i++)
@@ -238,6 +238,24 @@ public final class OverlayRoundContinuityTest {
             && !tracked.containsKey(2), "tracking is independent of triple, never overrides higher targets or tracks an existing gold");
         check(OverlayService.computeShopHighlights(board, empty, empty, empty, empty, empty, true, false, true, empty)
             .equals(Collections.singletonMap(5, "差1追金")), "tracking off does not disable any-pair triple");
+        StrongholdEnemyCatalog.loadStrongholdCatalogJson(new String(java.nio.file.Files.readAllBytes(
+            java.nio.file.Paths.get("electron/prts_battle_core/stronghold_catalog.json")), java.nio.charset.StandardCharsets.UTF_8));
+        check(StrongholdEnemyCatalog.upgradeNum("星极") == 2 && StrongholdEnemyCatalog.upgradeNum("霜叶") == 3,
+            "normal chess rows supply the upgrade recipe");
+        for (int count = 1; count <= 2; count++) {
+            java.util.Map<String, Integer> copies = new java.util.HashMap<>();
+            copies.put("星极", 1);
+            copies.put("霜叶", count);
+            BattleCaptureState.TelemetrySnapshot prep = new BattleCaptureState.TelemetrySnapshot(true, 5, "prep", 1,
+                20, 0, 0, null, null, null, false, null, null, null, null, "", Arrays.asList(
+                    new BattleCaptureState.ShopGoodSnapshot(0, 2, 230, false, "", "", "星极", false),
+                    new BattleCaptureState.ShopGoodSnapshot(1, 1, 0, false, "", "", "霜叶", false)),
+                copies, empty, 4L);
+            java.util.Map<Integer, String> hits = OverlayService.computeShopHighlights(prep, empty, empty, empty,
+                empty, empty, true, true, true, empty);
+            check("差1追金".equals(hits.get(5)) && (count == 1 ? "场上未精锐" : "差1追金").equals(hits.get(4)),
+                "one Astesi or two standard copies chase gold");
+        }
     }
 
     private static void testRibbonWidthBudget() {
@@ -301,7 +319,7 @@ public final class OverlayRoundContinuityTest {
                 "bounded recovery leaves explicit retry");
     }
 
-    public static void main(String[] args) throws ReflectiveOperationException {
+    public static void main(String[] args) throws ReflectiveOperationException, java.io.IOException {
         java.lang.reflect.Method restore = OverlayService.class.getDeclaredMethod("applyShopTargetsJsonSync", String.class);
         restore.setAccessible(true);
         java.lang.reflect.Field autoTrack = OverlayService.class.getDeclaredField("shopAutoTrackBoardNonGold");

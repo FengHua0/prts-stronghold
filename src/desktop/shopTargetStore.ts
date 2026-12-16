@@ -5,7 +5,7 @@ import type { MetaCompGuide } from '../data/strongholdData';
 import type { WorkshopLineup, WorkshopStage, WorkshopUnit } from '../shared/lineupSchema';
 import type { BattleReport } from './battleReportData';
 import type { DeckPoolOperator } from './combatTelemetry';
-import { computeOperatorOdds } from './deckPoolMath';
+import { computeOperatorOdds, getOperatorUpgradeNum } from './deckPoolMath';
 import {
   buildDeckMatchKey,
   hasPersistedWishlist,
@@ -2514,12 +2514,13 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
   }
 
   // Pool remaining & covenant lookup for operators, keyed primarily by (charId, tier) to isolate DIY tier pools
-  type PoolOpMeta = { remaining: number; totalCopies: number; covenants: string[]; poolOp: DeckPoolOperator };
+  type PoolOpMeta = { remaining: number | null; totalCopies: number; covenants: string[]; poolOp: DeckPoolOperator };
   const poolOpByCharTier = new Map<string, PoolOpMeta>();
   const poolOpByChar = new Map<string, PoolOpMeta>();
   const poolOpByNameTier = new Map<string, PoolOpMeta>();
   const poolOpByName = new Map<string, PoolOpMeta>();
   for (const op of report.deckPool?.operators ?? []) {
+    if (op.personalSeat != null && op.personalSeat !== selfSeat) continue;
     const info: PoolOpMeta = { remaining: op.remaining, totalCopies: op.totalCopies, covenants: op.covenants, poolOp: op };
     if (op.charId) {
       poolOpByCharTier.set(`${op.charId}:${op.tier}`, info);
@@ -2546,7 +2547,7 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
     ...(input.bannedCovenants ?? []),
   ].filter(Boolean));
   const bannedOpSet = new Set<string>(
-    (input.bannedOperators ?? []).flatMap(raw => {
+    [...report.bannedCharIds, ...report.bannedOperators, ...(input.bannedOperators ?? [])].flatMap(raw => {
       const norm = normalizeOperatorName(raw);
       return norm && norm !== raw ? [raw, norm] : [raw];
     }).filter(Boolean),
@@ -2663,19 +2664,20 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
     );
 
     let perRollProb: number | null = null;
-    if (prefs.showSubtag && prefs.showSubtagProb && report.deckPool && poolInfo?.poolOp) {
-      const odds = computeOperatorOdds(report.deckPool, poolInfo.poolOp, liveShopLevel);
-      if (odds.unlocked) {
+    if (prefs.showSubtag && prefs.showSubtagProb && report.deckPool && poolInfo?.poolOp && poolInfo.remaining !== null) {
+      const odds = computeOperatorOdds(report.deckPool, poolInfo.poolOp, liveShopLevel, selfSeat);
+      if (odds.unlocked && odds.oddsReliable) {
         perRollProb = odds.perRollProb;
       }
     }
-    const subtag = formatSubtag(ownedNormal, poolInfo?.remaining, ownedGolden, poolInfo?.totalCopies, perRollProb);
+    const subtag = formatSubtag(ownedNormal, poolInfo?.remaining ?? undefined, ownedGolden, poolInfo?.totalCopies, perRollProb);
 
     // 场上追踪只随实时持有量变化，不写入攻略、自选或心仪列表。
     const card = { visualSlot, kind: 'operator' as const, name: good.name, subtag };
+    const need = Math.max(1, getOperatorUpgradeNum(good.charId, good.name) - 1);
     if (target?.mode === 'hold') {
-      shopMarkers.push({ ...card, tier: 'hold', badge: ownedNormal >= 2 ? '勿合' : '留牌观察' });
-    } else if (prefs.autoTriple && ownedNormal >= 2) {
+      shopMarkers.push({ ...card, tier: 'hold', badge: ownedNormal >= need ? '勿合' : '留牌观察' });
+    } else if (prefs.autoTriple && ownedGolden === 0 && ownedNormal >= need) {
       shopMarkers.push({ ...card, tier: 'triple', badge: '★ 差1精锐' });
     } else if (target?.mode === 'key') {
       shopMarkers.push({ ...card, tier: 'key', badge: '★ 核心' });

@@ -555,26 +555,30 @@ export function LiteCockpitView({
             {report.deckPool && (trackedDeck.ops.length > 0 || trackedDeck.equips.length > 0) ? (
               <div className="lite-pool-rows">
                 {trackedDeck.ops.map(op => {
-                  const odds = computeOperatorOdds(report.deckPool!, op, liveShopLevel);
+                  const odds = computeOperatorOdds(report.deckPool!, op, liveShopLevel, selfSeat);
                   const inShop = selfSeat !== null && op.inShopSeats.includes(selfSeat);
-                  const depleted = op.remaining <= 0;
+                  const depleted = op.remaining === 0;
                   return (
-                    <div key={op.charId} className="lite-pool-row" data-empty={depleted} data-shop={inShop}>
+                    <div key={`${op.charId}:${op.tier}:${op.personalSeat ?? 0}`} className="lite-pool-row" data-empty={depleted} data-shop={inShop}>
                       <CompactOperatorBadge name={op.name} charId={op.charId} size={24} />
                       <span className="lite-pool-name">
                         <strong>{op.name}</strong>
                         <small>{TIER_ROMAN[op.tier] || op.tier}阶</small>
                       </span>
                       <span className="lite-pool-rem">
-                        余 <b>{op.remaining}</b>/{op.totalCopies}
+                        {op.remaining === null ? `已抽 ${op.takenTotal}` : <>余 <b>{op.remaining}</b>/{op.totalCopies}</>}
                       </span>
                       <span className="lite-pool-odds">
                         {depleted ? (
                           <em className="is-empty">池空</em>
                         ) : inShop ? (
                           <em className="is-shop">在售</em>
+                        ) : op.remaining === null ? (
+                          <em>容量待核</em>
                         ) : !odds.unlocked ? (
                           <em className="is-locked">需{op.tier}本</em>
+                        ) : !odds.oddsReliable ? (
+                          <em>牌池待核</em>
                         ) : (
                           <>
                             单<b>{fmtPct(odds.perRollProb)}</b>

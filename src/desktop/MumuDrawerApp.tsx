@@ -1035,13 +1035,13 @@ export default function MumuDrawerApp({
               ) : (
                 <div className="mumu-wish-list">
                   {trackedOps.map(op => {
-                    const odds = computeOperatorOdds(report.deckPool!, op, liveShopLevel);
+                    const odds = computeOperatorOdds(report.deckPool!, op, liveShopLevel, selfSeat);
                     const inShop = selfSeat !== null && op.inShopSeats.includes(selfSeat);
                     const isEmpty = odds.status === 'empty' || op.remaining === 0;
                     const isLocked = odds.status === 'locked';
                     return (
                       <div
-                        key={`${op.charId}:${op.tier}`}
+                        key={`${op.charId}:${op.tier}:${op.personalSeat ?? 0}`}
                         className="mumu-wish-row"
                         data-shop={inShop}
                         data-empty={isEmpty}
@@ -1052,14 +1052,18 @@ export default function MumuDrawerApp({
                           {inShop && <span className="mumu-shop-tag">在售</span>}
                         </span>
                         <span className="mumu-wish-rem">
-                          剩 {op.remaining}/{op.totalCopies}
+                          {op.remaining === null ? `已抽 ${op.takenTotal}` : `剩 ${op.remaining}/${op.totalCopies}`}
                         </span>
-                        {isEmpty ? (
+                        {op.remaining === null ? (
+                          <span className="mumu-wish-odds">容量待核</span>
+                        ) : isEmpty ? (
                           <span className="mumu-wish-odds is-empty">池空</span>
                         ) : isLocked ? (
                           <span className="mumu-wish-odds is-locked">
                             {odds.tripleDiscoverProb !== null ? `三连 ${fmtPct(odds.tripleDiscoverProb)}` : `${op.tier}本解锁`}
                           </span>
+                        ) : !odds.oddsReliable ? (
+                          <span className="mumu-wish-odds">牌池待核</span>
                         ) : (
                           <span className="mumu-wish-odds">{fmtPct(odds.perRollProb)}</span>
                         )}

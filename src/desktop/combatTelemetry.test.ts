@@ -35,6 +35,9 @@ import {
   computeOperatorOdds,
   computeWishlistSummary,
   hypergeometricAtLeastOne,
+  poolCopiesAtExactTier,
+  poolCopiesUpToTier,
+  getOperatorUpgradeNum,
 } from './deckPoolMath';
 import { computeSeatCovenants, shortCovenantName, visibleSeatCovenants } from './covenantBonds';
 import { HUD_SCALE_SPECS, buildSeatTelemetryMetrics, buildHudBossTeamData, buildHudLeakData, mergeProtocolBossOperatorRows } from './hudTelemetryViewModel';
@@ -48,6 +51,86 @@ import { buildHudDemoPreview } from './demo/hudDemoFixture';
 import { computeEffectiveDps } from '../mobile/MobileDpsEstimator';
 import { parseSettlementQuickText } from '../mobile/settlementQuickParse';
 import { emptySession, mobileReducer } from '../mobile/mobileSession';
+
+test('unknown capacity invalidates affected odds without hiding verified stock', () => {
+  const pool = readDeckPool({
+    mode_id: 'mode_multi_abyss', is_single: false,
+    operators: [
+      { char_id: 'overflow', tier: 5, total_copies: 8, taken_total: 9, remaining: 0 },
+      { char_id: 'unknown', tier: 5, total_copies: 8, taken_total: 2, remaining: null },
+      { char_id: 'flagged', tier: 5, total_copies: 8, taken_total: 1, remaining: 7, capacity_unverified: true },
+      { char_id: 'verified', tier: 5, total_copies: 16, taken_total: 4 },
+      { char_id: 'other', tier: 5, total_copies: 8, taken_total: 0, remaining: 8 },
+    ],
+    tier_summary: [{ tier: 5, total_copies: 48, taken_copies: 16, remaining_copies: 20 }],
+  });
+  assert.ok(pool);
+  assert.deepEqual(pool.operators.map(op => op.remaining), [null, null, null, 12, 8]);
+  assert.equal(pool.tierSummary[0].capacityUnverified, true);
+  assert.equal(pool.operators[0].takenTotal, 9);
+  for (const op of pool.operators.slice(0, 3)) {
+    const odds = computeOperatorOdds(pool, op, 5);
+    assert.equal(odds.status, 'unverified');
+    assert.equal(odds.nextTierRollProb, null);
+    assert.equal(odds.tripleDiscoverProb, null);
+  }
+  assert.equal(poolCopiesUpToTier(pool, 5), 20);
+  const verified = pool.operators[3];
+  for (const level of [5, 6]) {
+    const odds = computeOperatorOdds(pool, verified, level);
+    assert.equal(odds.status, 'healthy');
+    assert.equal(odds.operator.remaining, 12);
+    assert.equal(odds.oddsReliable, false);
+    assert.deepEqual([odds.singleSlotProb, odds.perRollProb, odds.fiveRollProb, odds.tenRollProb,
+      odds.expectedRolls, odds.nextTierRollProb], [null, null, null, null, null, null]);
+    const wish = computeWishlistSummary(pool, level, new Set(['verified']), new Set());
+    assert.equal(wish.oddsReliable, false);
+    assert.deepEqual([wish.anyWishOperatorPerRoll, wish.anyWishOperatorFiveRolls,
+      wish.anyWishOperatorExpectedRolls, wish.nextLevelAnyWishPerRoll], [null, null, null, null]);
+  }
+  const lower = { ...verified, charId: 'lower', tier: 4 };
+  const higher = { ...verified, charId: 'higher', tier: 6 };
+  const tiers = { ...pool, operators: [...pool.operators, lower, higher] };
+  assert.equal(computeOperatorOdds(tiers, lower, 4).oddsReliable, true);
+  assert.equal(computeOperatorOdds(tiers, lower, 4).nextTierRollProb, null);
+  assert.equal(computeOperatorOdds(tiers, verified, 4).tripleDiscoverProb, null);
+  assert.equal(computeOperatorOdds(tiers, higher, 5).tripleDiscoverProb, 1);
+  assert.equal(computeWishlistSummary(tiers, 4, new Set(['lower']), new Set()).nextLevelAnyWishPerRoll, null);
+  const clean = { ...pool, operators: pool.operators.slice(3) };
+  assert.equal(computeOperatorOdds(clean, verified, 5).singleSlotProb, 12 / 20);
+  assert.equal(getOperatorUpgradeNum('char_274_astesi', '星极'), 2);
+  assert.equal(getOperatorUpgradeNum('', '星极'), 2);
+  assert.equal(getOperatorUpgradeNum('char_193_frostl', '霜叶'), 3);
+});
+
+test('only the selected seat contributes personal DIY copies to roll and discover denominators', () => {
+  const pool = readDeckPool({
+    mode_id: 'mode_multi_normal', is_single: false,
+    operators: [
+      { char_id: 'common', tier: 5, total_copies: 16, remaining: 10 },
+      { char_id: 'personal', tier: 5, total_copies: 8, remaining: 4, personal_seat: 1 },
+      { char_id: 'personal', tier: 5, total_copies: 8, remaining: 7, personal_seat: 2 },
+      { char_id: 'unknown', tier: 5, total_copies: 8, remaining: null, personal_seat: 2 },
+    ],
+  });
+  assert.ok(pool);
+  const [shared, mine, other] = pool.operators;
+  assert.equal(poolCopiesUpToTier(pool, 6), 10);
+  assert.equal(poolCopiesAtExactTier(pool, 5, null), 10);
+  assert.equal(poolCopiesAtExactTier(pool, 5, 1), 14);
+  assert.equal(poolCopiesUpToTier(pool, 6, 2), 17);
+  assert.equal(computeOperatorOdds(pool, shared, 5).oddsReliable, false);
+  assert.equal(computeOperatorOdds(pool, mine, 4).tripleDiscoverProb, null);
+  assert.equal(computeOperatorOdds(pool, mine, 5, 1).singleSlotProb, 4 / 14);
+  assert.equal(computeOperatorOdds(pool, other, 5, 1).perRollProb, null);
+  assert.equal(computeOperatorOdds(pool, shared, 5, 2).oddsReliable, false);
+  const ids = new Set(['personal']);
+  assert.equal(computeWishlistSummary(pool, 5, ids, new Set()).anyWishOperatorPerRoll, null);
+  const mineOnly = computeWishlistSummary(pool, 5, ids, new Set(), 1);
+  assert.equal(mineOnly.wishlistOperatorRemaining, 4);
+  assert.equal(mineOnly.operatorOdds.length, 1);
+  assert.equal(mineOnly.anyWishOperatorPerRoll, hypergeometricAtLeastOne(14, 4, mineOnly.charSlots));
+});
 
 const css = readFileSync(new URL('./battleReportDocument.css', import.meta.url), 'utf8');
 
@@ -222,6 +305,7 @@ test('coop_elim tracks eliminated seat, clean board lineup, and deck pool hyperg
   assert.ok(ebnhlz);
   const ebOdds = computeOperatorOdds(pool, ebnhlz, 4);
   assert.equal(ebOdds.unlocked, true);
+  assert.ok(ebOdds.oddsReliable);
   assert.ok(ebOdds.perRollProb > 0 && ebOdds.perRollProb < 1);
   assert.ok(ebOdds.fiveRollProb > ebOdds.perRollProb);
   assert.ok(ebOdds.expectedRolls !== null && ebOdds.expectedRolls > 1);
@@ -247,6 +331,7 @@ test('coop_elim tracks eliminated seat, clean board lineup, and deck pool hyperg
   );
   assert.equal(summary.shopLevel, 4);
   assert.equal(summary.nextLevelShopLevel, 5);
+  assert.ok(summary.oddsReliable);
   assert.ok(summary.anyWishOperatorPerRoll > 0);
   assert.ok(summary.nextLevelAnyWishPerRoll !== null && summary.nextLevelAnyWishPerRoll > 0);
 

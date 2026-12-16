@@ -5,20 +5,44 @@
  */
 
 import type { DeckPoolEquip, DeckPoolOperator, DeckPoolSnapshot } from './combatTelemetry';
+import chessCatalog from '../data/strongholdChessCatalog.json';
+import { normalizeOperatorName } from './covenantBonds';
 
-export interface OperatorRollOdds {
-  operator: DeckPoolOperator;
-  unlocked: boolean;
-  unlockTier: number;
+const upgradeCounts: Readonly<Record<string, number>> = chessCatalog.upgradeNumByCharId;
+const upgradeByName = new Map<string, number>();
+for (const [, id, name] of Object.values(chessCatalog.chess)) {
+  if (typeof id === 'string' && typeof name === 'string' && upgradeCounts[id]) {
+    upgradeByName.set(normalizeOperatorName(name), upgradeCounts[id]);
+  }
+}
+
+export function getOperatorUpgradeNum(charId?: string | null, name?: string): number {
+  return (charId && upgradeCounts[charId]) || upgradeByName.get(normalizeOperatorName(name ?? '')) || 3;
+}
+
+type RollProbabilities = {
+  oddsReliable: true;
   singleSlotProb: number;
   perRollProb: number;
   fiveRollProb: number;
   tenRollProb: number;
+} | {
+  oddsReliable: false;
+  singleSlotProb: null;
+  perRollProb: null;
+  fiveRollProb: null;
+  tenRollProb: null;
+};
+
+export type OperatorRollOdds = RollProbabilities & {
+  operator: DeckPoolOperator;
+  unlocked: boolean;
+  unlockTier: number;
   expectedRolls: number | null;
   nextTierRollProb: number | null;
   tripleDiscoverProb: number | null;
-  status: 'locked' | 'empty' | 'scarce' | 'healthy';
-}
+  status: 'locked' | 'empty' | 'scarce' | 'healthy' | 'unverified';
+};
 
 export interface EquipRollOdds {
   equip: DeckPoolEquip;
@@ -29,22 +53,23 @@ export interface EquipRollOdds {
   expectedRolls: number | null;
 }
 
-export interface WishlistSummary {
+export type WishlistSummary = {
   shopLevel: number;
   charSlots: number;
   itemSlots: number;
   availablePoolCopies: number;
   availableEquipKinds: number;
   wishlistOperatorRemaining: number;
-  anyWishOperatorPerRoll: number;
-  anyWishOperatorFiveRolls: number;
   anyWishOperatorExpectedRolls: number | null;
   nextLevelShopLevel: number | null;
   nextLevelAnyWishPerRoll: number | null;
   anyWishEquipPerRoll: number;
   operatorOdds: OperatorRollOdds[];
   equipOdds: EquipRollOdds[];
-}
+} & (
+  | { oddsReliable: true; anyWishOperatorPerRoll: number; anyWishOperatorFiveRolls: number }
+  | { oddsReliable: false; anyWishOperatorPerRoll: null; anyWishOperatorFiveRolls: null }
+);
 
 /**
  * Exact probability of drawing at least 1 target card out of `slots` draws
@@ -68,54 +93,66 @@ export function repeatedRollProb(perRollProb: number, rolls: number): number {
   return Math.max(0, Math.min(1, 1 - (1 - perRollProb) ** rolls));
 }
 
-export function poolCopiesUpToTier(pool: DeckPoolSnapshot, maxTier: number): number {
-  let total = 0;
+// 已核张数仍可展示，只有当前可刷范围内的每一行都已核实才能用作概率分母。
+function poolAvailability(pool: DeckPoolSnapshot, minTier: number, maxTier: number, selfSeat?: number | null) {
+  let copies = 0;
+  let reliable = true;
   for (const op of pool.operators) {
-    if (op.tier >= 1 && op.tier <= maxTier) {
-      total += op.remaining;
+    if (op.tier < minTier || op.tier > maxTier) continue;
+    if (op.personalSeat != null && op.personalSeat !== selfSeat) {
+      if (selfSeat == null) reliable = false;
+      continue;
     }
+    if (op.remaining === null) reliable = false;
+    else copies += op.remaining;
   }
-  return total;
+  return { copies, reliable };
 }
 
-export function poolCopiesAtExactTier(pool: DeckPoolSnapshot, tier: number): number {
-  let total = 0;
-  for (const op of pool.operators) {
-    if (op.tier === tier) total += op.remaining;
-  }
-  return total;
+export function poolCopiesUpToTier(pool: DeckPoolSnapshot, maxTier: number, selfSeat?: number | null): number {
+  return poolAvailability(pool, 1, maxTier, selfSeat).copies;
+}
+
+export function poolCopiesAtExactTier(pool: DeckPoolSnapshot, tier: number, selfSeat?: number | null): number {
+  return poolAvailability(pool, tier, tier, selfSeat).copies;
 }
 
 export function computeOperatorOdds(
   pool: DeckPoolSnapshot,
   op: DeckPoolOperator,
   shopLevel: number,
+  selfSeat?: number | null,
 ): OperatorRollOdds {
   const level = Math.max(1, Math.min(6, Math.trunc(shopLevel)));
   const slots = pool.shopSlots[level]?.char ?? 4;
   const unlocked = op.tier <= level;
-  const availTotal = poolCopiesUpToTier(pool, level);
-
-  const singleSlotProb = unlocked && availTotal > 0 ? op.remaining / availTotal : 0;
-  const perRollProb = unlocked ? hypergeometricAtLeastOne(availTotal, op.remaining, slots) : 0;
-  const fiveRollProb = repeatedRollProb(perRollProb, 5);
-  const tenRollProb = repeatedRollProb(perRollProb, 10);
-  const expectedRolls = perRollProb > 0 ? 1 / perRollProb : null;
+  if (op.remaining === null) {
+    return {
+      operator: op, unlocked, unlockTier: op.tier, status: 'unverified',
+      oddsReliable: false, singleSlotProb: null, perRollProb: null, fiveRollProb: null, tenRollProb: null,
+      expectedRolls: null, nextTierRollProb: null, tripleDiscoverProb: null,
+    };
+  }
+  const mine = op.personalSeat == null || op.personalSeat === selfSeat;
+  const current = poolAvailability(pool, 1, level, selfSeat);
+  const oddsReliable = mine && current.reliable;
+  const perRollProb = !oddsReliable ? null : unlocked ? hypergeometricAtLeastOne(current.copies, op.remaining, slots) : 0;
+  const expectedRolls = perRollProb !== null && perRollProb > 0 ? 1 / perRollProb : null;
 
   const targetNextLevel = unlocked ? (level < 6 ? level + 1 : null) : op.tier;
   let nextTierRollProb: number | null = null;
-  if (targetNextLevel !== null) {
+  if (mine && targetNextLevel !== null) {
     const nextSlots = pool.shopSlots[targetNextLevel]?.char ?? 5;
-    const nextTotal = poolCopiesUpToTier(pool, targetNextLevel);
-    nextTierRollProb = hypergeometricAtLeastOne(nextTotal, op.remaining, nextSlots);
+    const next = poolAvailability(pool, 1, targetNextLevel, selfSeat);
+    if (next.reliable) nextTierRollProb = hypergeometricAtLeastOne(next.copies, op.remaining, nextSlots);
   }
 
   // Triple promotion discovers 3 choices from tier = min(6, shopLevel + 1)
   const discoverTier = Math.min(6, level + 1);
   let tripleDiscoverProb: number | null = null;
-  if (op.tier === discoverTier && op.remaining > 0) {
-    const exactTierTotal = poolCopiesAtExactTier(pool, discoverTier);
-    tripleDiscoverProb = hypergeometricAtLeastOne(exactTierTotal, op.remaining, 3);
+  if (mine && op.tier === discoverTier && op.remaining > 0) {
+    const exact = poolAvailability(pool, discoverTier, discoverTier, selfSeat);
+    if (exact.reliable) tripleDiscoverProb = hypergeometricAtLeastOne(exact.copies, op.remaining, 3);
   }
 
   const status: OperatorRollOdds['status'] = !unlocked
@@ -130,10 +167,15 @@ export function computeOperatorOdds(
     operator: op,
     unlocked,
     unlockTier: op.tier,
-    singleSlotProb,
-    perRollProb,
-    fiveRollProb,
-    tenRollProb,
+    ...(perRollProb === null ? {
+      oddsReliable: false as const, singleSlotProb: null, perRollProb: null, fiveRollProb: null, tenRollProb: null,
+    } : {
+      oddsReliable: true as const,
+      singleSlotProb: unlocked && current.copies > 0 ? op.remaining / current.copies : 0,
+      perRollProb,
+      fiveRollProb: repeatedRollProb(perRollProb, 5),
+      tenRollProb: repeatedRollProb(perRollProb, 10),
+    }),
     expectedRolls,
     nextTierRollProb,
     tripleDiscoverProb,
@@ -168,32 +210,33 @@ export function computeWishlistSummary(
   shopLevel: number,
   wishCharIds: ReadonlySet<string>,
   wishTrapIds: ReadonlySet<string>,
+  selfSeat?: number | null,
 ): WishlistSummary {
   const level = Math.max(1, Math.min(6, Math.trunc(shopLevel)));
   const charSlots = pool.shopSlots[level]?.char ?? 4;
   const itemSlots = pool.shopSlots[level]?.item ?? 1;
-  const availablePoolCopies = poolCopiesUpToTier(pool, level);
+  const { copies: availablePoolCopies, reliable: oddsReliable } = poolAvailability(pool, 1, level, selfSeat);
   const availableEquipKinds = pool.equips.filter(eq => eq.tier >= 1 && eq.tier <= level).length;
 
-  const wishedOps = pool.operators.filter(op => wishCharIds.has(op.charId));
-  const operatorOdds = wishedOps.map(op => computeOperatorOdds(pool, op, level));
+  const wishedOps = pool.operators.filter(op => wishCharIds.has(op.charId)
+    && (op.personalSeat == null || selfSeat == null || op.personalSeat === selfSeat));
+  const operatorOdds = wishedOps.map(op => computeOperatorOdds(pool, op, level, selfSeat));
   const wishlistOperatorRemaining = wishedOps
-    .filter(op => op.tier <= level)
-    .reduce((sum, op) => sum + op.remaining, 0);
+    .filter(op => op.tier <= level && (op.personalSeat == null || op.personalSeat === selfSeat))
+    .reduce((sum, op) => sum + (op.remaining ?? 0), 0);
 
-  const anyWishOperatorPerRoll = hypergeometricAtLeastOne(availablePoolCopies, wishlistOperatorRemaining, charSlots);
-  const anyWishOperatorFiveRolls = repeatedRollProb(anyWishOperatorPerRoll, 5);
-  const anyWishOperatorExpectedRolls = anyWishOperatorPerRoll > 0 ? 1 / anyWishOperatorPerRoll : null;
+  const anyWishOperatorPerRoll = oddsReliable ? hypergeometricAtLeastOne(availablePoolCopies, wishlistOperatorRemaining, charSlots) : null;
+  const anyWishOperatorExpectedRolls = anyWishOperatorPerRoll !== null && anyWishOperatorPerRoll > 0 ? 1 / anyWishOperatorPerRoll : null;
 
   const nextLevelShopLevel = level < 6 ? level + 1 : null;
   let nextLevelAnyWishPerRoll: number | null = null;
   if (nextLevelShopLevel !== null && wishedOps.length > 0) {
     const nextSlots = pool.shopSlots[nextLevelShopLevel]?.char ?? 5;
-    const nextTotal = poolCopiesUpToTier(pool, nextLevelShopLevel);
+    const next = poolAvailability(pool, 1, nextLevelShopLevel, selfSeat);
     const nextWishRem = wishedOps
       .filter(op => op.tier <= nextLevelShopLevel)
-      .reduce((sum, op) => sum + op.remaining, 0);
-    nextLevelAnyWishPerRoll = hypergeometricAtLeastOne(nextTotal, nextWishRem, nextSlots);
+      .reduce((sum, op) => sum + (op.remaining ?? 0), 0);
+    if (next.reliable) nextLevelAnyWishPerRoll = hypergeometricAtLeastOne(next.copies, nextWishRem, nextSlots);
   }
 
   const wishedEquips = pool.equips.filter(eq => wishTrapIds.has(eq.trapId));
@@ -210,8 +253,11 @@ export function computeWishlistSummary(
     availablePoolCopies,
     availableEquipKinds,
     wishlistOperatorRemaining,
-    anyWishOperatorPerRoll,
-    anyWishOperatorFiveRolls,
+    ...(anyWishOperatorPerRoll === null ? {
+      oddsReliable: false as const, anyWishOperatorPerRoll: null, anyWishOperatorFiveRolls: null,
+    } : {
+      oddsReliable: true as const, anyWishOperatorPerRoll, anyWishOperatorFiveRolls: repeatedRollProb(anyWishOperatorPerRoll, 5),
+    }),
     anyWishOperatorExpectedRolls,
     nextLevelShopLevel,
     nextLevelAnyWishPerRoll,

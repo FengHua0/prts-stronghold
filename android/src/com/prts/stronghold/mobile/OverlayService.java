@@ -3603,7 +3603,7 @@ public class OverlayService extends Service {
             int owned = snap.selfOwnedCounts.getOrDefault(name, 0);
             String label;
             if (hold.contains(name)) label = "留牌观察";
-            else if (autoTriple && owned >= 2) label = "差1追金";
+            else if (autoTriple && !golden && owned >= Math.max(1, StrongholdEnemyCatalog.upgradeNum(name) - 1)) label = "差1追金";
             else if (core.contains(name)) label = "核心必抓";
             else if (transition.contains(name)) label = "过渡推荐";
             else if (autoTrackBoardNonGold && !golden && owned >= 1) label = "场上未精锐";

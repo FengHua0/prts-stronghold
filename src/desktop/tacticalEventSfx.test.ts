@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readBattleReport } from './battleReportData';
 import { markArchivedBattleReport } from './battleReports';
+import { shopAlertExclusions } from './deckPoolAlerts';
 import {
   EVENT_SFX_DUCK_FACTOR,
   EVENT_SFX_DUCK_HOLD_MS,
@@ -107,6 +108,40 @@ test('defaultEventSfxConfig and restoreEventSfxConfig sanitize values and preser
   assert.equal(sanitized.rules.shop_target_hit.customTrackName, 'ding.mp3');
   assert.equal(sanitized.rules.self_gold_merge.customTrackName, undefined);
   assert.equal(sanitized.rules.self_gold_merge.customTrackId, undefined);
+});
+
+test('shop_target_hit follows the Astesi recipe and never re-chases an owned elite', () => {
+  const config = { ...defaultEventSfxConfig(), enabled: true };
+  const unit = { char_id: 'char_274_astesi', name: '星极', tier: 2, chess_id: 'chess_char_2_18_a' };
+  for (const golden of [false, true]) {
+    const input = { live: true, config, nowMs: 1000, isLiteBrand: true, targetKeys: new Set<string>() };
+    const state = evaluateEventSfxTriggers(createEventSfxRuntimeState(), { ...input, report: makeSnapshot() }).nextState;
+    const report = makeSnapshot({
+      refreshSeq: 2, deployed: [{ ...unit, inst_id: 10, is_golden: false }],
+      bench: golden ? [{ ...unit, inst_id: 11, chess_id: 'chess_char_2_18_b', is_golden: true }] : [],
+      shopGoods: [{ ...unit, kind: 'operator', slot: 0, price: 2, frozen: false }],
+    });
+    const result = evaluateEventSfxTriggers(state, { ...input, report, nowMs: 5000 });
+    assert.equal(result.triggers.some(t => t.ruleId === 'shop_target_hit'), !golden);
+    const withBans = { ...report, bannedCovenants: ['莱塔尼亚'] };
+    withBans.lineups[1].squad = [{ chessId: unit.chess_id, charId: unit.char_id,
+      name: unit.name, covenants: ['莱塔尼亚', '奥术'], isBanned: false }];
+    assert.equal(evaluateEventSfxTriggers(state, { ...input, report: withBans, nowMs: 5000 })
+      .triggers.some(t => t.ruleId === 'shop_target_hit'), !golden);
+    const manual = new Set(shopAlertExclusions([], [], ['奥术']));
+    for (const extra of [{ bannedCovenants: ['奥术'] }, { targetKeys: manual }]) {
+      const banned = evaluateEventSfxTriggers(state, { ...input, report: withBans, nowMs: 5000, ...extra });
+      assert.equal(banned.triggers.some(t => t.ruleId === 'shop_target_hit'), false);
+    }
+    const held = shopAlertExclusions([{ kind: 'operator', id: unit.char_id, name: unit.name, tier: 2, mode: 'hold' }]);
+    for (const isLiteBrand of [false, true]) {
+      for (const exclusions of [held, shopAlertExclusions([], [unit.name])]) {
+        const targetKeys = new Set([...exclusions, unit.char_id, unit.name]);
+        const silent = evaluateEventSfxTriggers(state, { report, config, live: true, isLiteBrand, targetKeys, nowMs: 5000 });
+        assert.equal(silent.triggers.some(t => t.ruleId === 'shop_target_hit'), false);
+      }
+    }
+  }
 });
 
 test('Rule 1 (shop_target_hit) triggers on wishlist and 2/3 chase-gold in prep, deduplicates refresh & buys, and ignores wishlist in Lite mode', () => {

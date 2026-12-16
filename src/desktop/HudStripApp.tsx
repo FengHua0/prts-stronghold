@@ -37,7 +37,7 @@ import { formatTelemetryRate, formatTelemetryTotal, isNonOperatorEnvRow, isSoloM
 import { computeFlooredBossHpPct } from './bossAttribution';
 import { maxRoundForMode } from './battleBanSync';
 import { formatCovenantChipLabel, formatCovenantChipTitle, formatCovenantsTooltip, normalizeOperatorName } from './covenantBonds';
-import { computeDeckPoolAlerts } from './deckPoolAlerts';
+import { computeDeckPoolAlerts, shopAlertExclusions } from './deckPoolAlerts';
 import { computeOperatorOdds } from './deckPoolMath';
 import {
   HUD_BOSS_BELOW_THRESHOLD_TEXT,
@@ -1408,8 +1408,8 @@ export default function HudStripApp({
       const aUnlocked = a.tier <= liveShopLevel ? 1 : 0;
       const bUnlocked = b.tier <= liveShopLevel ? 1 : 0;
       if (aUnlocked !== bUnlocked) return bUnlocked - aUnlocked;
-      if (a.remaining === 0 && b.remaining > 0) return -1;
-      if (b.remaining === 0 && a.remaining > 0) return 1;
+      if (a.remaining === 0 && b.remaining !== 0) return -1;
+      if (b.remaining === 0 && a.remaining !== 0) return 1;
       return b.tier - a.tier || b.takenTotal - a.takenTotal;
     });
     return { trackedOps: ranked.slice(0, 4), trackedSource: 'hot' };
@@ -2024,7 +2024,8 @@ export default function HudStripApp({
   }, [activeRibbonComp, compShopTargets, hudShopUserState, matchKey, parsed, previewState, storageTick]);
 
   const poolAlertTargetKeys = useMemo(() => {
-    if (isLiteBrand) return [];
+    const exclusions = shopAlertExclusions(resolvedShopTargets, effectiveBannedOps);
+    if (isLiteBrand) return exclusions;
     const userState = previewState ? null : readShopTargetUserState();
     const scopedId = activeRibbonComp?.id?.trim() || '';
     const mutedIds = new Set<string>(
@@ -2050,8 +2051,8 @@ export default function HudStripApp({
       if (norm && mutedIds.has(norm)) continue;
       keys.add(name);
     }
-    return [...keys];
-  }, [activeRibbonComp?.id, isLiteBrand, matchKey, previewState, resolvedShopTargets, state.guide.suggestedOperators, storageTick]);
+    return [...exclusions, ...keys];
+  }, [activeRibbonComp?.id, effectiveBannedOps, isLiteBrand, matchKey, previewState, resolvedShopTargets, state.guide.suggestedOperators, storageTick]);
 
   const deckPoolAlerts = useMemo(
     () =>
@@ -2059,18 +2060,19 @@ export default function HudStripApp({
         report: parsed,
         live: isLiveHudReport,
         targetKeys: poolAlertTargetKeys,
+        bannedCovenants: effectiveBannedCovs,
         isLiteBrand,
       }),
-    [isLiteBrand, isLiveHudReport, parsed, poolAlertTargetKeys],
+    [isLiteBrand, isLiveHudReport, parsed, poolAlertTargetKeys, effectiveBannedCovs],
   );
 
   const miniSummary = useMemo(() => {
-    const miniOps = trackedOps.slice(0, 2).map(op => {
-      const odds = parsed?.deckPool ? computeOperatorOdds(parsed.deckPool, op, liveShopLevel) : null;
+    const miniOps = trackedOps.filter(op => op.remaining !== null).slice(0, 2).map(op => {
+      const odds = parsed?.deckPool ? computeOperatorOdds(parsed.deckPool, op, liveShopLevel, selfSeat) : null;
       return {
         name: op.name,
-        remaining: op.remaining,
-        oddsText: odds && odds.status !== 'locked' && odds.status !== 'empty' && odds.perRollProb > 0
+        remaining: op.remaining!,
+        oddsText: odds?.oddsReliable && odds.status !== 'locked' && odds.status !== 'empty' && odds.perRollProb > 0
           ? fmtHudPct(odds.perRollProb)
           : undefined,
       };
@@ -2826,15 +2828,15 @@ export default function HudStripApp({
           </div>
           <div className="d-hud-v2-deck-grid">
             {trackedOps.slice(0, 6).map((op) => {
-              const odds = computeOperatorOdds(parsed.deckPool!, op, liveShopLevel);
+              const odds = computeOperatorOdds(parsed.deckPool!, op, liveShopLevel, selfSeat);
               const isEmpty = odds.status === 'empty' || op.remaining === 0;
               return (
-                <div key={`v2-dk-${op.charId}-${op.tier}`} className={`d-hud-v2-deck-cell${isEmpty ? ' is-empty' : ''}`}>
+                <div key={`v2-dk-${op.charId}-${op.tier}-${op.personalSeat ?? 0}`} className={`d-hud-v2-deck-cell${isEmpty ? ' is-empty' : ''}`}>
                   <CompactOperatorBadge charId={op.charId} name={op.name} size={16} />
                   <span className="d-hud-v2-deck-name">{op.name}</span>
                   <span className="d-hud-v2-deck-val">
-                    余{op.remaining}/{op.totalCopies}
-                    {odds.perRollProb > 0 ? ` · ${fmtHudPct(odds.perRollProb)}` : ''}
+                    {op.remaining === null ? `已抽${op.takenTotal}` : `余${op.remaining}/${op.totalCopies}`}
+                    {odds.oddsReliable && odds.perRollProb > 0 ? ` · ${fmtHudPct(odds.perRollProb)}` : ''}
                   </span>
                 </div>
               );
@@ -5790,13 +5792,13 @@ export default function HudStripApp({
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '4px' }}>
                       {trackedOps.map(op => {
-                        const odds = computeOperatorOdds(parsed.deckPool!, op, liveShopLevel);
+                        const odds = computeOperatorOdds(parsed.deckPool!, op, liveShopLevel, selfSeat);
                         const inSelfShop = selfSeat !== null && op.inShopSeats.includes(selfSeat);
                         const isEmpty = odds.status === 'empty' || op.remaining === 0;
                         const isLocked = odds.status === 'locked';
                         return (
                           <div
-                            key={`${op.charId}:${op.tier}`}
+                            key={`${op.charId}:${op.tier}:${op.personalSeat ?? 0}`}
                             style={{
                               display: 'flex',
                               alignItems: 'center',
@@ -5815,7 +5817,9 @@ export default function HudStripApp({
                             <span style={{ color: isEmpty ? chart.crimsonBright : hudTheme.text, fontFamily: 'var(--font-sans)', fontSize: fs(12.5), fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 }}>
                               {op.name}
                             </span>
-                            {inSelfShop ? (
+                            {op.remaining === null ? (
+                              <span>{inSelfShop ? '在售 · ' : ''}已抽{op.takenTotal}</span>
+                            ) : inSelfShop ? (
                               <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0, fontFamily: 'var(--font-sans)', fontSize: fs(11.5) }}>
                                 <b style={{ color: chart.ochreBright }}>在售</b>
                                 <small style={{ fontSize: fs(11.5), color: hudTheme.textMuted }}>剩{op.remaining}</small>
@@ -5833,9 +5837,9 @@ export default function HudStripApp({
                             ) : (
                               <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0, fontFamily: 'var(--font-sans)', fontSize: fs(11.5) }}>
                                 <small style={{ fontSize: fs(11.5), color: hudTheme.textMuted }}>剩{op.remaining}</small>
-                                <b style={{ fontFamily: 'var(--font-mono)', fontSize: fs(12), color: odds.perRollProb >= 0.25 ? chart.ochreBright : chart.blue }}>
+                                {odds.oddsReliable && <b style={{ fontFamily: 'var(--font-mono)', fontSize: fs(12), color: odds.perRollProb >= 0.25 ? chart.ochreBright : chart.blue }}>
                                   {fmtHudPct(odds.perRollProb)}
-                                </b>
+                                </b>}
                               </span>
                             )}
                           </div>

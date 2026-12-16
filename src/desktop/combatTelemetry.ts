@@ -181,7 +181,8 @@ export interface DeckPoolOperator {
   totalCopies: number;
   takenBy: Record<number, number>;
   takenTotal: number;
-  remaining: number;
+  remaining: number | null;
+  personalSeat?: number;
   inShopSeats: number[];
 }
 
@@ -203,6 +204,7 @@ export interface DeckPoolTierSummary {
   totalCopies: number;
   takenCopies: number;
   remainingCopies: number;
+  capacityUnverified?: boolean;
   equipKinds: number;
 }
 
@@ -698,7 +700,9 @@ export function readDeckPool(raw: unknown): DeckPoolSnapshot | null {
     if (tier < 1 || tier > 6) return [];
     const totalCopies = Math.trunc(asNum(row.total_copies) ?? 0);
     const takenTotal = Math.trunc(asNum(row.taken_total) ?? 0);
-    const remaining = Math.trunc(asNum(row.remaining) ?? Math.max(0, totalCopies - takenTotal));
+    const remaining = row.capacity_unverified === true || row.remaining === null || totalCopies <= 0 || takenTotal > totalCopies
+      ? null : Math.trunc(asNum(row.remaining) ?? totalCopies - takenTotal);
+    const personalSeat = asSeat(row.personal_seat);
     return [{
       charId,
       name: asStr(row.name) || charId,
@@ -708,6 +712,7 @@ export function readDeckPool(raw: unknown): DeckPoolSnapshot | null {
       takenBy: readSeatCountMap(row.taken_by),
       takenTotal,
       remaining,
+      ...(personalSeat !== null ? { personalSeat } : {}),
       inShopSeats: asArr(row.in_shop_seats).flatMap(v => {
         const s = asSeat(v);
         return s === null ? [] : [s];
@@ -756,6 +761,8 @@ export function readDeckPool(raw: unknown): DeckPoolSnapshot | null {
       totalCopies: Math.trunc(asNum(row.total_copies) ?? 0),
       takenCopies: Math.trunc(asNum(row.taken_copies) ?? 0),
       remainingCopies: Math.trunc(asNum(row.remaining_copies) ?? 0),
+      ...(row.capacity_unverified === true || operators.some(op => op.tier === tier && op.remaining === null)
+        ? { capacityUnverified: true } : {}),
       equipKinds: Math.trunc(asNum(row.equip_kinds) ?? 0),
     }];
   });

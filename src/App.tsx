@@ -81,6 +81,7 @@ import { getLanSyncMenuPresentation, LanSyncDialog } from './desktop/LanSyncDial
 import { buildSlimCompSnapshot } from './mobile/webCompanionModel';
 import { ShopTargetModal } from './desktop/ShopTargetModal';
 import { buildDeckMatchKey, readPersistedWishlist } from './desktop/deckWishlistStorage';
+import { buildLanPoolTargets, shopAlertExclusions } from './desktop/deckPoolAlerts';
 import { extractCanonicalEquipNamesFromTexts } from './desktop/shopTargetStore';
 import { buildHudCompanionOverlayData } from './desktop/hudTelemetryViewModel';
 import { useShopOverlayController } from './desktop/useShopOverlayController';
@@ -1197,34 +1198,13 @@ export default function App() {
   }, [guideStage, hasShopOverlayUi, shopOverlay.resolvedTargets, suggestedOperatorNames]);
 
   const lanPoolTargets = useMemo(() => {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    const push = (raw?: string | null) => {
-      const clean = typeof raw === 'string' ? raw.trim() : '';
-      if (!clean || seen.has(clean) || out.length >= 24) return;
-      seen.add(clean);
-      out.push(clean);
-    };
-    for (const target of shopOverlay.resolvedTargets) {
-      if (target.kind === 'operator') push(target.id || target.name);
-    }
     const wlMatchKey = buildDeckMatchKey(liveReportWithNames);
-    if (wlMatchKey !== 'none') {
-      for (const charId of readPersistedWishlist(wlMatchKey, true).chars) {
-        push(charId);
-      }
-    }
-    if (guideStage === 'detail') {
-      for (const name of hudSuggestedOperators) push(name);
-    }
-    for (const target of shopOverlay.resolvedTargets) {
-      if (target.kind === 'operator' && target.name) push(target.name);
-    }
-    return out;
-  }, [guideStage, hudSuggestedOperators, liveReportWithNames, shopOverlay.resolvedTargets]);
+    const wishlist = wlMatchKey === 'none' ? [] : readPersistedWishlist(wlMatchKey, true).chars;
+    return buildLanPoolTargets(shopOverlay.resolvedTargets, wishlist, hudSuggestedOperators);
+  }, [hudSuggestedOperators, liveReportWithNames, shopOverlay.resolvedTargets]);
 
   const radioPoolTargetKeys = useMemo(() => {
-    const keys = new Set<string>();
+    const keys = new Set(shopAlertExclusions(shopOverlay.resolvedTargets, banState.bannedOperators, banState.bannedCovenants));
     for (const target of shopOverlay.resolvedTargets) {
       if (target.kind !== 'operator') continue;
       if (target.id) keys.add(target.id);
@@ -1242,7 +1222,7 @@ export default function App() {
       }
     }
     return keys;
-  }, [guideStage, hudSuggestedOperators, liveReportWithNames, shopOverlay.resolvedTargets]);
+  }, [banState.bannedCovenants, banState.bannedOperators, guideStage, hudSuggestedOperators, liveReportWithNames, shopOverlay.resolvedTargets]);
 
   const tacticalRadio = useTacticalRadio({
     report: liveReportWithNames,

@@ -213,7 +213,9 @@ function transition(input: BuildCompGuideBriefInput, index: number): GuideTransi
   ];
   const watch = phase.fieldOperators.flatMap(o => {
     const entry = pool.get(normalizeName(o.name));
-    return entry ? [{ name: o.name, tier: o.tier, isCore: coreNames.has(normalizeName(o.name)), ...entry }] : [];
+    return entry?.remaining != null
+      ? [{ name: o.name, tier: o.tier, isCore: coreNames.has(normalizeName(o.name)), ...entry, remaining: entry.remaining }]
+      : [];
   }).sort((a, b) => Number(b.isCore) - Number(a.isCore) || tierRank(b.tier) - tierRank(a.tier));
   const bossTip = (bossRound: number) => comp.roundPace.find(r => r.round === bossRound)?.action.trim();
   return {

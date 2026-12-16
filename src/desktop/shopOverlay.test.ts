@@ -81,6 +81,11 @@ const {
   writeLocalShopOverlayPrefs,
 } = await import('./shopTargetStore');
 const { computeOperatorOdds } = await import('./deckPoolMath');
+
+function verifiedRollPct(odds: ReturnType<typeof computeOperatorOdds>): string {
+  assert.ok(odds.oddsReliable);
+  return (odds.perRollProb * 100).toFixed(1);
+}
 const { filterActiveCovenantsByBans, resolveCompTransitionResetId } = await import('./useShopOverlayController');
 const { GameOverlayApp, buildDemoOverlayPayload, resolveOverlayEnvelopeUiScale } = await import('./GameOverlayApp');
 const { CATALOG_EQUIPS, ShopTargetInlineBar, ShopTargetModal } = await import('./ShopTargetModal');
@@ -323,6 +328,15 @@ test('computeShopSlotRect computes exact analytical geometry across UI 90/100 an
 
   // 1920x1080 at UI 100%: k = 10/9, larger width & height, shifted up/left
   const s0_100 = computeShopSlotRect(0, 1920, 1080, 100, 'terminal');
+  const xs = (w: number, h: number, pct: number) =>
+    Array.from({ length: 6 }, (_, i) => Math.round(computeShopSlotRect(i, w, h, pct).x));
+  assert.deepEqual(xs(1920, 1080, 100), [191, 434, 677, 920, 1163, 1406]);
+  assert.deepEqual(xs(1280, 720, 90), [241, 387, 534, 681, 827, 974]);
+  assert.deepEqual(xs(1920, 1080, 95), [276, 508, 739, 971, 1202, 1434]);
+  assert.deepEqual(xs(2560, 1080, 100), [636, 879, 1122, 1365, 1608, 1851]);
+  const locked = { scale: 100, offsetX: 15, offsetY: -4 };
+  assert.equal(Math.round(computeShopSlotRect(0, 1920, 1080, 100, 'terminal', locked).x), 206);
+  assert.deepEqual(locked, { scale: 100, offsetX: 15, offsetY: -4 });
   assert.ok(s0_100.width > s0_90.width);
   assert.ok(s0_100.height > s0_90.height);
   assert.ok(s0_100.y < s0_90.y);
@@ -1045,7 +1059,7 @@ test('buildGameOverlayPayload enforces prep gate, autoTriple, stopOnGold, hold, 
 
   // 砾: 2 normal copies + mode='hold' -> hold guard! (tier 2 unlocked at shopLevel 3 -> includes prob)
   const gravelOp = prepReport.deckPool!.operators.find(o => o.name === '砾')!;
-  const gravelPct = (computeOperatorOdds(prepReport.deckPool!, gravelOp, 3).perRollProb * 100).toFixed(1);
+  const gravelPct = verifiedRollPct(computeOperatorOdds(prepReport.deckPool!, gravelOp, 3));
   assert.equal(byName.get('砾')?.visualSlot, 4);
   assert.equal(byName.get('砾')?.tier, 'hold');
   assert.equal(byName.get('砾')?.badge, '勿合');
@@ -1056,7 +1070,7 @@ test('buildGameOverlayPayload enforces prep gate, autoTriple, stopOnGold, hold, 
 
   // 幽灵鲨: non-targeted, non-banned, non-golden sharing 阿戈尔 -> covenant transition!
   const ghostOp = prepReport.deckPool!.operators.find(o => o.name === '幽灵鲨')!;
-  const ghostPct = (computeOperatorOdds(prepReport.deckPool!, ghostOp, 3).perRollProb * 100).toFixed(1);
+  const ghostPct = verifiedRollPct(computeOperatorOdds(prepReport.deckPool!, ghostOp, 3));
   assert.equal(byName.get('幽灵鲨')?.visualSlot, 2);
   assert.equal(byName.get('幽灵鲨')?.tier, 'covenant');
   assert.equal(byName.get('幽灵鲨')?.badge, '凑·阿戈尔');
@@ -2236,9 +2250,9 @@ test('P1-6 & P1-7: upgraded ★ golden equip subtag, stopOnGold=false golden op 
   });
 
   const bySlot = new Map(payload.shopMarkers.map(m => [m.visualSlot, m]));
-  const hodrerPct = (computeOperatorOdds(report.deckPool!, report.deckPool!.operators[0], 6).perRollProb * 100).toFixed(1);
-  const diy5Pct = (computeOperatorOdds(report.deckPool!, report.deckPool!.operators[1], 6).perRollProb * 100).toFixed(1);
-  const diy6Pct = (computeOperatorOdds(report.deckPool!, report.deckPool!.operators[2], 6).perRollProb * 100).toFixed(1);
+  const hodrerPct = verifiedRollPct(computeOperatorOdds(report.deckPool!, report.deckPool!.operators[0], 6));
+  const diy5Pct = verifiedRollPct(computeOperatorOdds(report.deckPool!, report.deckPool!.operators[1], 6));
+  const diy6Pct = verifiedRollPct(computeOperatorOdds(report.deckPool!, report.deckPool!.operators[2], 6));
   // slot 0 -> visual 5 (终极维式重锤, 1★ golden)
   assert.equal(bySlot.get(5)?.subtag, '已有1★');
   // slot 1 -> visual 4 (维式重锤, 1★ golden + 1 normal)
@@ -2249,6 +2263,26 @@ test('P1-6 & P1-7: upgraded ★ golden equip subtag, stopOnGold=false golden op 
   assert.equal(bySlot.get(2)?.subtag, `余6/8 · ${diy5Pct}%`);
   // slot 4 -> visual 1 (维什戴尔 Tier 6 pool remaining = 2/5 · X.X% — NOT overwritten by Tier 5!)
   assert.equal(bySlot.get(1)?.subtag, `余2/5 · ${diy6Pct}%`);
+});
+
+test('shop subtags keep own DIY stock and omit odds when another drawable row is unknown', () => {
+  resetSlotLayoutHintCache();
+  const op = { char_id: 'char_2027_wang', name: '望', tier: 5 };
+  const report = makeLiveReport({
+    livePhase: 'prep', shopLevel: 5,
+    deckOperators: [
+      { ...op, total_copies: 8, remaining: 1, taken_total: 7, personal_seat: 1 },
+      { ...op, total_copies: 8, remaining: 7, taken_total: 1, personal_seat: 2 },
+      { char_id: 'char_274_astesi', name: '星极', tier: 2, total_copies: 28, taken_total: 29, remaining: null },
+    ],
+    shopGoods: [{ ...op, kind: 'operator', slot: 0, price: 5, frozen: false }],
+  });
+  const payload = buildGameOverlayPayload({
+    report, live: true, productMode: 'full',
+    prefs: { ...DEFAULT_SHOP_OVERLAY_PREFS, showSubtag: true, showSubtagProb: true },
+    targets: [{ id: op.char_id, kind: 'operator', name: op.name, tier: 5, mode: 'key' }],
+  });
+  assert.equal(payload.shopMarkers[0]?.subtag, '余1/8');
 });
 
 test('P1-5: BattleReportDeckPool exact canonical matching eliminates operator & equip substring collisions and batches storage writes', () => {
@@ -2635,7 +2669,7 @@ test('showSubtagProb defaults to true, formats 余N/M · X.X% vs 余N/M when off
     productMode: 'full',
   });
   const withProbByName = new Map(withProb.shopMarkers.map(m => [m.name, m]));
-  const gravelPct = (computeOperatorOdds(report.deckPool!, report.deckPool!.operators[2], 3).perRollProb * 100).toFixed(1);
+  const gravelPct = verifiedRollPct(computeOperatorOdds(report.deckPool!, report.deckPool!.operators[2], 3));
   assert.equal(withProbByName.get('砾')?.subtag, `已有2 · 余8/14 · ${gravelPct}%`);
 
   const withoutProb = buildGameOverlayPayload({
@@ -2967,6 +3001,34 @@ test('v3.2.6 PC overlay calibration: 21:9 shop inset, independent shopCalibratio
   assert.equal(litePayload.shopMarkers[0].badge, '★ 差1精锐');
 });
 
+
+test('one Astesi triggers triple or hold in both products, unknown capacity keeps only owned count', () => {
+  const unit = { char_id: 'char_274_astesi', name: '星极', tier: 2, is_golden: false };
+  const report = makeLiveReport({
+    mode: 'mode_multi_abyss', deployed: [unit],
+    shopGoods: [{ ...unit, slot: 0, kind: 'operator', price: 2, frozen: false }],
+    deckOperators: [{ ...unit, total_copies: 28, taken_total: 30, taken_by: { 1: 1, 2: 29 }, remaining: null }],
+  });
+  const html = withMockBrowser(() => {
+    writePersistedWishlist(buildDeckMatchKey(report), { chars: [unit.char_id], traps: [] });
+    return renderToStaticMarkup(createElement(BattleReportDeckPool, { report }));
+  });
+  assert.match(html, /已抽 30/);
+  assert.match(html, /容量待核/);
+  assert.doesNotMatch(html, /池已空|0\/28|单刷 0[.%]|建议停 D|金卡按 3 张/);
+  for (const productMode of ['full', 'telemetry'] as const) {
+    const input = {
+      report, live: true, hasExplicitComp: false, productMode,
+      prefs: { ...DEFAULT_SHOP_OVERLAY_PREFS, autoTriple: true, showSubtag: true, showSubtagProb: true },
+      targets: [],
+    };
+    const marker = buildGameOverlayPayload(input).shopMarkers[0];
+    assert.equal(marker.badge, '★ 差1精锐');
+    assert.equal(marker.subtag, '已有1');
+    const targets: ShopTargetEntry[] = [{ id: unit.char_id, name: unit.name, tier: 2, kind: 'operator', mode: 'hold' }];
+    assert.equal(buildGameOverlayPayload({ ...input, targets }).shopMarkers[0].badge, '勿合');
+  }
+});
 
 test('原生锁定、实框和卸载优先于延迟返回的冷启动快照', async () => {
   const { subscribeGameOverlayState } = await import('./shopTargetStore');

@@ -2,7 +2,7 @@
   "schema": 1,
   "enabled": true,
   "confirmFrames": 2,
-  "priceOffsetV31": 150,
+  "priceOffsetV31": 155,
   "detailProbeX": 470,
   "regions": {
     "exitRed": [6,5,28,24,48,30],
@@ -12,7 +12,7 @@
     "boardWest": [70,50,106,138,68,36],
     "boardEast": [290,50,346,138,68,36],
     "centerDark": [115,94,269,132,50,58],
-    "centerPaper": [201,94,260,130,140,55],
+    "centerPaper": [201,94,260,130,210,55],
     "railEdges": [6,41,27,140,55,6],
     "exitEdges": [6,5,28,24,55,3],
     "reserveEdges": [327,162,383,198,55,10],
@@ -23,6 +23,8 @@
     "emoteDark": [7,150,87,185,50,25],
     "emoteCyan": [7,150,87,185,145,7],
     "spectatorBar": [147,181,237,189,80,55],
-    "spectatorText": [165,181,218,189,195,6]
+    "spectatorText": [165,181,218,189,195,6],
+    "settlementBanner": [201,92,260,126,140,55],
+    "spectatorCyan": [147,181,237,189,100,65]
   }
 }

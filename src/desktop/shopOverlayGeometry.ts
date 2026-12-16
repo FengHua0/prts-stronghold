@@ -293,7 +293,9 @@ export function computeShopSlotRect(
   const anchor = (k - 1) * baseScale * (cal.scale / 100);
   const [top, bottom] = THEME_VERTICAL_BOUNDS[theme] ?? THEME_VERTICAL_BOUNDS.closure;
 
-  const x = rightEdge - 960 * scale + (-599 + safeSlot * 220) * scale - 72 * anchor + cal.offsetX * baseScale;
+  // 1080p: S5 moves 1461 -> 1406, while pitch grows 220 -> 243 (90 -> 100%).
+  const pitch = 220 * scale - 13 * anchor;
+  const x = rightEdge - 459 * scale - 36 * anchor - (5 - safeSlot) * pitch + cal.offsetX * baseScale;
   const y = safeH - (1080 - top) * scale - 36 * anchor + cal.offsetY * baseScale;
   const width = 210 * scale;
   const height = (bottom - top) * scale + 36 * anchor;

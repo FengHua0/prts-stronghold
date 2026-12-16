@@ -246,6 +246,139 @@ class PreparationTelemetryTests(unittest.TestCase):
 
 
 class MatchStatsTests(unittest.TestCase):
+    def test_pool_mode_capacity_and_astesi_recipe(self):
+        from electron.prts_battle_core import operator_catalog as catalog
+        rows = {v['char_id']: v for v in catalog.CHESS_BY_IDENTIFIER.values() if v.get('char_id') and not v['is_golden']}
+        self.assertEqual(2, catalog.resolve_chess_identifier(231)['copies'])
+        for mode, info in catalog.MODES_BY_ID.items():
+            for count in ([1] if info['is_single'] else [2, 3, 4]):
+                with self.subTest(mode=mode, count=count):
+                    stats = MatchStats()
+                    stats.battle_config = {'mode_id': mode}
+                    stats.set_players({s: '' for s in range(1, count+1)})
+                    slots = [dict(row, bonds=(), is_banned=False) for row in rows.values()]
+                    stats.set_roster_squads({1: slots})
+                    stats.set_shops([{'seat': 1, 'round': 1, 'shop_level': 2, 'pieces': {12: 231}, 'positions': {},
+                                      'equips': {}, 'traps': {}, 'shop': []}])
+                    pool = stats.snapshot(self_seat=1)['deck_pool']
+                    self.assertEqual(count == 1, pool['is_single'])
+                    ops = {op['char_id']: op for op in pool['operators']}
+                    self.assertEqual(2, ops['char_274_astesi']['taken_total'])
+                    self.assertEqual(4 if count == 1 else 8, ops['char_249_mlyss']['total_copies'])
+                    self.assertEqual(set(range(1, 7)), {op['tier'] for op in ops.values()})
+                    for cid, op in ops.items():
+                        if cid != 'char_249_mlyss':
+                            self.assertEqual([0, 12, 14, 18, 16, 8, 5][op['tier']] * (1 if count == 1 else 2), op['total_copies'])
+
+    def test_diy_personal_pools_are_seat_scoped_and_overflow_is_unknown(self):
+        stats = MatchStats()
+        stats.battle_config = {'mode_id': 'mode_multi_normal'}
+        stats.set_roster_squads({
+            seat: [{'chess_id': 'chess_char_5_diy1_a', 'char_id': 'char_2027_wang'},
+                   {'chess_id': 'chess_char_6_diy4_a', 'char_id': 'char_4055_bgsnow' if seat == 1 else 'char_1035_wisdel'},
+                   {'chess_id': 'chess_char_5_01_a', 'char_id': 'char_ordinary'}]
+            for seat in (1, 2)
+        })
+        stats.set_shops([{'seat': s, 'round': 5, 'shop_level': 6, 'pieces': pieces,
+                          'positions': {}, 'equips': {}, 'traps': {}, 'shop': [{'slot': 0, 'price': 5, 'chess_id': 288}]}
+                         for s, pieces in [(1, {1: 300, 2: 309, 3: 309}), (2, {4: 288, 5: 297})]])
+        for seat, copies, name in [(1, 3, 'char_4055_bgsnow'), (2, 1, 'char_1035_wisdel')]:
+            pool = stats.snapshot(self_seat=seat)['deck_pool']
+            ops = {op['char_id']: op for op in pool['operators']}
+            self.assertEqual({'char_2027_wang', name, 'char_ordinary'}, set(ops))
+            self.assertEqual(seat, ops['char_2027_wang']['personal_seat'])
+            self.assertNotIn('personal_seat', ops['char_ordinary'])
+            self.assertEqual({str(seat): copies}, ops['char_2027_wang']['taken_by'])
+            self.assertEqual([seat], ops['char_2027_wang']['in_shop_seats'])
+            self.assertEqual(24, pool['tier_summary'][4]['total_copies'])
+            self.assertEqual(5, pool['tier_summary'][5]['total_copies'])
+            self.assertEqual(None if seat == 1 else 4, ops[name]['remaining'])
+            self.assertEqual(seat == 1, ops[name]['capacity_unverified'])
+            self.assertEqual(6 if seat == 1 else 1, pool['tier_summary'][5]['taken_copies'])
+        archive_pool = stats.snapshot()['deck_pool']
+        archived = archive_pool['operators']
+        self.assertEqual({1: {'1': 3}, 2: {'2': 1}}, {
+            op['personal_seat']: op['taken_by'] for op in archived if op['char_id'] == 'char_2027_wang'
+        })
+        self.assertEqual([(16, 16, 0, 1), (0, 0, 0, 0)], [
+            (row['total_copies'], row['remaining_copies'], row['taken_copies'], row['operator_kinds'])
+            for row in archive_pool['tier_summary'][4:]
+        ])
+
+    def test_full_legacy_pool_catalog_as_bundled_and_hot_override(self):
+        from electron.prts_battle_core import operator_catalog as catalog
+        bundled = catalog._load_catalog()
+        legacy = dict(bundled)
+        legacy.pop('operator_pool_copies')
+        legacy.pop('pool_copies_by_player_count')
+        legacy['pool_copies_by_tier'] = {'1': 12, '2': 14, '3': 18, '4': 16, '5': 8, '6': 5}
+        try:
+            for base, override in ((bundled, legacy), (legacy, None)):
+                catalog._apply_catalog_data(base, override)
+                self.assertEqual([12, 14, 18, 16, 8, 5], [catalog.pool_capacity('', t, True, 1, False) for t in range(1, 7)])
+                self.assertEqual([24, 28, 36, 32, 16, 10], [catalog.pool_capacity('', t, False, 4, False) for t in range(1, 7)])
+                self.assertEqual([0, 0, 0, 0, 8, 5], [catalog.pool_capacity('', t, False, 2, True) for t in range(1, 7)])
+                self.assertEqual([4, 8], [catalog.pool_capacity('char_249_mlyss', 6, solo, 1 if solo else 4, False)
+                                          for solo in (True, False)])
+            custom = {**bundled, 'pool_copies_by_tier': {'multi': {'2': 35}, 'diy_personal': {'5': 9}}}
+            catalog._apply_catalog_data(custom, legacy)
+            self.assertEqual(35, catalog.pool_capacity('', 2, False, 4, False))
+            self.assertEqual(9, catalog.pool_capacity('', 5, False, 4, True))
+        finally:
+            catalog._apply_catalog_data(bundled)
+
+    def test_pool_requires_an_exact_verified_mode_and_preserves_fields_on_reload(self):
+        from electron.prts_battle_core import operator_catalog as catalog
+        bundled = catalog._load_catalog()
+        try:
+            catalog._apply_catalog_data(bundled, {'modes': {
+                'mode_single_1': {'name': '改名'}, 'mode_multi_hard': {'name': '改名'},
+                'partial': {'name': '未核'}, 'invalid': {'is_single': 1},
+                'unverified': {'is_single': False, 'capacity_unverified': True},
+                'disabled': {'is_single': True, 'capacity_verified': False},
+            }})
+            stats = MatchStats()
+            stats.set_players({1: '', 2: ''})
+            stats.set_roster_squads({1: [{'chess_id': 'chess_char_2_18_a', 'char_id': 'char_274_astesi'}]})
+            for mode in ('mode_single_1', 'mode_multi_hard', '', 'mode_multi_future', 'mode_single_99',
+                         'mode_training_99', 'unknown', 'partial', 'invalid', 'unverified', 'disabled'):
+                with self.subTest(mode=mode):
+                    stats.battle_config = {'mode_id': mode}
+                    pool = stats.snapshot(self_seat=1)['deck_pool']
+                    expected = {'mode_single_1': 14, 'mode_multi_hard': 28}.get(mode)
+                    self.assertEqual(expected, pool['operators'][0]['remaining'])
+                    self.assertEqual(expected is None, pool['operators'][0]['capacity_unverified'])
+                    if expected is not None:
+                        self.assertEqual('改名', catalog.MODES_BY_ID[mode]['name'])
+                        self.assertEqual(bundled['modes'][mode]['is_single'], pool['is_single'])
+        finally:
+            catalog._apply_catalog_data(bundled)
+
+    def test_pool_hot_override_legacy_and_player_count(self):
+        from electron.prts_battle_core import operator_catalog as catalog
+        bundled = catalog._CATALOG
+        try:
+            catalog._apply_catalog_data(bundled, {'pool_copies_by_tier': {'2': 17, '5': 11}})
+            self.assertEqual(34, catalog.pool_capacity('', 2, False, 4, False))
+            self.assertEqual(17, catalog.pool_capacity('', 2, True, 1, False))
+            self.assertEqual(0, catalog.pool_capacity('', 2, False, 4, True))
+            self.assertEqual(11, catalog.pool_capacity('', 5, False, 4, True))
+            self.assertEqual(22, catalog.pool_capacity('', 5, False, 4, False))
+            catalog._apply_catalog_data(bundled, {'pool_copies_by_tier': {'single': {'5': 11}}})
+            self.assertEqual(11, catalog.pool_capacity('', 5, True, 1, False))
+            self.assertEqual(16, catalog.pool_capacity('', 5, False, 4, False))
+            self.assertEqual(8, catalog.pool_capacity('', 5, False, 4, True))
+            catalog._apply_catalog_data(bundled, {'pool_copies_by_player_count': {'3': {'2': 21}},
+                                                   'modes': {'mode_multi_hard': {'is_single': False, 'capacity_verified': False}}})
+            self.assertEqual(21, catalog.pool_capacity('', 2, False, 3, False))
+            self.assertEqual(28, catalog.pool_capacity('', 2, False, 2, False))
+            stats = MatchStats()
+            stats.battle_config = {'mode_id': 'mode_multi_hard'}
+            stats.set_roster_squads({1: [{'chess_id': 'chess_char_2_18_a', 'char_id': 'char_274_astesi'}]})
+            self.assertIsNone(stats.snapshot(self_seat=1)['deck_pool']['operators'][0]['remaining'])
+        finally:
+            catalog._apply_catalog_data(bundled)
+
     def test_active_layers_follow_seat_component_and_full_board_corrections(self):
         model = MatchStats()
         model.set_phase(4, 'self')
@@ -1931,9 +2064,9 @@ class CombatMeterAndInspectorTests(unittest.TestCase):
         self.assertEqual(snap_alive['lineups'][1]['deployed'][0]['name'], '黑键')
         self.assertEqual(snap_alive['lineups'][1]['equips'][0]['name'], '维式重锤')
         ebn_alive = next(o for o in snap_alive['deck_pool']['operators'] if o['char_id'] == 'char_4046_ebnhlz')
-        # Seat 1 holds 1 normal copy (1), Seat 2 holds 1 golden copy (3) -> taken 4, remaining 12 of 16
+        # One normal and one elite remove four copies from the multiplayer tier-4 pool.
         self.assertEqual(ebn_alive['taken_total'], 4)
-        self.assertEqual(ebn_alive['remaining'], 12)
+        self.assertEqual(ebn_alive['remaining'], 28)
 
         # Round 6 prep: Seat 2 is eliminated (hp=0 -> eliminated at R5); Seat 2's golden copy returns to pool!
         analyzer._record_event(conn, OLD, 302, {
@@ -1953,7 +2086,7 @@ class CombatMeterAndInspectorTests(unittest.TestCase):
         self.assertNotIn(7, snap_after['rounds'])
         ebn_after = next(o for o in snap_after['deck_pool']['operators'] if o['char_id'] == 'char_4046_ebnhlz')
         self.assertEqual(ebn_after['taken_total'], 0)
-        self.assertEqual(ebn_after['remaining'], 16)
+        self.assertEqual(ebn_after['remaining'], 32)
 
     def test_cross_seat_diy_chess_resolution_and_official_collision_guard(self):
         stats = MatchStats()

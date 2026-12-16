@@ -9,7 +9,6 @@ from typing import Iterable, Mapping
 from . import operator_catalog as _op_catalog
 from .operator_catalog import (
     CHESS_BY_IDENTIFIER,
-    POOL_COPIES_BY_TIER,
     TRAP_BY_IDENTIFIER,
     get_shop_slots,
     resolve_char_by_numeric_id,
@@ -2451,7 +2450,7 @@ class MatchStats:
             }
 
         boss_rounds = sorted(self.expected_boss_rounds())
-        deck_pool = self._build_deck_pool(lineups, mode_id)
+        deck_pool = self._build_deck_pool(lineups, mode_id, self_seat)
         if battle_config or rounds or plan or lineups or self.banned_bonds or self.banned_units:
             battle_config["catalog_version"] = _op_catalog.CATALOG_VERSION
             battle_config.setdefault("stage_id", "")
@@ -2486,27 +2485,35 @@ class MatchStats:
             **({"deck_pool": deck_pool} if deck_pool is not None else {}),
         }
 
-    def _build_deck_pool(self, lineups: Mapping[int, Mapping], mode_id: str) -> dict | None:
+    def _build_deck_pool(self, lineups: Mapping[int, Mapping], mode_id: str, self_seat: int | None = None) -> dict | None:
         if not self.squads and not self.seat_loadouts:
             return None
-        mode_info = resolve_mode_info(mode_id) if mode_id else {}
-        is_single = bool(mode_info.get("is_single"))
+        mode_info = _op_catalog.MODES_BY_ID.get(mode_id, {}) if mode_id else {}
+        seats = {s for s in (*self.players, *self.squads, *self.seat_loadouts) if s in range(1, 5)}
+        is_single = mode_info.get("is_single") is True
+        player_count = 1 if is_single else len(seats) if len(seats) >= 2 else 0
+        verified = (isinstance(mode_info.get("is_single"), bool)
+                    and not mode_info.get("capacity_unverified") and mode_info.get("capacity_verified") is not False)
+        if self_seat not in range(1, 5):
+            self_seat = None
         banned_bonds = set(self.banned_bonds)
 
-        # 1. Build unified unbanned operator pool keyed by (char_id, tier) so 5-cost and 6-cost DIY slots stay separate
-        op_pool: dict[tuple[str, int], dict] = {}
+        # Owner 0 denotes a shared pool. Never borrow another seat's DIY slot.
+        op_pool: dict[tuple[str, int, int], dict] = {}
         char_tiers: dict[str, set[int]] = {}
         for seat, slots in self.squads.items():
             for slot in slots:
                 char_id = str(slot.get("char_id") or "")
                 chess_id = str(slot.get("chess_id") or "")
-                if not char_id or slot.get("is_banned"):
+                owner = seat if "_diy" in chess_id else 0
+                if not char_id or slot.get("is_banned") or (owner and self_seat and owner != self_seat):
                     continue
                 tier = resolve_chess_tier(chess_id)
                 if tier <= 0:
                     continue
-                char_tiers.setdefault(char_id, set()).add(tier)
-                pkey = (char_id, tier)
+                if not owner:
+                    char_tiers.setdefault(char_id, set()).add(tier)
+                pkey = (char_id, tier, owner)
                 entry = op_pool.get(pkey)
                 if entry is None:
                     op_pool[pkey] = {
@@ -2514,7 +2521,7 @@ class MatchStats:
                         "name": resolve_operator_name(char_id),
                         "tier": tier,
                         "bonds": list(slot.get("bonds") or ()),
-                        "total_copies": POOL_COPIES_BY_TIER.get(tier, 8),
+                        "total_copies": _op_catalog.pool_capacity(char_id, tier, is_single, player_count, bool(owner)),
                         "taken_by": {},
                         "in_shop_seats": [],
                     }
@@ -2527,18 +2534,20 @@ class MatchStats:
             if seat in self.eliminated:
                 continue
             slots = self.squads.get(seat) or ()
-            fallback_slots = self._fallback_squad_slots(seat)
             pieces = loadout.get("pieces") or {}
             for _inst, chess_ident in pieces.items():
-                resolved = resolve_chess_identifier(chess_ident, slots, fallback_slots)
+                resolved = resolve_chess_identifier(chess_ident, slots)
                 if not resolved or not resolved.get("char_id"):
                     continue
                 cid = resolved["char_id"]
                 tier = resolved["tier"] or 1
-                pkey = (cid, tier)
-                if pkey not in op_pool and len(char_tiers.get(cid, ())) == 1:
+                owner = seat if "_diy" in resolved["chess_id"] else 0
+                pkey = (cid, tier, owner)
+                if owner and pkey not in op_pool:
+                    continue
+                if not owner and pkey not in op_pool and len(char_tiers.get(cid, ())) == 1:
                     only_tier = next(iter(char_tiers[cid]))
-                    pkey = (cid, only_tier)
+                    pkey = (cid, only_tier, 0)
                     tier = only_tier
                 copies = int(resolved.get("copies") or 1)
                 entry = op_pool.setdefault(
@@ -2548,7 +2557,7 @@ class MatchStats:
                         "name": resolved["name"],
                         "tier": tier,
                         "bonds": [],
-                        "total_copies": POOL_COPIES_BY_TIER.get(tier, 8),
+                        "total_copies": _op_catalog.pool_capacity(cid, tier, is_single, player_count, False),
                         "taken_by": {},
                         "in_shop_seats": [],
                     },
@@ -2558,19 +2567,20 @@ class MatchStats:
                 if g.get("kind") == "operator" and g.get("char_id"):
                     g_cid = g["char_id"]
                     g_tier = int(g.get("tier") or 0)
-                    g_key = (g_cid, g_tier) if (g_cid, g_tier) in op_pool else None
-                    if g_key is None and len(char_tiers.get(g_cid, ())) == 1:
+                    owner = seat if "_diy" in str(g.get("chess_id") or "") else 0
+                    g_key = (g_cid, g_tier, owner)
+                    if not owner and g_key not in op_pool and len(char_tiers.get(g_cid, ())) == 1:
                         only_tier = next(iter(char_tiers[g_cid]))
-                        if (g_cid, only_tier) in op_pool:
-                            g_key = (g_cid, only_tier)
-                    if g_key is not None and seat not in op_pool[g_key]["in_shop_seats"]:
+                        g_key = (g_cid, only_tier, 0)
+                    if g_key in op_pool and seat not in op_pool[g_key]["in_shop_seats"]:
                         op_pool[g_key]["in_shop_seats"].append(seat)
 
         operators_out = []
         tier_stats = {t: {"tier": t, "operator_kinds": 0, "total_copies": 0, "taken_copies": 0, "remaining_copies": 0, "equip_kinds": 0} for t in range(1, 7)}
-        for entry in sorted(op_pool.values(), key=lambda x: (x["tier"], x["char_id"])):
+        for (_, _, owner), entry in sorted(op_pool.items(), key=lambda item: (item[0][1], item[0][0], item[0][2])):
             taken_total = sum(entry["taken_by"].values())
-            remaining = max(0, entry["total_copies"] - taken_total)
+            capacity = entry["total_copies"]
+            remaining = capacity - taken_total if verified and 0 < capacity and taken_total <= capacity else None
             operators_out.append({
                 "char_id": entry["char_id"],
                 "name": entry["name"],
@@ -2580,14 +2590,21 @@ class MatchStats:
                 "taken_by": {str(k): v for k, v in sorted(entry["taken_by"].items())},
                 "taken_total": taken_total,
                 "remaining": remaining,
+                **({"personal_seat": owner} if owner else {}),
+                "capacity_unverified": remaining is None,
                 "in_shop_seats": entry["in_shop_seats"],
             })
+            if owner and self_seat is None:
+                continue
             ts = tier_stats.get(entry["tier"])
             if ts is not None:
                 ts["operator_kinds"] += 1
                 ts["total_copies"] += entry["total_copies"]
-                ts["taken_copies"] += min(entry["total_copies"], taken_total)
-                ts["remaining_copies"] += remaining
+                ts["taken_copies"] += taken_total
+                if remaining is None:
+                    ts["capacity_unverified"] = True
+                else:
+                    ts["remaining_copies"] += remaining
 
         # 3. Build shop equipment pool and count held equips among ALIVE players
         equip_taken: dict[str, dict[int, int]] = {}

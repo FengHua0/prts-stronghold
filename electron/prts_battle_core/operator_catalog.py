@@ -43,6 +43,7 @@ _DEFAULT_STRATEGIST_NAMES: dict[str, str] = {
 }
 
 _DEFAULT_POOL_COPIES: dict[str, int] = {"1": 12, "2": 14, "3": 18, "4": 16, "5": 8, "6": 5}
+_DEFAULT_OPERATOR_POOL_COPIES = {"char_249_mlyss": {"single": 4, "multi": 8}}
 
 _DEFAULT_BONDS: dict[str, dict[str, Any]] = {
     "yanShip": {"ident": 1, "name": "炎", "kind": "core", "threshold": 3, "bench_activatable": False, "short_name": "炎"},
@@ -102,6 +103,9 @@ TRAP_BY_IDENTIFIER: dict[int, dict[str, Any]] = {}
 SHOP_EQUIPS: tuple[dict[str, Any], ...] = ()
 MODES_BY_ID: dict[str, dict[str, Any]] = {}
 POOL_COPIES_BY_TIER: dict[int, int] = {}
+_POOL_TIERS: dict[str, dict[int, int]] = {}
+_POOL_BY_COUNT: dict[int, dict[int, int]] = {}
+_OPERATOR_COPIES: dict[str, dict[str, int]] = {}
 BOND_IDENTIFIER_TO_ID: dict[int, str] = {}
 BOND_ID_TO_NAME: dict[str, str] = {}
 BOND_META_BY_ID: dict[str, dict[str, Any]] = {}
@@ -118,7 +122,8 @@ _ORIG_WAVE_POWER_CATALOG: Any = None
 def _is_valid_catalog_override(data: Any) -> bool:
     if not isinstance(data, dict) or not data:
         return False
-    dict_keys = ("operators", "strategists", "chess_by_id", "trap_by_id", "modes", "pool_copies_by_tier", "bonds")
+    dict_keys = ("operators", "strategists", "chess_by_id", "trap_by_id", "modes", "pool_copies_by_tier",
+                 "pool_copies_by_player_count", "operator_pool_copies", "bonds")
     recognized = False
     for key in dict_keys:
         if key in data:
@@ -220,18 +225,46 @@ def _apply_catalog_data(bundled: Mapping[str, Any], override: Mapping[str, Any] 
         if isinstance(src, Mapping):
             for k, v in src.items():
                 if isinstance(k, str) and isinstance(v, dict):
-                    next_modes[k] = v
+                    next_modes.setdefault(k, {}).update(v)
     MODES_BY_ID.clear()
     MODES_BY_ID.update(next_modes)
 
-    next_pool: dict[int, int] = {}
-    for src in (_DEFAULT_POOL_COPIES, bundled.get("pool_copies_by_tier"), ov.get("pool_copies_by_tier")):
-        if isinstance(src, Mapping):
-            for k, v in src.items():
-                if str(k).isdigit() and isinstance(v, (int, float)) and not isinstance(v, bool):
-                    next_pool[int(k)] = int(v)
+    def tiers(values):
+        if not isinstance(values, Mapping):
+            return {}
+        return {int(k): int(v) for k, v in values.items() if str(k) in "123456" and len(str(k)) == 1
+                and type(v) in (int, float) and 1 <= v <= 10000}
+
+    legacy_default = tiers(_DEFAULT_POOL_COPIES)
+    single = legacy_default.copy()
+    _POOL_TIERS.update(single=single, multi={t: n*2 for t, n in single.items()},
+                       diy_personal={t: single[t] for t in (5, 6)})
+    _POOL_BY_COUNT.clear()
+    _OPERATOR_COPIES.clear()
+    _OPERATOR_COPIES.update({cid: values.copy() for cid, values in _DEFAULT_OPERATOR_POOL_COPIES.items()})
+    for source in (bundled, ov):
+        pools = source.get("pool_copies_by_tier") or {}
+        if isinstance(pools, Mapping):
+            if any(kind in pools for kind in _POOL_TIERS):
+                for kind, counts in _POOL_TIERS.items():
+                    counts.update(tiers(pools.get(kind)))
+            else:
+                # 旧表存单人基数。旧版全量默认表不能覆盖新版独立配置的多人和个人池。
+                flat = tiers(pools)
+                single.update(flat)
+                if flat != legacy_default:
+                    _POOL_TIERS["multi"].update({t: n * 2 for t, n in flat.items()})
+                    _POOL_TIERS["diy_personal"].update({t: n for t, n in flat.items() if t in (5, 6)})
+        for count, values in (source.get("pool_copies_by_player_count") or {}).items():
+            if str(count) in ("1", "2", "3", "4"):
+                _POOL_BY_COUNT.setdefault(int(count), {}).update(tiers(values))
+        for cid, values in (source.get("operator_pool_copies") or {}).items():
+            if isinstance(values, Mapping):
+                _OPERATOR_COPIES.setdefault(cid, {}).update({
+                    key: n for key, n in values.items() if key in ("single", "multi") and type(n) is int and n > 0
+                })
     POOL_COPIES_BY_TIER.clear()
-    POOL_COPIES_BY_TIER.update(next_pool)
+    POOL_COPIES_BY_TIER.update(single)
 
     merged_bonds: dict[str, dict[str, Any]] = {k: dict(v) for k, v in _DEFAULT_BONDS.items()}
     for src in (bundled.get("bonds"), ov.get("bonds")):
@@ -469,6 +502,15 @@ def _lookup_diy_char_in_slots(
     return matches[0][1]
 
 
+def pool_capacity(char_id: str, tier: int, single: bool, player_count: int, personal: bool) -> int:
+    if personal:
+        return _POOL_TIERS["diy_personal"].get(tier, 0)
+    kind = "single" if single else "multi"
+    by_count = _POOL_BY_COUNT.get(player_count, {})
+    default = by_count.get(tier, _POOL_TIERS[kind].get(tier, 0))
+    return _OPERATOR_COPIES.get(char_id, {}).get(kind, default)
+
+
 def resolve_chess_identifier(
     identifier: int,
     squad_slots: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]] = (),
@@ -483,9 +525,10 @@ def resolve_chess_identifier(
         char_id = str(entry.get("char_id") or "")
         tier = int(entry.get("tier") or resolve_chess_tier(chess_id))
         is_golden = bool(entry.get("is_golden"))
-        upgrade_num = int(entry.get("upgrade_num") or 3)
-        # DIY slots share chess_id like chess_char_5_diy1_a / _b; match against the seat's roster first,
-        # then fall back to other seats in the shared 4-player shop pool when this seat bought a teammate's DIY.
+        # DIY identifiers are not consecutive. The normal chess row owns the recipe.
+        normal = CHESS_BY_CHESS_ID.get(chess_id[:-2] + "_a", {}) if is_golden and chess_id.endswith("_b") else entry
+        upgrade_num = int(normal.get("upgrade_num") or entry.get("upgrade_num") or 3)
+        # Older reports may only have a partial roster.
         if not char_id and chess_id:
             char_id = _lookup_diy_char_in_slots(chess_id, squad_slots)
             if not char_id and fallback_squad_slots:

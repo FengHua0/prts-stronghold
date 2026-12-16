@@ -210,6 +210,9 @@ assert.equal(catalog.chess_by_id[300].chess_id, 'chess_char_5_diy1_b');
 for (const [path, png] of portraits) await writeFile(path, png);
 chessCatalog.version = 'V3_1_1';
 chessCatalog.chess = pairs(entries(catalog.chess_by_id).map(([id, v]) => [id, [v.chess_id, v.char_id, v.name, v.tier, v.is_golden]]));
+chessCatalog.upgradeNumByCharId = pairs(Object.values(catalog.chess_by_id)
+  .filter(v => !v.is_golden && v.char_id && v.upgrade_num > 0 && v.upgrade_num !== 3)
+  .map(v => [v.char_id, v.upgrade_num]));
 chessCatalog.traps = pairs(entries(catalog.trap_by_id).map(([id, v]) => [id, [v.trap_id, v.name]]));
 chessCatalog.trapMeta = pairs(entries(catalog.trap_by_id).map(([id, v]) => [id, [v.chess_id, v.tier, v.is_golden, v.item_type, v.give_bond_id ?? '']]));
 const knownPactOrAssist = new Set([...pact.operators.map(op => op.charId), ...chessCatalog.v311OnlyCharIds ?? []]);

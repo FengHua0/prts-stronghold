@@ -4,7 +4,7 @@ import { hasBossDamage, REPORT_SEATS, type BattleReport, type BattleRound, type 
 import { isArchivedBattleReport } from './battleReports';
 import { isSoloMode } from './combatTelemetry';
 import { normalizeOperatorName } from './covenantBonds';
-import { collectChaseGoldTargets } from './deckPoolAlerts';
+import { collectChaseGoldTargets, resolveShopAlertKeys } from './deckPoolAlerts';
 import { computePrepReadyState } from './hudTelemetryViewModel';
 
 export type EventSfxRuleId =
@@ -315,6 +315,7 @@ export interface EventSfxEvalInput {
   report: BattleReport | null;
   live: boolean;
   targetKeys?: ReadonlySet<string>;
+  bannedCovenants?: readonly string[];
   config: EventSfxConfig;
   nowMs: number;
   isLiteBrand?: boolean;
@@ -442,17 +443,7 @@ export function evaluateEventSfxTriggers(
   // Rule 1: shop_target_hit (prep / special_prep)
   if ((effectivePhase === 'prep' || effectivePhase === 'special_prep') && selfLineup && selfLineup.shopGoods.length > 0) {
     const { chaseGold, ownedGolden } = collectChaseGoldTargets(report);
-    const normalizedTargets = new Set<string>();
-    if (!isLiteBrand && targetKeys) {
-      for (const raw of targetKeys) {
-        if (typeof raw !== 'string') continue;
-        const trimmed = raw.trim();
-        if (!trimmed) continue;
-        normalizedTargets.add(trimmed);
-        const norm = normalizeOperatorName(trimmed);
-        if (norm) normalizedTargets.add(norm);
-      }
-    }
+    const { isBlocked, targets: normalizedTargets } = resolveShopAlertKeys(report, targetKeys, isLiteBrand, input.bannedCovenants);
 
     const matchedKeys = new Set<string>();
     const matchedNames: string[] = [];
@@ -472,7 +463,10 @@ export function evaluateEventSfxTriggers(
         || (normName ? normalizedTargets.has(normName) : false)
       );
       if (!isChaseHit && !isTargetHit) continue;
-      if (!isChaseHit && isOwnedGolden) continue;
+      const poolOp = report.deckPool?.operators.find(op => op.tier === good.tier
+        && (op.personalSeat == null || op.personalSeat === selfSeat)
+        && (cid ? op.charId === cid : normalizeOperatorName(op.name) === normName));
+      if (isOwnedGolden || isBlocked(cid, normName, poolOp?.covenants)) continue;
       const key = cid || normName || rawName;
       if (!key) continue;
       if (!matchedKeys.has(key)) {

@@ -51,7 +51,7 @@ import { BattleReportTelemetry, CompactOperatorBadge } from '../desktop/BattleRe
 import { EquipIcon } from '../desktop/EquipIcon';
 import { formatTelemetryRate, formatTelemetryTotal, isSoloMode } from '../desktop/combatTelemetry';
 import { formatCovenantChipLabel, formatCovenantChipTitle, visibleSeatCovenants } from '../desktop/covenantBonds';
-import { computeDeckPoolAlerts } from '../desktop/deckPoolAlerts';
+import { computeDeckPoolAlerts, shopAlertExclusions } from '../desktop/deckPoolAlerts';
 import { computeMobilePrepReadyState, computePrepReadyState } from '../desktop/hudTelemetryViewModel';
 import { formatModuleBadgeLabel, resolveUniequipModule } from '../data/uniequipModuleMap';
 import { formatMobileBondLabel, formatMobileBondTitle, visibleMobileBonds, type MobileCaptureState } from './MobileCapturePanel';
@@ -577,11 +577,11 @@ export function MobileSecondScreen({
   const selfLineup = report ? report.lineups[selfSeat] : undefined;
   const selfHp = report ? report.hp[selfSeat] : undefined;
   const bannedCovenants = useMemo(
-    () => (report?.bannedCovenants.length ? report.bannedCovenants : (guide?.bannedCovenants ?? [])),
+    () => [...new Set([...(report?.bannedCovenants ?? []), ...(guide?.bannedCovenants ?? [])])],
     [report?.bannedCovenants, guide?.bannedCovenants],
   );
   const bannedOperators = useMemo(
-    () => (report?.bannedOperators?.length ? report.bannedOperators : readGuideBannedOperators(guide)),
+    () => [...new Set([...(report?.bannedOperators ?? []), ...readGuideBannedOperators(guide)])],
     [report?.bannedOperators, guide],
   );
   const classifiedBannedOps = useMemo(
@@ -744,24 +744,24 @@ export function MobileSecondScreen({
       ?? computeMobilePrepReadyState(mobileCapture, { live: true });
   }, [isLiveSecondScreen, mobileCapture, report]);
   const lanPoolTargets = useMemo<string[]>(() => {
-    if (isTelemetryBrand) return [];
     const raw = guide?.extra && typeof guide.extra === 'object'
       ? (guide.extra as { poolTargets?: unknown }).poolTargets
       : undefined;
-    if (!Array.isArray(raw)) return [];
-    return raw
+    const targets = Array.isArray(raw) ? raw
       .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
       .map(item => item.trim())
-      .slice(0, 24);
-  }, [guide?.extra, isTelemetryBrand]);
+      .slice(0, 24) : [];
+    return [...targets, ...shopAlertExclusions([], bannedOperators)];
+  }, [guide?.extra, bannedOperators]);
   const poolAlerts = useMemo(
     () => computeDeckPoolAlerts({
       report,
       live: Boolean(lan.payload && !reportEnded),
       targetKeys: lanPoolTargets,
+      bannedCovenants,
       isLiteBrand: isTelemetryBrand,
     }),
-    [isTelemetryBrand, lan.payload, lanPoolTargets, report, reportEnded],
+    [isTelemetryBrand, lan.payload, lanPoolTargets, bannedCovenants, report, reportEnded],
   );
   const hasLiveMatch = Boolean(report || (mobileCapture && ((mobileCapture.round ?? 0) > 0 || mobileCapture.running)));
   const statusText = isReconnecting
@@ -1263,7 +1263,7 @@ export function MobileSecondScreen({
                           return (
                             <div key={ts.tier} data-locked={!unlocked}>
                               <small>{TIER_ROMAN[ts.tier]}本</small>
-                              <b>{ts.remainingCopies}<em>/{ts.totalCopies}</em></b>
+                              <b>{ts.capacityUnverified ? `已抽 ${ts.takenCopies}` : <>{ts.remainingCopies}<em>/{ts.totalCopies}</em></>}</b>
                             </div>
                           );
                         })}

@@ -283,8 +283,8 @@ export function BattleReportDeckPool({
   };
 
   const summary = useMemo(
-    () => (pool ? computeWishlistSummary(pool, shopLevel, wishCharSet, wishTrapSet) : null),
-    [pool, shopLevel, wishCharSet, wishTrapSet],
+    () => (pool ? computeWishlistSummary(pool, shopLevel, wishCharSet, wishTrapSet, selfSeat) : null),
+    [pool, shopLevel, wishCharSet, wishTrapSet, selfSeat],
   );
 
   const boardTrackable = useMemo(
@@ -462,10 +462,10 @@ export function BattleReportDeckPool({
     && (!kw || eq.name.toLowerCase().includes(kw)),
   );
 
-  const maxTierCopies = Math.max(1, ...pool.tierSummary.map(t => t.totalCopies));
+  const maxTierCopies = Math.max(1, ...pool.tierSummary.map(t => Math.max(t.totalCopies, t.takenCopies)));
   const selfShopGoods = (selfSeat !== null ? report.lineups[selfSeat]?.shopGoods : undefined) ?? [];
 
-  const compareDiff = summary.nextLevelAnyWishPerRoll !== null
+  const compareDiff = summary.nextLevelAnyWishPerRoll !== null && summary.anyWishOperatorPerRoll !== null
     ? summary.nextLevelAnyWishPerRoll - summary.anyWishOperatorPerRoll
     : null;
 
@@ -477,11 +477,11 @@ export function BattleReportDeckPool({
           <span
             className="d-pool-mode-pill"
             title={pool.isSingle
-              ? '单人独立牌池 · 1~6阶单卡上限 12/14/18/16/8/5 张'
-              : '官服四人共享牌池 · 1~6阶单卡上限固定为 12/14/18/16/8/5 张（不随人数翻倍，拟态物质/博士投影等特殊途径可突破上限）'}
+              ? '单人独立牌池，单卡上限以本局牌库为准'
+              : '多人共用常规牌池，自选外援仅计入携带者的个人牌池'}
           >
             <Layers size={13} />
-            {pool.isSingle ? '单人牌池' : '四人共享牌池'}
+            {pool.isSingle ? '单人牌池' : '多人牌池'}
           </span>
           <div className="d-pool-tiers" role="group" aria-label="选择商店本数进行概率推演">
             {[1, 2, 3, 4, 5, 6].map(lv => (
@@ -506,7 +506,7 @@ export function BattleReportDeckPool({
 
         <div className="d-pool-actions">
           <span className="d-pool-slot-meta">
-            单刷 <b>{summary.charSlots}</b> 干员 + <b>{summary.itemSlots}</b> 装备 · 可刷池 <b>{summary.availablePoolCopies}</b> 张
+            单刷 <b>{summary.charSlots}</b> 干员 + <b>{summary.itemSlots}</b> 装备 · {summary.oddsReliable ? '可刷池' : '已核余量'} <b>{summary.availablePoolCopies}</b> 张
           </span>
           {onOpenShopTargets && (
             <button
@@ -562,6 +562,11 @@ export function BattleReportDeckPool({
             <div className="d-pool-empty-wish">
               <Star size={16} />
               <span>点击下方牌池中的任意干员或装备收藏为<strong>「心仪目标」</strong>，实时计算单刷概率、期望花费资金与升本收益对比。</span>
+            </div>
+          ) : !summary.oddsReliable ? (
+            <div className="d-pool-empty-wish">
+              可刷牌池容量待核，暂不估算干员概率
+              {effectiveWishTraps.length > 0 && <span>心仪装备单刷 {fmtPct(summary.anyWishEquipPerRoll)}</span>}
             </div>
           ) : (
             <div className="d-pool-prob-body">
@@ -691,7 +696,8 @@ export function BattleReportDeckPool({
                     const active = tierFilter === ts.tier;
                     const x0 = padL + idx * colW;
                     const cx = x0 + colW / 2;
-                    const remH = ts.remainingCopies > 0 ? Math.max(2, (ts.remainingCopies / yTop) * innerH) : 0;
+                    const remH = !ts.capacityUnverified && ts.remainingCopies > 0 ? Math.max(2, (ts.remainingCopies / yTop) * innerH) : 0;
+                    const label = ts.capacityUnverified ? `已抽 ${ts.takenCopies}` : `${ts.remainingCopies}/${ts.totalCopies}`;
                     const takenH = ts.takenCopies > 0 ? Math.max(2, (ts.takenCopies / yTop) * innerH) : 0;
                     const totalH = remH + takenH;
                     return (
@@ -701,11 +707,11 @@ export function BattleReportDeckPool({
                         opacity={unlocked ? 1 : 0.45}
                         role="button"
                         tabIndex={0}
-                        aria-label={`${TIER_ROMAN[ts.tier]}本，池内剩余 ${ts.remainingCopies} 张，已抽 ${ts.takenCopies} 张`}
+                        aria-label={`${TIER_ROMAN[ts.tier]}本，${label}`}
                         onClick={() => setTierFilter(prev => (prev === ts.tier ? 'all' : ts.tier))}
                         onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setTierFilter(prev => (prev === ts.tier ? 'all' : ts.tier)); } }}
                       >
-                        <title>{`${TIER_ROMAN[ts.tier]} 阶（${ts.tier}本）· ${ts.operatorKinds} 名干员 · 剩余 ${ts.remainingCopies}/${ts.totalCopies} 张（已抽 ${ts.takenCopies}）`}</title>
+                        <title>{`${TIER_ROMAN[ts.tier]} 阶（${ts.tier}本）· ${ts.operatorKinds} 名干员 · ${ts.capacityUnverified ? '容量待核' : `剩余 ${label} 张`}（已抽 ${ts.takenCopies}）`}</title>
                         <rect x={x0 + 3} y={padT} width={colW - 6} height={innerH} fill={active ? chart.ochreSoft : 'transparent'} />
                         {active && <rect x={x0 + 3} y={padT} width={colW - 6} height="2" fill={chart.ochreBright} />}
                         {remH > 0 && (
@@ -715,7 +721,7 @@ export function BattleReportDeckPool({
                           <rect x={cx - barW / 2} y={baseY - totalH - (remH > 0 ? 1 : 0)} width={barW} height={takenH} fill={chart.ochre} />
                         )}
                         <text x={cx} y={baseY - totalH - 5} textAnchor="middle" fill={chart.labelStrong} fontSize={axisFont} fontWeight="700" fontFamily={PRTS_FONT_NUM}>
-                          {ts.remainingCopies}/{ts.totalCopies}
+                          {label}
                         </text>
                         <text x={cx} y={h - 5} textAnchor="middle" fill={active ? chart.ochreBright : chart.labelMuted} fontSize={axisFont} fontFamily={PRTS_FONT_NUM}>
                           {unlocked ? `${TIER_ROMAN[ts.tier]}本` : `🔒${TIER_ROMAN[ts.tier]}`}
@@ -754,7 +760,7 @@ export function BattleReportDeckPool({
         <section className="d-pool-wishlist" aria-label="心仪目标实时概率追踪">
           <header className="d-tele-subhead">
             <span><Star size={13} />心仪目标实时追踪（{summary.operatorOdds.length} 干员 · {summary.equipOdds.length} 装备）</span>
-            <small>自动扣除存活队友已持张数（金卡按 3 张计，阵亡队友自动回池）</small>
+            <small>金卡按实际合成张数扣除，自选外援只扣本人持有量</small>
           </header>
 
           <div className="d-wish-cards">
@@ -768,11 +774,11 @@ export function BattleReportDeckPool({
               const cap = Math.max(1, op.totalCopies);
               const selfW = (Math.min(cap, selfCount) / cap) * 100;
               const peerW = (Math.min(cap - Math.min(cap, selfCount), peerTotal) / cap) * 100;
-              const remW = (op.remaining / cap) * 100;
+              const remW = op.remaining === null ? 0 : (op.remaining / cap) * 100;
               const inMyShop = selfSeat !== null && op.inShopSeats.includes(selfSeat);
 
               return (
-                <article key={`${op.charId}:${op.tier}`} className="d-wish-card" data-status={item.status}>
+                <article key={`${op.charId}:${op.tier}:${op.personalSeat ?? 0}`} className="d-wish-card" data-status={item.status}>
                   <div className="d-wish-top">
                     <CompactOperatorBadge name={op.name} charId={op.charId} size={28} />
                     <div className="d-wish-ident">
@@ -782,7 +788,7 @@ export function BattleReportDeckPool({
                         {inMyShop && <span className="d-shelf-hit">货架在售</span>}
                       </strong>
                       <small>
-                        剩 <b>{op.remaining}</b>/{op.totalCopies}
+                        {op.remaining === null ? `已抽 ${op.takenTotal}` : <>剩 <b>{op.remaining}</b>/{op.totalCopies}</>}
                         {selfCount > 0 ? ` · 我拿${selfCount}` : ''}
                         {peerTotal > 0
                           ? ` · 队友${peerTotal}（${peerEntries.map(p => `${seatDisplayText(p.seat, report).slice(0, 4)}×${p.count}`).join(' ')}）`
@@ -790,7 +796,7 @@ export function BattleReportDeckPool({
                       </small>
                     </div>
                     <div className="d-wish-odds">
-                      {item.unlocked ? (
+                      {item.status === 'unverified' || (item.unlocked && !item.oddsReliable) ? <small>牌池待核</small> : item.unlocked && item.oddsReliable ? (
                         <>
                           <b className={item.status === 'empty' ? 'is-loss' : 'is-gold'}>{fmtPct(item.perRollProb)}</b>
                           <small>
@@ -817,20 +823,20 @@ export function BattleReportDeckPool({
                   </div>
 
                   {/* 3-Segment Shared Pool Copy Bar: Self (Gold) | Peers (Pink) | Remaining (Cyan) */}
-                  <div className="d-copy-bar" title={`我持有 ${selfCount} · 队友持有 ${peerTotal} · 池中剩余 ${op.remaining}/${op.totalCopies}`}>
+                  {op.remaining !== null && <div className="d-copy-bar" title={`我持有 ${selfCount} · 队友持有 ${peerTotal} · 池中剩余 ${op.remaining}/${op.totalCopies}`}>
                     {selfW > 0 && <i className="is-self" style={{ width: `${selfW}%` }} />}
                     {peerW > 0 && <i className="is-peer" style={{ width: `${peerW}%` }} />}
                     {remW > 0 && <i className="is-rem" style={{ width: `${remW}%` }} />}
-                  </div>
+                  </div>}
 
                   <div className="d-wish-foot">
-                    {(item.status === 'empty' || op.remaining <= 0) && (
-                      <span className="d-pool-warn"><AlertTriangle size={11} />共享池已空（全队已拿满）</span>
+                    {op.remaining === 0 && (
+                      <span className="d-pool-warn"><AlertTriangle size={11} />牌池已空</span>
                     )}
-                    {item.status === 'scarce' && op.remaining > 0 && (
-                      <span className="d-pool-caution"><AlertTriangle size={11} />牌池告急，注意防队友抢完</span>
+                    {item.status === 'scarce' && (
+                      <span className="d-pool-caution"><AlertTriangle size={11} />牌池告急</span>
                     )}
-                    {item.unlocked && op.remaining > 0 && (
+                    {item.oddsReliable && item.unlocked && op.remaining !== null && op.remaining > 0 && (
                       <span>5刷 {fmtPct(item.fiveRollProb)} · 10刷 {fmtPct(item.tenRollProb)}</span>
                     )}
                     {item.tripleDiscoverProb !== null && (
@@ -920,17 +926,19 @@ export function BattleReportDeckPool({
           <div className="d-pool-grid">
             {filteredOperators.map(op => {
               const wished = wishCharSet.has(op.charId);
-              const odds = computeOperatorOdds(pool, op, shopLevel);
-              const remPct = op.totalCopies > 0 ? (op.remaining / op.totalCopies) * 100 : 0;
+              const odds = computeOperatorOdds(pool, op, shopLevel, selfSeat);
+              const rollText = !odds.unlocked ? `${op.tier}本解锁` : odds.oddsReliable ? `单刷 ${fmtPct(odds.perRollProb)}` : '';
+              const remPct = op.remaining !== null && op.totalCopies > 0 ? (op.remaining / op.totalCopies) * 100 : 0;
               return (
                 <button
-                  key={`${op.charId}:${op.tier}`}
+                  key={`${op.charId}:${op.tier}:${op.personalSeat ?? 0}`}
                   type="button"
                   className="d-pool-card"
                   data-wished={wished}
                   data-status={odds.status}
                   onClick={() => toggleWishChar(op.charId)}
-                  title={`${op.name}（${TIER_ROMAN[op.tier]}阶）· 剩余 ${op.remaining}/${op.totalCopies} 张 · 单刷 ${fmtPct(odds.perRollProb)} · 点击收藏为心仪目标`}
+                  title={op.remaining === null ? `${op.name} · 已抽 ${op.takenTotal} 张 · 容量待核`
+                    : `${op.name}（${TIER_ROMAN[op.tier]}阶）· 剩余 ${op.remaining}/${op.totalCopies} 张${rollText ? ` · ${rollText}` : ''} · 点击收藏为心仪目标`}
                 >
                   <CompactOperatorBadge name={op.name} charId={op.charId} size={26} />
                   <div className="d-pool-card-info">
@@ -940,10 +948,10 @@ export function BattleReportDeckPool({
                     </div>
                     <div className="d-pool-card-bar">
                       <span className="d-micro-track"><i className={odds.status === 'scarce' || odds.status === 'empty' ? 'is-leak' : 'is-help'} style={{ width: `${remPct}%` }} /></span>
-                      <small>{op.remaining}/{op.totalCopies}</small>
+                      <small>{op.remaining === null ? '容量待核' : `${op.remaining}/${op.totalCopies}`}</small>
                     </div>
                     <div className="d-pool-card-foot">
-                      <span>{odds.unlocked ? `单刷 ${fmtPct(odds.perRollProb)}` : `${op.tier}本解锁`}</span>
+                      {op.remaining !== null && rollText && <span>{rollText}</span>}
                       {op.takenTotal > 0 && <small>已拿 {op.takenTotal}</small>}
                     </div>
                   </div>

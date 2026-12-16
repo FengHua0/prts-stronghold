@@ -1710,7 +1710,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                         checked={effectivePrefs.autoTriple}
                         onChange={e => applyPrefPatch({ autoTriple: e.target.checked })}
                       />
-                      <span>差1追金 · 场上和整备区合计已有 2 张普通卡时高亮金框</span>
+                      <span>差1追金 · 场上和整备区合计持有普通卡达到升金前一张时高亮，常规 2 张，星极等特殊干员 1 张</span>
                     </label>
 
                     <label className="st-check-item">

@@ -86,6 +86,7 @@ import {
 } from './battleReports';
 import { LiteCockpitView, type LiteTab } from './LiteCockpitView';
 import { buildHudCompanionOverlayData } from './hudTelemetryViewModel';
+import { shopAlertExclusions } from './deckPoolAlerts';
 import { ShopTargetModal } from './ShopTargetModal';
 import { DesktopDialog } from './DesktopDialog';
 import { TacticalEventSfxPanel } from './TacticalEventSfxPanel';
@@ -318,11 +319,6 @@ export default function TelemetryApp({
     };
   }, []);
 
-  useEffect(() => {
-    if (!lanState?.enabled || !desktopAPI?.lanSync?.syncGuide) return;
-    void desktopAPI.lanSync.syncGuide({ extra: { theme: desktopTheme } })?.catch(() => {});
-  }, [desktopTheme, lanState?.enabled]);
-
   const lanMenu = getLanSyncMenuPresentation(lanState);
   const [reportEnded, setReportEnded] = useState(false);
 
@@ -482,9 +478,25 @@ export default function TelemetryApp({
   const replay = Boolean(entry && entry.key !== records.live?.key);
   const liveView = isLiveMatch && Boolean(records.live && entry?.key === records.live.key);
   const [eventSfxDialogOpen, setEventSfxDialogOpen] = useState(false);
+  const excludedShopKeys = useMemo(() => new Set(shopAlertExclusions(shopOverlay.resolvedTargets)), [shopOverlay.resolvedTargets]);
+  const lastPoolGuide = useRef('');
+  useEffect(() => {
+    if (!lanState?.enabled || !desktopAPI?.lanSync?.syncGuide) {
+      lastPoolGuide.current = '';
+      return;
+    }
+    const extra = { theme: desktopTheme, poolTargets: [...excludedShopKeys] };
+    const signature = JSON.stringify(extra);
+    if (signature === lastPoolGuide.current) return;
+    lastPoolGuide.current = signature;
+    void desktopAPI.lanSync.syncGuide({ extra })?.catch(() => {
+      if (lastPoolGuide.current === signature) lastPoolGuide.current = '';
+    });
+  }, [desktopTheme, excludedShopKeys, lanState?.enabled]);
   const eventSfx = useTacticalEventSfx({
     report: liveReport,
     live: liveView,
+    targetKeys: excludedShopKeys,
     isLiteBrand: true,
   });
   const canExport = Boolean(report && (report.rounds.some(isCombatRound) || (report.telemetry?.operators.length ?? 0) > 0));

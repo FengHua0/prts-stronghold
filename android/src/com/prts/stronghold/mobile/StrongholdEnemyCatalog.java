@@ -36,6 +36,7 @@ final class StrongholdEnemyCatalog {
     private static final Map<Integer, String> CHESS_IDENT_TO_CHESS_ID = new HashMap<>();
     private static final Map<Integer, String> CHESS_IDENT_TO_CHAR_ID = new HashMap<>();
     private static final Map<Integer, String> CHESS_IDENT_TO_NAME = new HashMap<>();
+    private static final Map<String, Integer> UPGRADE_BY_NAME = new HashMap<>();
     private static final Map<String, List<String>> OPERATOR_NAME_TO_COVENANTS = new HashMap<>();
     private static final Map<Integer, String> TRAP_IDENT_TO_BOND = new HashMap<>();
     private static final Map<Integer, String> TRAP_IDENT_TO_TRAP_ID = new HashMap<>();
@@ -156,6 +157,7 @@ final class StrongholdEnemyCatalog {
             BENCH_ACTIVATABLE_COVENANTS = BUILTIN_BENCH;
             StrongholdWireDecoder.setBondIds(null);
             CHESS_IDENT_TO_CHESS_ID.clear(); CHESS_IDENT_TO_CHAR_ID.clear(); CHESS_IDENT_TO_NAME.clear();
+            UPGRADE_BY_NAME.clear();
             TRAP_IDENT_TO_BOND.clear(); TRAP_IDENT_TO_TRAP_ID.clear(); TRAP_IDENT_TO_ITEM_TYPE.clear();
             try (InputStream in = openCatalog(context, manager)) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -242,6 +244,10 @@ final class StrongholdEnemyCatalog {
                             String chessId = item.optString("chess_id", "").trim();
                             String charId = item.optString("char_id", "").trim();
                             String opName = item.optString("name", "").trim();
+                            int upgrade = item.optInt("upgrade_num", 0);
+                            if (!opName.isEmpty() && chessId.endsWith("_a") && upgrade > 0) {
+                                UPGRADE_BY_NAME.put(normalizeOperatorName(opName), upgrade);
+                            }
                             if (!chessId.isEmpty()) CHESS_IDENT_TO_CHESS_ID.put(ident, chessId);
                             if (!charId.isEmpty()) CHESS_IDENT_TO_CHAR_ID.put(ident, charId);
                             if (!opName.isEmpty()) CHESS_IDENT_TO_NAME.put(ident, opName);
@@ -355,6 +361,10 @@ final class StrongholdEnemyCatalog {
     static synchronized String itemTypeForIdent(int trapIdent) {
         String s = TRAP_IDENT_TO_ITEM_TYPE.get(trapIdent);
         return s != null ? s : "";
+    }
+
+    static synchronized int upgradeNum(String name) {
+        return UPGRADE_BY_NAME.getOrDefault(normalizeOperatorName(name), 3);
     }
 
     static synchronized String chessIdForIdent(int chessIdent) {

@@ -2118,7 +2118,7 @@ test('companionUiVisible auto-hides left companion strip when operator detail dr
     assert.equal(f.shopConfigWrites.at(-1).checkCompanionUi, false);
 
     // The last assignment in the watcher must not overwrite the veto with a pixel vote.
-    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /companionUiVisible = companionGate\.CompanionVisible\(checkCompanionUi, windowClear, sampledCompanion, exitBlocked, detailOrPopup \|\| obstructed\)/);
+    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /companionUiVisible = companionGate\.CompanionVisible\(checkCompanionUi, windowClear, sampledCompanion, exitBlocked,\s+sceneGate.Obstruction != Cover.Clear\)/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /bool windowClear = !occluded && !prtsOccluded && foregroundClear && !inFocusSettle;/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /EvaluateOperatorDetailBlueBar/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /EvaluateBoardHudState/);
@@ -3040,24 +3040,38 @@ public static class OverlayRegression {
     int left, ui;
     bool hit=PrtsGameViewportWatcher.DetectPortraitAnchor(frame,width,sh,top,w,h,right,out left,out ui);
     Require(hit && Math.Abs(left-right)<=3 && ui==pct,"portrait "+w+"x"+h+" seats="+seats+" pct="+pct+" result="+left+"/"+ui);
+    var board=new PrtsGameViewportWatcher.BoardAnchor();
+    for (int i=0;i<3;i++) board.Observe(w,right,right,right,pct==95?100:95,false);
+    for (int i=0;i<3;i++) board.Observe(w,right,left,right,ui,false);
+    Require(board.Locked && board.Ui==pct,"relock with "+seats+" portraits at "+pct);
   }
   static void Shop(int pct) {
     int w=1920,h=1080,top=712;
     byte[] b = new byte[w*(h-top)*4];
     double k = pct/90.0;
-    int x=(int)Math.Round(w-459*k-72*(k-1)), y=(int)Math.Round(h-272*k-36*(k-1))-top;
+    int x=(int)Math.Round(1461-5.5*(pct-90)), y=(int)Math.Round(h-272*k-36*(k-1))-top;
     for (int i=0; i<4; i++) {
-      int xx=x-(int)Math.Round(i*220*k);
+      int xx=x-(int)Math.Round(i*(220+2.3*(pct-90)));
       Fill(b,w,xx,y,(int)(210*k),(int)(248*k),150,150,150);
       Fill(b,w,xx+(int)(20*k),y+(int)(20*k),(int)(44*k),(int)(48*k),20,20,20);
     }
     int controls=x+(int)(228*k);
     Fill(b,w,controls+30,y+2,25,32,238,176,32);
     Fill(b,w,controls+20,h-top-(int)(70*k),90,19,238,238,238);
+    if (pct==100) TerrainMatrix(b);
     var shelf=new PrtsGameViewportWatcher.ShopAnchor();
     Require(shelf.Observe(b,w,h-top,h,top,100,5,3,156,false) && !shelf.Ready,"cold hit must wait for grid");
     Require(shelf.Observe(b,w,h-top,h,top,100,5,3,156,false) && shelf.Ready,"shop visible "+pct);
     Require(shelf.Ui==pct && shelf.Inset==0,"shop grid "+pct+" got "+shelf.Ui+"/"+shelf.Inset);
+    var wrong=new PrtsGameViewportWatcher.ShopAnchor();
+    wrong.Ui=pct==95?100:95; wrong.Inset=0;
+    for(int i=0;i<4;i++) wrong.Observe(b,w,h-top,h,top,100,5,3,0,false);
+    Require(wrong.Ui!=pct,"precise grid needs sustained evidence");
+    wrong.Observe(b,w,h-top,h,top,100,5,3,0,false);
+    Require(wrong.Ui==pct,"precise card edges repair a wrong lock without prices");
+    var coldDetail=new PrtsGameViewportWatcher.ShopAnchor();
+    for(int i=0;i<3;i++) coldDetail.Observe(b,w,h-top,h,top,100,5,3,0,false,false,true);
+    Require(!coldDetail.Ready,"card edges without prices cannot bootstrap under a drawer");
     byte[] empty = new byte[b.Length];
     for(int i=0;i<40;i++) Require(!shelf.Observe(empty,w,h-top,h,top,100,5,3,156,false),"empty shop");
     Require(shelf.Ready && shelf.Ui==pct && shelf.Inset==0,"long collapse must not erase shop");
@@ -3065,15 +3079,74 @@ public static class OverlayRegression {
     shelf.Reset();
     Require(!shelf.Ready && shelf.Ui==0,"real geometry change invalidates fit");
   }
+  static void TerrainMatrix(byte[] open) {
+    foreach (int[] rgb in new[]{new[]{242,245,249},new[]{8,9,14},new[]{241,82,15},new[]{8,154,214},new[]{245,211,70}}) {
+      var gate=new PrtsGameViewportWatcher.SceneGate();
+      var rail=new PrtsGameViewportWatcher.CompanionGate();
+      var shelf=new PrtsGameViewportWatcher.ShopAnchor();
+      byte[] empty=new byte[open.Length];
+      Fill(empty,1920,0,0,1920,368,rgb[0],rgb[1],rgb[2]);
+      byte[] cards=(byte[])open.Clone();
+      Fill(cards,1920,0,0,1920,55,rgb[0],rgb[1],rgb[2]);
+      byte[] railPixels=new byte[1010*640*4];
+      Fill(railPixels,1010,0,0,1010,640,rgb[0],rgb[1],rgb[2]);
+      byte[] drawer=(byte[])railPixels.Clone();
+      Fill(drawer,1010,0,390,640,150,21,25,35);
+      Fill(drawer,1010,0,390,227,11,51,97,136);
+      Fill(drawer,1010,227,402,90,22,51,97,136);
+      int misses=0;
+      bool visible=false;
+      int clearSamples=2;
+      foreach(string state in new[]{"cold","open","miss","open","detail","detailClosed","watch","watch","popup","open","miss","close","settle","noExit"}) {
+        byte[] frame=new byte[384*216*4];
+        Fill(frame,384,0,0,384,216,rgb[0],rgb[1],rgb[2]);
+        Fill(frame,384,6,5,22,19,100,24,24);
+        Fill(frame,384,10,10,5,7,215,215,215);
+        Fill(frame,384,340,2,42,28,142,73,26);
+        Fill(frame,384,151,112,8,6,250,250,250);
+        Fill(frame,384,79,100,3,7,16,16,16);
+        if (state=="watch") {
+          Fill(frame,384,147,181,90,8,125,137,131);
+          Fill(frame,384,181,183,16,4,240,240,240);
+          Fill(frame,384,7,150,80,35,18,18,18);
+          Fill(frame,384,12,152,20,28,0,158,239);
+        }
+        if (state=="popup" || state=="settle") {
+          Fill(frame,384,0,65,384,80,72,73,77);
+          Fill(frame,384,115,94,154,38,20,20,20);
+          if (state=="settle") Fill(frame,384,150,80,112,60,240,240,240);
+        }
+        if (state=="noExit") Fill(frame,384,6,5,22,19,100,100,100);
+        bool detail=state.StartsWith("detail"), hard=state=="popup" || state=="settle" || state=="noExit";
+        byte[] strip=detail?drawer:railPixels;
+        bool blue=PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(strip,1010,640,1920,1080,165,0);
+        Require(blue==detail,"short dim HP bar "+state);
+        gate.Sample(frame,blue,PrtsGameViewportWatcher.TextureCover(strip,1010,640,1920,1080,165,0,frame));
+        bool left=rail.CompanionVisible(true,true,true,false,gate.Obstruction!=PrtsGameViewportWatcher.Cover.Clear);
+        clearSamples=detail||hard?0:clearSamples+1;
+        Require(left==(clearSamples>=2) && gate.ProbeShop==!hard,"terrain "+rgb[0]+" "+state);
+        if (state=="watch") Require(gate.FreezeBoard,"spectating freezes board");
+        bool closed=state=="close" || state=="miss" || state=="detailClosed";
+        if (gate.ProbeShop) {
+          bool raw=shelf.Observe(closed?empty:cards,1920,368,1080,712,100,5,3,0,false,false,detail,visible);
+          Require(raw!=closed,"independent shelf "+state);
+          visible=PrtsGameViewportWatcher.ShelfVisible(visible,shelf.Ready,raw,gate.Obstruction==PrtsGameViewportWatcher.Cover.Detail,2,ref misses);
+        } else { shelf.Freeze(); visible=false; }
+        bool expected=!hard && state!="cold" && state!="detailClosed" && state!="close";
+        Require(visible==expected,"shelf transition "+state);
+        if (!visible) misses=0;
+      }
+    }
+  }
   static void AmbiguousShop(int pct) {
     int w=1600,h=900,top=594;
     byte[] b = new byte[w*(h-top)*4];
     double unit=h/1080.0, k=unit*pct/90.0;
-    int x=(int)Math.Round(w-459*k-72*(k-unit)), y=(int)Math.Round(h-272*k-36*(k-unit))-top;
+    int x=(int)Math.Round((1461-5.5*(pct-90))*unit), y=(int)Math.Round(h-272*k-36*(k-unit))-top;
     // Dark headers and a broad interior support neighbouring grids too. Only
     // three price tags are visible; the fourth is covered by a highlight.
     Fill(b,w,x-(int)(790*k),y+(int)(72*k),(int)(1000*k),(int)(140*k),115,115,115);
-    for(int i=1;i<=3;i++) Fill(b,w,x+(int)((102-220*i)*k),y+(int)(10*k),(int)(7*k),(int)(18*k),238,176,32);
+    for(int i=1;i<=3;i++) Fill(b,w,x+(int)(102*k-(220+2.3*(pct-90))*i*unit),y+(int)(10*k),(int)(7*k),(int)(18*k),238,176,32);
     int control=x+(int)(228*k), bottom=h-top;
     Fill(b,w,control+(int)(20*k),bottom-(int)(70*k),(int)(85*k),(int)(18*k),238,238,238);
     Fill(b,w,control+(int)(144*k),bottom-(int)(77*k),(int)(33*k),(int)(46*k),0,210,210);
@@ -3089,8 +3162,13 @@ public static class OverlayRegression {
       Require(shelf.Ui==pct && shelf.Inset==0,"price grid "+pct+" got "+shelf.Ui+" cfg="+cfg+" slots="+slots);
     }
     var held=new PrtsGameViewportWatcher.ShopAnchor();
+    var drawer=new PrtsGameViewportWatcher.ShopAnchor();
+    for(int i=0;i<2;i++) drawer.Observe(b,w,h-top,h,top,100,4,3,0,false,false,true);
+    Require(drawer.Ready && drawer.Ui==pct,"independent prices and precise grid bootstrap under detail");
     int previous=pct==90 ? 100 : 90;
     held.Inset=0; held.Ui=previous;
+    for(int i=0;i<6;i++) held.Observe(b,w,h-top,h,top,100,4,3,0,false,false,true);
+    Require(held.Ui==previous && !held.Pending,"drawer never refits an existing lock");
     for (int i=0;i<4;i++) held.Observe(b,w,h-top,h,top,100,4,3,0,false);
     held.Observe(b,w,h-top,h,top,100,4,3,0,false,true);
     for (int i=0;i<4;i++) held.Observe(b,w,h-top,h,top,100,4,3,0,false);
@@ -3098,11 +3176,17 @@ public static class OverlayRegression {
     held.Observe(b,w,h-top,h,top,100,4,3,0,false);
     Require(held.Ui==pct,"sustained price grid can confirm real scale change");
     // LEVEL and card interiors still work when the entire corner is covered.
-    int level=x-(int)((3*220+85)*k);
+    int level=x-(int)(3*(220+2.3*(pct-90))*unit+85*k);
     Fill(b,w,level-(int)(60*k),y+(int)(55*k),(int)(90*k),(int)(115*k),220,220,220);
     Fill(b,w,level-(int)(60*k),y+(int)(180*k),(int)(120*k),(int)(70*k),70,70,70);
     Fill(b,w,level+(int)(30*k),y+(int)(55*k),(int)(30*k),(int)(115*k),20,20,20);
     Require(PrtsGameViewportWatcher.EvaluateShopUi(b,w,h-top,w,h,top,100,4,3,0,0,true),"blocked corner fallback");
+    for(int i=1;i<=3;i++) Fill(b,w,x+(int)(102*k-(220+2.3*(pct-90))*i*unit),y+(int)(10*k),(int)(7*k),(int)(18*k),0,0,0);
+    int weakScale;
+    Require(PrtsGameViewportWatcher.ScoreShopUi(b,w,h-top,w,h,top,100,4,3,0,0,false,out weakScale)>0,"opening animation still has broad anchors");
+    held.Ui=weakScale;
+    Require(!held.Observe(b,w,h-top,h,top,100,4,3,0,false,false,false,false),"an old lock must not light up the opening animation");
+    Require(held.Observe(b,w,h-top,h,top,100,4,3,0,false,false,false,true),"weak evidence can maintain an already visible grid");
   }
   public static void Run() {
     byte[] scene=new byte[384*216*4];
@@ -3117,10 +3201,10 @@ public static class OverlayRegression {
     Require(PrtsGameViewportWatcher.SceneMask(scene,false)==3,"board and rail");
     Require(PrtsGameViewportWatcher.SceneMask(scene,true)==0,"detail veto");
     Require(gate.Observe(3,false)==0 && gate.Observe(3,false)==3,"confirm both regions");
-    Require(gate.Observe(0,false)==3 && gate.HoldingShop,"one flash holds the last confirmed shelf without sampling");
-    Require(gate.Observe(3,false)==3 && !gate.HoldingShop,"single flash recovery does not need reconfirmation");
+    Require(gate.Observe(0,false)==3,"one flash holds the last confirmed shelf without sampling");
+    Require(gate.Observe(3,false)==3,"single flash recovery does not need reconfirmation");
     Require(gate.Observe(2,false)==3 && gate.Observe(2,false)==2,"two rail misses leave the shelf visible");
-    Require(gate.Observe(0,false)==2 && gate.Observe(0,false)==0 && !gate.HoldingShop,"second shelf miss hides");
+    Require(gate.Observe(0,false)==2 && gate.Observe(0,false)==0,"second shelf miss hides");
     Require(gate.Observe(3,false)==0 && gate.Observe(3,false)==3 && gate.Observe(0,true)==0,"detail and texture veto immediately");
     Require(gate.Observe(3,false)==0 && gate.Observe(3,false)==3 && gate.Reset()==0 && gate.Observe(3,false)==0,"session reset clears all evidence");
     gate.ObserveExit(true,true);
@@ -3130,6 +3214,35 @@ public static class OverlayRegression {
     gate.ObserveExit(true,true);
     gate.Reset();
     Require(!gate.ExitCovered,"leaving the target clears the warning");
+    byte[] noGlyph=(byte[])scene.Clone();
+    Fill(noGlyph,384,6,5,22,19,100,24,24);
+    foreach (var weak in new byte[][]{noGlyph,null}) {
+      int missed=0;
+      gate.Sample(scene,false,PrtsGameViewportWatcher.Cover.Clear);
+      gate.Sample(weak,false,PrtsGameViewportWatcher.Cover.Clear);
+      Require(!gate.ProbeShop && gate.NoProbeVisible(true,true,2,ref missed),"one glyph/capture miss holds a confirmed shelf");
+      Require(gate.NoProbeVisible(true,false,2,ref missed) && missed==1,"polling cannot spend a miss");
+      gate.Sample(weak,false,PrtsGameViewportWatcher.Cover.Clear);
+      Require(!gate.NoProbeVisible(true,true,2,ref missed),"second glyph/capture miss hides");
+    }
+    int negatives=0;
+    byte[] settle=(byte[])scene.Clone();
+    Fill(settle,384,180,80,94,60,85,85,85);
+    Fill(settle,384,180,90,94,38,170,170,170);
+    gate.Sample(settle,false,PrtsGameViewportWatcher.Cover.Clear);
+    Require(gate.Obstruction==PrtsGameViewportWatcher.Cover.Popup && !gate.ProbeShop
+      && !gate.NoProbeVisible(true,true,2,ref negatives),"dim settlement band with two boundaries hides immediately");
+    Fill(settle,384,180,128,94,14,170,170,170);
+    gate.Sample(settle,false,PrtsGameViewportWatcher.Cover.Clear);
+    Require(gate.ProbeShop,"one boundary cannot establish settlement");
+    byte[] ready=(byte[])scene.Clone();
+    Fill(ready,384,146,201,92,5,150,150,150);
+    Fill(ready,384,150,201,10,5,230,230,230);
+    Fill(ready,384,146,207,92,4,30,30,30);
+    gate.Sample(ready,false,PrtsGameViewportWatcher.Cover.Clear);
+    Require(!gate.ProbeShop && !gate.NoProbeVisible(true,true,2,ref negatives),"ready banner hides immediately");
+    gate.Reset();
+    Require(!gate.NoProbeVisible(true,false,2,ref negatives),"inactive window hides immediately");
     var companion=new PrtsGameViewportWatcher.CompanionGate();
     byte[] waiting=(byte[])scene.Clone(), rail=new byte[1010*640*4];
     Fill(waiting,384,70,50,36,88,15,23,40);
@@ -3144,7 +3257,7 @@ public static class OverlayRegression {
       gate.Observe(vote);
       bool veto=PrtsGameViewportWatcher.CompanionObstructed(frame,false)
         || PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(rail,1010,640,1920,1080,165,0)
-        || PrtsGameViewportWatcher.TextureVeto(rail,1010,640,1920,1080,165,0,frame);
+        || PrtsGameViewportWatcher.TextureCover(rail,1010,640,1920,1080,165,0,frame)!=PrtsGameViewportWatcher.Cover.Clear;
       Require(!veto && companion.CompanionVisible(true,true,true,false,veto),"own PRTS strip or waiting flickered at "+i);
     }
     int steady=companion.SteadyTicks;
@@ -3167,25 +3280,30 @@ public static class OverlayRegression {
     Fill(watch,384,147,181,90,8,125,137,131);
     Require(!PrtsGameViewportWatcher.CompanionObstructed(chat,false)
       && !PrtsGameViewportWatcher.CompanionObstructed(watch,false),"dark floor or plain gray bar is not enough");
-    Fill(chat,384,15,153,10,28,0,158,239);
+    for (int x=15;x<45;x+=5) Fill(chat,384,x,153,2,28,0,158,239);
+    Require(PrtsGameViewportWatcher.CompanionObstructed(chat,false),"thin chat text");
+    Fill(chat,384,60,154,7,7,0,158,239);
     Fill(watch,384,181,183,16,4,240,240,240);
-    foreach(byte[] screen in new[]{lobby,modal,chat,watch}) {
+    Require(PrtsGameViewportWatcher.Spectating(watch) && !PrtsGameViewportWatcher.CompanionObstructed(watch,false),"spectator keeps rail");
+    Fill(watch,384,147,181,90,8,31,136,159);
+    Fill(watch,384,181,183,16,4,240,240,240);
+    Require(PrtsGameViewportWatcher.Spectating(watch) && !PrtsGameViewportWatcher.CompanionObstructed(watch,false),"cyan spectator bar freezes only learning");
+    foreach(byte[] screen in new[]{lobby,modal,chat}) {
       bool blocked=PrtsGameViewportWatcher.CompanionObstructed(screen,false);
-      Require(blocked && companion.CompanionVisible(true,true,true,false,blocked)
-        && !companion.CompanionVisible(true,true,true,false,blocked),"hide on second obstructed sample");
-      Require(!companion.CompanionVisible(true,true,true,false,false)
+      Require(blocked && !companion.CompanionVisible(true,true,true,false,blocked),"hide on first confirmed obstruction");
+      Require(!companion.CompanionVisible(true,true,false,false,false)
+        && !companion.CompanionVisible(true,true,true,false,false)
         && !companion.CompanionVisible(true,true,true,false,true)
         && !companion.CompanionVisible(true,true,true,false,false)
-        && companion.CompanionVisible(true,true,true,false,false),"opposite sample resets recovery streak");
+        && companion.CompanionVisible(true,true,true,false,false),"two consecutive fresh clear samples restore the rail");
     }
     byte[] popup=(byte[])waiting.Clone(), patch=Convert.FromBase64String("${texture}");
     for(int j=0;j<${height};j++) for(int i=0;i<${width};i++) {
       int v=patch[j*${width}+i];
       Fill(popup,384,${x}+i*${step},${y}+j*${step},1,1,v,v,v);
     }
-    bool textureVeto=PrtsGameViewportWatcher.TextureVeto(rail,1010,640,1920,1080,165,0,popup);
-    Require(textureVeto && companion.CompanionVisible(true,true,true,false,textureVeto)
-      && !companion.CompanionVisible(true,true,true,false,textureVeto),"popup veto even without board votes");
+    bool textureVeto=PrtsGameViewportWatcher.TextureCover(rail,1010,640,1920,1080,165,0,popup)==PrtsGameViewportWatcher.Cover.Popup;
+    Require(textureVeto && !companion.CompanionVisible(true,true,true,false,textureVeto),"popup veto even without board votes");
     companion.Reset();
     byte[] prep=(byte[])scene.Clone();
     Fill(prep,384,290,50,56,88,30,30,30);
@@ -3220,7 +3338,11 @@ public static class OverlayRegression {
       Shop(pct);
     }
     var board=new PrtsGameViewportWatcher.BoardAnchor();
+    for(int i=0;i<6;i++) board.Observe(1920,0,0,0,95,false,true);
+    Require(!board.Locked && board.Ui==0,"spectator cannot bootstrap a cold grid");
     for(int i=0;i<3;i++) board.Observe(1920,0,0,0,100,false);
+    for(int i=0;i<12;i++) board.Observe(1920,0,0,0,95,false,true);
+    Require(board.Ui==100,"spectator portrait cannot move a verified grid");
     for(int i=0;i<8;i++) board.Observe(1920,0,156,156,0,true);
     Require(board.Locked && board.Left==0 && board.Ui==100,"hidden drawer freezes verified fit");
     for(int i=0;i<3;i++) board.Observe(1920,0,156,156,0,false);
@@ -3282,10 +3404,10 @@ public static class OverlayRegression {
       byte[] sample=i<2 ? occludedDetail : i<4 ? detail : rail;
       bool veto=PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(sample,1010,640,1920,1080,165,0);
       bool visible=companion.CompanionVisible(true,true,true,false,veto);
-      Require(visible==(i==0 || i==5),"drawer transition at "+i);
+      Require(visible==(i>=5),"drawer transition at "+i);
     }
-    Require(companion.CompanionVisible(true,true,true,false,true)
-      && companion.CompanionVisible(true,true,true,false,false),"isolated skill flash cannot hide");
+    Require(companion.CompanionVisible(true,true,true,false,
+      PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(skill,1010,640,1920,1080,165,0)),"isolated skill flash cannot hide");
   }
 }`;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'overlay-fit-'));
