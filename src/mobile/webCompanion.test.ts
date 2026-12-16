@@ -100,7 +100,7 @@ test('安卓主机 /companion 区分同名广场路由，扫码直连并在换�
   try {
     const host = 'http://192.168.1.20:39527/companion';
     const connecting = render(`${host}?pin=0042`, true);
-    assert.match(connecting, /正在连接主机实时战术副屏/);
+    assert.match(connecting, /正在连接主机的无线网页副屏/);
     assert.match(connecting, /192\.168\.1\.20:39527/);
     assert.doesNotMatch(connecting, /E2EE 跨网加密/);
     assert.match(render(host, true), /输入主机 4 位配对码/);
@@ -196,32 +196,32 @@ test('buildSlimCompSnapshot strips heavy image data URLs and stays under 16 KB g
 
 test('getLanSyncMenuPresentation gates QR/no-install menu copy strictly on Boolean(state?.webCompanion)', () => {
   assert.deepEqual(getLanSyncMenuPresentation(null), {
-    label: '局域网无线副屏',
+    label: '无线网页副屏',
     meta: '未开启',
     isLive: false,
   });
   assert.deepEqual(getLanSyncMenuPresentation({ enabled: false, peerCount: 0 }), {
-    label: '局域网无线副屏',
+    label: '无线网页副屏',
     meta: '未开启',
     isLive: false,
   });
   assert.deepEqual(getLanSyncMenuPresentation({ enabled: false, peerCount: 0, webCompanion: false }), {
-    label: '局域网无线副屏',
+    label: '无线网页副屏',
     meta: '未开启',
     isLive: false,
   });
   assert.deepEqual(getLanSyncMenuPresentation({ enabled: true, peerCount: 2 }), {
-    label: '局域网无线副屏',
+    label: '无线网页副屏',
     meta: '已连 2 台',
     isLive: true,
   });
   assert.deepEqual(getLanSyncMenuPresentation({ enabled: false, peerCount: 0, webCompanion: true }), {
-    label: '无线战术副屏（扫码免装）',
+    label: '无线网页副屏（扫码免装）',
     meta: '二维码',
     isLive: false,
   });
   assert.deepEqual(getLanSyncMenuPresentation({ enabled: true, peerCount: 3, webCompanion: true }), {
-    label: '无线战术副屏（扫码免装）',
+    label: '无线网页副屏（扫码免装）',
     meta: '已连 3 台',
     isLive: true,
   });
@@ -237,7 +237,7 @@ test('手机与平板网页主机只在启用且可用时展示当前地址和�
     onToggleHost: () => state, onRefreshHostPin: () => state,
   }));
   const live = render({});
-  assert.match(live, /aria-label="网页副屏二维码：http:\/\/192\.168\.124\.65:40127\/companion\?pin=4829"/);
+  assert.match(live, /aria-label="无线网页副屏二维码：http:\/\/192\.168\.124\.65:40127\/companion\?pin=4829"/);
   for (const token of ['已连接 2 台', '换配对码', '复制链接', '192.168.5.50', '关闭主机']) assert.ok(live.includes(token));
   assert.doesNotMatch(live, /<input|连接电脑|USB 直连/);
   const rotated = render({ pin: '0042', addresses: ['192.168.5.50'] });
@@ -247,7 +247,20 @@ test('手机与平板网页主机只在启用且可用时展示当前地址和�
     assert.doesNotMatch(render(patch), /m-lan-qr|复制链接|[?]pin=/);
   }
   assert.match(render({ enabled: false }), /开启主机/);
-  assert.match(render({ addresses: [] }), /未找到局域网地址/);
+  assert.match(render({ addresses: [] }), /未找到局域网地址.*个人热点.*返回本页.*自动刷新/);
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const bridge = { openNetworkSettings: () => true, openHotspotSettings: () => true };
+  try {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: { PRTSLanHost: bridge } });
+    assert.match(render({ addresses: [] }), /Wi-Fi 设置<\/button>.*个人热点设置<\/button>/);
+    assert.doesNotMatch(render({}), /Wi-Fi 设置|个人热点设置/);
+    Reflect.deleteProperty(bridge, 'openHotspotSettings');
+    assert.match(render({ addresses: [] }), /Wi-Fi 设置/);
+    assert.doesNotMatch(render({ addresses: [] }), /个人热点设置/);
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'window', original);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
 });
 
 test('LanSyncDialog gates offline QR on webCompanion and no longer directs users to the removed Android receiver', () => {
@@ -284,7 +297,7 @@ test('LanSyncDialog gates offline QR on webCompanion and no longer directs users
     '扫码',
     '二维码',
     '免装',
-    '网页',
+    '网页直连',
     '浏览器',
     'iPhone',
     'iPad',
@@ -314,7 +327,7 @@ test('LanSyncDialog gates offline QR on webCompanion and no longer directs users
           onClose: () => {},
         }),
       );
-      assert.ok(legacyIdleHtml.includes('无线战术副屏 · 局域网 / USB 直连'));
+      assert.ok(legacyIdleHtml.includes('无线网页副屏 · 局域网 / USB 直连'));
       assert.ok(legacyIdleHtml.includes('d-lan-pair-card is-legacy'));
       assert.ok(legacyIdleHtml.includes('本机内网地址'));
       assert.ok(legacyIdleHtml.includes('192.168.124.65:39527'));
@@ -380,7 +393,7 @@ test('LanSyncDialog gates offline QR on webCompanion and no longer directs users
       onClose: () => {},
     }),
   );
-  assert.ok(newIdleHtml.includes('无线战术副屏 · 手机 / iPad 扫码免装网页直连'));
+  assert.ok(newIdleHtml.includes('无线网页副屏 · 手机 / iPad 扫码免装网页直连'));
   assert.ok(newIdleHtml.includes('d-lan-qr-placeholder'));
   assert.ok(newIdleHtml.includes('自动生成离线直连二维码'));
   assert.ok(newIdleHtml.includes('role="radiogroup"'));
@@ -408,7 +421,7 @@ test('LanSyncDialog gates offline QR on webCompanion and no longer directs users
     }),
   );
   assert.ok(newLiveHtml.includes('d-lan-qr-svg'));
-  assert.ok(newLiveHtml.includes('aria-label="无线战术副屏网页直连二维码：http://192.168.124.65:39527/?pin=4829"'));
+  assert.ok(newLiveHtml.includes('aria-label="无线网页副屏二维码：http://192.168.124.65:39527/?pin=4829"'));
   assert.ok(newLiveHtml.includes('相机 / 微信扫码免装直连'));
   assert.ok(newLiveHtml.includes('复制网页链接'));
   assert.doesNotMatch(newLiveHtml, /安卓 App|安卓客户端|安卓端填/);
@@ -426,7 +439,7 @@ test('LanSyncDialog gates offline QR on webCompanion and no longer directs users
     }),
   );
   assert.ok(newEmptyNicHtml.includes('d-lan-qr-placeholder is-empty'));
-  assert.ok(newEmptyNicHtml.includes('实时战报副屏'));
+  assert.ok(newEmptyNicHtml.includes('无线网页副屏，查看四席血量、出怪预告和伤害'));
   assert.equal(newEmptyNicHtml.includes('开局 Ban'), false);
 });
 
@@ -677,7 +690,7 @@ test('getLanSyncMenuPresentation and LanSyncDialog support dual-mode LAN + Cross
       },
     }),
     {
-      label: '无线战术副屏（扫码免装）',
+      label: '无线网页副屏（扫码免装）',
       meta: '已连 2 台',
       isLive: true,
     },
@@ -701,7 +714,7 @@ test('getLanSyncMenuPresentation and LanSyncDialog support dual-mode LAN + Cross
       },
     }),
     {
-      label: '无线战术副屏（扫码免装）',
+      label: '无线网页副屏（扫码免装）',
       meta: '已连 3 台',
       isLive: true,
     },
@@ -725,7 +738,7 @@ test('getLanSyncMenuPresentation and LanSyncDialog support dual-mode LAN + Cross
       },
     }),
     {
-      label: '无线战术副屏（扫码免装）',
+      label: '无线网页副屏（扫码免装）',
       meta: '二维码',
       isLive: false,
     },

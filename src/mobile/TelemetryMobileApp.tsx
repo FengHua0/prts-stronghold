@@ -929,10 +929,10 @@ export default function TelemetryMobileApp() {
 
       {lanModal && (
         <div className="m-modal-backdrop" onClick={() => setLanModal(false)}>
-          <section className="m-confirm m-lan-modal" role="dialog" aria-modal="true" aria-label="无线副屏配对" onClick={e => e.stopPropagation()}>
+          <section className="m-confirm m-lan-modal" role="dialog" aria-modal="true" aria-label="无线网页副屏配对" onClick={e => e.stopPropagation()}>
             <div className="mr-modal-head">
               <strong>无线网页副屏主机</strong>
-              <button type="button" className="mlite-top-btn" aria-label="关闭无线副屏设置" onClick={() => setLanModal(false)}><X size={14} /></button>
+              <button type="button" className="mlite-top-btn" aria-label="关闭无线网页副屏设置" onClick={() => setLanModal(false)}><X size={14} /></button>
             </div>
             <MobileLanPanel
               defaultExpanded

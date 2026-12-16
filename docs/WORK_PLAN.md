@@ -131,24 +131,24 @@
   - 单测/回放：[x] ｜ 多地图官服实机：[ ]
 
 ### 模块二 · PC HUD「描框预选」受 Ban 态约束盟约弹窗
-- [ ] **B8-P2 [需求 · HUD 盟约筛选描框]**：干员页签筛选栏新增 `盟约` 按钮，在 HUD `500px` 高度内弹出三段式盟约弹窗（固定顶部 Ban 态条 + 禁选盟约灰显不可选 + 与 `ShopTargetModal` 动态干员池同源计数 + 单次原子批量写入 `covenants`），已选盟约同步进顶部「已生效 N 项」药丸栏支持单点 `×` 移除。
-  - 单测/盲测：[ ] ｜ 官服实机：[ ]
+- [x] **B8-P2 [需求 · HUD 盟约筛选描框与单干员微调]**：干员页签筛选栏新增 `盟约` 按钮，在 HUD `≤ 500px` 高度内弹出三段式盟约弹窗（固定顶部 Ban 态条 + 禁选盟约灰显不可选 + 与 `ShopTargetModal` 动态干员池及他席 DIY 隔离同源计数 + 单次原子批量写入 `covenants`）；已选盟约同步进顶部「已生效 N 项」药丸栏支持单点 `×` 移除；支持弹窗内筛选按钮、顶部已选盟约文字点击筛选、搜索框盟约拼音搜索、单行筛选条快捷整条开/关与批量后单干员排除/恢复（复用 `covenantExcludedIds`）。
+  - 单测/盲测：[x]（TS 550 全绿 + Electron 四主题 × 三字号 + 460px 窄窗满 12 盟约高度 `430.5px` 无裁切） ｜ 官服实机：[ ]
 
 ### 模块三 · 罗德岛电台升级（播放模式 + 配置与本地音频导入导出）
-- [ ] **B8-P1 [需求 · 工单 `tk-7d60f01b3ee3`]**：`TacticalRadioConfig` 新增持久化 `playbackMode: 'loop' | 'once'` 开关，按播放身份防同阶段重播且不拦跨阶段/试听，纳入 `isRadioConfigCustomized` 判定并保持原「全部还原」语义；上线后在 `05` 发版时联动结单。
-  - 单测/编译：[ ] ｜ PC 实机：[ ]
-- [ ] **B8-P3 [需求 · 电台配置与本地自定义音频 `.zip` 一键导出/导入]**：零依赖纯 TS 标准 PKZIP STORE + 流式 CRC32 + Blob 直拼导出（兼容 Windows 重压缩 DEFLATE 导入），完整覆盖 `TacticalRadioConfig` + `EventSfxConfig` + IndexedDB 全部音频（`track:*`、裸阶段槽、`opt:*` 遗留槽标准化、`sfx:*`；失效曲目自动清理并提示缺失名）；事务外全校验 + 覆盖前摘要确认弹窗 + 停播清计时器递增播放代次 + 单 IndexedDB 同步 `readwrite` 事务原子落盘 + 显式双份 `localStorage` 校验与缓存清理。
-  - 单测/编译：[ ] ｜ PC 实机大音频包导出导入：[ ]
+- [x] **B8-P1 [需求 · 工单 `tk-7d60f01b3ee3`]**：`TacticalRadioConfig` 新增持久化 `playbackMode: 'loop' | 'once'` 开关，按稳定局次/回合/阶段/曲目防同阶段重播（不受 `mode_id` 迟到补齐影响）且不拦跨阶段/试听/切回循环，纳入 `isRadioConfigCustomized` 判定并保持原「全部还原」语义；上线后在 `05` 发版时联动结单。
+  - 单测/编译：[x]（TS 单测 + Electron 实播验证自然播完/刷新防重/试听/切循环） ｜ PC 实机：[ ]
+- [x] **B8-P3 [需求 · 电台配置与本地自定义音频 `.zip` 一键导出/导入]**：零依赖纯 TS 标准 PKZIP STORE + 流式 CRC32 + Blob 直拼导出（兼容 Windows 重压缩 DEFLATE 导入），完整覆盖 `TacticalRadioConfig` + `EventSfxConfig` + IndexedDB 全部音频（`track:*`、裸阶段槽、`opt:*` 遗留槽标准化、`sfx:*`；失效曲目自动清理、导出/导入缺失清单上限对称并做音频容器头与 MIME 一致性校验）；事务外全校验 + 覆盖前摘要确认弹窗 + 停播清计时器递增播放代次 + 单 IndexedDB 同步 `readwrite` 事务内同步双份 `localStorage` 落盘，任一失败自动 `abort()` 并还原旧配置与旧音频。
+  - 单测/编译：[x]（`tacticalRadioBundle.test.ts` + Electron 实库两次配额失败与中止回滚验证） ｜ PC 实机大音频包导出导入：[ ]
 
 ### 模块四 · 安卓 3 项体验改进 + 全地图视觉与遮挡修复
-- [ ] **B8-A1 · 无线网页副屏文案与无网引导重构**：全端统一口径为「无线网页副屏」，补场景说明、Wi-Fi/热点两步引导与一键直达系统网络/热点设置（复用现有 1s 轮询）。
-  - 单测/编译：[ ] ｜ 真机实测：[ ]
-- [ ] **B8-A2 · 消除应用内顶栏上方闲置黑带**：先实测验证原生顶栏与 WebView `.m-workbar` 双份 insets，确认后仅定向关闭 `MainActivity` 内页 CSS 顶部重复补偿（保留原生安全区、IME、悬浮抽屉与网页副屏）。
-  - 单测/编译：[ ] ｜ 真机实测：[ ]
-- [ ] **B8-A3 · 首页深链与非首次进入跳过绿屏启动动画**：进程首启标记 + 深链透传 `no-splash=1`，在首绘前经原生 HTML 处理或同源外部脚本隐藏静态 `BOOT.log` 骨架并跳过 React 动画（严守 WebView `script-src 'self'` 禁内联 `<script>`）。
-  - 单测/编译：[ ] ｜ 真机实测：[ ]
-- [ ] **B8-A4 [P1 · 安卓全地图主题与遮挡视觉同步修复]**：不动安卓商店几何公式，同步修 5 项全地图复测实锤问题：① 收紧 `modal_light`（`paperMin/paperSat`）+ 独立结算横幅双边对比，消除谢拉格雪原 `bf-09`（55.4%）/气球大道 `bf-05`（54.7%）/`v2 #30` 误杀并保留 `v2 #21-24` 作战结束横幅；② `OverlayFrameVisibility.occlusion` 与 `OverlayTextures` 拆分局部左详情 vs 全屏弹窗，点商店卡看详情仅藏左标（`LEFT`）保留底部描框（`shopAllowed`）；③ `AndroidOverlayGeometry.detectDetailBlueBar` 补短蓝条（残血罗比菈塔）与偏暗过渡蓝条（`v3_shop #59`）；④ 收紧商店上方弹窗遮挡（确认弹窗/淡入弹窗返回 `BOTH`，不把底框画在弹窗上）；⑤ 补细青字交流面板判定（`batch4 20.png` 避让，不误杀雪地蓝冰）+ 全部 20 张官图与 6 组实录回归。
-  - 单测/回放：[ ] ｜ 真机实测：[ ]
+- [x] **B8-A1 · 无线网页副屏文案与无网引导重构**：全端统一口径为「无线网页副屏」，补场景说明、Wi-Fi/热点两步引导并拆分 Wi-Fi 与个人热点独立设置跳转入口（不可用时回退系统无线/系统设置，复用 1s 轮询）。
+  - 单测/编译：[x]（含 `build:plaza` 与 SDK 36 Full/Lite 编译） ｜ 真机实测：[ ]
+- [x] **B8-A2 · 消除应用内顶栏上方闲置黑带**：仅对 `MainActivity` 应用内嵌页注入 `data-embedded="1"` 关闭重复 CSS 顶部补偿（`--m-workbar-inset: 0px`），保留原生状态栏安全区、IME、悬浮抽屉与独立浏览器无线网页副屏。
+  - 单测/编译：[x] ｜ 真机实测：[ ]
+- [x] **B8-A3 · 首页深链与非首次进入跳过绿屏启动动画**：`MainActivity` 进程级首启标记 + 深链透传 `no-splash=1`，通过同源外链 `public/js/startup.js`（零内联 `<script>`，严守 WebView `script-src 'self'` CSP）在首绘前隐藏静态 `BOOT.log` 骨架并跳过 React 动画。
+  - 单测/编译：[x] ｜ 真机实测：[ ]
+- [x] **B8-A4 [P1 · 安卓全地图主题与遮挡视觉同步修复]**：不动安卓商店几何公式，同步修 5 项全地图复测实锤问题：① 收紧 `modal_light`（`paperMin=210, paperSat=24`，规则与默认 100% 同步）+ 独立双边对比 `settlementBanner`（含 `rOff/bOff` 与缓冲区上下界护栏），全部 20 张官图 0/20 误杀且 `v2 #21-24` 作战结束横幅稳定判 `BOTH`；② `OverlayTextures` 拆 `CLEAR/DETAIL/POPUP` + `OverlayFrameVisibility.occlusion` 点商店卡看详情返回 `LEFT` 保底框；③ `AndroidOverlayGeometry.detectDetailBlueBar` 补短/偏暗蓝条与 960px 缩图强标签暗底兜底（`v2` 10/10、`v3_shop #31/#59` 均命中）；④ `shopPopup` 区分商店上方确认弹窗判 `BOTH` 且保留队友总览留底框；⑤ `thinCyanText` 避让 `batch4 20.png` 且 `v1` 雪地蓝冰 25/25 零误杀。
+  - 单测/回放：[x]（Java 15 套 + 20 官图 0/20 误杀 + 6 组实录与 `2000×1125` 观战图双分辨率双规则 1012 次回放） ｜ 真机实测：[ ]
 
 ### 模块五 · 解包规则与全模式自动匹配牌库校准（四端同源）
 - [x] **B8-D1 [P1 · 2 只合精锐全端同步（星极等）]**：修复 `operator_catalog.py` 金卡星极（`231`）误扣 3 张为按 `_b→_a` 映射扣 2 张；`sync-v311-season.mjs` 导出 `upgradeNumByCharId` 至 `strongholdChessCatalog.json`；PC（`shopTargetStore.ts`、`deckPoolAlerts.ts`、`tacticalEventSfx.ts`、`ShopTargetModal.tsx`）与 Android（`StrongholdEnemyCatalog.java` → `OverlayService.java`）统一按 `Math.max(1, upgradeNum - 1)` 判定，合并禁选并集与盟约全禁过滤、收敛已有金卡/`hold` 优先级、LAN 24 槽不混入裸 `hold` 键（不触碰库存 `remaining >= 2` 告警阈值）。

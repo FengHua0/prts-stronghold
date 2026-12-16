@@ -28,7 +28,7 @@
     "selectorDark": 380,
     "selectorLabel": 12,
     "selectorArrow": 14,
-    "paperRatio": 0.55, "paperMin": 140, "paperSat": 48,
+    "paperRatio": 0.55, "paperMin": 210, "paperSat": 24,
     "minCenterNonBlackRatio": 0.30,
     "nonBlackChannelMin": 12,
     "blurEdgeGradThreshold": 34,

@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BattleBanSyncState } from './battleBanSync';
+import type { RadioBundle } from './tacticalRadioBundle';
 import { REPORT_SEATS, type BattleReport, type BattleRound } from './battleReportData';
 import { isArchivedBattleReport } from './battleReports';
 import { isSoloMode } from './combatTelemetry';
@@ -94,6 +95,7 @@ export interface OperatorRadioEntry {
 }
 
 export interface TacticalRadioConfig {
+  playbackMode: 'loop' | 'once';
   enabled: boolean;
   volume: number; // 0..1
   crossfadeMs: number;
@@ -269,6 +271,7 @@ export function isOptionalSlotCustomized(slot: RadioOptionalSlotConfig): boolean
 
 export function defaultRadioConfig(): TacticalRadioConfig {
   return {
+    playbackMode: 'loop',
     enabled: false,
     volume: 0.65,
     crossfadeMs: 800,
@@ -423,6 +426,7 @@ export function restoreRadioConfig(raw: string | null): TacticalRadioConfig {
     }
 
     return {
+      playbackMode: parsed.playbackMode === 'once' ? 'once' : 'loop',
       enabled,
       volume,
       crossfadeMs,
@@ -447,7 +451,8 @@ export function isSlotCustomized(slotId: RadioSlotId, cfg: RadioSlotConfig): boo
 }
 
 export function isRadioConfigCustomized(config: TacticalRadioConfig): boolean {
-  return RADIO_SLOTS.some(s => isSlotCustomized(s.id, config.slots[s.id]))
+  return config.playbackMode === 'once'
+    || RADIO_SLOTS.some(s => isSlotCustomized(s.id, config.slots[s.id]))
     || RADIO_EVENT_SLOTS.some(s => isOptionalSlotCustomized(config.eventSlots[s.id]))
     || config.operatorBgmEnabled
     || config.bossTop1HoldSec !== 10
@@ -713,6 +718,7 @@ export interface ActiveRadioPlayback {
 }
 
 export interface TacticalRadioRuntimeState {
+  completedPhase: string | null;
   matchKey: string | null;
   initializedMatchKey: string | null;
   handledElimSeats: number[];
@@ -731,6 +737,7 @@ export interface TacticalRadioRuntimeState {
 
 export function createRadioRuntimeState(): TacticalRadioRuntimeState {
   return {
+    completedPhase: null,
     matchKey: null,
     initializedMatchKey: null,
     handledElimSeats: [],
@@ -746,6 +753,10 @@ export function createRadioRuntimeState(): TacticalRadioRuntimeState {
     opLockCharId: null,
     opLockUntilMs: null,
   };
+}
+
+export function markPhaseCompleted(state: TacticalRadioRuntimeState, playback: ActiveRadioPlayback): TacticalRadioRuntimeState {
+  return playback.sourceKind === 'slot' && playback.once ? { ...state, completedPhase: playback.key } : state;
 }
 
 export function markSelfKoCompleted(
@@ -949,7 +960,8 @@ export function advanceRadioRuntimeState(
 ): RadioArbitrationResult {
   const { report, banSync, config, nowMs, previewTarget = null, customRev = 0 } = input;
   const livePhase = resolveRadioPhase({ report, banSync });
-  const matchKey = report ? `${report.match ?? 0}:${report.mode ?? ''}` : null;
+  // mode_id 可能在同局中途才补齐，不参与局次或播完身份。
+  const matchKey = report ? String(report.match ?? 0) : null;
 
   let nextState: TacticalRadioRuntimeState;
   if (matchKey === null) {
@@ -968,6 +980,22 @@ export function advanceRadioRuntimeState(
       deployedSeenAt: { ...prev.deployedSeenAt },
     };
   }
+
+  let phasePlayback: ActiveRadioPlayback | null = null;
+  if (livePhase !== 'idle' && config.slots[livePhase].enabled) {
+    phasePlayback = buildPhaseSlotPlayback(livePhase, config.slots[livePhase], customRev, false);
+    if (config.playbackMode === 'once') {
+      const round = report?.current ?? getActiveRound(report)?.number ?? banSync.liveRound;
+      phasePlayback.once = true;
+      const track = phasePlayback.resolve;
+      phasePlayback.key = JSON.stringify([matchKey, round, livePhase, track.kind,
+        track.kind === 'custom' ? track.storageKey : track.presetId]);
+    }
+  }
+  // 试听和高优先级事件不改变底曲的已播完身份。
+  nextState.completedPhase = phasePlayback?.once && phasePlayback.key === prev.completedPhase
+    ? prev.completedPhase : null;
+  if (nextState.completedPhase) phasePlayback = null;
 
   // 1. Elimination tracking (E1 selfKo & E2 allyKo) with first-frame end-state protection
   let allyKoTriggered = false;
@@ -1255,13 +1283,10 @@ export function advanceRadioRuntimeState(
 
   // Priority 3: [boss] SLOT 03 boss base track
   if (livePhase === 'boss') {
-    const playback = config.slots.boss.enabled
-      ? buildPhaseSlotPlayback('boss', config.slots.boss, customRev, false)
-      : null;
     return {
       nextState,
       livePhase,
-      playback,
+      playback: phasePlayback,
       allyKoTriggered,
       allyKoSeats,
       nextOpLockExpiryMs: null,
@@ -1293,21 +1318,10 @@ export function advanceRadioRuntimeState(
   }
 
   // Priority 6: Regular phase base track (bp / prep / combat)
-  if (livePhase !== 'idle' && config.slots[livePhase]?.enabled) {
-    return {
-      nextState,
-      livePhase,
-      playback: buildPhaseSlotPlayback(livePhase, config.slots[livePhase], customRev, false),
-      allyKoTriggered,
-      allyKoSeats,
-      nextOpLockExpiryMs,
-    };
-  }
-
   return {
     nextState,
     livePhase,
-    playback: null,
+    playback: phasePlayback,
     allyKoTriggered,
     allyKoSeats,
     nextOpLockExpiryMs,
@@ -1364,6 +1378,99 @@ async function putCustomTrackBlob(storageKey: string, blob: Blob): Promise<void>
     tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
   });
   db.close();
+}
+
+export async function readRadioAudio(): Promise<Map<string, Blob>> {
+  const db = await openRadioDb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const store = tx.objectStore(IDB_STORE);
+      const keys = store.getAllKeys();
+      const values = store.getAll();
+      tx.oncomplete = () => resolve(new Map(keys.result.map((key, i) => [String(key), values.result[i]])));
+      tx.onabort = () => reject(tx.error ?? new Error('读取音频失败'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export function replaceRadioAudio(db: IDBDatabase, bundle: RadioBundle, storage: Storage): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const prevRadioRaw = storage.getItem(RADIO_STORAGE_KEY);
+    const prevSfxRaw = storage.getItem(EVENT_SFX_STORAGE_KEY);
+    const written = new Map<string, string | null>();
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    let failure: unknown;
+    const rollback = () => {
+      // 先释放新配置占用的配额，再原样恢复旧字符串（包括原先不存在的键）。
+      try {
+        for (const key of written.keys()) storage.removeItem(key);
+        for (const [key, raw] of written) if (raw !== null) storage.setItem(key, raw);
+        written.clear();
+      } catch (err) {
+        failure = new Error(`音频写入已中止，恢复旧配置失败：${String(err)}`);
+      }
+    };
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => {
+      rollback();
+      reject(failure ?? tx.error ?? new Error('音频写入已回滚'));
+    };
+    const abort = (err: unknown) => {
+      failure = err;
+      tx.abort();
+      rollback();
+    };
+    tx.onerror = event => {
+      // 未取消的请求错误会由 IDB 自动中止事务；外部中止时挂起请求也会冒泡 AbortError。
+      const error = (event.target as IDBRequest).error;
+      if (!failure && error?.name !== 'AbortError') failure = error ?? new Error('写入音频失败，已回滚');
+      rollback();
+    };
+    try {
+      const store = tx.objectStore(IDB_STORE);
+      // 旧包只替换电台资源。先排队删除旧键，再在同一活动事务内写入新值。
+      const write = () => {
+        for (const [key, blob] of bundle.audio) {
+          if (bundle.eventSfx || !key.startsWith('sfx:')) store.put(blob, key);
+        }
+        // 必须在事务仍活跃时同步写配置，任一失败都能撤销已排队的音频替换。
+        try {
+          storage.setItem(RADIO_STORAGE_KEY, JSON.stringify(bundle.radio));
+          written.set(RADIO_STORAGE_KEY, prevRadioRaw);
+          if (bundle.eventSfx) {
+            storage.setItem(EVENT_SFX_STORAGE_KEY, JSON.stringify(bundle.eventSfx));
+            written.set(EVENT_SFX_STORAGE_KEY, prevSfxRaw);
+          }
+        } catch (err) {
+          throw new Error(`电台配置保存失败，已中止导入，请检查存储空间。${String(err)}`);
+        }
+      };
+      if (bundle.eventSfx) {
+        store.clear();
+        write();
+      } else {
+        const keys = store.getAllKeys();
+        keys.onsuccess = () => {
+          try {
+            for (const key of keys.result) if (!String(key).startsWith('sfx:')) store.delete(key);
+            write();
+          } catch (err) { abort(err); }
+        };
+      }
+    } catch (err) { abort(err); }
+  });
+}
+
+export async function persistRadioBundle(bundle: RadioBundle): Promise<void> {
+  const db = await openRadioDb();
+  try {
+    await replaceRadioAudio(db, bundle, window.localStorage);
+  } finally {
+    db.close();
+  }
 }
 
 async function getCustomTrackBlob(storageKey: string): Promise<Blob | null> {
@@ -1464,7 +1571,7 @@ export function useTacticalEventSfx({
   isLiteBrand?: boolean;
   onDuckRequest?: (shouldDuck: boolean, holdMs: number) => void;
   isDuckingBgm?: boolean;
-}): EventSfxController {
+}) {
   const [config, setConfig] = useState<EventSfxConfig>(() => {
     try {
       return restoreEventSfxConfig(window.localStorage.getItem(EVENT_SFX_STORAGE_KEY));
@@ -1479,15 +1586,14 @@ export function useTacticalEventSfx({
   useEffect(() => {
     try {
       window.localStorage.setItem(EVENT_SFX_STORAGE_KEY, JSON.stringify(config));
-    } catch {
-      // ignore storage quota errors
-    }
+    } catch { setError('提示音配置未能保存，请检查本地存储空间'); }
   }, [config]);
 
   const sfxAudioRef = useRef<HTMLAudioElement | null>(null);
   const sfxCustomUrlsRef = useRef<Map<string, string>>(new Map());
   const runtimeStateRef = useRef<EventSfxRuntimeState>(createEventSfxRuntimeState());
   const playSeqRef = useRef(0);
+  const replacing = useRef(false);
   const activeClearTimerRef = useRef<number | null>(null);
   const activeMaxTimerRef = useRef<number | null>(null);
 
@@ -1524,7 +1630,7 @@ export function useTacticalEventSfx({
     }
   }, [config.volume]);
 
-  const resolveRuleAudioUrl = useCallback(async (ruleId: EventSfxRuleId): Promise<string> => {
+  const resolveRuleAudioUrl = useCallback(async (ruleId: EventSfxRuleId, seq: number): Promise<string> => {
     const ruleCfg = configRef.current.rules[ruleId];
     if (ruleCfg?.customTrackName) {
       const storageKey = `sfx:${ruleId}`;
@@ -1532,7 +1638,7 @@ export function useTacticalEventSfx({
       if (cached) return cached;
       try {
         const blob = await getCustomTrackBlob(storageKey);
-        if (blob) {
+        if (blob && seq === playSeqRef.current) {
           const url = URL.createObjectURL(blob);
           sfxCustomUrlsRef.current.set(storageKey, url);
           return url;
@@ -1545,6 +1651,7 @@ export function useTacticalEventSfx({
   }, []);
 
   const playRuleAudio = useCallback(async (ruleId: EventSfxRuleId, isPreview: boolean) => {
+    if (replacing.current) return;
     if (isPreview) setError('');
     const seq = ++playSeqRef.current;
     clearActiveTimers();
@@ -1559,7 +1666,7 @@ export function useTacticalEventSfx({
     const minHoldUntil = Date.now() + (willDuck ? EVENT_SFX_DUCK_HOLD_MS : 900);
     let url = '';
     try {
-      url = await resolveRuleAudioUrl(ruleId);
+      url = await resolveRuleAudioUrl(ruleId, seq);
     } catch {
       url = getBuiltinEventChimeUrl(ruleId);
     }
@@ -1607,6 +1714,7 @@ export function useTacticalEventSfx({
     try {
       await audio.play();
     } catch (playErr) {
+      if (seq !== playSeqRef.current) return;
       clearActiveTimers();
       audio.onended = null;
       audio.onerror = null;
@@ -1626,6 +1734,7 @@ export function useTacticalEventSfx({
   latestEvalRef.current = { report, live, targetKeys, config, isLiteBrand };
 
   const evaluateNow = useCallback((nowMs: number) => {
+    if (replacing.current) return;
     const inputs = latestEvalRef.current;
     const res = evaluateEventSfxTriggers(runtimeStateRef.current, {
       ...inputs,
@@ -1667,18 +1776,32 @@ export function useTacticalEventSfx({
     return () => window.clearInterval(id);
   }, [config.enabled, config.rules.prep_urgent_ready.enabled, live, report, evaluateNow]);
 
-  useEffect(() => {
-    return () => {
-      clearActiveTimers();
-      if (sfxAudioRef.current) {
-        sfxAudioRef.current.onended = null;
-        sfxAudioRef.current.onerror = null;
-        sfxAudioRef.current.pause();
-      }
-      for (const u of sfxCustomUrlsRef.current.values()) URL.revokeObjectURL(u);
-      sfxCustomUrlsRef.current.clear();
-    };
+  const stopSfx = useCallback(() => {
+    playSeqRef.current++;
+    clearActiveTimers();
+    if (sfxAudioRef.current) {
+      sfxAudioRef.current.onended = null;
+      sfxAudioRef.current.onerror = null;
+      sfxAudioRef.current.pause();
+      sfxAudioRef.current = null;
+    }
+    for (const u of sfxCustomUrlsRef.current.values()) URL.revokeObjectURL(u);
+    sfxCustomUrlsRef.current.clear();
   }, [clearActiveTimers]);
+  useEffect(() => stopSfx, [stopSfx]);
+  const beginReplace = useCallback(() => {
+    replacing.current = true;
+    stopSfx();
+    setActiveRuleId(null);
+    setLastTriggered(null);
+    return (next?: EventSfxConfig) => {
+      replacing.current = false;
+      if (next) {
+        setError('');
+        setConfig(next);
+      }
+    };
+  }, [stopSfx]);
 
   const setEnabled = useCallback((enabled: boolean) => {
     setError('');
@@ -1778,6 +1901,7 @@ export function useTacticalEventSfx({
 
   return useMemo(() => ({
     config,
+    beginReplace,
     setEnabled,
     setVolume,
     setCooldownSec,
@@ -1792,6 +1916,7 @@ export function useTacticalEventSfx({
     error,
   }), [
     config,
+    beginReplace,
     setEnabled,
     setVolume,
     setCooldownSec,
@@ -1809,6 +1934,8 @@ export function useTacticalEventSfx({
 
 export interface TacticalRadioController {
   config: TacticalRadioConfig;
+  importBundle(bundle: RadioBundle): Promise<void>;
+  setPlaybackMode(mode: TacticalRadioConfig['playbackMode']): void;
   livePhase: RadioLivePhase;
   previewSlot: RadioSlotId | null;
   previewTarget: RadioPreviewTarget | null;
@@ -1888,9 +2015,7 @@ export function useTacticalRadio({
   useEffect(() => {
     try {
       window.localStorage.setItem(RADIO_STORAGE_KEY, JSON.stringify(config));
-    } catch {
-      // ignore storage quota errors
-    }
+    } catch { setError('电台配置未能保存，请检查本地存储空间'); }
   }, [config]);
 
   const livePhase = useMemo(
@@ -1906,6 +2031,8 @@ export function useTacticalRadio({
   const stingerAudioRef = useRef<HTMLAudioElement | null>(null);
   const activeDeckRef = useRef<'A' | 'B'>('A');
   const currentKeyRef = useRef<string>('');
+  const generation = useRef(0);
+  const importing = useRef(false);
   const fadeTimerRef = useRef<number | null>(null);
   const duckRampTimerRef = useRef<number | null>(null);
   const duckMaxTimeoutRef = useRef<number | null>(null);
@@ -2054,12 +2181,13 @@ export function useTacticalRadio({
   }, [syncDuckMultiplier]);
 
   const resolveTrackBlobUrl = useCallback(async (spec: RadioTrackSourceSpec): Promise<string> => {
+    const token = generation.current;
     if (spec.kind === 'custom') {
       const cached = customBlobUrlsRef.current.get(spec.storageKey);
       if (cached) return cached;
       try {
         const blob = await getCustomTrackBlob(spec.storageKey);
-        if (blob) {
+        if (blob && token === generation.current) {
           const url = URL.createObjectURL(blob);
           customBlobUrlsRef.current.set(spec.storageKey, url);
           return url;
@@ -2078,6 +2206,7 @@ export function useTacticalRadio({
     const res = await fetch(buildPresetUrl(meta.assetPath));
     if (!res.ok) throw new Error(`音频资源加载失败（HTTP ${res.status}）`);
     const blob = await res.blob();
+    if (token !== generation.current) throw new Error('播放已取消');
     const url = URL.createObjectURL(blob);
     presetBlobUrlsRef.current.set(presetId, url);
     return url;
@@ -2109,6 +2238,7 @@ export function useTacticalRadio({
   }, [applyEffectiveMainVolume, cancelDuckTimers, syncDuckMultiplier]);
 
   const triggerAllyKoStinger = useCallback(async (slot: RadioOptionalSlotConfig) => {
+    const token = generation.current;
     if (!isOptionalSlotPlayable(slot)) return;
     const spec: RadioTrackSourceSpec | null = slot.source === 'custom' && slot.customName
       ? {
@@ -2127,6 +2257,7 @@ export function useTacticalRadio({
       return;
     }
 
+    if (token !== generation.current) return;
     const stinger = ensureStingerDeck();
     if (duckMaxTimeoutRef.current !== null) {
       window.clearTimeout(duckMaxTimeoutRef.current);
@@ -2135,7 +2266,7 @@ export function useTacticalRadio({
 
     let finished = false;
     const finish = () => {
-      if (finished) return;
+      if (finished || token !== generation.current) return;
       finished = true;
       if (duckMaxTimeoutRef.current !== null) {
         window.clearTimeout(duckMaxTimeoutRef.current);
@@ -2175,6 +2306,7 @@ export function useTacticalRadio({
   latestInputsRef.current = { report, banSync, config, previewTarget, customRev };
 
   const evaluateArbitration = useCallback((nowMs: number) => {
+    if (importing.current) return;
     const inputs = latestInputsRef.current;
     const res = advanceRadioRuntimeState(runtimeStateRef.current, {
       ...inputs,
@@ -2277,6 +2409,8 @@ export function useTacticalRadio({
 
   // Crossfade playback controller
   useEffect(() => {
+    if (importing.current) return;
+    const token = generation.current;
     let cancelled = false;
     const { a, b } = ensureDecks();
 
@@ -2351,7 +2485,7 @@ export function useTacticalRadio({
     const activeMatchKeySnapshot = runtimeStateRef.current.matchKey;
 
     const stopAfterFailure = (message: string) => {
-      if (cancelled) return;
+      if (cancelled || generation.current !== token) return;
       cancelFade();
       outgoing.onended = null;
       outgoing.pause();
@@ -2365,7 +2499,7 @@ export function useTacticalRadio({
     };
 
     void resolveTrackBlobUrl(activeSelection.resolve).then(async (url) => {
-      if (cancelled) return;
+      if (cancelled || generation.current !== token) return;
       outgoing.onended = null;
       incoming.onended = null;
       incoming.loop = !isOneShot;
@@ -2375,12 +2509,16 @@ export function useTacticalRadio({
 
       if (isOneShot) {
         incoming.onended = () => {
+          if (generation.current !== token || currentKeyRef.current !== activeTrackKey) return;
           incoming.onended = null;
           if (currentKeyRef.current === activeTrackKey) {
             currentKeyRef.current = '';
           }
           setIsPlaying(false);
-          if (isSelfKoLive && activeMatchKeySnapshot) {
+          if (activeSelection.sourceKind === 'slot') {
+            runtimeStateRef.current = markPhaseCompleted(runtimeStateRef.current, activeSelection);
+            evaluateArbitration(Date.now());
+          } else if (isSelfKoLive && activeMatchKeySnapshot) {
             runtimeStateRef.current = markSelfKoCompleted(runtimeStateRef.current, activeMatchKeySnapshot);
             evaluateArbitration(Date.now());
           } else if (isEventPreview) {
@@ -2395,11 +2533,7 @@ export function useTacticalRadio({
         stopAfterFailure(playErr instanceof Error ? `播放被浏览器拦截或音频解码失败：${playErr.message}` : '音频播放失败，请点击试听确认权限');
         return;
       }
-      if (cancelled) {
-        incoming.onended = null;
-        incoming.pause();
-        return;
-      }
+      if (cancelled || generation.current !== token) return;
       activeDeckRef.current = nextDeckName;
       currentKeyRef.current = activeTrackKey;
       setIsPlaying(true);
@@ -2423,30 +2557,50 @@ export function useTacticalRadio({
     };
   }, []);
 
-  // Cleanup on unmount
-  useEffect(() => {
-    return () => {
-      cancelFade();
-      cancelDuckTimers();
-      if (deckARef.current) {
-        deckARef.current.onended = null;
-        deckARef.current.pause();
-      }
-      if (deckBRef.current) {
-        deckBRef.current.onended = null;
-        deckBRef.current.pause();
-      }
-      if (stingerAudioRef.current) {
-        stingerAudioRef.current.onended = null;
-        stingerAudioRef.current.onerror = null;
-        stingerAudioRef.current.pause();
-      }
-      for (const u of presetBlobUrlsRef.current.values()) URL.revokeObjectURL(u);
-      for (const u of customBlobUrlsRef.current.values()) URL.revokeObjectURL(u);
-      presetBlobUrlsRef.current.clear();
-      customBlobUrlsRef.current.clear();
-    };
+  const stopAll = useCallback(() => {
+    generation.current++;
+    cancelFade();
+    cancelDuckTimers();
+    for (const ref of [deckARef, deckBRef, stingerAudioRef]) {
+      const audio = ref.current;
+      if (!audio) continue;
+      audio.onended = audio.onerror = null;
+      audio.pause();
+      ref.current = null;
+    }
+    currentKeyRef.current = '';
+    for (const u of presetBlobUrlsRef.current.values()) URL.revokeObjectURL(u);
+    for (const u of customBlobUrlsRef.current.values()) URL.revokeObjectURL(u);
+    presetBlobUrlsRef.current.clear();
+    customBlobUrlsRef.current.clear();
   }, [cancelFade, cancelDuckTimers]);
+  useEffect(() => stopAll, [stopAll]);
+
+  const importBundle = useCallback(async (bundle: RadioBundle) => {
+    if (importing.current) throw new Error('正在导入电台配置');
+    importing.current = true;
+    stopAll();
+    const finishSfx = eventSfx.beginReplace();
+    setPreviewTarget(null);
+    setIsPlaying(false);
+    setIsAllyKoDucking(false);
+    setIsSfxDucking(false);
+    allyKoDuckingRef.current = sfxDuckingRef.current = isBgmPlayingRef.current = false;
+    duckMultiplierRef.current = 1;
+    setArbitration(prev => ({ ...prev, playback: null }));
+    let saved = false;
+    try {
+      await persistRadioBundle(bundle);
+      saved = true;
+      runtimeStateRef.current = createRadioRuntimeState();
+      setError('');
+      setConfig(bundle.radio);
+    } finally {
+      importing.current = false;
+      finishSfx(saved ? bundle.eventSfx : undefined);
+      setCustomRev(r => r + 1);
+    }
+  }, [stopAll, eventSfx.beginReplace]);
 
   // Shared local file validation & IndexedDB upload helper
   const storeUploadedFile = useCallback(async (file: File): Promise<CustomTrackMeta | null> => {
@@ -2478,6 +2632,10 @@ export function useTacticalRadio({
   const setVolume = useCallback((volume: number) => {
     const clamped = Math.max(0, Math.min(1, volume));
     setConfig(prev => ({ ...prev, volume: clamped }));
+  }, []);
+
+  const setPlaybackMode = useCallback((playbackMode: TacticalRadioConfig['playbackMode']) => {
+    setConfig(prev => ({ ...prev, playbackMode }));
   }, []);
 
   const setCrossfadeMs = useCallback((ms: number) => {
@@ -2920,7 +3078,9 @@ export function useTacticalRadio({
     isSfxDucking,
     error,
     eventSfx,
+    importBundle,
     getPlaybackClock,
+    setPlaybackMode,
     setEnabled,
     setVolume,
     setCrossfadeMs,
@@ -2967,7 +3127,9 @@ export function useTacticalRadio({
     isSfxDucking,
     error,
     eventSfx,
+    importBundle,
     getPlaybackClock,
+    setPlaybackMode,
     setEnabled,
     setVolume,
     setCrossfadeMs,

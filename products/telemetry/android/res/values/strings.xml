@@ -5,7 +5,7 @@
     <string name="home_subtitle">局内战报 · 自动回合识别 · 离线归档</string>
     <string name="home_body">进游默认显示顶栏与左框，点「收球」缩为悬浮球；单击悬浮球展开顶栏，点顶栏打开本局战报。</string>
     <string name="home_open_button">打开本局战报</string>
-    <string name="home_tips">使用提示\n• 首次开启需允许「显示在其他应用上层」，建议同时允许通知与后台保活防系统杀进程。\n• 点「收球」缩为悬浮球；单击悬浮球展开顶栏，点顶栏展开战报抽屉。开启智能避让后切出游戏自动隐藏。\n• 本机抓包可采集实时血量、漏怪协防、出怪预告与首领伤害，无需无障碍权限或 Root。\n• 开启网页副屏主机后，另一台设备连同一 Wi-Fi，用微信或浏览器扫码查看对局。</string>
+    <string name="home_tips">使用提示\n• 首次开启需允许「显示在其他应用上层」，建议同时允许通知与后台保活防系统杀进程。\n• 点「收球」缩为悬浮球；单击悬浮球展开顶栏，点顶栏展开战报抽屉。开启智能避让后切出游戏自动隐藏。\n• 本机抓包可采集实时血量、漏怪协防、出怪预告与首领伤害，无需无障碍权限或 Root。\n• 开启无线网页副屏主机后，另一台设备连同一 Wi-Fi，用微信或浏览器扫码查看对局。</string>
     <string name="permission_hint">尚未允许悬浮窗，仍可在应用内查看战报</string>
     <string name="overlay_channel">悬浮战报</string>
     <string name="overlay_title">PRTS 卫戍终端[Lite]正在悬浮</string>

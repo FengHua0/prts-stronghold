@@ -800,7 +800,7 @@ function installLanSync({ mainWindow, ipcMain, product, getUiRoot, builtinDistDi
             void removeFirewallRule();
             resolve(publish({
               enabled: false,
-              error: err instanceof Error ? err.message : '无法启动局域网无线副屏端口',
+              error: err instanceof Error ? err.message : '无法启动无线网页副屏端口',
             }));
           };
           const onListen = () => {

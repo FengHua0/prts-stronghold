@@ -2519,10 +2519,10 @@ export default function MobileApp(props: MobileAppProps) {
     )}
     {lanModal && (
       <div className="m-modal-backdrop" onClick={() => setLanModal(false)}>
-        <section className="m-confirm m-lan-modal" role="dialog" aria-modal="true" aria-label="无线副屏配对" onClick={e => e.stopPropagation()}>
+        <section className="m-confirm m-lan-modal" role="dialog" aria-modal="true" aria-label="无线网页副屏配对" onClick={e => e.stopPropagation()}>
           <div className="m-lan-modal-head">
             <h2>无线网页副屏主机</h2>
-            <button type="button" className="m-icon-button m-close" aria-label="关闭无线副屏设置" onClick={() => setLanModal(false)}><X size={18} /></button>
+            <button type="button" className="m-icon-button m-close" aria-label="关闭无线网页副屏设置" onClick={() => setLanModal(false)}><X size={18} /></button>
           </div>
           <MobileLanPanel
             defaultExpanded

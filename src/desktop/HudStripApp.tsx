@@ -1,13 +1,13 @@
 // 青逝痕 Tenkinoko 制作
 import { OverlayDiagnosticButton } from '../shared/OverlayDiagnosticButton';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Lock, PanelRightOpen, RotateCcw, Settings2, Skull, Unlock, X, Zap } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Filter, Lock, PanelRightOpen, RotateCcw, Settings2, Skull, Unlock, X, Zap } from 'lucide-react';
 import { flyingWaveAlert } from '../shared/flyingWaveAlert';
 import { DerivedText } from '../components/DerivedText';
 import { CovenantEmblemSvg, TransferEquipmentSvg } from '../components/StrongholdSvgIcons';
 import { PRODUCT_BRAND } from '../brand/productBrand';
-import { matchesOperatorQuery } from '../data/operatorSearchAlias';
-import { PACT_ALL_OPERATORS, PACT_WEAPONS, ROMAN_TIER } from '../data/pactEncyclopedia';
+import { PACT_COVENANTS, PACT_WEAPONS, ROMAN_TIER } from '../data/pactEncyclopedia';
+import { buildShopTargetCatalog, filterShopTargetOperators, type CatalogOperatorItem } from './shopTargetCatalog';
 import { strategiesFor } from '../data/operatorReferenceMeta';
 import { META_COMPS, type MetaCompGuide } from '../data/strongholdData';
 import { getPrimaryOperatorAvatar, resolveOperatorAvatars } from '../data/prtsAvatars';
@@ -108,7 +108,7 @@ import {
   collectBoardTrackableOperators,
   cycleShopTargetMode,
   deriveCompShopTargets,
-  isOperatorBlockedByBans,
+  setShopTargetCovenants,
   mergeShopTargets,
   readActiveCovenantExcludedIds,
   normalizeShopOverlayPrefs,
@@ -117,6 +117,7 @@ import {
   removeOrMuteShopTarget,
   resetShopTargetOverrides,
   resolveOperatorCovenantCoverage,
+  restoreShopTargetCovenantExclusions,
   SHOP_OVERLAY_PREFS_STORAGE_KEY,
   SHOP_TARGETS_CHANGE_EVENT,
   SHOP_TARGETS_STORAGE_KEY,
@@ -242,9 +243,9 @@ const HUD_V2_DOCK_LABELS: Record<HudDockPosition, string> = {
 };
 const ROMAN_TIER_TO_NUM: Record<string, number> = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6 };
 const HUD_TARGET_MODE_LABELS: Readonly<Record<ShopTargetTier, string>> = {
-  key: '★关键',
+  key: '★核心',
   track: '追踪',
-  hold: '卡普',
+  hold: '留牌',
 };
 const HUD_NON_SHOP_FUSION_EQUIP_IDS = new Set<string>([
   'trap_1148_acarm148',
@@ -266,15 +267,6 @@ for (const weapon of PACT_WEAPONS) {
   }
 }
 
-interface HudTargetCatalogOp {
-  id: string;
-  charId: string;
-  name: string;
-  tier: number;
-  tierRoman: string;
-  bonds: readonly string[];
-}
-
 interface HudTargetCatalogEquip {
   id: string;
   trapId: string;
@@ -284,23 +276,57 @@ interface HudTargetCatalogEquip {
   giveBond: string;
 }
 
-const HUD_CATALOG_OPS: readonly HudTargetCatalogOp[] = (() => {
-  const seen = new Set<string>();
-  const out: HudTargetCatalogOp[] = [];
-  for (const op of PACT_ALL_OPERATORS) {
-    if (op.isHidden || !op.charId || seen.has(op.charId)) continue;
-    seen.add(op.charId);
-    out.push({
-      id: op.charId,
-      charId: op.charId,
-      name: op.name,
-      tier: op.tier,
-      tierRoman: ROMAN_TIER[op.tier] ?? String(op.tier),
-      bonds: op.bonds,
-    });
-  }
-  return out.sort((a, b) => a.tier - b.tier || a.name.localeCompare(b.name, 'zh-Hans-CN'));
-})();
+function HudCovenantPicker({ active, banned, summary, counts, onApply, onBrowse }: {
+  active: readonly string[];
+  banned: ReadonlySet<string>;
+  summary: string;
+  counts: ReadonlyMap<string, number>;
+  onApply(names: string[]): void;
+  onBrowse(name: string): void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [draft, setDraft] = useState<string[]>([]);
+  const selected = draft.filter(name => !banned.has(name));
+  return <>
+    <button type="button" className="d-hud-v2-tool-btn" aria-haspopup="dialog" onClick={() => {
+      setDraft([...active]);
+      dialog.current?.showModal();
+    }}>盟约{active.length > 0 && <b className="hud-cov-count">{active.length}</b>}</button>
+    <dialog ref={dialog} className="hud-cov-dialog" aria-label="盟约描框预选"
+      onKeyDown={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()}
+      onMouseDown={e => e.stopPropagation()} onClick={e => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) dialog.current?.close();
+      }}>
+      <section>
+        <header><strong>盟约预选 · {selected.length}/12</strong><div>{summary || '本局暂无禁选'}</div></header>
+        <div className="hud-cov-grid">
+          {PACT_COVENANTS.map(({ name, id }) => {
+            const disabled = banned.has(name);
+            const checked = selected.includes(name);
+            return <div className="hud-cov-option" key={id}>
+              <button type="button" aria-pressed={checked}
+                disabled={disabled || (!checked && selected.length >= 12)}
+                onClick={() => setDraft(checked ? selected.filter(c => c !== name) : [...selected, name])}>
+                {checked ? <Check size={14} /> : <CovenantEmblemSvg name={name} size={14} />}
+                <span>{name}</span><b>{disabled ? '禁' : counts.get(name) ?? 0}</b>
+              </button>
+              <button type="button" className="hud-cov-browse" title={`筛选${name}干员`} aria-label={`筛选${name}干员`}
+                onClick={() => { onBrowse(name); dialog.current?.close(); }}>
+                <Filter size={14} />筛选
+              </button>
+            </div>;
+          })}
+        </div>
+        <footer>
+          <button type="button" onClick={() => setDraft([])}>清空</button>
+          <button type="button" onClick={() => dialog.current?.close()}>取消</button>
+          <button type="button" onClick={() => { onApply(selected); dialog.current?.close(); }}>确认</button>
+        </footer>
+      </section>
+    </dialog>
+  </>;
+}
 
 const HUD_CATALOG_EQUIPS: readonly HudTargetCatalogEquip[] = (() => {
   const byClean = new Map<string, HudTargetCatalogEquip>();
@@ -1582,6 +1608,7 @@ export default function HudStripApp({
   const [targetCatalogKind, setTargetCatalogKind] = useState<'operator' | 'equip'>(() => savedHudV2?.targetCatalogKind ?? 'operator');
   const [targetTierFilter, setTargetTierFilter] = useState<number>(() => savedHudV2?.targetTierFilter ?? 0);
   const [targetSearch, setTargetSearch] = useState<string>('');
+  const [covenantFilter, setCovenantFilter] = useState<string | null>(null);
   const [prepRemindersEnabled, setPrepRemindersEnabled] = useState<boolean>(() => readHudPrepRemindersEnabled());
   const [guideFontPx, setGuideFontPx] = useState<number>(() => (
     previewState ? HUD_V2_GUIDE_FONT_DEFAULT_PX : readHudV2GuideFontPx()
@@ -1748,6 +1775,7 @@ export default function HudStripApp({
     if (!isRibbonV2 || previewState) return;
     if (lastPersistedMatchKeyRef.current && matchKey !== lastPersistedMatchKeyRef.current) {
       setGlobalPhaseOverride(null);
+      setCovenantFilter(null);
       setSelectedStackBondId('');
       setLeakCumulative(true);
       setLeakSelectedRound(1);
@@ -1963,7 +1991,7 @@ export default function HudStripApp({
   const bannedCovSet = useMemo(() => new Set(effectiveBannedCovs), [effectiveBannedCovs]);
   const bannedOpSet = useMemo(
     () => new Set([
-      ...effectiveBannedOps.flatMap(n => [n, normalizeOpName(n)]),
+      ...effectiveBannedOps.flatMap(n => [n, normalizeOperatorName(n)]),
       ...(parsed?.bannedCharIds ?? []),
     ].filter(Boolean)),
     [effectiveBannedOps, parsed?.bannedCharIds],
@@ -2154,14 +2182,32 @@ export default function HudStripApp({
     [parsed],
   );
 
-  const filteredTargetOps = useMemo(() => {
-    const q = targetSearch.trim();
-    return HUD_CATALOG_OPS.filter((item) => {
-      if (targetTierFilter > 0 && item.tier !== targetTierFilter) return false;
-      if (!q) return true;
-      return matchesOperatorQuery(item.name, q) || item.bonds.some(b => b.includes(q));
+  const targetCatalog = useMemo(() => buildShopTargetCatalog(parsed, bannedCovSet, bannedOpSet),
+    [parsed, bannedCovSet, bannedOpSet]);
+  const applyHudCovenants = (names: string[]) => {
+    if (!previewState) setShopTargetCovenants(names, {
+      compId: activeRibbonComp?.id, dynamicBondsByOpId: targetCatalog.dynamicCovenantsByOp,
     });
-  }, [targetSearch, targetTierFilter]);
+  };
+  const bannedSummary = useMemo(() => {
+    const names = new Set(effectiveBannedOps);
+    for (const op of targetCatalog.catalogOperators) {
+      if (bannedOpSet.has(op.id) || targetCatalog.squadBannedSet.has(op.id)) names.add(op.name);
+    }
+    return [effectiveBannedCovs.length ? `禁选盟约 ${effectiveBannedCovs.join('、')}` : '',
+      names.size ? `禁选干员 ${[...names].join('、')}` : ''].filter(Boolean).join(' · ');
+  }, [effectiveBannedOps, effectiveBannedCovs, targetCatalog, bannedOpSet]);
+  const filteredTargetOps = useMemo(
+    () => filterShopTargetOperators(targetCatalog.catalogOperators, targetTierFilter, targetSearch, covenantFilter),
+    [targetCatalog, targetSearch, targetTierFilter, covenantFilter],
+  );
+  const filterSelected = Boolean(covenantFilter && hudActiveCovenants.includes(covenantFilter));
+  const filterBanned = Boolean(covenantFilter && bannedCovSet.has(covenantFilter));
+  const filterExcluded = useMemo(() => {
+    if (!covenantFilter || !filterSelected || !hudCovenantExcludedSet.size) return [];
+    return targetCatalog.catalogOperators.filter(op => op.bonds.includes(covenantFilter)
+      && (hudCovenantExcludedSet.has(op.id) || hudCovenantExcludedSet.has(normalizeOperatorName(op.name))));
+  }, [covenantFilter, filterSelected, targetCatalog, hudCovenantExcludedSet]);
 
   const filteredTargetEquips = useMemo(() => {
     const q = targetSearch.trim().toLowerCase();
@@ -2172,10 +2218,10 @@ export default function HudStripApp({
     });
   }, [targetSearch, targetTierFilter]);
 
-  const handleToggleShopTargetOp = (item: HudTargetCatalogOp) => {
+  const handleToggleShopTargetOp = (item: CatalogOperatorItem, independent = false) => {
     const existingMode = selectedTargetModeByKey.get(`operator:${item.id}`)
       ?? selectedTargetModeByKey.get(`operator:name:${normalizeOpName(item.name)}`);
-    const banned = isOperatorBlockedByBans(item.id, bannedCovSet, bannedOpSet, item.bonds);
+    const banned = targetCatalog.blockedIds.has(item.id);
     const cov = resolveOperatorCovenantCoverage(
       { id: item.id, charId: item.id, name: item.name, bonds: item.bonds },
       hudActiveCovenants,
@@ -2195,8 +2241,8 @@ export default function HudStripApp({
             alsoExcludeFromCovenant: Boolean(cov.covenant),
           },
         );
-      } else if (cov.covenant) {
-        toggleShopTargetCovenantExclusion(item.id, { compId: activeRibbonComp?.id });
+      } else if (cov.covenant && !independent) {
+        toggleShopTargetCovenantExclusion(item.id, { compId: activeRibbonComp?.id, name: item.name });
       } else {
         toggleShopTargetEntry(
           { id: item.id, kind: 'operator', name: item.name, tier: item.tier, mode: 'track' },
@@ -2244,7 +2290,7 @@ export default function HudStripApp({
     if (!previewState) {
       let alsoExcludeFromCovenant = false;
       if (entry.kind === 'operator' && hudActiveCovenants.length > 0) {
-        const matched = HUD_CATALOG_OPS.find(o => o.id === entry.id || normalizeOpName(o.name) === normalizeOpName(entry.name));
+        const matched = targetCatalog.catalogOperators.find(o => o.id === entry.id || normalizeOpName(o.name) === normalizeOpName(entry.name));
         if (matched) {
           alsoExcludeFromCovenant = hudActiveCovenants.some(c => !bannedCovSet.has(c) && matched.bonds.includes(c));
         }
@@ -2656,10 +2702,24 @@ export default function HudStripApp({
               <span>重置默认</span>
             </button>
           </div>
-          <span className="d-hud-v2-targets-count">已生效 {resolvedShopTargets.length} 项</span>
+          <span className="d-hud-v2-targets-count">已生效 {resolvedShopTargets.length + hudActiveCovenants.filter(c => !bannedCovSet.has(c)).length} 项</span>
         </div>
 
         <div className="d-hud-v2-targets-active">
+          {hudActiveCovenants.map(name => (
+            <span key={name} className="d-hud-v2-target-pill">
+              <button type="button" className="d-hud-v2-target-pill-main" title={`筛选${name}干员`}
+                aria-pressed={targetCatalogKind === 'operator' && covenantFilter === name}
+                onClick={() => {
+                  setTargetCatalogKind('operator');
+                  setCovenantFilter(targetCatalogKind === 'operator' && covenantFilter === name ? null : name);
+                }}>
+                <CovenantEmblemSvg name={name} size={13} />{name}{bannedCovSet.has(name) && '（禁）'}
+              </button>
+              <button className="d-hud-v2-target-pill-del" type="button" aria-label={`移除盟约 ${name}`}
+                onClick={() => applyHudCovenants(hudActiveCovenants.filter(c => c !== name))}>×</button>
+            </span>
+          ))}
           {resolvedShopTargets.length > 0 ? (
             resolvedShopTargets.map((entry) => {
               const av = entry.kind === 'operator' ? getPrimaryOperatorAvatar(normalizeOpName(entry.name)) : null;
@@ -2668,7 +2728,7 @@ export default function HudStripApp({
                   <button
                     type="button"
                     className="d-hud-v2-target-pill-main"
-                    title="点击切换高亮优先级：追踪(青) → ★关键(金) → 卡普(紫)"
+                    title={entry.kind === 'operator' ? '切换追踪、核心、留牌' : '切换追踪、核心'}
                     onClick={() => handleCycleTargetEntry(entry)}
                   >
                     {entry.kind === 'operator' ? (
@@ -2690,7 +2750,7 @@ export default function HudStripApp({
                 </span>
               );
             })
-          ) : (
+          ) : !hudActiveCovenants.length && (
             <span className="d-hud-v2-targets-hint">当前无生效描框目标，点击下方干员或装备快速加入</span>
           )}
         </div>
@@ -2730,22 +2790,49 @@ export default function HudStripApp({
             ))}
           </div>
 
+          {targetCatalogKind === 'operator' && <HudCovenantPicker key={`${matchKey}:${activeRibbonComp?.id ?? ''}`}
+            active={hudActiveCovenants} banned={bannedCovSet} summary={bannedSummary}
+            counts={targetCatalog.counts} onApply={applyHudCovenants} onBrowse={setCovenantFilter} />}
           <input
             type="text"
             className="d-hud-v2-targets-search"
             value={targetSearch}
             onChange={(e) => setTargetSearch(e.target.value)}
-            placeholder={targetCatalogKind === 'operator' ? '搜干员/拼音/外号…' : '搜装备名/盟约…'}
+            placeholder={targetCatalogKind === 'operator' ? '搜干员/盟约/拼音/外号…' : '搜装备名/盟约…'}
           />
         </div>
 
-        <div className="d-hud-v2-targets-grid">
+        {targetCatalogKind === 'operator' && covenantFilter && (
+          <div className="hud-cov-filter">
+            <CovenantEmblemSvg name={covenantFilter} size={14} />
+            <strong>当前筛选：{covenantFilter}</strong>
+            <span>{filterBanned ? '本局禁选' : `${targetCatalog.counts.get(covenantFilter) ?? 0} 名可用`}</span>
+            <button type="button" className="d-hud-v2-tool-btn" aria-pressed={filterSelected && !filterBanned}
+              disabled={filterBanned || (!filterSelected && hudActiveCovenants.length >= 12)}
+              onClick={() => applyHudCovenants(filterSelected
+                ? hudActiveCovenants.filter(c => c !== covenantFilter)
+                : [...hudActiveCovenants, covenantFilter])}>
+              {filterSelected && !filterBanned ? '已整条描框（取消）' : hudActiveCovenants.length >= 12 ? '已选满 12 项' : '整条盟约描框'}
+            </button>
+            {filterExcluded.length > 0 && <button type="button" className="d-hud-v2-tool-btn"
+              onClick={() => { if (!previewState) restoreShopTargetCovenantExclusions(filterExcluded, activeRibbonComp?.id); }}>
+              恢复已排除({filterExcluded.length})
+            </button>}
+            <button type="button" className="d-hud-v2-tool-btn" aria-label="清除筛选" title="清除筛选"
+              onClick={() => setCovenantFilter(null)}><X size={13} /></button>
+          </div>
+        )}
+
+        <div className="d-hud-v2-targets-grid" key={`${targetCatalogKind}:${targetTierFilter}:${covenantFilter}:${targetSearch}`}>
+          {targetCatalogKind === 'operator' && !filteredTargetOps.length && (
+            <span className="d-hud-v2-targets-hint">未找到匹配的干员</span>
+          )}
           {targetCatalogKind === 'operator' ? (
-            filteredTargetOps.slice(0, 60).map((item) => {
+            filteredTargetOps.map((item) => {
               const mode = selectedTargetModeByKey.get(`operator:${item.id}`)
                 ?? selectedTargetModeByKey.get(`operator:name:${normalizeOpName(item.name)}`)
                 ?? null;
-              const banned = isOperatorBlockedByBans(item.id, bannedCovSet, bannedOpSet, item.bonds);
+              const banned = targetCatalog.blockedIds.has(item.id);
               const cov = resolveOperatorCovenantCoverage(
                 { id: item.id, charId: item.id, name: item.name, bonds: item.bonds },
                 hudActiveCovenants,
@@ -2754,35 +2841,29 @@ export default function HudStripApp({
                 hudCovenantExcludedSet,
                 banned,
               );
-              const isCovSelected = !mode && !banned && cov.active;
+              const covered = !mode && cov.covenant;
+              const badge = mode ? HUD_TARGET_MODE_LABELS[mode] : cov.excluded ? '已排除' : cov.active ? '盟约覆盖' : '';
+              const action = mode ? '移除' : cov.excluded ? '恢复' : cov.active ? '排除' : '追踪';
               const av = getPrimaryOperatorAvatar(item.name);
               return (
-                <button
-                  key={`tgo-${item.id}`}
-                  type="button"
-                  className={`d-hud-v2-tg-card${mode ? ` is-sel is-${mode}` : isCovSelected ? ' is-sel is-covenant' : ''}${banned ? ' is-banned' : ''}`}
-                  disabled={banned && !mode}
-                  title={
-                    isCovSelected
-                      ? `${item.name}（${item.tier}阶 · 凑·${cov.covenant}）· 点击单独排除`
-                      : `${item.name}（${item.tier}阶 · ${item.bonds.join('/') || '协防'}）${banned ? ' · 本局受限' : ''}`
-                  }
-                  onClick={() => handleToggleShopTargetOp(item)}
-                >
-                  <div className="d-hud-v2-tg-thumb">
-                    {av ? <img src={av} alt={item.name} loading="lazy" decoding="async" /> : <span>{item.name.slice(0, 2)}</span>}
-                    <span className={`d-hud-v2-eq-tier is-t${item.tier}`}>{item.tierRoman}</span>
-                    {mode ? (
-                      <span className={`d-hud-v2-tg-check is-${mode}`}>
-                        {mode === 'key' ? '★' : mode === 'hold' ? '卡' : '✓'}
-                      </span>
-                    ) : isCovSelected ? (
-                      <span className="d-hud-v2-tg-check is-covenant">盟</span>
-                    ) : null}
-                    {banned && <span className="d-hud-v2-tg-ban">禁</span>}
-                  </div>
-                  <span className="d-hud-v2-tg-name">{item.name}</span>
-                </button>
+                <div key={item.id} className="hud-op-tile">
+                  <button type="button" disabled={banned && !mode}
+                    className={`d-hud-v2-tg-card${mode ? ` is-sel is-${mode}` : cov.active ? ' is-sel is-covenant' : cov.excluded ? ' is-excluded' : ''}${banned ? ' is-banned' : ''}`}
+                    aria-label={`${banned && !mode ? '禁选' : action}${item.name}`}
+                    title={`${item.name}（${item.tier}阶 · ${item.bonds.join('/') || '协防'}）· ${banned && !mode ? '本局禁选' : action}`}
+                    onClick={() => handleToggleShopTargetOp(item)}>
+                    <span className="d-hud-v2-tg-thumb">
+                      {av ? <img src={av} alt="" loading="lazy" decoding="async" /> : <span>{item.name.slice(0, 2)}</span>}
+                      <span className={`d-hud-v2-eq-tier is-t${item.tier}`}>{item.tierRoman}</span>
+                      {banned ? <span className="d-hud-v2-tg-ban">禁</span>
+                        : badge && <span className="hud-op-badge">{badge}</span>}
+                    </span>
+                    <span className="d-hud-v2-tg-name">{item.name}</span>
+                  </button>
+                  {covered && <button type="button" className="hud-op-track"
+                    title={`单独追踪${item.name}`} aria-label={`单独追踪${item.name}`}
+                    onClick={() => handleToggleShopTargetOp(item, true)}><Crosshair size={13} /></button>}
+                </div>
               );
             })
           ) : (

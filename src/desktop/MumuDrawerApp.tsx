@@ -1918,7 +1918,7 @@ export default function MumuDrawerApp({
               type="button"
               className={`mumu-foot-btn${lanEnabled ? ' is-active' : ''}`}
               onClick={onOpenLanSync}
-              title={lanEnabled ? '无线 / USB 副屏广播运行中（点击查看配对码）' : '开启无线 / USB 战术副屏'}
+              title={lanEnabled ? '无线网页副屏广播运行中（点击查看配对码）' : '开启无线网页副屏'}
             >
               <Smartphone size={10} className="mumu-foot-ico" aria-hidden="true" />
               <span>副屏</span>

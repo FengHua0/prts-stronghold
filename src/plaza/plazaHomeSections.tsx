@@ -724,7 +724,7 @@ export const PlazaFeaturesShowcase = memo(function PlazaFeaturesShowcase({
                       <div className="wp-mock-phone-pane is-left"><i /><i /></div>
                       <div className="wp-mock-phone-pane is-right"><b /><b /><b /></div>
                     </div>
-                    <span className="wp-ch4-tag"><Smartphone size={13} /> Android 无线副屏</span>
+                    <span className="wp-ch4-tag"><Smartphone size={13} /> Android 无线网页副屏</span>
                     <small>局域网扫码配对，同步四席与跟打</small>
                   </article>
                 </div>
@@ -820,12 +820,12 @@ const MATRIX_COLUMNS = [
   {
     id: 'android',
     title: 'Android 随行端',
-    subtitle: '无线战术副屏',
+    subtitle: '无线网页副屏',
     tone: 'emerald',
     items: [
       { label: '开局读 Ban', val: '同步电脑识图', ok: true },
       { label: '战报与牌库', val: '四席战报与相册', ok: true },
-      { label: '浮窗与贴边', val: '横屏无线副屏', ok: true },
+      { label: '浮窗与贴边', val: '横屏无线网页副屏', ok: true },
       { label: '攻略与配阵', val: '回合跟打与出装', ok: true },
       { label: '分享码', val: 'PRTS# 短码互通', ok: true },
     ],

@@ -3513,6 +3513,9 @@ html.prts-hud-safe-gpu #root {
   background: var(--hud2-track-bg);
   border: 1px solid var(--hud2-line);
   min-height: 26px;
+  max-height: 64px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   align-items: center;
 }
 
@@ -3598,6 +3601,103 @@ html.prts-hud-safe-gpu #root {
   flex-wrap: wrap;
 }
 
+.hud-cov-count {
+  padding: 0 4px;
+  color: var(--hud2-bg-solid);
+  background: var(--hud2-accent);
+  border-radius: 2px;
+}
+
+.hud-cov-dialog {
+  position: fixed;
+  margin: auto;
+  padding: 0;
+  width: min(472px, calc(100vw - 20px));
+  height: min(420px, calc(100vh - 28px));
+  max-height: none;
+  max-width: none;
+  box-sizing: border-box;
+  border: 1px solid var(--hud2-line);
+  border-left: 3px solid var(--hud2-accent);
+  border-radius: 2px;
+  background: var(--hud2-bg-solid);
+  color: var(--hud2-text);
+  font: inherit;
+  font-size: var(--hud2-guide-fs, 12px);
+  -webkit-app-region: no-drag;
+}
+.hud-cov-dialog::backdrop { background: color-mix(in srgb, var(--hud2-track-bg) 65%, transparent); }
+.hud-cov-dialog section {
+  display: grid;
+  height: 100%;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.hud-cov-dialog header, .hud-cov-dialog footer { padding: 8px 10px; background: var(--hud2-card-bg); }
+.hud-cov-dialog header div { color: var(--hud2-text-sec); max-height: 20vh; overflow: auto; overflow-wrap: anywhere; }
+.hud-cov-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(max(175px, 11.5em), 100%), 1fr));
+  align-content: start;
+  gap: 5px;
+  padding: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.hud-cov-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px;
+}
+.hud-cov-dialog button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 7px;
+  min-height: 30px;
+  font: inherit;
+  color: var(--hud2-text);
+  background: var(--hud2-card-bg);
+  border: 1px solid var(--hud2-line);
+  border-radius: 2px;
+  cursor: pointer;
+}
+.hud-cov-grid button b { margin-left: auto; font-variant-numeric: tabular-nums; }
+.hud-cov-dialog .hud-cov-browse { padding: 4px 6px; font-size: 12px; color: var(--hud2-sec); }
+.hud-cov-option button { white-space: nowrap; }
+.hud-cov-option svg { flex: none; }
+.hud-cov-dialog button:disabled { color: var(--hud2-muted); filter: grayscale(1); cursor: not-allowed; }
+.hud-cov-dialog button:enabled:hover, .hud-cov-dialog button[aria-pressed="true"], .hud-cov-dialog footer button:last-child {
+  border-color: var(--hud2-accent);
+  background: color-mix(in srgb, var(--hud2-accent) 14%, var(--hud2-card-bg));
+  color: var(--hud2-accent);
+}
+.hud-cov-dialog footer { display: flex; gap: 6px; }
+.hud-cov-dialog footer button { min-width: 62px; }
+.hud-cov-dialog footer button:first-child { margin-right: auto; }
+
+.hud-cov-filter {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 3px 5px;
+  color: var(--hud2-text-sec);
+  background: var(--hud2-track-bg);
+  border-left: 3px solid var(--hud2-accent);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.hud-cov-filter strong { color: var(--hud2-text); }
+.hud-cov-filter button:first-of-type { margin-left: auto; }
+.hud-cov-filter button:disabled { cursor: not-allowed; color: var(--hud2-muted); }
+.hud-cov-filter button[aria-pressed="true"],
+.d-hud-v2-target-pill-main[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--hud2-accent) 14%, var(--hud2-card-bg));
+  color: var(--hud2-accent);
+}
+.d-hud-v2-target-pill-main:hover { color: var(--hud2-accent); }
+
 .d-hud-v2-tier-pills {
   display: inline-flex;
   align-items: center;
@@ -3649,12 +3749,59 @@ html.prts-hud-safe-gpu #root {
 
 .d-hud-v2-targets-grid {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(68px, 1fr));
   gap: 5px;
   max-height: 186px;
   overflow-y: auto;
   padding: 4px 2px 2px 4px;
+  overscroll-behavior: contain;
 }
+.d-hud-v2-targets-grid > .d-hud-v2-targets-hint { grid-column: 1 / -1; text-align: center; padding: 10px; }
+@media (max-width: 520px) {
+  .d-hud-v2-targets-grid { max-height: 154px; }
+  .hud-cov-filter { gap: 3px; }
+  .hud-cov-filter .d-hud-v2-tool-btn { padding-inline: 4px; }
+}
+.hud-op-tile { position: relative; min-width: 0; }
+.hud-op-tile .d-hud-v2-tg-card { width: 100%; height: 100%; }
+.hud-op-tile .d-hud-v2-tg-thumb { width: 42px; height: 42px; }
+.hud-op-tile .d-hud-v2-tg-name { white-space: normal; line-height: 1.25; overflow-wrap: anywhere; }
+.hud-op-track {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 21px;
+  height: 21px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--hud2-line);
+  border-radius: 2px;
+  color: var(--hud2-sec);
+  background: var(--hud2-bg-solid);
+  cursor: pointer;
+}
+.hud-op-track:hover, .hud-op-track:focus-visible { border-color: var(--hud2-accent); color: var(--hud2-accent); }
+.hud-op-badge {
+  position: absolute;
+  bottom: -1px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 3px;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.2;
+  white-space: nowrap;
+  border-radius: 2px;
+  color: var(--hud2-bg-solid);
+  background: var(--hud2-sec);
+}
+.is-key .hud-op-badge { color: var(--hud2-accent-fg); background: var(--hud2-accent); }
+.is-hold .hud-op-badge { color: var(--hud2-bg-solid); background: var(--hud2-text); }
+.is-covenant .hud-op-badge { color: var(--hud2-sec); background: var(--hud2-bg-solid); }
+.is-excluded .hud-op-badge { color: var(--hud2-text-sec); background: var(--hud2-bg-solid); }
+.is-excluded .d-hud-v2-tg-thumb img { filter: grayscale(1); opacity: 0.45; }
+.is-excluded .d-hud-v2-tg-name { color: var(--hud2-muted); }
 
 .d-hud-v2-tg-card {
   appearance: none;
@@ -3693,8 +3840,8 @@ html.prts-hud-safe-gpu #root {
 }
 
 .d-hud-v2-tg-card.is-sel.is-covenant {
-  border-color: #f472b6;
-  background: rgba(236, 72, 153, 0.18);
+  border-color: color-mix(in srgb, var(--hud2-sec) 65%, var(--hud2-line));
+  background: color-mix(in srgb, var(--hud2-sec) 8%, var(--hud2-card-bg));
 }
 
 .d-hud-v2-tg-card.is-banned {
@@ -3747,12 +3894,6 @@ html.prts-hud-safe-gpu #root {
   background: #581c87;
   color: #f3e8ff;
   border-color: #c084fc;
-}
-
-.d-hud-v2-tg-check.is-covenant {
-  background: #9d174d;
-  color: #fce7f3;
-  border-color: #f472b6;
 }
 
 .d-hud-v2-tg-ban {

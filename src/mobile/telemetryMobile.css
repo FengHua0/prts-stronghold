@@ -63,8 +63,8 @@
 
 .mlite-root .mlite-topbar {
   height: auto;
-  min-height: calc(40px + env(safe-area-inset-top, 0px));
-  padding: calc(4px + env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px)) 4px max(8px, env(safe-area-inset-left, 0px));
+  min-height: calc(40px + var(--m-workbar-inset, env(safe-area-inset-top, 0px)));
+  padding: calc(4px + var(--m-workbar-inset, env(safe-area-inset-top, 0px))) max(8px, env(safe-area-inset-right, 0px)) 4px max(8px, env(safe-area-inset-left, 0px));
   gap: 6px;
   box-sizing: border-box;
 }
@@ -105,7 +105,7 @@
 }
 @media (max-width: 440px) {
   .mlite-root .mlite-topbar {
-    padding: calc(4px + env(safe-area-inset-top, 0px)) max(6px, env(safe-area-inset-right, 0px)) 4px max(6px, env(safe-area-inset-left, 0px));
+    padding: calc(4px + var(--m-workbar-inset, env(safe-area-inset-top, 0px))) max(6px, env(safe-area-inset-right, 0px)) 4px max(6px, env(safe-area-inset-left, 0px));
     gap: 4px;
   }
   .mlite-root .mlite-brand {

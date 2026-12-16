@@ -70,9 +70,11 @@ const {
   resetShopTargetOverrides,
   resetSlotLayoutHintCache,
   resolveOperatorCovenantCoverage,
+  restoreShopTargetCovenantExclusions,
   saveShopTargetPreset,
   seedWishlistFromShopTargets,
   SHOP_TARGETS_CHANGE_EVENT,
+  setShopTargetCovenants,
   subscribeShopTargets,
   toggleShopTargetCovenant,
   toggleShopTargetCovenantExclusion,
@@ -81,6 +83,7 @@ const {
   writeLocalShopOverlayPrefs,
 } = await import('./shopTargetStore');
 const { computeOperatorOdds } = await import('./deckPoolMath');
+const { buildShopTargetCatalog, filterShopTargetOperators } = await import('./shopTargetCatalog');
 
 function verifiedRollPct(odds: ReturnType<typeof computeOperatorOdds>): string {
   assert.ok(odds.oddsReliable);
@@ -2825,6 +2828,103 @@ test('ShopTargetModal calibration view renders left companion fine-tune controls
     assert.equal(merged.companionOffsetY, 4);
     assert.equal(merged.companionScale, 97);
     assert.equal(merged.companionLockVisible, true);
+  });
+});
+
+test('HUD and modal respect personal DIY pools, live bonds before squad/static, and the same bans as the shop', () => {
+  const ghost = { char_id: 'char_143_ghost', name: '幽灵鲨', tier: 1 };
+  const remote = { char_id: 'char_diy_foreign', name: '他席外援', tier: 5, bonds: ['preciShip'], personal_seat: 2 };
+  const local = { char_id: 'char_diy_local', name: '本席外援', tier: 5, bonds: ['preciShip'], personal_seat: 1 };
+  const squad = [{ ...ghost, chess_id: 'sq_1', bonds: ['yanShip'], is_banned: false }];
+  const report = makeLiveReport({
+    squad, deckOperators: [remote, local, { ...ghost, bonds: ['preciShip'] }],
+    shopGoods: [{ ...ghost, kind: 'operator', slot: 0, price: 1, frozen: false }],
+  });
+  assert.equal(report.self, 1);
+  assert.equal(report.deckPool?.operators[0].personalSeat, 2);
+  const empty = new Set<string>();
+  const base = buildShopTargetCatalog(null, empty, empty);
+  const catalog = buildShopTargetCatalog(report, empty, empty);
+  assert.equal(catalog.catalogOperators.some(op => op.id === remote.char_id), false);
+  assert.equal(catalog.dynamicCovenantsByOp.has(remote.char_id), false);
+  assert.deepEqual(catalog.catalogOperators.find(op => op.id === ghost.char_id)?.bonds, ['精准']);
+  assert.equal(catalog.counts.get('精准'), base.counts.get('精准')! + 2);
+  assert.equal(catalog.counts.get('阿戈尔'), base.counts.get('阿戈尔')! - 1);
+  const squadOnly = buildShopTargetCatalog(makeLiveReport({ squad, deckOperators: [] }), empty, empty);
+  assert.deepEqual(squadOnly.catalogOperators.find(op => op.id === ghost.char_id)?.bonds, ['炎']);
+  const banned = buildShopTargetCatalog(report, new Set(['精准']), empty);
+  assert.equal(banned.counts.has('精准'), false);
+  assert.ok(banned.blockedIds.has(ghost.char_id) && banned.blockedIds.has(local.char_id));
+  const input = { report, live: true, prefs: DEFAULT_SHOP_OVERLAY_PREFS, targets: [], covenants: ['精准'] };
+  assert.equal(buildGameOverlayPayload(input).shopMarkers[0]?.name, ghost.name);
+  assert.deepEqual(buildGameOverlayPayload({ ...input, bannedCovenants: ['精准'] }).shopMarkers, []);
+  const html = withMockBrowser(() => renderToStaticMarkup(createElement(ShopTargetModal, {
+    open: true, onClose: () => {}, report, bannedCovenants: ['精准'],
+  })));
+  assert.doesNotMatch(html, /他席外援/);
+  assert.match(html, /本席外援/);
+  const find = (q: string, tier = 0, covenant: string | null = null) =>
+    filterShopTargetOperators(catalog.catalogOperators, tier, q, covenant).map(op => op.id);
+  for (const q of ['精准', 'jingzhun', 'JZ', '幽灵鲨', 'youlingsha']) {
+    assert.ok(find(q, 1, '精准').includes(ghost.char_id), q);
+  }
+  assert.ok(!find('精准', 2).includes(ghost.char_id));
+  assert.deepEqual(find('幽灵鲨', 1, '阿戈尔'), []);
+  assert.ok(!find('阿戈尔').includes(ghost.char_id));
+});
+
+test('HUD restores just the filtered covenant in one write and manual tracking overrides exclusions across scopes', () => {
+  withMockBrowser(events => {
+    const ghost = { id: 'char_143_ghost', name: '幽灵鲨', tier: 1, kind: 'operator' as const };
+    const frost = { id: 'char_193_frostl', name: '霜叶' };
+    const options = { compId: 'hud' };
+    setShopTargetCovenants(['阿戈尔', '灵巧'], options);
+    toggleShopTargetCovenantExclusion(ghost.id);
+    toggleShopTargetCovenantExclusion(ghost.id, options);
+    toggleShopTargetCovenantExclusion(frost.id, options);
+    const before = events.length;
+    const restored = restoreShopTargetCovenantExclusions([ghost], options.compId);
+    assert.equal(events.length, before + 1);
+    assert.deepEqual(readActiveCovenantExcludedIds(restored, options.compId), [frost.id]);
+    assert.deepEqual(readActiveCovenantExcludedIds(restored), [ghost.id]);
+    toggleShopTargetCovenantExclusion(ghost.id, options);
+    const manual = toggleShopTargetEntry(ghost, { ...options, isCurrentlyActive: false });
+    assert.deepEqual(readActiveCovenantExcludedIds(manual, options.compId), [frost.id]);
+    assert.equal(manual.compOverrides!.hud.customEntries[0].mode, 'track');
+    cycleShopTargetMode({ ...ghost, mode: 'track' }, options);
+    const saved = setShopTargetCovenants([], options);
+    assert.equal(saved.compOverrides!.hud.customEntries[0].mode, 'key');
+    assert.deepEqual(readActiveCovenantExcludedIds(saved, options.compId), []);
+    assert.deepEqual(readActiveCovenantExcludedIds(toggleShopTargetEntry(ghost)), []);
+  });
+});
+
+test('HUD covenant availability uses the main picker pool and applies or removes covenants in one write', () => {
+  withMockBrowser(events => {
+    const report = makeLiveReport({ livePhase: 'prep', squad: [
+      { chess_id: 'sq_diy', char_id: 'char_diy_w_ex', name: '维什戴尔·自选外援', bonds: ['precisionShip'], is_banned: true },
+    ] });
+    const banned = new Set(['炎']);
+    const { counts, blockedIds, catalogOperators } = buildShopTargetCatalog(report, banned, new Set(['风絮']));
+    assert.equal(counts.has('炎'), false);
+    assert.ok(blockedIds.has('char_diy_w_ex'));
+    const available = catalogOperators.filter(op => op.bonds.includes('阿戈尔') && !blockedIds.has(op.id)).length;
+    assert.ok(available > 0);
+    assert.equal(counts.get('阿戈尔'), available);
+    const html = renderToStaticMarkup(createElement(ShopTargetModal, {
+      open: true, onClose: () => {}, report, bannedCovenants: ['炎'], bannedOperators: ['风絮'],
+    }));
+    assert.match(html, new RegExp(`data-available="${available}"[^>]+title="[^"]*阿戈尔`));
+    assert.match(html, /data-available="0"[^>]+data-banned="1"[^>]+disabled/);
+    const options = { compId: 'hud' };
+    const saved = setShopTargetCovenants(['阿戈尔', '灵巧'], options);
+    assert.equal(events.filter(event => event === SHOP_TARGETS_CHANGE_EVENT).length, 1);
+    assert.deepEqual(saved.covenants, []);
+    const active = saved.compOverrides!.hud.covenants;
+    assert.deepEqual(active, ['阿戈尔', '灵巧']);
+    setShopTargetCovenants(active.filter(name => name !== '灵巧'), options);
+    assert.deepEqual(readShopTargetUserState().compOverrides!.hud.covenants, ['阿戈尔']);
+    assert.equal(events.filter(event => event === SHOP_TARGETS_CHANGE_EVENT).length, 2);
   });
 });
 

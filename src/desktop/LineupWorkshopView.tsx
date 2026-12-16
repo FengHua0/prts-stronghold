@@ -4591,7 +4591,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
                 <strong>{lineup.title}</strong>
                 <div className="d-muted">
                   {lineup.cloudCompId
-                    ? '已同步至「01 战术跟打」与桌面/无线副屏共享阵容列表'
+                    ? '已同步至「01 战术跟打」与桌面/无线网页副屏共享阵容列表'
                     : '已同步至「01 战术跟打」本地列表，可在顶栏点击「发布到广场」公开分享'}
                 </div>
               </div>

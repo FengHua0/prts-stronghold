@@ -18,9 +18,9 @@ import {
 import { PRODUCT_BRAND } from '../brand/productBrand';
 import { OperatorAvatar } from '../components/OperatorAvatar';
 import { CovenantEmblemSvg } from '../components/StrongholdSvgIcons';
-import { buildOperatorSearchIndex, matchesOperatorQuery } from '../data/operatorSearchAlias';
+import { matchesOperatorQuery } from '../data/operatorSearchAlias';
+import { buildShopTargetCatalog, type CatalogOperatorItem } from './shopTargetCatalog';
 import {
-  PACT_ALL_OPERATORS,
   PACT_COVENANTS,
   PACT_WEAPONS,
   ROMAN_TIER,
@@ -79,18 +79,6 @@ import './shopOverlay.css';
 
 // ---------- Precomputed Lightweight Catalog Lists (no operatorReference.json) ----------
 
-interface CatalogOperatorItem {
-  id: string;
-  charId: string;
-  name: string;
-  tier: number;
-  tierRoman: string;
-  bonds: readonly string[];
-  isAssist: boolean;
-  isMercenary: boolean;
-  searchIndex: string;
-}
-
 interface CatalogEquipItem {
   id: string;
   trapId: string;
@@ -101,31 +89,6 @@ interface CatalogEquipItem {
   searchText: string;
 }
 
-let cachedCatalogOperators: readonly CatalogOperatorItem[] | null = null;
-
-function getCatalogOperators(): readonly CatalogOperatorItem[] {
-  if (cachedCatalogOperators) return cachedCatalogOperators;
-  const seen = new Set<string>();
-  const list: CatalogOperatorItem[] = [];
-  for (const op of PACT_ALL_OPERATORS) {
-    if (op.isHidden || !op.charId || seen.has(op.charId)) continue;
-    seen.add(op.charId);
-    list.push({
-      id: op.charId,
-      charId: op.charId,
-      name: op.name,
-      tier: op.tier,
-      tierRoman: ROMAN_TIER[op.tier] ?? String(op.tier),
-      bonds: op.bonds,
-      isAssist: Boolean(op.isAssist),
-      isMercenary: op.triggerKind === '自选外援',
-      searchIndex: buildOperatorSearchIndex(op.name, op.charId, op.bonds.join(' ')),
-    });
-  }
-  list.sort((a, b) => a.tier - b.tier || Number(a.isAssist) - Number(b.isAssist) || a.name.localeCompare(b.name, 'zh-Hans-CN'));
-  cachedCatalogOperators = list;
-  return list;
-}
 
 // 5 2-item synthesis-only fusion equips absent from stronghold_catalog.json shop_equips (never rollable in shop)
 const NON_SHOP_FUSION_EQUIP_IDS = new Set<string>([
@@ -660,90 +623,10 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   const showCompSync = isFullMode && hasExplicitComp && Boolean(comp);
   const activeCompId = showCompSync && comp?.id ? comp.id : undefined;
 
-  const { catalogOperators, squadBannedSet, dynamicCovenantsByOp } = useMemo(() => {
-    const baseCatalogOperators = getCatalogOperators();
-    const seenIds = new Set(baseCatalogOperators.map(o => o.charId));
-    const seenNames = new Set(baseCatalogOperators.map(o => normalizeOperatorName(o.name)).filter(Boolean));
-    const extras: CatalogOperatorItem[] = [];
-    const bannedInSquad = new Set<string>();
-    const dynCovMap = new Map<string, readonly string[]>();
-
-    const unitTierByChar = new Map<string, number>();
-    for (const u of [...(selfLineup?.deployed ?? []), ...(selfLineup?.bench ?? [])]) {
-      if (u.charId && u.tier >= 1 && u.tier <= 6 && !unitTierByChar.has(u.charId)) {
-        unitTierByChar.set(u.charId, u.tier);
-      }
-    }
-
-    for (const op of report?.deckPool?.operators ?? []) {
-      const norm = normalizeOperatorName(op.name);
-      if (op.covenants.length > 0) {
-        if (op.charId && !dynCovMap.has(op.charId)) dynCovMap.set(op.charId, op.covenants);
-        if (norm && !dynCovMap.has(norm)) dynCovMap.set(norm, op.covenants);
-      }
-      if (!op.charId || seenIds.has(op.charId) || (norm && seenNames.has(norm))) continue;
-      seenIds.add(op.charId);
-      if (norm) seenNames.add(norm);
-      const safeTier = Math.max(1, Math.min(6, Math.trunc(op.tier || 5)));
-      const displayName = op.name || op.charId;
-      extras.push({
-        id: op.charId,
-        charId: op.charId,
-        name: displayName,
-        tier: safeTier,
-        tierRoman: ROMAN_TIER[safeTier] ?? String(safeTier),
-        bonds: op.covenants,
-        isAssist: true,
-        isMercenary: safeTier >= 5,
-        searchIndex: buildOperatorSearchIndex(displayName, op.charId, op.covenants.join(' ')),
-      });
-    }
-
-    for (const sq of selfLineup?.squad ?? []) {
-      const norm = normalizeOperatorName(sq.name);
-      if (sq.isBanned) {
-        if (sq.charId) bannedInSquad.add(sq.charId);
-        if (norm) bannedInSquad.add(norm);
-      }
-      if (sq.covenants.length > 0) {
-        if (sq.charId && !dynCovMap.has(sq.charId)) dynCovMap.set(sq.charId, sq.covenants);
-        if (norm && !dynCovMap.has(norm)) dynCovMap.set(norm, sq.covenants);
-      }
-      if (!sq.charId || seenIds.has(sq.charId) || (norm && seenNames.has(norm))) continue;
-      seenIds.add(sq.charId);
-      if (norm) seenNames.add(norm);
-      const safeTier = Math.max(1, Math.min(6, Math.trunc(unitTierByChar.get(sq.charId) ?? 5)));
-      const displayName = sq.name || sq.charId;
-      extras.push({
-        id: sq.charId,
-        charId: sq.charId,
-        name: displayName,
-        tier: safeTier,
-        tierRoman: ROMAN_TIER[safeTier] ?? String(safeTier),
-        bonds: sq.covenants,
-        isAssist: true,
-        isMercenary: safeTier >= 5,
-        searchIndex: buildOperatorSearchIndex(displayName, sq.charId, sq.covenants.join(' ')),
-      });
-    }
-
-    if (extras.length === 0) {
-      return {
-        catalogOperators: baseCatalogOperators,
-        squadBannedSet: bannedInSquad,
-        dynamicCovenantsByOp: dynCovMap,
-      };
-    }
-
-    const merged = [...baseCatalogOperators, ...extras].sort(
-      (a, b) => a.tier - b.tier || Number(a.isAssist) - Number(b.isAssist) || a.name.localeCompare(b.name, 'zh-Hans-CN'),
-    );
-    return {
-      catalogOperators: merged,
-      squadBannedSet: bannedInSquad,
-      dynamicCovenantsByOp: dynCovMap,
-    };
-  }, [report?.deckPool?.operators, selfLineup?.squad, selfLineup?.deployed, selfLineup?.bench]);
+  const { catalogOperators, squadBannedSet, dynamicCovenantsByOp, blockedIds, counts } = useMemo(
+    () => buildShopTargetCatalog(report, bannedCovSet, bannedOpSet),
+    [report, bannedCovSet, bannedOpSet],
+  );
 
   const compTargets = useMemo<ShopTargetEntry[]>(
     () => deriveCompShopTargets({
@@ -807,10 +690,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
     let covered = 0;
     let excluded = 0;
     for (const item of catalogOperators) {
-      const normItemName = normalizeOperatorName(item.name);
-      const banned = squadBannedSet.has(item.charId)
-        || Boolean(normItemName && squadBannedSet.has(normItemName))
-        || isOperatorBlockedByBans(item.charId, bannedCovSet, bannedOpSet, item.bonds);
+      const banned = blockedIds.has(item.id);
       const cov = resolveOperatorCovenantCoverage(
         item,
         activeCovenants,
@@ -823,7 +703,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
       else if (cov.excluded) excluded += 1;
     }
     return { covered, excluded };
-  }, [activeCovenants, catalogOperators, squadBannedSet, bannedCovSet, bannedOpSet, covenantExcludedSet]);
+  }, [activeCovenants, catalogOperators, blockedIds, bannedCovSet, bannedOpSet, covenantExcludedSet]);
 
   const activeModeByOpKey = useMemo(() => {
     const map = new Map<string, ShopTargetTier>();
@@ -883,9 +763,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   const handleToggleOperator = useCallback((item: CatalogOperatorItem) => {
     const normItemName = normalizeOperatorName(item.name);
     const isCurrentlyActive = activeModeByOpKey.has(item.id) || activeModeByOpKey.has(normItemName);
-    const banned = squadBannedSet.has(item.charId)
-      || Boolean(normItemName && squadBannedSet.has(normItemName))
-      || isOperatorBlockedByBans(item.charId, bannedCovSet, bannedOpSet, item.bonds);
+    const banned = blockedIds.has(item.id);
     const cov = resolveOperatorCovenantCoverage(
       item,
       activeCovenants,
@@ -908,7 +786,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
       return;
     }
     if (cov.covenant) {
-      setUserState(toggleShopTargetCovenantExclusion(item.id, { compId: activeCompId }));
+      setUserState(toggleShopTargetCovenantExclusion(item.id, { compId: activeCompId, name: item.name }));
       return;
     }
     const next = toggleShopTargetEntry(
@@ -918,7 +796,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
     setUserState(next);
   }, [
     activeModeByOpKey,
-    squadBannedSet,
+    blockedIds,
     bannedCovSet,
     bannedOpSet,
     activeCovenants,
@@ -1295,6 +1173,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                           key={cov.id}
                           type="button"
                           className="st-cov-chip"
+                          data-available={counts.get(cov.name) ?? 0}
                           aria-pressed={active}
                           data-banned={banned ? '1' : '0'}
                           disabled={disabled}
@@ -1322,6 +1201,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                         key={cov.id}
                         type="button"
                         className="st-cov-chip is-sub"
+                        data-available={counts.get(cov.name) ?? 0}
                         aria-pressed={true}
                         data-banned={banned ? '1' : '0'}
                         onClick={() => handleToggleCovenant(cov.name)}
@@ -1368,6 +1248,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                           key={cov.id}
                           type="button"
                           className="st-cov-chip is-sub"
+                          data-available={counts.get(cov.name) ?? 0}
                           aria-pressed={active}
                           data-banned={banned ? '1' : '0'}
                           disabled={disabled}
@@ -1462,10 +1343,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                         const selectedMode = activeModeByOpKey.get(item.id)
                           ?? activeModeByOpKey.get(normalizeOperatorName(item.name))
                           ?? null;
-                        const normItemName = normalizeOperatorName(item.name);
-                        const banned = squadBannedSet.has(item.charId)
-                          || Boolean(normItemName && squadBannedSet.has(normItemName))
-                          || isOperatorBlockedByBans(item.charId, bannedCovSet, bannedOpSet, item.bonds);
+                        const banned = blockedIds.has(item.id);
                         const cov = resolveOperatorCovenantCoverage(
                           item,
                           activeCovenants,

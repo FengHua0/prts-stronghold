@@ -1,6 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, RefreshCw, Wifi } from 'lucide-react';
+import { Check, Copy, Radio, RefreshCw, Wifi } from 'lucide-react';
 import { usePanelVisible } from './usePanelVisible';
 import type { MobileCaptureState } from './MobileCapturePanel';
 import { copyTextWithFallback } from '../shared/clipboard';
@@ -56,6 +56,8 @@ declare global {
       getState(): string;
       setEnabled(enabled: boolean): string;
       refreshPin(): string;
+      openNetworkSettings?(): boolean;
+      openHotspotSettings?(): boolean;
       syncGuide(guideJson: string): void;
     };
     PRTSOverlay?: {
@@ -266,6 +268,13 @@ export function MobileLanPanel({
   const toggle = () => {
     if (!onToggleHost(!enabled)) setFeedback('主机状态更新失败，请重试');
   };
+  const bridge = typeof window !== 'undefined' ? window.PRTSLanHost : undefined;
+  const openSettings = (kind: 'wifi' | 'hotspot') => {
+    try {
+      if (kind === 'wifi' ? bridge?.openNetworkSettings?.() : bridge?.openHotspotSettings?.()) return;
+    } catch { /* 系统设置不可用 */ }
+    setFeedback(`请在系统设置中打开${kind === 'wifi' ? ' Wi-Fi' : '个人热点'}`);
+  };
   return (
     <section className="m-lan-web-host">
       {!defaultExpanded && (
@@ -287,12 +296,23 @@ export function MobileLanPanel({
         </div>
         {host?.error && <div className="m-warning" role="alert">{host.error}</div>}
         {!host?.webCompanion ? (
-          <div className="m-muted">{host ? '当前安装版本不支持网页副屏主机。' : '暂时无法读取主机状态。'}</div>
+          <div className="m-muted">{host ? '当前安装版本不支持无线网页副屏主机。' : '暂时无法读取主机状态。'}</div>
         ) : <>
-          <div className="m-muted">另一台设备连同一 Wi-Fi，用微信或浏览器扫码查看本机对局。</div>
-          {enabled && !ip && <div className="m-warning">未找到局域网地址，请连接 Wi-Fi 或开启热点。</div>}
+          {enabled && !ip ? (
+            <div className="m-warning">
+              <strong>未找到局域网地址</strong>
+              <div>① 两台设备连接同一 Wi-Fi，或开启手机个人热点并让另一台设备连接。</div>
+              <div>② 返回本页，副屏地址会自动刷新。</div>
+              <div className="m-lan-ip-list">
+                {bridge?.openNetworkSettings && <button className="m-secondary" type="button"
+                  onClick={() => openSettings('wifi')}><Wifi size={14} />Wi-Fi 设置</button>}
+                {bridge?.openHotspotSettings && <button className="m-secondary" type="button"
+                  onClick={() => openSettings('hotspot')}><Radio size={14} />个人热点设置</button>}
+              </div>
+            </div>
+          ) : <div className="m-muted">另一台设备连同一 Wi-Fi，用微信或浏览器扫码查看本机对局。</div>}
           {qr && <div className="m-lan-qr-layout">
-            <svg className="m-lan-qr" role="img" aria-label={`网页副屏二维码：${url}`}
+            <svg className="m-lan-qr" role="img" aria-label={`无线网页副屏二维码：${url}`}
               viewBox={`0 0 ${qr.viewBoxSize} ${qr.viewBoxSize}`} shapeRendering="crispEdges">
               <rect width="100%" height="100%" fill="white" />
               <path fill="black" d={qr.pathData} />

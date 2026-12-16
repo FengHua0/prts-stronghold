@@ -2,6 +2,7 @@ package com.prts.stronghold.mobile;
 // 青逝痕 Tenkinoko 制作
 
 import android.annotation.SuppressLint;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -10,6 +11,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.InputType;
 import android.util.SparseArray;
 import android.view.ActionMode;
@@ -106,10 +108,10 @@ final class GuideWebView {
     @SuppressLint("SetJavaScriptEnabled")
     @SuppressWarnings("deprecation")
     static WebView create(Context context, boolean overlay, final Runnable onRendererGone) {
-        return create(context, overlay, onRendererGone, "");
+        return create(context, overlay, onRendererGone, "", false);
     }
 
-    static WebView create(Context context, boolean overlay, final Runnable onRendererGone, String initialAction) {
+    static WebView create(Context context, boolean overlay, final Runnable onRendererGone, String initialAction, boolean skipSplash) {
         WebView view = new WebView(context) {
             @Override public void destroy() { activeViews.remove(this); super.destroy(); }
             @Override public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
@@ -258,6 +260,8 @@ final class GuideWebView {
             private WebResourceResponse empty(int status, String reason) { return new WebResourceResponse("text/plain", "UTF-8", status, reason, null, new ByteArrayInputStream(new byte[0])); }
         });
         view.loadUrl("https://" + HOST + "/index.html?mobile=1&nativeUpdates=1" + (overlay ? "&overlay=1" : "")
+            + (context instanceof MainActivity && !overlay ? "&embedded=1" : "")
+            + (skipSplash ? "&no-splash=1" : "")
             + (initialAction.isEmpty() ? "" : "&open=" + Uri.encode(initialAction)));
         return view;
     }
@@ -561,9 +565,31 @@ final class GuideWebView {
         }
     }
 
+    static String[] networkSettingsActions(boolean hotspot) {
+        return hotspot
+                ? new String[]{"android.settings.TETHER_SETTINGS", "com.android.settings.TetherSettings",
+                        Settings.ACTION_WIRELESS_SETTINGS, Settings.ACTION_SETTINGS}
+                : new String[]{Settings.ACTION_WIFI_SETTINGS, Settings.ACTION_WIRELESS_SETTINGS, Settings.ACTION_SETTINGS};
+    }
+
     private static final class LanHostBridge {
         private final Context context;
         LanHostBridge(Context context) { this.context = context; }
+        @JavascriptInterface public boolean openNetworkSettings() { return openSettings(false); }
+        @JavascriptInterface public boolean openHotspotSettings() { return openSettings(true); }
+        private boolean openSettings(boolean hotspot) {
+            for (String action : networkSettingsActions(hotspot)) {
+                try {
+                    Intent intent = "com.android.settings.TetherSettings".equals(action)
+                            ? new Intent().setClassName("com.android.settings", action) : new Intent(action);
+                    context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    return true;
+                } catch (ActivityNotFoundException | SecurityException unavailable) {
+                    // 部分 ROM 未提供独立设置页。
+                }
+            }
+            return false;
+        }
         @JavascriptInterface public String getState() { return LanHostServer.getState().toString(); }
         @JavascriptInterface public String setEnabled(boolean enabled) { return LanHostServer.setEnabled(context, enabled); }
         @JavascriptInterface public String refreshPin() { return LanHostServer.refreshPin(); }

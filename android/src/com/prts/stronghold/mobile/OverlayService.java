@@ -2087,7 +2087,7 @@ public class OverlayService extends Service {
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
             .setContentTitle(getString(R.string.overlay_title))
             .setContentText(hostOnly
-                ? "局域网副屏主机运行中"
+                ? "无线网页副屏主机运行中"
                 : stripLocked
                     ? "顶边丝带已锁定穿透 · 点下方可解锁"
                     : isCurrentlyInBallMode()
@@ -2101,7 +2101,7 @@ public class OverlayService extends Service {
             builder.addAction(new Notification.Action.Builder(R.drawable.ic_notification, "解锁丝带", unlock).build());
         }
         builder.addAction(new Notification.Action.Builder(R.drawable.ic_notification,
-            hostOnly ? "关闭副屏主机" : (isLiteTelemetryMode() ? "关闭悬浮战报仪" : "关闭悬浮助手"), stop).build());
+            hostOnly ? "关闭无线网页副屏" : (isLiteTelemetryMode() ? "关闭悬浮战报仪" : "关闭悬浮助手"), stop).build());
         Notification notification = builder.build();
         if (foregroundPromoted) {
             try {

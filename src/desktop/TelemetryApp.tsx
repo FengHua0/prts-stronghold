@@ -808,8 +808,8 @@ export default function TelemetryApp({
               type="button"
               className={`lite-tool-btn lite-secondary-tool d-lan-top-btn${lanMenu.isLive ? ' is-active is-live' : ''}`}
               aria-pressed={lanMenu.isLive}
-              aria-label="无线副屏"
-              title={lanMenu.isLive ? `${lanMenu.label}（${lanMenu.meta}，点击管理二维码与连接）` : '打开手机/平板无线实时副屏（扫码免装）'}
+              aria-label="无线网页副屏"
+              title={lanMenu.isLive ? `${lanMenu.label}（${lanMenu.meta}，点击管理二维码与连接）` : '打开手机/平板无线网页副屏（扫码免装）'}
               onClick={() => {
                 setSysMenuOpen(false);
                 setLanDialogOpen(true);

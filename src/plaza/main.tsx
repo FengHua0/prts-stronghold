@@ -53,7 +53,7 @@ const LazyPlazaApp = !isCompanionRoute
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     {LazyWebCompanionApp ? (
-      <PlazaChunkBoundary label="无线战术副屏">
+      <PlazaChunkBoundary label="无线网页副屏">
         <Suspense
           fallback={(
             <div
@@ -67,7 +67,7 @@ createRoot(document.getElementById('root')!).render(
                 fontSize: '13px',
               }}
             >
-              正在加载无线战术副屏…
+              正在加载无线网页副屏…
             </div>
           )}
         >

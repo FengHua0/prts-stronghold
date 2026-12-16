@@ -14,6 +14,7 @@ import {
   defaultSlotConfig,
   isRadioConfigCustomized,
   isSlotCustomized,
+  markPhaseCompleted,
   markSelfKoCompleted,
   matchesOperatorUnit,
   removeCustomTrackFromConfig,
@@ -78,6 +79,45 @@ test('tacticalRadio exposes 4 built-in clips and valid defaults for BP, Prep, Ev
   for (const slot of RADIO_SLOTS) {
     assert.doesNotMatch(slot.triggerDesc, /300\s*载入帧|special_prep|\b(?:prep|boss|self|assist)\b/i);
   }
+});
+
+test('once suppresses refreshes only for the completed match, round, phase and track, without blocking previews', () => {
+  const config = defaultRadioConfig();
+  config.enabled = true;
+  assert.equal(restoreRadioConfig('{"enabled":true}').playbackMode, 'loop');
+  assert.equal(isRadioConfigCustomized(config), false);
+  config.playbackMode = 'once';
+  assert.equal(restoreRadioConfig(JSON.stringify(config)).playbackMode, 'once');
+  assert.equal(isRadioConfigCustomized(config), true);
+  config.slots.combat.enabled = true;
+  config.slots.combat.presetId = config.slots.prep.presetId;
+  const input = (round = 5, phase = 'prep', match = 1, mode = 'mode_multi_abyss') => ({
+    report: readBattleReport({
+      capture: { match, round }, battle_config: { mode_id: mode },
+      players: { 1: 'A' }, rounds: { [round]: { phase } },
+    }),
+    banSync: { ...idleBan, liveRound: round }, config, nowMs: 1000,
+  });
+  const initial = input(5, 'prep', 1, '');
+  assert.notEqual(initial.report?.mode, input().report?.mode);
+  const first = advanceRadioRuntimeState(createRadioRuntimeState(), initial);
+  assert.equal(first.playback?.once, true);
+  const done = markPhaseCompleted(first.nextState, first.playback!);
+  const refresh = advanceRadioRuntimeState(done, { ...input(), nowMs: 2000, customRev: 3 });
+  assert.equal(refresh.playback, null);
+  const preview = advanceRadioRuntimeState(refresh.nextState, { ...input(), previewTarget: { kind: 'slot', id: 'prep' } });
+  assert.equal(preview.playback?.sourceKind, 'preview');
+  assert.equal(advanceRadioRuntimeState(preview.nextState, input()).playback, null);
+  for (const next of [input(6), input(5, 'self'), input(5, 'prep', 2)]) {
+    const res = advanceRadioRuntimeState(done, next);
+    assert.equal(res.playback?.once, true);
+    assert.notEqual(res.playback?.key, done.completedPhase);
+  }
+  config.slots.prep.presetId = 'clip1';
+  assert.ok(advanceRadioRuntimeState(done, input()).playback);
+  config.slots.prep.presetId = 'clip3';
+  config.playbackMode = 'loop';
+  assert.equal(advanceRadioRuntimeState(done, input()).playback?.once, false);
 });
 
 test('restoreRadioConfig sanitizes corrupt JSON, migrates legacy v1 cleanly, and cascades deleteCustomTrack', () => {

@@ -118,17 +118,19 @@ final class OverlayFrameVisibility {
             int scale, OverlayVisibilityRules rules) {
         if (!rules.enabled || pixels == null || w < 320 || h < 180 || stride < 4L * w
                 || (h - 1L) * stride + 4L * w > pixels.limit()) return OverlayOcclusion.CLEAR;
-        int natural = AndroidOverlayGeometry.resolveHorizontalInset(w, h, 0, 0, -1);
-        for (int origin : uniqueInts(left, natural, cutLeft, 0)) {
-            if (origin <= w * 0.14f && AndroidOverlayGeometry.detectDetailBlueBar(
-                    pixels, pixels.limit(), w, h, stride, 4, origin)) return OverlayOcclusion.BOTH;
-        }
         FrameVerdict v = evaluateRgbaFrame(pixels, pixels.limit(), w, h, stride, 4,
                 left, right, cutLeft, cutRight, exitBlocked, clockBlocked, scale, rules);
         if (v.globalVeto) return "all_black".equals(v.vetoReason) ? OverlayOcclusion.CLEAR : OverlayOcclusion.BOTH;
-        if (v.teammateOverviewLikely || (v.centerDarkRatio >= rules.boardCenterDarkMax
+        if ("detail".equals(v.leftReason) || v.teammateOverviewLikely || (v.centerDarkRatio >= rules.boardCenterDarkMax
                 && v.lowerDarkRatio >= rules.boardLowerDarkMax)) {
             return v.shopAllowed ? OverlayOcclusion.LEFT : OverlayOcclusion.BOTH;
+        }
+        int natural = AndroidOverlayGeometry.resolveHorizontalInset(w, h, 0, 0, -1);
+        for (int origin : uniqueInts(left, natural, cutLeft, 0)) {
+            if (origin <= w * 0.14f && AndroidOverlayGeometry.detectDetailBlueBar(
+                    pixels, pixels.limit(), w, h, stride, 4, origin)) {
+                return v.shopAllowed ? OverlayOcclusion.LEFT : OverlayOcclusion.BOTH;
+            }
         }
         return OverlayOcclusion.CLEAR;
     }
@@ -214,8 +216,12 @@ final class OverlayFrameVisibility {
             return veto("all_black", 0f, 0f, 1f, 1f, 0f, 0f);
         }
 
-        if (cfg.textures.veto(buf, w, h, rowStride, pixelStride, effLeft, effW)) {
+        OverlayTextures.Match texture = cfg.textures.classify(buf, w, h, rowStride, pixelStride, effLeft, effW);
+        if (texture == OverlayTextures.Match.POPUP) {
             return veto("modal_texture", 0f, 0f, 0f, 0f, 0f, 0f);
+        }
+        if (settlementBanner(buf, safeLimit, w, h, rowStride, pixelStride, rOff, bOff, centerOriginX, centerOriginY, baseScale)) {
+            return veto("settlement_banner", 0f, 0f, 0f, 0f, 0f, 0f);
         }
 
         // 3. Global Gaussian-blur modal veto (sharp gradient density in top & bottom perimeter bands)
@@ -298,6 +304,10 @@ final class OverlayFrameVisibility {
             maxInset, cfg
         );
         boolean rawShopPositive = shop.controls && shop.matchedSlots >= cfg.shopMinSlots;
+        if (rawShopPositive && centerDark > 0.3f && shopPopup(buf, safeLimit, w, h, rowStride, pixelStride,
+                centerOriginX, centerOriginY, baseScale, cfg)) {
+            return veto("shop_popup", topEdge, botEdge, centerDark, lowerDark, exitCrimson, clock.skyCyan);
+        }
 
         // 8. Global modal dark scrim / foreign dark window veto
         // Full-screen modal scrim dims/replaces top-left exit chrome AND darkens center playfield.
@@ -366,10 +376,14 @@ final class OverlayFrameVisibility {
         boolean clockGateOk = combat || !cfg.requireActiveClock || boardChromeOk;
         boolean boardOpenOk = centerDark < cfg.boardCenterDarkMax && lowerDark < cfg.boardLowerDarkMax;
         boolean portraitsOk = portraits.matchedSlots >= cfg.minMatchedPortraits;
-        boolean leftAllowed = portraitsOk && clockGateOk && boardOpenOk;
+        boolean detail = texture == OverlayTextures.Match.DETAIL || thinCyanText(buf, safeLimit, w, h, rowStride, pixelStride,
+                effLeft, baseScale, rOff, bOff);
+        boolean leftAllowed = !detail && portraitsOk && clockGateOk && boardOpenOk;
 
         String leftReason;
-        if (leftAllowed) {
+        if (detail) {
+            leftReason = "detail";
+        } else if (leftAllowed) {
             leftReason = "ok";
         } else if (!portraitsOk) {
             leftReason = "no_portraits(" + portraits.matchedSlots + ")";
@@ -409,6 +423,89 @@ final class OverlayFrameVisibility {
             leftAllowed ? portraits.anchor : null,
             shopAllowed ? shop.anchor : null
         );
+    }
+
+    private static int rgbSum(ByteBuffer buf, int i) {
+        return (buf.get(i)&255) + (buf.get(i+1)&255) + (buf.get(i+2)&255);
+    }
+
+    private static int rgbOffset(int px, int py, int w, int h, int stride, int pixel, int safeLimit) {
+        if (px < 0 || px >= w || py < 0 || py >= h) return -1;
+        long off = (long) py * stride + (long) px * pixel;
+        return off < 0 || off + 2 >= safeLimit ? -1 : (int) off;
+    }
+
+    // 在与 PC 一致的 384x216 参考网格上，逐列核对亮带上、下两条暗边。
+    private static boolean settlementBanner(ByteBuffer buf, int safeLimit, int w, int h, int stride, int pixel,
+            int rOff, int bOff, float ox, float oy, float scale) {
+        int columns = 0, pale = 0, reward = 0;
+        for (int x = 201; x < 260; x++) {
+            int px = Math.round(ox + x*5*scale);
+            int above = 0, below = 0;
+            for (int y = 92; y < 126; y++) {
+                int off = rgbOffset(px, Math.round(oy + y*5*scale), w, h, stride, pixel, safeLimit);
+                if (off < 0) return false;
+                int sum = rgbSum(buf, off);
+                if (sum >= 420) {
+                    int r = buf.get(off+rOff)&255, g = buf.get(off+1)&255, b = buf.get(off+bOff)&255;
+                    if (Math.max(r,Math.max(g,b))-Math.min(r,Math.min(g,b)) < 48) pale++;
+                    if (r-b > 35 && g-b > 25 && r > 150) reward++;
+                }
+                if (y < 97 || y >= 121) {
+                    int otherY = y < 97 ? y - 12 : y + 11;
+                    int other = rgbOffset(px, Math.round(oy + otherY*5*scale), w, h, stride, pixel, safeLimit);
+                    if (other < 0) return false;
+                    if (y < 97) above += sum - rgbSum(buf, other);
+                    else below += sum - rgbSum(buf, other);
+                }
+            }
+            if (above > 35*15 && below > 35*15) columns++;
+        }
+        // 回合奖励也使用同一张横幅，右侧另有黄色奖励格。
+        return columns*100 >= 59*55 && pale*100 >= 59*34*55 && reward*100 < 59*34*8;
+    }
+
+    // 队友总览也有大片暗底，确认框还需中央文字或图标横跨多列。
+    private static boolean shopPopup(ByteBuffer buf, int safeLimit, int w, int h, int stride, int pixel, float ox, float oy, float scale,
+            OverlayVisibilityRules cfg) {
+        int dark = 0, ink = 0;
+        float[] m = cfg.roiModal;
+        for (int x = 0; x < 77; x++) {
+            int px = Math.round(ox + (m[0] + (x+0.5f)*(m[2]-m[0])/77)*scale);
+            boolean text = false;
+            for (int y = 0; y < 19; y++) {
+                int py = Math.round(oy + (m[1] + (y+0.5f)*(m[3]-m[1])/19)*scale);
+                int off = rgbOffset(px, py, w, h, stride, pixel, safeLimit);
+                if (off < 0) return false;
+                int sum = rgbSum(buf, off);
+                if (sum < 3*cfg.scrimDarkLumMax) dark++;
+                if (sum > 360) text = true;
+            }
+            if (text) ink++;
+        }
+        return dark >= 77*19*cfg.modalDarkMax && ink >= 12;
+    }
+
+    private static boolean thinCyanText(ByteBuffer buf, int safeLimit, int w, int h, int stride, int pixel, int left, float scale,
+            int rOff, int bOff) {
+        int dark = 0, cyan = 0, cores = 0;
+        int[] heights = new int[80];
+        for (int y = 150; y < 185; y++) {
+            int py = Math.round(h - (216-y)*5*scale), run = 0;
+            for (int x = 0; x < heights.length; x++) {
+                int i = rgbOffset(left + Math.round((x+7)*5*scale), py, w, h, stride, pixel, safeLimit);
+                if (i < 0) return false;
+                int r = buf.get(i+rOff)&255, g = buf.get(i+1)&255, b = buf.get(i+bOff)&255;
+                if (r+g+b < 150) dark++;
+                boolean hit = b >= 145 && b-r > 80 && g-r > 40;
+                if (hit) cyan++;
+                // 统计 5x5 实心内核，排除雪地蓝冰。
+                heights[x] = hit ? heights[x]+1 : 0;
+                run = heights[x] >= 5 ? run+1 : 0;
+                if (run >= 5) cores++;
+            }
+        }
+        return dark >= 700 && cyan >= 196 && cores*8 < cyan;
     }
 
     private static FrameVerdict veto(

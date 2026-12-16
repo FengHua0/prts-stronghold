@@ -47,6 +47,7 @@ public class MainActivity extends Activity {
     static boolean isVisible() { return visible; }
 
     private WebView guide;
+    private static boolean guideOpened;
     private ValueCallback<Uri[]> pendingFileChooser;
     private TextView permissionBadge;
     private TextView captureErrorBanner;
@@ -294,7 +295,7 @@ public class MainActivity extends Activity {
                 updates.checkForUpdates(true);
                 renderUpdate(true);
             });
-        actionButton(body, "无线 / USB 副屏投屏\n用平板或电脑浏览器看实时态势", secBtnBg, secBtnStroke,
+        actionButton(body, "无线网页副屏\n用平板或电脑浏览器看实时态势", secBtnBg, secBtnStroke,
             0xfff5f7ff, 54, v -> showGuide("lan")).setTextSize(13f);
         stopButton = actionButton(body, "关闭" + overlayLabel() + "与抓包", cardBg, cardStroke, 0xffc7cef5, 40, v -> new AlertDialog.Builder(this)
             .setTitle("关闭" + overlayLabel() + "与抓包？")
@@ -867,6 +868,8 @@ public class MainActivity extends Activity {
         controls.addView(floatButton, new LinearLayout.LayoutParams(0, dp(38), 2));
 
         root.addView(controls);
+        boolean skipSplash = guideOpened || !initialAction.isEmpty();
+        guideOpened = true;
         guide = GuideWebView.create(this, false, () -> {
             if (isFinishing() || isDestroyed()) return;
             long now = System.currentTimeMillis();
@@ -880,7 +883,7 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "系统可用内存不足，已返回主页；请清理后台后重试", Toast.LENGTH_LONG).show();
                 showHome();
             }
-        }, initialAction);
+        }, initialAction, skipSplash);
         root.addView(guide, new LinearLayout.LayoutParams(-1, 0, 1));
     }
 

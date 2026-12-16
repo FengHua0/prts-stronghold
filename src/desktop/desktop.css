@@ -2224,6 +2224,41 @@ html[data-font-scale="xl"] .d-guide-right .d-reference-image { height:190px; }
   gap: 10px;
   flex-wrap: wrap;
 }
+.d-radio-transfer,
+.d-radio-transfer-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.d-radio-transfer {
+  flex: 1 0 100%;
+  min-width: 0;
+  justify-content: space-between;
+  border-top: 1px solid var(--tt-line, var(--border-hairline));
+  padding-top: 10px;
+  margin-top: -6px;
+}
+.d-radio-transfer .d-radio-hold-seg,
+.d-radio-transfer .d-button {
+  border-radius: 2px;
+}
+.d-radio-transfer > p {
+  margin: 0;
+  flex-basis: 100%;
+  color: var(--tt-text-sec, var(--text-secondary));
+  overflow-wrap: anywhere;
+}
+.d-radio-transfer > [role="alert"] { color: var(--tt-danger, var(--accent-crisis)); }
+.desktop-dialog.d-radio-transfer-dialog {
+  width: min(480px, 92vw);
+  border-radius: 2px;
+  border-left: 3px solid var(--tt-accent, var(--accent-endfield));
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  color: var(--tt-text, var(--text-primary));
+}
+.d-radio-transfer-dialog .d-radio-transfer-actions { justify-content: flex-end; }
 .d-radio-vol {
   display: inline-flex;
   align-items: center;

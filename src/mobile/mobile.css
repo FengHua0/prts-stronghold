@@ -123,7 +123,7 @@
 
 /* 固定工具栏与回合区；只有详情视口滚动，内容不能穿过子标签。 */
 .mobile-app { font-size:14px; line-height:1.55; max-width:100%; }
-.m-workbar { flex:none; display:flex; align-items:center; gap:6px; min-height:calc(40px + env(safe-area-inset-top, 0px)); padding:calc(4px + env(safe-area-inset-top, 0px)) 8px 4px; box-sizing:border-box; background:#0e1b24; border-bottom:1px solid var(--m-line); }
+.m-workbar { flex:none; display:flex; align-items:center; gap:6px; min-height:calc(40px + var(--m-workbar-inset, env(safe-area-inset-top, 0px))); padding:calc(4px + var(--m-workbar-inset, env(safe-area-inset-top, 0px))) 8px 4px; box-sizing:border-box; background:#0e1b24; border-bottom:1px solid var(--m-line); }
 .m-workbar>strong { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:13px; }
 .m-workbar .m-icon-button,.m-close { width:36px; height:36px; border:0; background:transparent; }
 .m-scroll { padding:8px 10px 12px; }
@@ -568,7 +568,7 @@
   .m-bottom-nav { grid-column:1; grid-row:1 / 3; display:flex; flex-direction:column; gap:3px; padding:3px 2px 3px max(2px, env(safe-area-inset-left, 0px)); border-right:1px solid var(--m-line); }
   .m-bottom-nav button { flex:none; min-height:40px; flex-direction:column; gap:1px; border-left:3px solid transparent; }
   .m-bottom-nav button[aria-current=page] { border-left-color:var(--accent-endfield); }
-  .m-workbar { grid-column:2; grid-row:1; min-height:38px; padding:calc(2px + env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px)) 2px 8px; }
+  .m-workbar { grid-column:2; grid-row:1; min-height:38px; padding:calc(2px + var(--m-workbar-inset, env(safe-area-inset-top, 0px))) max(8px, env(safe-area-inset-right, 0px)) 2px 8px; }
   .m-scroll { grid-column:2; grid-row:2; min-width:0; padding-right:max(10px, env(safe-area-inset-right, 0px)); }
   .m-scroll.is-guide { grid-row:1 / 3; }
   .m-guide-workbar { min-height:38px; height:auto; }

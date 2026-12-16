@@ -68,7 +68,7 @@ export default function BattleReportDemo() {
       {scene === 'second_screen' ? (
         <main style={{ display: 'grid', justifyItems: 'center', gap: '14px', padding: '18px', background: '#090c11', minHeight: '100%' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '12.5px', color: '#cbd5e1' }}>
-            <span>模拟真机横屏无线副屏（915×412 沉浸横屏 · 自动常亮 · 断开即回手机攻略）</span>
+            <span>模拟真机横屏无线网页副屏（915×412 沉浸横屏 · 自动常亮 · 断开即回手机攻略）</span>
             <button type="button" className="d-button d-small" aria-pressed={secondLive} onClick={() => setSecondLive(true)}>
               实战连线态（多人R7+牌库）
             </button>

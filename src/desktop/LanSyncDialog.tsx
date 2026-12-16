@@ -18,7 +18,7 @@ export function getLanSyncMenuPresentation(
   const isLive = lanLive || cloudLive;
   const totalPeers = (lanLive ? (state?.peerCount ?? 0) : 0) + (cloudLive ? (state?.cloudRelay?.peerCount ?? 0) : 0);
   return {
-    label: hasWebCompanion ? '无线战术副屏（扫码免装）' : '局域网无线副屏',
+    label: hasWebCompanion ? '无线网页副屏（扫码免装）' : '无线网页副屏',
     meta: isLive ? `已连 ${totalPeers} 台` : hasWebCompanion ? '二维码' : '未开启',
     isLive,
   };
@@ -218,8 +218,8 @@ export function LanSyncDialog({
               : (usb.message || '开启广播后将自动探测并打通 USB 调试手机隧道');
 
   const dialogTitle = hasWebCompanion || hasCloudRelay
-    ? '无线战术副屏 · 手机 / iPad 扫码免装网页直连 & USB'
-    : '无线战术副屏 · 局域网 / USB 直连';
+    ? '无线网页副屏 · 手机 / iPad 扫码免装网页直连 & USB'
+    : '无线网页副屏 · 局域网 / USB 直连';
 
   const cloudTransportLabel = cloud?.status === 'fallback-http' || cloud?.transport === 'http'
     ? 'HTTPS 兼容通道'
@@ -231,7 +231,7 @@ export function LanSyncDialog({
     <DesktopDialog open={open} title={dialogTitle} onClose={onClose}>
       <div className="d-lan-dialog">
         {hasCloudRelay && cloud && (
-          <div className="d-lan-mode-tabs" role="tablist" aria-label="无线战术副屏连接模式">
+          <div className="d-lan-mode-tabs" role="tablist" aria-label="无线网页副屏连接模式">
             <button
               type="button"
               role="tab"
@@ -266,9 +266,7 @@ export function LanSyncDialog({
         {activeMode === 'cloud' && cloud ? (
           <>
             <p className="d-muted d-lan-intro">
-              {isTelemetryProduct
-                ? `专为大学校园网 AP 隔离、台式机插网线 + 手机开 5G 流量设计：电脑全屏打游戏免切窗，手机 / iPad 扫码即可从公网浏览器进入 ${PRODUCT_BRAND.shortName} 实时战报副屏。全程端到端加密，中继仅透传密文帧。`
-                : `专为大学校园网 AP 隔离、台式机插网线 + 手机开 5G 流量设计：电脑全屏打游戏免切窗，手机 / iPad 扫码即可从公网浏览器进入 ${PRODUCT_BRAND.shortName} 实时战术副屏。全程端到端加密，中继仅透传密文帧。`}
+              专为大学校园网 AP 隔离、台式机插网线 + 手机开 5G 流量设计：电脑全屏打游戏免切窗，手机 / iPad 扫码即可从公网浏览器进入 {PRODUCT_BRAND.shortName} 无线网页副屏。全程端到端加密，中继仅透传密文帧。
             </p>
 
             <div className={`d-lan-status-card${cloud.enabled ? ' is-live' : ''}`}>
@@ -308,7 +306,7 @@ export function LanSyncDialog({
                         viewBox={`0 0 ${cloudQrRender.viewBoxSize} ${cloudQrRender.viewBoxSize}`}
                         shapeRendering="crispEdges"
                         role="img"
-                        aria-label="跨网加密无线战术副屏二维码"
+                        aria-label="跨网加密无线网页副屏二维码"
                       >
                         <rect width={cloudQrRender.viewBoxSize} height={cloudQrRender.viewBoxSize} fill="#ffffff" />
                         <path d={cloudQrRender.pathData} fill="#090c12" />
@@ -382,7 +380,7 @@ export function LanSyncDialog({
             <div className="d-lan-foot">
               <Smartphone size={14} className="d-lan-foot-icon" />
               <span className="d-muted">
-                免装软件：手机 / iPad 扫上方二维码或粘贴跨网链接即可从浏览器进入全屏战术副屏（刷新页面自动续连，不泄露密钥）
+                免装软件：手机 / iPad 扫上方二维码或粘贴跨网链接即可从浏览器进入无线网页副屏（刷新页面自动续连，不泄露密钥）
               </span>
             </div>
           </>
@@ -391,8 +389,8 @@ export function LanSyncDialog({
             <p className="d-muted d-lan-intro">
               {hasWebCompanion
                 ? isTelemetryProduct
-                  ? `用微信或浏览器扫码打开 ${PRODUCT_BRAND.shortName} 实时战报副屏，查看四席血量、出怪预告和伤害。数据仅在局域网或 USB 传输。`
-                  : `用微信或浏览器扫码打开 ${PRODUCT_BRAND.shortName} 实时战术副屏，查看开局 Ban、跟打回合和四席战况。数据仅在局域网或 USB 传输。`
+                  ? `用微信或浏览器扫码打开 ${PRODUCT_BRAND.shortName} 无线网页副屏，查看四席血量、出怪预告和伤害。数据仅在局域网或 USB 传输。`
+                  : `用微信或浏览器扫码打开 ${PRODUCT_BRAND.shortName} 无线网页副屏，查看开局 Ban、跟打回合和四席战况。数据仅在局域网或 USB 传输。`
                 : '当前电脑端仅支持旧版局域网协议。'}
             </p>
 
@@ -418,7 +416,7 @@ export function LanSyncDialog({
                 disabled={busy}
                 onClick={() => void toggle()}
               >
-                {state.enabled ? '停止广播' : '开启无线副屏'}
+                {state.enabled ? '停止广播' : '开启无线网页副屏'}
               </button>
             </div>
 
@@ -436,7 +434,7 @@ export function LanSyncDialog({
                           viewBox={`0 0 ${qrRender.viewBoxSize} ${qrRender.viewBoxSize}`}
                           shapeRendering="crispEdges"
                           role="img"
-                          aria-label={`无线战术副屏网页直连二维码：${companionUrl}`}
+                          aria-label={`无线网页副屏二维码：${companionUrl}`}
                         >
                           <rect width={qrRender.viewBoxSize} height={qrRender.viewBoxSize} fill="#ffffff" />
                           <path d={qrRender.pathData} fill="#090c12" />
@@ -461,7 +459,7 @@ export function LanSyncDialog({
                       onClick={() => void toggle()}
                     >
                       <QrCode size={30} />
-                      <strong>点击开启无线副屏</strong>
+                      <strong>点击开启无线网页副屏</strong>
                       <small>自动生成离线直连二维码</small>
                     </button>
                   ) : (

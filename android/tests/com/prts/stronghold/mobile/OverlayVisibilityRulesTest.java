@@ -30,6 +30,7 @@ public final class OverlayVisibilityRulesTest {
         testHotReadRulesAndClamping();
         testClockCandidatesAndAsymmetricSelector();
         testFramePositiveAnchorsAndVetoes();
+        testOddFrameBoundsAndChannelOrder();
         testHysteresisAndSafeDegradation();
         testManualCalibrationIsolation();
         testOverlayServiceAuthLossTransition();
@@ -80,7 +81,7 @@ public final class OverlayVisibilityRulesTest {
         org.json.JSONArray rows = cfg.getJSONArray("templates");
         int pitch = 1200 * 4 + 32;
         ByteBuffer rgba = ByteBuffer.allocate(pitch * 688);
-        check(!textures.veto(rgba,1200,688,pitch,4,0,1200), "constant pixels are not a match");
+        check(textures.classify(rgba,1200,688,pitch,4,0,1200) == OverlayTextures.Match.CLEAR, "constant pixels are not a match");
         for (int i=0; i<2; i++) {
             org.json.JSONArray row = rows.getJSONArray(i);
             byte[] gray = java.util.Base64.getDecoder().decode(row.getString(9));
@@ -89,7 +90,8 @@ public final class OverlayVisibilityRulesTest {
                 int y = 344+row.getInt(2)+k/row.getInt(3)*row.getInt(5)-3;
                 for (int c=0; c<3; c++) rgba.put(y*pitch+x*4+c, gray[k]);
             }
-            check(textures.veto(rgba,1200,688,pitch,4,0,1200) == (i==1), "two shifted labels required");
+            check(textures.classify(rgba,1200,688,pitch,4,0,1200) ==
+                    (i==1 ? OverlayTextures.Match.DETAIL : OverlayTextures.Match.CLEAR), "two shifted labels required");
         }
         org.json.JSONArray banner = rows.getJSONArray(rows.length()-1);
         byte[] image = java.util.Base64.getDecoder().decode(banner.getString(9));
@@ -98,7 +100,7 @@ public final class OverlayVisibilityRulesTest {
             int pos = (banner.getInt(2)+k/banner.getInt(3))*384+banner.getInt(1)+k%banner.getInt(3);
             for (int c=0; c<3; c++) center.put(pos*4+c, image[k]);
         }
-        check(textures.veto(center,384,216,384*4,4,0,384), "independent center banner");
+        check(textures.classify(center,384,216,384*4,4,0,384) == OverlayTextures.Match.POPUP, "independent center banner");
         rows.getJSONArray(0).put(3,9999);
         try {
             OverlayTextures.read(new ByteArrayInputStream(cfg.toString().getBytes(StandardCharsets.UTF_8)));
@@ -136,6 +138,7 @@ public final class OverlayVisibilityRulesTest {
             ctrl.onForegroundResumed(7, 1800 + loaded.frameStallMs);
             checkProtocolAllowed(ctrl, loaded, 1801 + loaded.frameStallMs);
             check(loaded.allowShopDuringTeammateOverview, "teammate overview allows independent shop");
+            check(loaded.paperMin == 210 && loaded.paperSat == 24, "exclude snow and balloon avenue");
             check(loaded.minMatchedPortraits == 2 && loaded.shopMinSlots == 3, "positive strong anchor minimums");
             check(loaded.frameStallMs >= 1500L && loaded.probeIntervalMs >= 150L, "sane timing bounds");
         }
@@ -362,6 +365,50 @@ public final class OverlayVisibilityRulesTest {
         check(selector.leftAllowed && !selector.shopAllowed, "asymmetric selector: " + selector.leftReason);
     }
 
+    private static void testOddFrameBoundsAndChannelOrder() {
+        OverlayVisibilityRules rules = OverlayVisibilityRules.defaults();
+        for (int[] size : new int[][]{{721, 676}, {321, 809}, {961, 381}}) {
+            int w = size[0], h = size[1], stride = w * 4 + 12;
+            ByteBuffer frame = ByteBuffer.allocate(stride * h);
+            paintCheckerTextures(frame, stride, w, h, 152, 138, 108, 26, false);
+            int limit = (h - 1) * stride + w * 4 - 1;
+            frame.limit(limit);
+            for (OverlayFrameVisibility.PixelOrder order : OverlayFrameVisibility.PixelOrder.values()) {
+                OverlayFrameVisibility.FrameVerdict v = OverlayFrameVisibility.evaluateFrame(frame, limit,
+                        w, h, stride, 4, order, 53, 7, 53, 7, false, false, 100, rules);
+                check(!"invalid_buffer".equals(v.vetoReason), "valid padded narrow/folded frame " + order);
+                check("invalid_buffer".equals(OverlayFrameVisibility.evaluateFrame(frame, limit-1,
+                        w, h, stride, 4, order, 0, 0, 0, 0, false, false, 100, rules).vetoReason), "truncated frame");
+            }
+            check(!AndroidOverlayGeometry.detectDetailBlueBar(frame, limit-1, w, h, stride, 4, 0), "short detail buffer");
+            check(OverlayFrameVisibility.occlusion(frame, w, h, stride, 0, 0, 0, 0, false, false, 100, rules)
+                    == OverlayOcclusion.CLEAR, "incomplete RGBA is not an occlusion");
+        }
+        for (boolean bgra : new boolean[]{false, true}) {
+            int w = 384, h = 216, stride = w * 4;
+            ByteBuffer frame = ByteBuffer.allocate(stride * h);
+            OverlayFrameVisibility.PixelOrder order = bgra ? OverlayFrameVisibility.PixelOrder.BGRA : OverlayFrameVisibility.PixelOrder.RGBA;
+            fillRect(frame, stride, w, h, 0, 0, w, h, 60, 60, 60, bgra);
+            fillRect(frame, stride, w, h, 201, 92, 260, 126, 230, 230, 230, bgra);
+            check("settlement_banner".equals(OverlayFrameVisibility.evaluateFrame(frame, frame.limit(), w, h,
+                    stride, 4, order, 0, 0, 0, 0, false, false, 100, rules).vetoReason), "plain banner " + order);
+            fillRect(frame, stride, w, h, 245, 92, 260, 126, 236, 192, 72, bgra);
+            check(!"settlement_banner".equals(OverlayFrameVisibility.evaluateFrame(frame, frame.limit(), w, h,
+                    stride, 4, order, 0, 0, 0, 0, false, false, 100, rules).vetoReason), "yellow reward " + order);
+        }
+        int w = 960, h = 540, stride = w * 4;
+        ByteBuffer frame = ByteBuffer.allocate(stride * h);
+        paintCheckerTextures(frame, stride, w, h, 152, 138, 108, 17, false);
+        fillRect(frame, stride, w, h, 0, 247, 9, 251, 12, 90, 145, false);
+        fillRect(frame, stride, w, h, 155, 253, 198, 258, 0, 159, 255, false);
+        check(!AndroidOverlayGeometry.detectDetailBlueBar(frame, frame.limit(), w, h, stride, 4, 0), "weak edge needs dark background");
+        fillRect(frame, stride, w, h, 0, 259, 350, 280, 38, 40, 44, false);
+        check(OverlayFrameVisibility.occlusion(frame, w, h, stride, 0, 0, 0, 0, false, false, 100, rules)
+                == OverlayOcclusion.BOTH, "960px short edge + strong label and dark background hides both");
+        fillRect(frame, stride, w, h, 185, 253, 198, 258, 38, 40, 44, false);
+        check(!AndroidOverlayGeometry.detectDetailBlueBar(frame, frame.limit(), w, h, stride, 4, 0), "weak edge needs strong label");
+    }
+
     private static void testFramePositiveAnchorsAndVetoes() {
         OverlayVisibilityRules rules = OverlayVisibilityRules.defaults();
         int w = 1920, h = 1080, stride = w * 4 + 32;
@@ -380,6 +427,15 @@ public final class OverlayVisibilityRulesTest {
                 0, 0, 0, 0, false, false, 100, rules);
             check(!v.globalVeto && v.leftAllowed && v.shopAllowed && v.matchedPortraitSlots >= 4 && v.matchedShopSlots == 4,
                 "prep board passes both left and shop positive anchors (bgra=" + bgra + ")");
+            if (!bgra) {
+                fillRect(prep, stride, w, h, 0, 505, 680, 620, 38, 40, 44, false);
+                fillRect(prep, stride, w, h, 0, 490, 310, 503, 12, 90, 145, false);
+                check(OverlayFrameVisibility.occlusion(prep,w,h,stride,0,0,0,0,false,false,100,rules)
+                        == OverlayOcclusion.CLEAR, "blue edge alone is not detail");
+                fillRect(prep, stride, w, h, 310, 502, 454, 539, 0, 159, 255, false);
+                check(OverlayFrameVisibility.occlusion(prep,w,h,stride,0,0,0,0,false,false,100,rules)
+                        == OverlayOcclusion.LEFT, "low HP detail keeps shelf");
+            }
         }
 
         // 2. Combat board (no shop, TV blink dark/off): L=1, S=0
@@ -413,6 +469,11 @@ public final class OverlayVisibilityRulesTest {
                 overview, overview.limit(), w, h, stride, 4, 0, 0, 0, 0, true, false, 100, rules);
             check(!vBlocked.globalVeto && !vBlocked.leftAllowed && vBlocked.shopAllowed,
                 "teammate overview with left-docked ribbon still allows independent shop");
+            check(OverlayFrameVisibility.occlusion(overview,w,h,stride,0,0,0,0,false,false,100,rules)
+                    == OverlayOcclusion.LEFT, "overview mask");
+            fillRect(overview, stride, w, h, 800, 550, 1100, 580, 220, 220, 220, false);
+            check(OverlayFrameVisibility.occlusion(overview,w,h,stride,0,0,0,0,false,false,100,rules)
+                    == OverlayOcclusion.BOTH, "confirmation on top of the shelf");
         }
 
         // 4. Global Gaussian Blur Modal (smooth blurred gradients top & bottom, even with exit/center blobs) -> globalVeto!

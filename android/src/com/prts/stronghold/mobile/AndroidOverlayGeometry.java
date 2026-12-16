@@ -843,7 +843,8 @@ final class AndroidOverlayGeometry {
         return r >= 48 && (r - g) >= 25 && (r - b) >= 25 && (10 * r) >= (18 * g) && (10 * r) >= (18 * b);
     }
     static boolean isDetailBlueBarPixel(int r, int g, int b) {
-        return b >= 165 && (b - r) >= 90 && g >= 85 && g <= 230 && r <= 95;
+        return (b >= 165 && b - r >= 90 && g >= 85 && g <= 230 && r <= 95)
+                || (b >= 130 && r <= 35 && g - r >= 52 && b - g >= 48 && b - r >= 110);
     }
     private static boolean hasDualSideDetailBlueRow(ByteBuffer buf, int limit, int w, int h, int rowStride, int pixelStride, int py, int offsetX, float xScale) {
         if (py < 0 || py >= h) return false;
@@ -876,6 +877,9 @@ final class AndroidOverlayGeometry {
     }
 
     static boolean detectDetailBlueBar(ByteBuffer buf, int limit, int w, int h, int rowStride, int pixelStride, int offsetX) {
+        if (buf == null || w <= 0 || h <= 0 || pixelStride < 3 || rowStride < (long) w * pixelStride) return false;
+        limit = Math.min(limit, buf.limit());
+        if ((h - 1L) * rowStride + (w - 1L) * pixelStride + 3 > limit) return false;
         int gameW = Math.max(1, w - Math.max(0, offsetX) * 2);
         float xScale = Math.min(gameW / 1920f, h / 1080f);
         float yScale = h / 1080f;
@@ -890,30 +894,61 @@ final class AndroidOverlayGeometry {
                 if (px < 0 || px >= w) continue;
                 int off = rowOff + px * pixelStride;
                 if (off + 2 >= limit) continue;
-                if (isDetailBlueBarPixel(buf.get(off) & 0xff, buf.get(off + 1) & 0xff, buf.get(off + 2) & 0xff)) rHit++;
+                if ((buf.get(off+2)&255) >= 165 && isDetailBlueBarPixel(buf.get(off) & 0xff, buf.get(off + 1) & 0xff, buf.get(off + 2) & 0xff)) rHit++;
                 rTot++;
             }
-            if (rTot < 6 || (rHit / (float) rTot) < 0.35f) continue;
+            if (rTot < 6) continue;
 
             // 头像描边和蓝色目标点在结算画面会共线；匹配无遮挡连续蓝条，
             // 或当自身第 3 席伴生条遮住中段时匹配贴左边沿且厚度 >= 6 ref-px 的双侧蓝条。
             int run = 0;
             boolean matched = false;
-            for (int i = 0; i < 24; i++) {
+            for (int i = 0; rHit >= rTot * 0.35f && i < 24; i++) {
                 int px = Math.round(offsetX + (20f + 680f * (i + 0.5f) / 24f) * xScale);
                 int off = rowOff + px * pixelStride;
                 if (px < 0 || px >= w || off + 2 >= limit) { run = 0; continue; }
-                if (isDetailBlueBarPixel(buf.get(off) & 0xff, buf.get(off + 1) & 0xff, buf.get(off + 2) & 0xff)) {
+                if ((buf.get(off+2)&255) >= 165 && isDetailBlueBarPixel(buf.get(off) & 0xff, buf.get(off + 1) & 0xff, buf.get(off + 2) & 0xff)) {
                     run++;
-                    if (run >= 8 && i >= 15 && i - run + 1 <= 10) { matched = true; break; }
+                    if (run >= 8 && i >= 15 && i - run + 1 <= 6) { matched = true; break; }
                 } else run = 0;
             }
-            if (!matched) {
+            if (!matched && rHit >= rTot * 0.35f) {
                 int py2 = Math.round((yRef + 6) * yScale);
                 matched = hasDualSideDetailBlueRow(buf, limit, w, h, rowStride, pixelStride, py, offsetX, xScale)
                         && hasDualSideDetailBlueRow(buf, limit, w, h, rowStride, pixelStride, py2, offsetX, xScale);
             }
-            if (!matched) continue;
+            // 残血时只剩贴边的短条，数值蓝标签位于其右下方。要求上下两行都有厚度，排除自绘头像边线。
+            float darkMin = matched ? 0.45f : 0.50f;
+            if (!matched) {
+                int edgeY = Math.round((yRef + 6) * yScale);
+                int labelY = Math.round((yRef + 12) * yScale);
+                int labelBottom = Math.round((yRef + 18) * yScale);
+                if (edgeY < 0 || edgeY >= h || labelY < 0 || labelY >= h || labelBottom < 0 || labelBottom >= h) continue;
+                int edge = 0;
+                for (int x = 5; x <= 29; x += 8) {
+                    int px = Math.round(offsetX + x * xScale);
+                    int off = rowOff + px * pixelStride;
+                    int below = edgeY * rowStride + px * pixelStride;
+                    if (px >= 0 && px < w && below + 2 < limit && (buf.get(off)&255) <= 45
+                            && (buf.get(off+2)&255) - (buf.get(off+1)&255) >= 45
+                            && isDetailBlueBarPixel(buf.get(off)&255, buf.get(off+1)&255, buf.get(off+2)&255)
+                            && isDetailBlueBarPixel(buf.get(below)&255, buf.get(below+1)&255, buf.get(below+2)&255)) edge++;
+                }
+                if (edge < 2) continue;
+                int label = 0;
+                for (int x = 200; x <= 700; x += 6) {
+                    int px = Math.round(offsetX + x * xScale);
+                    if (px < 0 || px >= w) continue;
+                    int off = labelY * rowStride + px * pixelStride;
+                    int below = labelBottom * rowStride + px * pixelStride;
+                    if (below + 2 < limit
+                            && isDetailBlueBarPixel(buf.get(off)&255, buf.get(off+1)&255, buf.get(off+2)&255)
+                            && isDetailBlueBarPixel(buf.get(below)&255, buf.get(below+1)&255, buf.get(below+2)&255)) label++;
+                }
+                // 960px 缩图的短条可能只剩两个边缘采样点，此时须同时有强数值标签和暗底。
+                if (label < (edge == 2 ? 12 : 9)) continue;
+                if (edge == 2) darkMin = 0.60f;
+            }
 
             int darkCnt = 0, darkTot = 0;
             for (int dy = 26; dy <= 58; dy += 16) {
@@ -930,7 +965,7 @@ final class AndroidOverlayGeometry {
                     darkTot++;
                 }
             }
-            if (darkTot >= 10 && (darkCnt / (float) darkTot) >= 0.45f) return true;
+            if (darkTot >= 10 && (darkCnt / (float) darkTot) >= darkMin) return true;
         }
         return false;
     }

@@ -1082,7 +1082,18 @@ test('PS_VIEWPORT_WATCHER_SCRIPT and createWin32ViewportWatcher cover v2 DPI awa
 
   // P1-4: index.html suppresses #app-startup synchronously before first paint for ?game-overlay=1 and ?hud=1
   const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-  assert.match(indexHtml, /game-overlay\|hud/);
+  assert.match(indexHtml, /<script src="%BASE_URL%js\/startup\.js"><\/script>/);
+  assert.doesNotMatch(indexHtml, /<script\s*>/);
+  const startup = fs.readFileSync(path.join(__dirname, '..', 'public/js/startup.js'), 'utf8');
+  for (const search of ['?game-overlay=1', '?hud=1', '?embedded=1&no-splash=1', '?overlay=1', '?companion=1']) {
+    const root = { dataset: {}, classList: new Set(), style: {} };
+    require('node:vm').runInNewContext(startup, {
+      document: { documentElement: root }, location: { search }, URLSearchParams, window: { PRTSLanHost: {} },
+    });
+    assert.equal(root.classList.has('prts-hud-transparent'), /game-overlay|hud/.test(search));
+    assert.equal(root.dataset.noSplash, search.includes('no-splash') ? '1' : undefined);
+    assert.equal(root.dataset.embedded, search.includes('embedded') ? '1' : undefined);
+  }
   assert.match(indexHtml, /html\.prts-hud-transparent #app-startup\s*\{\s*display:\s*none !important;/);
 
   if (process.platform === 'win32') {

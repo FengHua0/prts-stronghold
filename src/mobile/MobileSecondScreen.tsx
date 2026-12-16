@@ -803,7 +803,7 @@ export function MobileSecondScreen({
           )}
         </div>
 
-        <nav className="ms-nav" aria-label="无线副屏模块切换">
+        <nav className="ms-nav" aria-label="无线网页副屏模块切换">
           {tabs.map(item => {
             const Icon = item.icon;
             return (
@@ -867,8 +867,8 @@ export function MobileSecondScreen({
           <button
             type="button"
             className={`ms-act-btn is-exit${confirmExit ? ' is-confirming' : ''}`}
-            title={confirmExit ? '再次点击确认断开无线副屏' : '断开无线副屏并返回配对页'}
-            aria-label={confirmExit ? '再次点击确认断开无线副屏' : '断开无线副屏'}
+            title={confirmExit ? '再次点击确认断开无线网页副屏' : '断开无线网页副屏并返回配对页'}
+            aria-label={confirmExit ? '再次点击确认断开无线网页副屏' : '断开无线网页副屏'}
             onClick={() => {
               if (confirmExit) {
                 if (exitTimerRef.current !== null) {
@@ -1009,7 +1009,7 @@ export function MobileSecondScreen({
                     </>
                   ) : (
                     <p className="ms-pace-copy">
-                      纯净版实时战报副屏已就绪，进入卫戍对局后自动同步四席血量、漏怪兜底、本波出怪与首领伤害。
+                      纯净版无线网页副屏已就绪，进入卫戍对局后自动同步四席血量、漏怪兜底、本波出怪与首领伤害。
                     </p>
                   )}
                   {(bannedCovenants.length > 0 || bannedOperators.length > 0) && (

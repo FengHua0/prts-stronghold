@@ -53,18 +53,22 @@ final class OverlayTextures {
 
     // A single bright caption cannot veto the board. Require a primary and another
     // label, or a complete independent center banner. Scratch space is reused.
-    synchronized boolean veto(ByteBuffer pixels, int width, int height, int stride, int pixel, int left, int gameW) {
+    enum Match { CLEAR, DETAIL, POPUP }
+
+    synchronized Match classify(ByteBuffer pixels, int width, int height, int stride, int pixel, int left, int gameW) {
         double scale = Math.min(gameW / 1200.0, height / 675.0);
-        boolean primary = false, first = true;
+        boolean primary = false, first = true, detail = false;
         for (Patch patch : bank) {
             if (patch.banner) {
-                if (patch.match(pixels,width,height,stride,pixel,left,0,gameW/384.0,height/216.0)) return true;
+                if (patch.match(pixels,width,height,stride,pixel,left,0,gameW/384.0,height/216.0)) return Match.POPUP;
             } else if (first) {
                 first = false;
                 primary = patch.match(pixels,width,height,stride,pixel,left,height*0.5,scale,scale);
-            } else if (primary && patch.match(pixels,width,height,stride,pixel,left,height*0.5,scale,scale)) return true;
+            } else if (primary && !detail) {
+                detail = patch.match(pixels,width,height,stride,pixel,left,height*0.5,scale,scale);
+            }
         }
-        return false;
+        return detail ? Match.DETAIL : Match.CLEAR;
     }
 
     private static final class Patch {

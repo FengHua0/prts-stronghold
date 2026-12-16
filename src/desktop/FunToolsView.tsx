@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   Disc3,
+  Download,
   HardDrive,
   Music2,
   Play,
@@ -33,6 +34,7 @@ import { normalizeOperatorName } from './covenantBonds';
 import { DesktopDialog } from './DesktopDialog';
 import { StorageManagerPanel } from './StorageManagerPanel';
 import { TacticalEventSfxPanel } from './TacticalEventSfxPanel';
+import { exportRadioBundle, importRadioBundle, type RadioBundle } from './tacticalRadioBundle';
 import {
   BOSS_TOP1_HOLD_OPTIONS,
   OPERATOR_SLOT_METAS,
@@ -49,6 +51,7 @@ import {
   isSlotCustomized,
   operatorEntryKey,
   phaseDisplayLabel,
+  readRadioAudio,
   type OperatorRadioSlotKind,
   type RadioEventSlotId,
   type RadioOptionalSlotConfig,
@@ -109,6 +112,95 @@ function fmtBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '';
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function RadioTransfer({ radio }: { radio: TacticalRadioController }) {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [pending, setPending] = useState<RadioBundle | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const run = async (action: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await action();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '电台配置读写失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const download = () => run(async () => {
+    const bundle = await exportRadioBundle(radio.config, radio.eventSfx.config, await readRadioAudio());
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(bundle.zip);
+    link.download = `罗德岛电台-${new Date().toISOString().slice(0, 10)}.zip`;
+    try {
+      link.click();
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    }
+    const missing = bundle.missing.length ? `。已跳过缺失或损坏的音频：${bundle.missing.join('、')}` : '';
+    setNotice(`已触发导出下载（含 ${bundle.audio.size} 首音频 / ${(bundle.bytes / 1048576).toFixed(2)} MB），请在下载目录查看${missing}`);
+  });
+  const confirm = () => run(async () => {
+    if (!pending) return;
+    try {
+      await radio.importBundle(pending);
+      setNotice(`已导入电台配置和 ${pending.audio.size} 首音频`);
+    } finally {
+      setPending(null);
+    }
+  });
+  return (
+    <div className="d-radio-transfer">
+      <div className="d-radio-hold-seg" role="group" aria-label="阶段底曲播放模式">
+        {(['loop', 'once'] as const).map(mode => (
+          <button key={mode} type="button" aria-pressed={radio.config.playbackMode === mode}
+            onClick={() => radio.setPlaybackMode(mode)}>
+            {mode === 'loop' ? '循环播放' : '播完即停'}
+          </button>
+        ))}
+      </div>
+      <div className="d-radio-transfer-actions">
+        <input ref={fileInput} type="file" hidden accept=".zip,application/zip" onChange={e => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) void run(async () => setPending(await importRadioBundle(file)));
+        }} />
+        <button type="button" className="d-button d-small" disabled={busy} onClick={() => fileInput.current?.click()}>
+          <Upload size={14} />导入 ZIP
+        </button>
+        <button type="button" className="d-button d-small" disabled={busy} onClick={download}>
+          <Download size={14} />导出 ZIP
+        </button>
+      </div>
+      {(busy || error || notice) && <p role={error ? 'alert' : 'status'}>{busy ? '正在处理电台配置…' : error || notice}</p>}
+      {pending && (
+        <DesktopDialog title="覆盖本地电台配置和音频？" dialogClassName="d-radio-transfer-dialog"
+          onClose={() => { if (!busy) setPending(null); }}>
+          <p>阶段底曲 · {pending.radio.enabled ? '开启' : '关闭'} · {pending.radio.playbackMode === 'loop' ? '循环播放' : '播完即停'}</p>
+          {RADIO_SLOTS.map(({ id, title }) => {
+            const slot = pending.radio.slots[id];
+            return <div key={id}>{title}：{slot.enabled ? '' : '已关闭 · '}{slot.source === 'custom' ? slot.customName : getPresetMeta(slot.presetId).title}</div>;
+          })}
+          <p>事件曲 {Object.values(pending.radio.eventSlots).filter(isOptionalSlotValid).length} 首 · 干员专属曲 {pending.radio.operatorEntries.length} 人</p>
+          <p>{pending.eventSfx
+            ? `关键事件提示音 · ${pending.eventSfx.enabled ? '开启' : '关闭'} · 已选 ${Object.values(pending.eventSfx.rules).filter(r => r.enabled).length} 项`
+            : '旧包不含关键事件提示音，将保留现有提示音配置与音频。'}</p>
+          <p>本地音频 {pending.audio.size} 首 / {fmtBytes(pending.bytes) || '0 MB'}</p>
+          {pending.missing.length > 0 && <p>已清理缺失或损坏的音频引用：{pending.missing.join('、')}</p>}
+          <div className="d-radio-transfer-actions">
+            <button type="button" className="d-button" disabled={busy} onClick={() => setPending(null)}>取消</button>
+            <button type="button" className="d-button d-primary" disabled={busy} onClick={confirm}>{busy ? '导入中…' : '确认覆盖'}</button>
+          </div>
+        </DesktopDialog>
+      )}
+    </div>
+  );
 }
 
 function formatOptionalSlotDisplay(
@@ -599,6 +691,7 @@ export const FunToolsView = React.memo(function FunToolsView({ visible, radio }:
                 )
               )}
             </div>
+            <RadioTransfer radio={radio} />
           </section>
 
           {radio.error && (

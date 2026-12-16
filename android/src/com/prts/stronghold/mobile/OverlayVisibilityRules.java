@@ -278,7 +278,7 @@ final class OverlayVisibilityRules {
             new float[]{420f, 460f, 1500f, 740f},
             new float[]{200f, 38f, 90f, 112f},
             new float[]{10, 890, 275, 1075}, new float[]{1635, 810, 1915, 990},
-            new float[]{575, 470, 1345, 660}, new float[]{1005, 470, 1300, 650}, 0.045f, 0.58f, 0.55f, 140, 48,
+            new float[]{575, 470, 1345, 660}, new float[]{1005, 470, 1300, 650}, 0.045f, 0.58f, 0.55f, 210, 24,
             380, 12, 14, 5, 32
         );
     }

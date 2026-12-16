@@ -246,7 +246,7 @@ export default function WebCompanionApp() {
   useEscapeLayer(appearanceOpen, ESCAPE_PRIORITY.POPOVER, () => setAppearanceOpen(false));
 
   useEffect(() => {
-    document.title = `${PRODUCT_BRAND.shortName} · 无线战术副屏`;
+    document.title = `${PRODUCT_BRAND.shortName} · 无线网页副屏`;
   }, []);
 
   useEffect(() => {
@@ -1129,7 +1129,7 @@ export default function WebCompanionApp() {
     if (!hasData) return false;
     const summary = summarizeBattleReport(
       {
-        label: report.difficulty ? `无线副屏_${report.difficulty}` : '无线副屏实时战局',
+        label: report.difficulty ? `无线网页副屏_${report.difficulty}` : '无线网页副屏实时战局',
         seenAt: Date.now(),
       },
       report,
@@ -1235,13 +1235,13 @@ export default function WebCompanionApp() {
                   className="wc-appear-sheet"
                   role="dialog"
                   aria-modal="true"
-                  aria-label="无线副屏外观与字号设置"
+                  aria-label="无线网页副屏外观与字号设置"
                   onClick={e => e.stopPropagation()}
                 >
                   <header className="wc-appear-head">
                     <strong>
                       <Palette size={14} />
-                      <span>无线副屏外观与字号</span>
+                      <span>无线网页副屏外观与字号</span>
                     </strong>
                     <button
                       type="button"
@@ -1340,12 +1340,12 @@ export default function WebCompanionApp() {
           </>
         ) : (
           <div className="wc-pair-root" data-product={isLite ? 'telemetry' : 'full'}>
-            <main className="wc-pair-card" aria-label="无线战术副屏网页直连配对">
+            <main className="wc-pair-card" aria-label="无线网页副屏配对">
               <header className="wc-pair-head">
                 <div className="wc-pair-brand">
                   <span className="wc-pair-chip">{isLite ? 'LITE' : PRODUCT_BRAND.shortName}</span>
                   <div>
-                    <h1>无线战术副屏 · 网页直连</h1>
+                    <h1>无线网页副屏</h1>
                     <small>免安装客户端 · 支持 iPhone / iPad / 安卓浏览器实时同步</small>
                   </div>
                 </div>
@@ -1379,18 +1379,18 @@ export default function WebCompanionApp() {
                         <>
                           <strong>已连入加密房间 · 等待电脑端推送对局态势…</strong>
                           <small>
-                            端到端 AES-256-GCM 加密就绪（{cloudTransport === 'ws' ? '实时通道' : 'HTTPS 兼容通道'}），电脑端推送后将自动进入战术副屏
+                            端到端 AES-256-GCM 加密就绪（{cloudTransport === 'ws' ? '实时通道' : 'HTTPS 兼容通道'}），电脑端推送后将自动进入无线网页副屏
                           </small>
                         </>
                       ) : (
                         <>
-                          <strong>正在连接跨网加密战术副屏…</strong>
+                          <strong>正在通过跨网加密通道连接无线网页副屏…</strong>
                           <small>正在建立端到端加密通道并拉取对局态势…</small>
                         </>
                       )
                     ) : (
                       <>
-                        <strong>正在连接主机实时战术副屏…</strong>
+                        <strong>正在连接主机的无线网页副屏…</strong>
                         <small>正在校验安全配对码并拉取对局态势（{endpoint.host}:{endpoint.port}）</small>
                       </>
                     )}

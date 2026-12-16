@@ -173,6 +173,13 @@ public final class LanHostServerTest {
     }
 
     public static void main(String[] args) throws Exception {
+        check(java.util.Arrays.equals(GuideWebView.networkSettingsActions(false), new String[]{
+                "android.settings.WIFI_SETTINGS", "android.settings.WIRELESS_SETTINGS", "android.settings.SETTINGS"}),
+                "Wi-Fi opens Wi-Fi before general settings");
+        check(java.util.Arrays.equals(GuideWebView.networkSettingsActions(true), new String[]{
+                "android.settings.TETHER_SETTINGS", "com.android.settings.TetherSettings",
+                "android.settings.WIRELESS_SETTINGS", "android.settings.SETTINGS"}),
+                "hotspot tries tethering first and never routes to Wi-Fi");
         check(LanHostServer.isExcludedInterfaceName("tun0"), "exclude tun0");
         check(LanHostServer.isExcludedInterfaceName("rmnet0"), "exclude rmnet0");
         check(!LanHostServer.isExcludedInterfaceName("wlan0"), "keep wlan0");
