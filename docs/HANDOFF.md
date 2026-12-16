@@ -90,22 +90,22 @@ npm run build
 
 ## 4. 当前状态快照（七线分区看板 · 滚动覆写）
 
-- **最后更新**：2026-12-16 18:32（下班暂停同步；零源码改动、零对外发布，所有后台子代理已安全终止，`dist/` 留 `stronghold`）
+- **最后更新**：2026-12-16 19:47（Batch 9 降温与流畅度修复已合入、重编并上传测试线 OSS；零对外发布，所有后台任务已结束，`dist/` 留 `stronghold`）
 - **同步基线与进度**：
-  - `origin/main` 源码推进至 `74d29c1`（文档推进至 `5c9da66` → 本次交接提交）：**`v3.3.0` Batch 1–8 全部落地并通过 5 层单测 + 双端编译 + 离线全地图回放**（PC 466 帧 + 20 官图 0/20 误杀；Android 20 官图 0/20 误杀 + 1012 帧回放）。
-  - 私有测试线四端包已上传阿里云杭州 OSS `releases/test-v330-74d29c1-7bea2177/`（旧 3 批 12 文件 / `1001.12 MB` 已清零），用户正在真机/官服实测中；未碰线上公开通道、`README.md` 与 Git tag。
-  - 今日下班前已完成 **Android 发热根因 + 双端臃肿/流畅度只读排查**（详记 [docs/WORK_PLAN.md](WORK_PLAN.md) Batch 9），核心实锤：**`StrongholdVpnService.java:460-465` 建 TUN 未调 `setBlocking(true)`，导致 `runTunReader`（`:607-612`）在无包 `EAGAIN` 返回 `0` 时死循环空转单核**（自 `v3.2.5` 留存至今）。
+  - `origin/main` 源码推进至 `e78de69`：**`v3.3.0` Batch 1–9 全部落地并通过 5 层单测 + SDK 36 双产品编译 + 离线全地图回放**（TS 551 / Node 271 / Python 121 / Android Java 15 套全绿；20 官图 0/20 误杀）。
+  - 最新私有测试线四端包已上传阿里云杭州 OSS `releases/test-v330-e78de69-9c83508c/`（均过 IPv4 Range GET 206 + ETag + 魔数校验；旧批 `test-v330-74d29c1-7bea2177` 4 文件已删并验 `HEAD 404`）；未碰线上公开通道、`README.md` 与 Git tag。
+  - **Batch 9 已落盘 6 项**：① Android VPN `runTunReader` 改 `Os.poll` + 取消管道 + `5ms` 退避根治单核空转烧电；② 悬浮抽屉冷开跳过绿屏启动动画、热开 0ms 立即同步并保留白屏自愈；③ 回合 OCR 暂停即释放 `VirtualDisplay`/`ImageReader`/共享，保留选区并由用户主动重授权继续；④ PC 自动禁选 OCR 删后台全窗枚举后门（保留手动抓窗兜底）；⑤ `BattleCaptureState` 业务版本缓存 `jsonForLivePoll`（1200ms 计数限频）+ 轻量 `OverlayFrame` 节流延迟汇总；⑥ 无障碍避让兼容 Android 11（API 30 `1050ms` 限频与退避补拍）并在离局/切出释放 GPU 缓冲。
 - **七线实时态（01~08，全部空闲无运行中任务）**：
-  - **① `01｜总控 & 四端客户端`**：Batch 8 全 5 模块（PC 全地图视觉重构、HUD Ban 态盟约弹窗与微调、罗德岛电台播完即停与 `.zip` 导出导入、安卓无线网页副屏/去黑带/免绿屏/全地图遮挡、2 只星极精锐与全模式 DIY 牌库）已推私有测试线；Batch 9 发热/瘦身只读诊断已沉淀待拍板；本机 `release/v3.3.0/` 存最新四端产物（不入 Git）。
+  - **① `01｜总控 & 四端客户端`**：Batch 8–9 全部合入 `e78de69` 并推测试线 `releases/test-v330-e78de69-9c83508c/`；本机 `release/v3.3.0/` 存最新四端产物（不入 Git）。
   - **② `02｜网页广场 & 云端服务`**：`prts-stronghold-api`（`16755b5`）与 `plaza.prts325.top`（`0efb5b8`）稳定在线，空闲待命。
   - **③ `03｜阵容采编 & 图鉴运营`**：`2026-12-15` 已完成一轮北京 4 候选池清池（新增 2 套 + 升级 3 套，`pending_count: 0`、`reviewed_total: 60`），零源码污染，空闲待命。
   - **④ `04｜用户工单 & 社区反馈`**：工单 `tk-7d60f01b3ee3`（罗德岛电台播完即停/循环播放）与 GitHub Issue #2（UU/Clash 回环）代码均已落地 `v3.3.0` 测试线，待 `05` 正式发版时联动结单；空闲待命。
   - **⑤ `05｜发布总闸 & 集中推送`（未获拍板严禁推送）**：
     - **现网基线**：`v3.2.5` 正式版全四端在线（GitHub Release + Mirror酱 4 槽位 + 夸克网盘）；热更 PC `3.2.5-p4` / Android `3.2.5-p5`。
-    - **待发正式大版本候选**：`[涉原生底壳·待真机实测与发热修完后放行]` **`v3.3.0`**（基线 `74d29c1`，Android Full `vc=34` / Lite `vc=13` + Win64 Full/Lite；待补齐 Batch 9 发热/流畅度高优项、删临时 `docs/R4_AUDIT_HANDOFF.md`、联动结单 `tk-7d60f01b3ee3` 并同步更新 `README.md` 与 `.github/readme/`）。
+    - **待发正式大版本候选**：`[涉原生底壳·待真机/官服实测后放行]` **`v3.3.0`**（基线 `e78de69`，Android Full `vc=34` / Lite `vc=13` + Win64 Full/Lite；实测通过后删临时 `docs/R4_AUDIT_HANDOFF.md`、联动结单 `tk-7d60f01b3ee3` 并同步更新 `README.md` 与 `.github/readme/`）。
   - **⑥ `06｜需求预演 & 产品想法`**：无未完预演，空闲待命。
   - **⑦ `07｜宣发视频 & 物料制作`**：`v3.3.0` 正式宣发片（V3 终极版 · 可露希尔 `1.0×` 原声 60fps、封面、32 条 SRT、三平台文案）已渲染复核完毕（产物在仓外忽略目录，零源码污染），空闲待命。
 - **下次上班接续待办（按优先级）**：
-  1. **拍板并落盘 Batch 9 P0/P1 降温与流畅度修复**（见 [docs/WORK_PLAN.md](WORK_PLAN.md) Batch 9）：① `StrongholdVpnService` 补 `builder.setBlocking(true)` + `len==0` 退避（斩断头号 CPU 忙等发烫）；② 优化 `BattleCaptureState` 反应堆锁内快照/350ms `jsonForLivePoll` 轮询去重与 `CovenantScanService` 暂停释放虚拟屏；③ 评估 Android 11 截图限频兼容、PC 自动 OCR 二级枚举卡顿及 `OverlayService` 历史死链路瘦身。
-  2. **合入真机/官服实测反馈并出 `v3.3.0` 终审包**：收拢当前测试线实测问题，全部通过后移交 `05｜发布总闸` 正式发版（同步 README / Mirror酱 / 网页公告 / 工单结单）。
+  1. **收拢 `releases/test-v330-e78de69-9c83508c/` 真机/官服实测反馈**：重点验破 Android 开抓包温升与长局稳定性、红魔抽屉冷热开、Android 14+ 回合 OCR 暂停重授权、API 30/31+ 无障碍避让、PC 多地图描框/HUD 盟约/电台 ZIP 导出导入/自动 OCR 零微卡。
+  2. **真机全过则走 `05｜发布总闸` 正式发布 `v3.3.0`**（同步 README / Mirror酱 / GitHub Release / 网页公告 / 工单 `tk-7d60f01b3ee3` 结单）；第三梯队大文件拆分（`OverlayService.java` / `HudStripApp.tsx`）留待 `v3.3.x` 专项迭代。
   3. **周期运维提醒**：EdgeOne **`2027-01-03`** 前续费；**`2027-01-30`** 域名转回国内办 ICP 备案；`self-retrospective` `iteration_count = 7`（下次瘦身 `12`）。
