@@ -57,6 +57,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * PRTS 悬浮战术终端服务（HUD 2.0 · v9 三层零干扰架构）：
@@ -201,7 +202,7 @@ public class OverlayService extends Service {
         private final Object lock = new Object();
         private int generation;
         private long lastDispatchAtMs = -1L;
-        private T pendingItem;
+        private Supplier<T> pendingItem;
         private boolean flushScheduled;
 
         TelemetryThrottle(long windowMs, ThrottleScheduler scheduler, java.util.function.Consumer<T> consumer) {
@@ -211,7 +212,7 @@ public class OverlayService extends Service {
         }
 
         private void runTailFlush(int ticket) {
-            final T item;
+            final Supplier<T> item;
             synchronized (lock) {
                 if (ticket != generation) return;
                 flushScheduled = false;
@@ -220,29 +221,34 @@ public class OverlayService extends Service {
                 if (item == null) return;
                 lastDispatchAtMs = scheduler.nowMs();
             }
-            consumer.accept(item);
+            // 不持节流锁取抓包锁；取快照期间发生离局或新一轮抢发时丢弃旧尾帧。
+            T snapshot = item.get();
+            synchronized (lock) {
+                if (ticket != generation) return;
+            }
+            consumer.accept(snapshot);
         }
 
-        void submit(T item) {
-            if (item == null) return;
-            final T immediate;
+        void submit(Supplier<T> item, boolean urgent) {
             synchronized (lock) {
                 long now = scheduler.nowMs();
-                if (lastDispatchAtMs < 0L || now - lastDispatchAtMs >= windowMs) {
+                if (urgent || lastDispatchAtMs < 0L || now - lastDispatchAtMs >= windowMs) {
+                    generation++;
                     lastDispatchAtMs = now;
                     pendingItem = null;
-                    immediate = item;
+                    flushScheduled = false;
                 } else {
                     pendingItem = item;
                     if (!flushScheduled) {
                         flushScheduled = true;
                         long delay = Math.max(1L, windowMs - (now - lastDispatchAtMs));
-                        int ticket = ++generation;
+                        int ticket = generation;
                         scheduler.postDelayed(() -> runTailFlush(ticket), delay);
                     }
                     return;
                 }
             }
+            T immediate = item.get();
             scheduler.postImmediate(() -> consumer.accept(immediate));
         }
 
@@ -1834,29 +1840,9 @@ public class OverlayService extends Service {
         });
     }
 
-    static boolean urgentTelemetry(BattleCaptureState.TelemetrySnapshot a, BattleCaptureState.TelemetrySnapshot b) {
-        if (a == null || b == null || !b.inMatch() || a.currentRound != b.currentRound
-                || !java.util.Objects.equals(a.phase, b.phase) || a.selfSeat != b.selfSeat
-                || !a.selfOwnedCounts.equals(b.selfOwnedCounts) || !a.selfGoldenNames.equals(b.selfGoldenNames)
-                || a.selfShopGoods.size() != b.selfShopGoods.size()) return true;
-        for (int i = 0; i < a.selfShopGoods.size(); i++) {
-            BattleCaptureState.ShopGoodSnapshot x = a.selfShopGoods.get(i), y = b.selfShopGoods.get(i);
-            if (x.slot != y.slot || x.identifier != y.identifier || x.purchased != y.purchased || x.price != y.price
-                    || x.isEquip != y.isEquip || !java.util.Objects.equals(x.name, y.name)) return true;
-        }
-        return false;
-    }
-
-    static void updateTelemetrySnapshot(final BattleCaptureState.TelemetrySnapshot snap) {
-        frames.observe(snap);
-        if (snap == null || !snap.inMatch()) {
-            // Never let a coalesced live tail overwrite a settlement or a fast restart.
-            MainHolder.TELEMETRY_THROTTLE.reset();
-            mainHandler().post(() -> applyTelemetrySnapshotOnMain(snap));
-            return;
-        }
-        if (urgentTelemetry(liveTelemetry, snap)) MainHolder.TELEMETRY_THROTTLE.reset();
-        MainHolder.TELEMETRY_THROTTLE.submit(snap);
+    static void updateTelemetrySnapshot(BattleCaptureState.OverlayFrame frame, boolean urgent) {
+        frames.observe(frame);
+        MainHolder.TELEMETRY_THROTTLE.submit(BattleCaptureState::buildTelemetrySnapshot, urgent || !frame.inMatch());
     }
 
     private static void applyTelemetrySnapshotOnMain(final BattleCaptureState.TelemetrySnapshot incoming) {
@@ -1886,7 +1872,7 @@ public class OverlayService extends Service {
         if (active != null) {
             String nextPhaseKey = snap == null ? "" : (snap.currentRound + "|" + (snap.phase == null ? "" : snap.phase));
             if (!nextPhaseKey.equals(active.lastCompanionPhaseKey)) {
-                PrtsOcclusionAccessibilityService.reset();
+                PrtsOcclusionAccessibilityService.reset(snap == null || !snap.inMatch());
                 interruptVisualSampling();
                 shopVisibility.reset();
                 active.lastCompanionPhaseKey = nextPhaseKey;
@@ -4722,6 +4708,17 @@ public class OverlayService extends Service {
     private LinearLayout drawerNotice;
     private int drawerEpoch, blankRetries;
     private boolean drawerFailed;
+    static final class DrawerReadiness {
+        private boolean ready;
+        boolean canSyncNow(boolean hasNotice) { return ready && !hasNotice; }
+        boolean rendered() {
+            boolean first = !ready;
+            ready = true;
+            return first;
+        }
+        void reset() { ready = false; }
+    }
+    private final DrawerReadiness drawerReady = new DrawerReadiness();
     private final Runnable drawerTimeout = () -> {
         if (!expanded || panel == null || drawerFailed) return;
         if (++blankRetries <= 1) attachFreshWebView();
@@ -4741,6 +4738,7 @@ public class OverlayService extends Service {
         cancelDrawerCheck();
         WebView old = web;
         web = null;
+        drawerReady.reset();
         if (old != null) {
             if (drawerHost != null) drawerHost.removeView(old);
             try { old.destroy(); } catch (RuntimeException ignored) {}
@@ -4749,6 +4747,7 @@ public class OverlayService extends Service {
 
     private void showDrawerNotice(boolean failed) {
         cancelDrawerCheck();
+        drawerReady.reset();
         drawerFailed = failed;
         if (drawerNotice != null) drawerHost.removeView(drawerNotice);
         drawerNotice = new LinearLayout(this);
@@ -4803,6 +4802,8 @@ public class OverlayService extends Service {
         cancelDrawerCheck();
         if (!expanded || pickLayer != null || drawerFailed || web == null) return;
         web.invalidate();
+        // 热开先同步，异步探测仍保留超时重建，但不重复派发展开事件。
+        if (drawerReady.canSyncNow(drawerNotice != null)) syncReadyDrawer();
         mainHandler().postDelayed(drawerTimeout, 10000);
         mainHandler().postDelayed(drawerProbe, 120);
     }
@@ -4842,7 +4843,7 @@ public class OverlayService extends Service {
                             blankRetries = 0;
                             if (drawerNotice != null) drawerHost.removeView(drawerNotice);
                             drawerNotice = null;
-                            syncReadyDrawer();
+                            if (drawerReady.rendered()) syncReadyDrawer();
                             wakePanel(false);
                         }
                     });
@@ -4863,7 +4864,7 @@ public class OverlayService extends Service {
         try {
             web = GuideWebView.create(this, true, () -> {
                 if (generation == drawerGeneration && web != null) handleOverlayWebViewGone();
-            });
+            }, "", true);
             drawerHost.addView(web, 0, new FrameLayout.LayoutParams(-1, -1));
             if (!expanded) web.onPause();
         } catch (RuntimeException unavailable) {

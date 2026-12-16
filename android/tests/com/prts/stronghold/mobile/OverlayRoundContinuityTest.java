@@ -286,6 +286,15 @@ public final class OverlayRoundContinuityTest {
     }
 
     private static void testDrawerLifecycle() {
+        String url = GuideWebView.entryUrl(true, false, "", true);
+        check(url.contains("&overlay=1&no-splash=1") && !url.contains("embedded="), "drawer skips splash at first load");
+        check(!GuideWebView.entryUrl(false, true, "", false).contains("no-splash="), "main first launch kept");
+        OverlayService.DrawerReadiness drawer = new OverlayService.DrawerReadiness();
+        check(!drawer.canSyncNow(false) && drawer.rendered(), "cold drawer waits for first visual callback");
+        check(drawer.canSyncNow(false) && !drawer.rendered(), "warm drawer syncs immediately and only once");
+        check(!drawer.canSyncNow(true), "notice blocks warm sync");
+        drawer.reset();
+        check(!drawer.canSyncNow(false) && drawer.rendered(), "new renderer requires a fresh visual callback");
         int base = android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
                 | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;

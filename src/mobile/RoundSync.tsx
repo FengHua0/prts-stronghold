@@ -266,7 +266,11 @@ export function RoundSync({
       <p>在游戏对局中开启，框选只含回合数字的小区域。每 0.9 秒低耗检测一次，连续三次一致即同步；侧边抽屉不遮挡回合区时展开也能实时跟进。</p>
       <p className="m-muted">{scan?.message || '回合识别需要屏幕共享，停止同步后自动关闭。'}</p>
       {pending && <button className="m-primary m-wide" onClick={() => { onRound(pending); setPending(null); setMenu(false); }}>确认同步到 R{pending}</button>}
-      {enabled ? <div className="m-two-buttons"><button className="m-secondary" onClick={close}>停止同步</button>{scan.status === 'paused' && <button className="m-primary" onClick={() => { native?.resume(); setMenu(false); }}>继续自动跟进</button>}</div>
+      {enabled ? <div className="m-two-buttons">
+        <button className="m-secondary" onClick={close}>停止同步</button>
+        {scan.status === 'scanning' && <button className="m-secondary" onClick={() => native?.pause()}>暂停同步</button>}
+        {scan.status === 'paused' && <button className="m-primary" onClick={() => { native?.resume(); setMenu(false); }}>继续自动跟进</button>}
+      </div>
         : <button className="m-primary m-wide" disabled={!native} onClick={() => { setRegion(null); native?.start(); setMenu(false); }}>开启并框选回合</button>}
       {!native && <small>自动截屏仅在 Android 安装版可用。</small>}
     </section></div>}

@@ -8,7 +8,7 @@ final class OverlayFrameState {
     private long version = -1, firstLiveVersion = Long.MAX_VALUE;
     private long firstShopVersion;
     private boolean running;
-    private BattleCaptureState.TelemetrySnapshot retained;
+    private BattleCaptureState.OverlayFrame retained;
     private List<BattleCaptureState.ShopGoodSnapshot> retainedGoods;
     private int round, selfSeat, widestSlot;
     private String mode;
@@ -17,7 +17,7 @@ final class OverlayFrameState {
     void visibility(boolean visible) { sharedContentVisible = visible; }
     boolean visible() { return sharedContentVisible; }
 
-    synchronized void observe(BattleCaptureState.TelemetrySnapshot snap) {
+    synchronized void observe(BattleCaptureState.OverlayFrame snap) {
         if (snap != null && snap.stateVersion <= version) return;
         if (snap != null) version = snap.stateVersion;
         if (snap == null || !snap.inMatch() || !running) {
@@ -41,7 +41,7 @@ final class OverlayFrameState {
             if (snap.currentRound == retained.currentRound && snap.selfSeat == retained.selfSeat
                     && snap.selfHp == retained.selfHp && Objects.equals(snap.phase, retained.phase)
                     && snap.selfShopGoods.equals(retained.selfShopGoods)
-                    && snap.recentLogs.equals(retained.recentLogs)) return;
+                    && snap.latestLog == retained.latestLog) return;
             retained = null;
         }
         if (snap.currentRound <= 0 || snap.currentRound < round) {

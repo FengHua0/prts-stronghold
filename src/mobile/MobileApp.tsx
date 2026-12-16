@@ -1126,14 +1126,9 @@ export default function MobileApp(props: MobileAppProps) {
         const rawRound = window.PRTSRound?.getState?.();
         if (rawRound) {
           const scan = JSON.parse(rawRound) as { status?: string; round?: number };
-          if (scan?.status === 'scanning' && typeof scan.round === 'number' && scan.round >= 1) {
-            if (targetRound < scan.round) {
-              window.PRTSRound?.pause();
-            } else {
-              window.PRTSRound?.resume();
-            }
-          } else if (scan?.status === 'paused' && typeof scan.round === 'number' && scan.round >= 1 && targetRound >= scan.round) {
-            window.PRTSRound?.resume();
+          // 继续同步会重新申请系统共享，只能由用户在同步菜单主动发起。
+          if (scan?.status === 'scanning' && typeof scan.round === 'number' && targetRound < scan.round) {
+            window.PRTSRound?.pause();
           }
         }
       } catch {}

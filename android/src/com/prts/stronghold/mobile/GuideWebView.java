@@ -259,11 +259,15 @@ final class GuideWebView {
             }
             private WebResourceResponse empty(int status, String reason) { return new WebResourceResponse("text/plain", "UTF-8", status, reason, null, new ByteArrayInputStream(new byte[0])); }
         });
-        view.loadUrl("https://" + HOST + "/index.html?mobile=1&nativeUpdates=1" + (overlay ? "&overlay=1" : "")
-            + (context instanceof MainActivity && !overlay ? "&embedded=1" : "")
-            + (skipSplash ? "&no-splash=1" : "")
-            + (initialAction.isEmpty() ? "" : "&open=" + Uri.encode(initialAction)));
+        view.loadUrl(entryUrl(overlay, context instanceof MainActivity, initialAction, skipSplash));
         return view;
+    }
+
+    static String entryUrl(boolean overlay, boolean embedded, String initialAction, boolean skipSplash) {
+        return "https://" + HOST + "/index.html?mobile=1&nativeUpdates=1" + (overlay ? "&overlay=1" : "")
+            + (embedded && !overlay ? "&embedded=1" : "")
+            + (skipSplash ? "&no-splash=1" : "")
+            + (initialAction.isEmpty() ? "" : "&open=" + Uri.encode(initialAction));
     }
 
     private static final class UpdateBridge {
@@ -382,11 +386,14 @@ final class GuideWebView {
         RoundBridge(Context context) { this.context = context; }
         @JavascriptInterface public String getState() { return RoundScanState.json(); }
         @JavascriptInterface public String getPreview() { return RoundScanState.preview(); }
-        @JavascriptInterface public void start() {
+        @JavascriptInterface public void start() { requestCapture(false); }
+        @JavascriptInterface public void resume() { requestCapture(true); }
+        private void requestCapture(boolean resume) {
             main.post(() -> {
                 if (RoundScanState.is("permission") || RoundScanState.is("capturing") || RoundScanState.is("calibrating") || RoundScanState.is("scanning")) return;
+                String id = resume ? RoundScanState.requestResume() : RoundScanState.begin();
+                if (id == null) return;
                 if (CovenantScanState.permissionPending()) CovenantScanState.set("cancelled", "已切换到回合同步");
-                String id = RoundScanState.begin();
                 if (CovenantScanState.scanning()) CovenantScanState.finish("已切换到回合同步");
                 if (CovenantScanService.switchToRound(id)) return;
                 OverlayService.hideForRound();
@@ -398,7 +405,7 @@ final class GuideWebView {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS));
                     main.postDelayed(() -> {
                         if (RoundScanState.matches(id) && RoundScanState.is("permission") && !CapturePermissionActivity.isActive()) {
-                            RoundScanState.stop("系统拦截了后台截屏弹窗，请开启「后台弹出界面」权限或从主应用授权");
+                            RoundScanState.permissionFailed("系统拦截了后台截屏弹窗，请开启「后台弹出界面」权限或从主应用授权");
                             OverlayService.showAfterScan();
                             try {
                                 android.widget.Toast.makeText(context,
@@ -408,7 +415,7 @@ final class GuideWebView {
                         }
                     }, 5000L);
                 } catch (RuntimeException error) {
-                    RoundScanState.stop("无法打开截屏授权，请重试");
+                    RoundScanState.permissionFailed("无法打开截屏授权，请重试");
                     OverlayService.showAfterScan();
                 }
             });
@@ -424,12 +431,8 @@ final class GuideWebView {
             });
         }
         @JavascriptInterface public void pause() {
-            RoundScanState.pause();
+            CovenantScanService.pauseRound();
             OverlayService.setManualRoundFromBridge(true);
-        }
-        @JavascriptInterface public void resume() {
-            RoundScanState.resume();
-            OverlayService.setManualRoundFromBridge(false);
         }
         @JavascriptInterface public void stop() {
             main.post(CovenantScanService::stopRound);

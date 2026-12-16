@@ -121,6 +121,8 @@ public class CovenantScanService extends Service {
     private final Runnable roundCalibrateTimeout = () -> {
         if (!finished && "round".equals(activeMode) && RoundScanState.is("capturing")) {
             shutdown("等待游戏画面超时，请重新开启回合同步", true, false);
+        } else if (!finished && "round".equals(activeMode) && lastReceived == 0) {
+            pauseRound(scanId, "未收到共享画面，请重新授权后继续", () -> finishSession(true));
         }
     };
 
@@ -151,11 +153,28 @@ public class CovenantScanService extends Service {
         shutdown("屏幕共享已停止", false, false);
     }
 
+    static void pauseRound() {
+        CovenantScanService s = active;
+        if (s == null || s.finished || !"round".equals(s.activeMode)) return;
+        String id = s.scanId;
+        // JS 可能紧接着 getState；同步作废在途读数，只把原会话的资源回收交给主线程。
+        pauseRound(id, "已暂停同步并停止共享；继续时需重新授权，原框选区域已保留", () ->
+            s.mainHandler.post(() -> {
+                if (active == s && !s.finished && "round".equals(s.activeMode) && id.equals(s.scanId)) {
+                    s.finishSession(false);
+                }
+            }));
+    }
+
+    static void pauseRound(String id, String detail, Runnable endProjection) {
+        if (RoundScanState.pause(id, detail)) endProjection.run();
+    }
+
     static void stopRound() {
         CovenantScanService s = active;
         if (s != null && !s.finished && "round".equals(s.activeMode)) {
             s.shutdown("回合同步已停止", false, false);
-        } else if (RoundScanState.is("permission")) {
+        } else if (RoundScanState.is("permission") || RoundScanState.is("paused")) {
             RoundScanState.stop("回合同步已停止");
             OverlayService.clearStaleCaptureHide();
         }
@@ -327,8 +346,11 @@ public class CovenantScanService extends Service {
         lastFrame = 0;
         resetOcrPipelineOnModeSwitch();
         roundDetector.reset();
-        RoundScanState.set("capturing", "正在截取游戏画面用于框选回合数字…");
-        OverlayService.hideForRound();
+        lastReceived = 0;
+        OverlayService.setManualRoundFromBridge(false);
+        if (RoundScanState.projectionReady(sourceWidth, sourceHeight)) {
+            OverlayService.clearStaleCaptureHide();
+        } else OverlayService.hideForRound();
         updateNotification("round");
         mainHandler.postDelayed(roundCalibrateTimeout, 30000);
     }
@@ -368,9 +390,8 @@ public class CovenantScanService extends Service {
         if (old == null) return;
         old.setOnImageAvailableListener(null, null);
         // 等当前帧退出 try-with-resources，再释放其 ByteBuffer 的底层存储。
-        if (workerHandler != null && Looper.myLooper() != workerHandler.getLooper()
-                && workerHandler.post(old::close)) return;
-        old.close();
+        if (Looper.myLooper() == workerHandler.getLooper()) old.close();
+        else workerHandler.post(old::close); // onDestroy 在 release 之后才 quitSafely。
     }
 
     private void notifyProjectionStopped() {
@@ -387,7 +408,7 @@ public class CovenantScanService extends Service {
         display.resize(captureWidth, captureHeight, getResources().getDisplayMetrics().densityDpi);
         display.setSurface(reader.getSurface());
         health.reset(SystemClock.elapsedRealtime());
-        if ("round".equals(activeMode)) {
+        if ("round".equals(activeMode) && !RoundScanState.is("paused")) {
             mainHandler.removeCallbacks(roundCalibrateTimeout);
             mainHandler.postDelayed(roundCalibrateTimeout, 30000);
             RoundScanState.set("capturing", "屏幕尺寸已改变，请重新框选回合数字");
@@ -975,7 +996,7 @@ public class CovenantScanService extends Service {
                 if (finished || !isRoundMode() || !RoundScanState.matches(currentScanId)
                         || !RoundScanState.is("capturing") || generation != RoundScanState.generation()) return;
                 mainHandler.removeCallbacks(roundCalibrateTimeout);
-                RoundScanState.calibrate(preview);
+                RoundScanState.calibrate(preview, sourceWidth, sourceHeight);
                 OverlayService.showAfterScan();
             });
             return;
@@ -1056,17 +1077,24 @@ public class CovenantScanService extends Service {
 
     private void shutdown(String message, boolean error, boolean authLost) {
         if (finished) return;
-        finished = true;
         if (authLost) stopAuthLost = true;
         String mode = activeMode;
-        if ("round".equals(mode) && RoundScanState.matches(scanId)) RoundScanState.stop(message);
+        if ("round".equals(mode) && RoundScanState.matches(scanId)) {
+            if (error && RoundScanState.is("permission")) RoundScanState.permissionFailed(message);
+            else RoundScanState.stop(message);
+        }
         else if ("covenant".equals(mode) && CovenantScanState.matches(scanId)) {
             if (error) CovenantScanState.set("error", message);
             else CovenantScanState.finish(message);
         }
+        finishSession(shouldShowAfterStop(mode, authLost));
+    }
+
+    private void finishSession(boolean expand) {
+        finished = true;
         release();
         notifyProjectionStopped();
-        if (shouldShowAfterStop(mode, authLost)) OverlayService.showAfterScan();
+        if (expand) OverlayService.showAfterScan();
         else OverlayService.clearStaleCaptureHide();
         stopSelf();
     }

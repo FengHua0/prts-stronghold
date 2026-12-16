@@ -245,6 +245,15 @@ function buildCaptureBusinessSignature(state: MobileCaptureState): string {
   });
 }
 
+type CapturePoll = { raw: string; state: MobileCaptureState | null; signature: string };
+
+export function readMobileCapturePoll(bridge: NonNullable<Window['PRTSCapture']>, previous?: CapturePoll): CapturePoll {
+  const raw = bridge.getState() || '';
+  if (previous && previous.raw === raw) return previous;
+  const state = raw ? JSON.parse(raw) as MobileCaptureState : null;
+  return { raw, state, signature: state ? buildCaptureBusinessSignature(state) : '' };
+}
+
 export function buildMobileAutoSyncKey(next: MobileCaptureState): string {
   return `${next.matchSerial}|${next.bansConfirmed ? 1 : 0}|${next.round}|${(next.bannedCovenants || []).join(',')}|${(next.bannedOperators || []).join(',')}`;
 }
@@ -269,26 +278,19 @@ export function useMobileCaptureSync(
   }) => void,
 ) {
   const bridge = typeof window !== 'undefined' ? window.PRTSCapture : undefined;
-  const initialParsedRef = useRef<{ raw: string; state: MobileCaptureState | null } | null>(null);
-  if (initialParsedRef.current === null) {
-    if (!bridge) {
-      initialParsedRef.current = { raw: '', state: null };
-    } else {
-      try {
-        const raw = bridge.getState() || '';
-        initialParsedRef.current = { raw, state: raw ? (JSON.parse(raw) as MobileCaptureState) : null };
-      } catch {
-        initialParsedRef.current = { raw: '', state: null };
-      }
+  const lastPollRef = useRef<CapturePoll | null>(null);
+  if (lastPollRef.current === null) {
+    try {
+      if (bridge) lastPollRef.current = readMobileCapturePoll(bridge);
+    } catch {
+      // Wait for the next valid bridge response.
     }
+    lastPollRef.current ??= { raw: '', state: null, signature: '' };
   }
-  const initialParsed = initialParsedRef.current;
+  const initialParsed = lastPollRef.current;
   const [capture, setCapture] = useState<MobileCaptureState | null>(initialParsed.state);
   const visible = usePanelVisible();
   const lastSyncKey = useRef('');
-  const lastStateFingerprint = useRef(initialParsed.raw);
-  const lastParsedStateRef = useRef<MobileCaptureState | null>(initialParsed.state);
-  const lastBusinessSigRef = useRef(initialParsed.state ? buildCaptureBusinessSignature(initialParsed.state) : '');
   const lastCountersRef = useRef({
     packets: initialParsed.state?.packets ?? -1,
     messages: initialParsed.state?.messages ?? -1,
@@ -315,17 +317,13 @@ export function useMobileCaptureSync(
     if (!bridge) return;
     if (!force && !overlayRuntime && typeof document !== 'undefined' && document.hidden) return;
     try {
-      const raw = bridge.getState();
-      if (!force && raw === lastStateFingerprint.current) {
-        emitAutoSyncIfNeeded(lastParsedStateRef.current);
-        return;
-      }
-      lastStateFingerprint.current = raw;
-      const next = JSON.parse(raw) as MobileCaptureState;
-      lastParsedStateRef.current = next;
+      const reading = readMobileCapturePoll(bridge, lastPollRef.current ?? undefined);
+      const next = reading.state;
+      if (!next) return;
+      const businessChanged = reading.signature !== lastPollRef.current?.signature;
+      lastPollRef.current = reading;
       emitAutoSyncIfNeeded(next);
-      const businessSig = buildCaptureBusinessSignature(next);
-      const businessChanged = businessSig !== lastBusinessSigRef.current;
+      // LAN 可能先刷新原生计数；即使后续原文不变，窗口到期也要补上最后一次读数。
       const now = Date.now();
       const counterChanged =
         next.packets !== lastCountersRef.current.packets
@@ -333,7 +331,6 @@ export function useMobileCaptureSync(
       const counterDue = counterChanged && (now - lastCounterFlushRef.current >= 1200);
       if (!force && !businessChanged && !counterDue) return;
 
-      lastBusinessSigRef.current = businessSig;
       lastCountersRef.current = { packets: next.packets, messages: next.messages };
       lastCounterFlushRef.current = now;
       setCapture(next);
@@ -344,11 +341,10 @@ export function useMobileCaptureSync(
 
   useEffect(() => {
     if (!bridge || !visible) return;
-    emitAutoSyncIfNeeded(lastParsedStateRef.current);
     poll(false);
     const timer = window.setInterval(() => poll(false), 350);
     return () => window.clearInterval(timer);
-  }, [bridge, emitAutoSyncIfNeeded, poll, visible]);
+  }, [bridge, poll, visible]);
 
   const start = useCallback(() => {
     if (!bridge) return;

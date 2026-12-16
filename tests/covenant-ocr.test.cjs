@@ -3287,6 +3287,73 @@ test('real screenshot regression: a0f1f438 achieves 18/18 exact operator match &
   }
 });
 
+test('production window probe: Stage 2 OCR miss never enumerates windows; manual scan still can', async () => {
+  const std = buildStandardScreen(new Set(['炎', '聚合']));
+  const thumb = downsampleBgra(std.bgra, std.width, std.height, 320, 180);
+  for (const single of [true, false]) {
+    const handlers = new Map();
+    const mainFrame = { url: 'prts://app/' };
+    const webContents = { mainFrame, send: () => {} };
+    const captures = [];
+    const recognized = [];
+    let manual = false;
+    const ocr = installCovenantOcr({
+      mainWindow: { webContents, isDestroyed: () => false, getMediaSourceId: () => 'window:1:0' },
+      ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), removeHandler: ch => handlers.delete(ch) },
+      clipboard: { readImage: () => ({ isEmpty: () => true }) },
+      globalShortcut: null,
+      getGameWindowState: () => ({
+        detected: true, minimized: false, foreground: true, occluded: false, prtsFocused: false, prtsOccluded: false,
+      }),
+      getActiveUiDir: () => null,
+      warmupMs: 0,
+      getExcludedWindowHandles: () => ['2', '3'],
+      getGameDisplayId: () => '10',
+      getExcludedDisplayIds: () => [single ? '10' : '20'],
+      isSingleDisplay: () => single,
+      setHudTemporarilyHidden: () => false,
+      setGameOverlayTemporarilyHidden: () => false,
+      setMainWindowTemporarilyHidden: () => false,
+      desktopCapturer: {
+        getSources: async ({ types, thumbnailSize }) => {
+          captures.push([types, thumbnailSize.width]);
+          if (manual && types[0] === 'screen') return [];
+          const small = thumbnailSize.width === 320;
+          return [{
+            id: types[0] === 'window' ? 'window:77:0' : 'screen:0:0',
+            name: '明日方舟', display_id: '10',
+            thumbnail: {
+              isEmpty: () => false,
+              getSize: () => small ? thumbnailSize : { width: std.width, height: std.height },
+              toBitmap: () => small ? thumb : std.bgra,
+              toPNG: () => Buffer.from(types[0]),
+            },
+          }];
+        },
+      },
+      ocrRunner: {
+        recognizePng: async png => {
+          recognized.push(png.toString());
+          return { lines: manual ? std.lines : [] };
+        },
+        stop: () => {},
+      },
+    });
+    try {
+      await ocr.pollOnce();
+      assert.deepEqual(recognized, ['screen'], 'passed thumbnail gate and ran full-screen OCR');
+      assert.deepEqual(captures, [[['screen'], 320], [['screen'], 1920]]);
+      manual = true;
+      const result = await handlers.get('covenant-ocr-window')({ sender: webContents, senderFrame: mainFrame });
+      assert.deepEqual(captures.at(-1), [['window'], 1920]);
+      assert.equal(recognized.at(-1), 'window');
+      assert.equal(result.status, 'ready');
+    } finally {
+      ocr.dispose();
+    }
+  }
+});
+
 test('covenant-ocr skips desktopCapturer on idle/minimized game window, eliminates multi-display window fallback unless occluded, and applies adaptive backoff', async () => {
   const handlers = new Map();
   const mainFrame = { url: 'prts://app/' };

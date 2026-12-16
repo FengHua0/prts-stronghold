@@ -162,23 +162,17 @@
 
 ---
 
-## Batch 9（待审批 · 仅只读排查已沉淀，尚未改代码）· Android 发热根因与双端瘦身/流畅度优化
+## Batch 9 · `v3.3.0` 测试线 · Android 发热与双端流畅度
 
-> 2026-12-16 由 Neon + Astra MAX 交叉只读排查（基于 `HEAD 5c9da66`，下班暂停保存进度；所有项待用户拍板后再开工）。
+> 2026-12-16：用户确认合并第一、第二梯队，基于 `5e5e5f8` 实施。下列六项单测/编译已验，真机与官服未验；待主控抽审、提交和打包。Full `34` / Lite `13` 不变。
 
-### 一、Android 发热根因（实锤代码定位）
-- [ ] **[P0 · 发热头号真凶 — `v3.2.5` 就有且现版 `5c9da66` 仍在]** `StrongholdVpnService.java:460-465` 建立 TUN 时**未调用 `builder.setBlocking(true)`**（Android `VpnService.Builder` 默认非阻塞），而 `runTunReader`（`StrongholdVpnService.java:607-612`）在无包空读遇到 `EAGAIN` 返回 `0` 时直接 `continue` 死循环空转（`selectTimeout=1500ms` 只管 `prts-vpn-reactor` 线程，管不到 `prts-vpn-tun-in` 读线程！），导致只要开抓包即持续满载空跑单核 CPU。修复方向：启用 `builder.setBlocking(true)` 并保留 `len == 0` 极短安全退避。
-- [ ] **[P1 · 协议状态与轮询开销]** `BattleCaptureState.java:1113/1514/2817` 在 VPN 反应堆线程持类锁同步构建完整 `TelemetrySnapshot`（含全波次/双漏兜/Boss 快照），且 `OverlayService.java:1858` `urgentTelemetry()` 每次棋盘/商店变动都会 `reset()` 重置 `250ms` 节流；同时抽屉或主应用可见时 `MobileCapturePanel.tsx:349` 每 `350ms` 调 `jsonForLivePoll()`（`BattleCaptureState.java:3114-3198`）全量重拼 `round_lineups` + `allWaves` + `bossRounds`，因 `packets` 跳变导致字符串指纹几乎次次未命中并全量 `JSON.parse`。
-- [ ] **[P1 · 回合 OCR 暂停不释虚拟屏]** `GuideWebView.java:426-429` 手动开启回合 OCR 后点「暂停」仅改 `RoundScanState.pause()`，未释放 `CovenantScanService.java:353/565` 的 `VirtualDisplay`/`ImageReader`，SurfaceFlinger 持续推帧空转。
-- [ ] **[P2 · 无障碍截屏与系统限频]** `OverlayService.java:2241` 外点仅收到首按 `ACTION_OUTSIDE`，`OverlayOcclusion.java:7/25-29` 按末次点击 `+180ms/+550ms` 发起全屏 `takeScreenshot` + `HardwareRenderer.syncAndDraw()` GPU 回读；同时 Android 11（API 30）平台自带 `takeScreenshot` 限频，会直接挡住 `180/550ms` 正常时序下的第二次确认。
-- [ ] **[备注 · 之前版本已修项]** `v3.2.5` 原本的常驻 `MediaProjection` 录屏门禁、首启即建抽屉 WebView、抽屉收起仍跑轮询已在 `df78d1f` / `281fb10` / `2d0a58e` / `3babf4b` 修复；但上述 VPN `tunIn` 非阻塞忙等自 `v3.2.5` 一直留存至今，是“之前版本还很烧、测试版仍需重点核测”的头号原因。
+- [x] **#1 [P0 · Android VPN]** `StrongholdVpnService` 用 `Os.poll` 等待非阻塞 TUN 和取消管道，关停主动唤醒，空读退避 `5ms`，不改变反应堆写端和 TCP 保活策略。
+- [x] **#2 [P1 · Android 抽屉]** `OverlayService` 仅抽屉冷开跳启动动画，热开就绪且无遮挡即同步；保留异步探测、超时自愈、硬件加速、显隐停表和渲染进程重建。
+- [x] **#3 [P1 · Android 回合 OCR]** 暂停释放虚拟屏、读帧器和共享；保留进度与选区。主动继续才重新授权，拒绝可重试，尺寸变化重新框选，恢复无帧限时退出。
+- [x] **#4 [P1 · PC Full 自动禁选]** 生产带窗口探针时，整屏 OCR 未通过开局门控不再回退全窗枚举，手动识别保留窗口兜底。已测单屏、双屏第二阶段未命中及手动 IPC。
+- [x] **#5 [P1 · Android 协议与 LAN]** `jsonForLivePoll` 共享业务版本缓存，仅计数变化按 `1200ms` 刷新，完整导出保持精确。HUD 先观察轻量帧，`250ms` 窗口内只汇总放行帧；回合、阶段、离局、货架与己方棋子变化立即推，旧尾帧不可复活终局。
+- [x] **#6 [P2 · Android 避让]** API 30 截图最小间隔 `1050ms`，31+ 保留 `180/550ms` 及 `360ms` 下限。限频保留同次点击投票、最多补一次，离局和切出由截图线程回收 GPU 缓冲。
+- [x] **单测/编译**：`npm test` 0 失败（TS 551 通过、Node 271 通过 / 1 项因本地截图缺失跳过、Python 121 通过、Java 15 套通过）；SDK 36 `javac` Lite → Full；20 张官图默认与文件规则共 40 次回放，0/20 误杀；三端构建 Lite → 广场 → Full，`dist` 留 `stronghold`。
+- [ ] **真机/官服**：抓包空闲 CPU、取消耗时与长连接；红魔抽屉冷热开、崩溃恢复和停表；Android 14+ 暂停释放、重授权和旋转；API 30/31+ 避让和显存；高包频 HUD、LAN 和终局重连；Win11 多窗自动与手动 OCR。
 
-### 二、双端臃肿与过度防御拖慢流畅度（区分“真拖慢”vs“M1–M7 承重护栏不可删”）
-- [ ] **[Android 流畅度与死链路]**
-  - 抽屉冷开：`OverlayService.java:4864` 调 3 参 `GuideWebView.create(this, true, ...)` 漏传 `skipSplash = true`，导致悬浮抽屉首次冷开仍播 `BOOT.log` 启动动画；热开先显旧面但 `OverlayService.java:4807` 等 `120ms` 后才做 `probeDrawer` + `postVisualStateCallback` 与 `syncReadyDrawer`；
-  - 无障碍两帧避让（`OverlayOcclusion.java:7` `180/550ms`）导致详情/弹窗避让至少等 `~550ms`，且 Android 11（API 30）平台自带 `takeScreenshot` 限频会直接打断第二次确认；
-  - `OverlayService.java`（5,384 行）与 `OverlayVisibilityController` / `ShopVisibility` 保留大量解耦常态 `MediaProjection` 后的历史残留监控与 `800ms` `telemetryWatchdogTask` `measureScreen()` / `currentRules()` 空检，建议发版后再做结构瘦身（严格保留 M1.3 `View.GONE` 保活、M1.4 按需避让、M1.6 显隐停表与 M2 校准/系统栏护栏）。
-- [ ] **[PC 流畅度与防误判]**
-  - 自动禁选 OCR（`electron/covenant-ocr.cjs:3120-3121`）虽在 `captureForAutoPoll` 禁用了后台 `types:['window']`，但整屏 OCR `!validOpening` 时仍回退调 `captureGameOrScreen(false)` 触发全系统窗口枚举（Win11 耗时 `1.5–3.5s` 引发全局鼠标微卡），且手动识别在 `:3328-3330` `await pollPromise` 会被卡住排队；
-  - 真正让 PC 玩家感到等待的项集中在回焦保护（`FOCUS_SETTLE_GRACE_MS=450ms` + `SceneConfirm=2` 共约 `650–800ms`）、冷开商店首次定位（`ShopAnchor` `requiredHits=2` 约 `200–350ms`）与弱证据撤框确认（`hideConfirmTicks=2`）；而常被疑为拖慢的 `shopProtocolFallbackMs=1200ms`（`:3704`）与渲染端 `420/220ms` 宽限（`GameOverlayApp.tsx:153-154`）因现行 watcher 固定发 `sceneGuard:true`（`:2881`）实际不进入生产主路径（勿误删承重护栏）；`hud-overlay.cjs:424` Peek 按键默认为 `'off'`，仅用户主动开启时才会起第二份 `45ms` PowerShell 轮询。
-  - 下次接续可先按用户拍板直接修 P0（VPN `setBlocking(true)` + 退避）与高收益 P1，再决定是否做 `OverlayService` 结构减法。
+本批不做第三梯队大文件拆分、`800ms` 看门狗清理或 PC 回焦/视觉确认时序调整。

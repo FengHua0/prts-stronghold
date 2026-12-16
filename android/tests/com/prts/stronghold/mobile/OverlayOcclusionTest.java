@@ -17,7 +17,7 @@ public final class OverlayOcclusionTest {
             check(OverlayOcclusion.foreground(transientWindow, "own", "ime") == OverlayOcclusion.UNKNOWN, "ignore transient");
         }
         check(OverlayOcclusion.foreground("com.hypergryph.arknights.fake", "own", "ime") == OverlayOcclusion.OTHER, "exact package");
-        OverlayOcclusion gate = new OverlayOcclusion();
+        OverlayOcclusion gate = new OverlayOcclusion(31);
         check(!gate.leftHidden() && !gate.shopHidden(), "no authorization or samples required");
         check(gate.remaining(1000) == -1 && !gate.begin(1000), "no idle shots");
         gate.touch(0);
@@ -48,6 +48,28 @@ public final class OverlayOcclusionTest {
         gate.observe(OverlayOcclusion.BOTH);
         gate.reset();
         check(!gate.leftHidden() && !gate.shopHidden(), "revocation fails open");
+        OverlayOcclusion api30 = new OverlayOcclusion(30);
+        api30.touch(0);
+        check(api30.begin(180), "API 30 first sample");
+        api30.finish();
+        check(!api30.observe(OverlayOcclusion.BOTH), "one vote is insufficient");
+        check(!api30.begin(550) && !api30.begin(1229) && api30.begin(1230), "API 30 waits 1050 ms");
+        check(api30.retryAfterLimit(1240), "system limit reschedules second shot");
+        api30.finish();
+        check(!api30.begin(2289) && api30.begin(2290), "retry backs off from failure callback");
+        api30.finish();
+        check(api30.observe(OverlayOcclusion.BOTH) && api30.shopHidden() && api30.remaining(5000) == -1,
+                "rescheduled second shot preserves first vote without an extra shot");
+        api30.touch(2300);
+        check(!api30.begin(3339) && api30.begin(3340), "API 30 throttle spans taps");
+        check(api30.retryAfterLimit(3340), "first sample may be rate limited too");
+        api30.finish();
+        check(api30.begin(4390), "first sample retried");
+        api30.finish();
+        check(api30.begin(5440) && !api30.retryAfterLimit(5440), "second retained, retries capped per tap");
+        api30.finish();
+        api30.reset();
+        check(api30.remaining(9000) == -1 && !api30.leftHidden(), "no background retry after reset");
         ByteBuffer blank = ByteBuffer.allocate(640 * 360 * 4);
         check(OverlayFrameVisibility.occlusion(blank, 640, 360, 640 * 4, 0, 0, 0, 0,
                 false, false, 100, OverlayVisibilityRules.defaults()) == OverlayOcclusion.CLEAR, "unavailable screenshot");

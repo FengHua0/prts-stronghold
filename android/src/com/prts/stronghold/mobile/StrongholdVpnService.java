@@ -21,8 +21,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructPollfd;
 import android.widget.Toast;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.net.Inet4Address;
@@ -48,6 +51,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 /**
  * 免 Root 本机回环分流 VpnService：
@@ -102,7 +106,7 @@ public final class StrongholdVpnService extends VpnService {
 
     private static final class TunnelRun {
         final ParcelFileDescriptor tunFd;
-        final FileInputStream tunIn;
+        volatile ParcelFileDescriptor cancelWriter;
         final FileOutputStream tunOut;
         final Selector selector;
         final ConcurrentLinkedQueue<byte[]> inboundPackets = new ConcurrentLinkedQueue<>();
@@ -119,9 +123,16 @@ public final class StrongholdVpnService extends VpnService {
 
         TunnelRun(ParcelFileDescriptor tunFd, Selector selector) {
             this.tunFd = tunFd;
-            this.tunIn = new FileInputStream(tunFd.getFileDescriptor());
             this.tunOut = new FileOutputStream(tunFd.getFileDescriptor());
             this.selector = selector;
+        }
+
+        void closeTun() {
+            open = false;
+            // 关闭管道写端唤醒 poll，不依赖其他线程 close(TUN) 能中断内核读等待。
+            ParcelFileDescriptor cancel = cancelWriter;
+            try { if (cancel != null) cancel.close(); } catch (IOException ignored) {}
+            try { tunFd.close(); } catch (IOException ignored) {}
         }
     }
 
@@ -161,8 +172,7 @@ public final class StrongholdVpnService extends VpnService {
             TunnelRun run = s.currentRun;
             s.currentRun = null;
             if (run != null) {
-                run.open = false;
-                try { run.tunFd.close(); } catch (Throwable ignored) {}
+                try { run.closeTun(); } catch (Throwable ignored) {}
             }
         }
     }
@@ -459,6 +469,7 @@ public final class StrongholdVpnService extends VpnService {
         try {
             Builder builder = new Builder()
                 .setSession(getString(R.string.app_name) + " 抓包")
+                .setBlocking(false) // 同一描述符还供反应堆写包，仅在读线程 poll 等待。
                 .setMtu(MTU)
                 .addAddress(TUN_ADDRESS, 32)
                 .addRoute("0.0.0.0", 0);
@@ -585,10 +596,9 @@ public final class StrongholdVpnService extends VpnService {
         unregisterPhysicalNetworkMonitor();
         if (active == this) active = null;
         if (run != null) {
-            run.open = false;
+            run.closeTun();
             clearBoundedQueue(run.inboundPackets, run.inboundQueueSize);
             try { run.selector.wakeup(); } catch (Exception ignored) {}
-            try { run.tunFd.close(); } catch (IOException ignored) {}
         }
         if (finalMessage != null) {
             BattleCaptureState.setStatus(false, finalStatus != null ? finalStatus : "idle", finalMessage);
@@ -601,22 +611,51 @@ public final class StrongholdVpnService extends VpnService {
         }
     }
 
+    interface TunRead {
+        int awaitPacket() throws IOException, ErrnoException;
+    }
+
+    static int nextTunPacket(BooleanSupplier active, TunRead input)
+            throws IOException, ErrnoException, InterruptedException {
+        while (active.getAsBoolean()) {
+            int len = input.awaitPacket();
+            if (!active.getAsBoolean()) break;
+            if (len != 0) return len;
+            Thread.sleep(5L); // 即使驱动反复报可读但空读，也不能忙等。
+        }
+        return -1;
+    }
+
+    private static int pollTun(StructPollfd[] fds, byte[] buf) throws IOException, ErrnoException {
+        try {
+            if (Os.poll(fds, 1500) == 0) return 0;
+            if (fds[1].revents != 0 || (fds[0].revents & OsConstants.POLLIN) == 0) return -1;
+            return Os.read(fds[0].fd, buf, 0, buf.length);
+        } catch (ErrnoException e) {
+            if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR) return 0;
+            throw e;
+        }
+    }
+
     private void runTunReader(TunnelRun run) {
         byte[] buf = new byte[PacketCodec.MAX_IPV4_LENGTH];
         try {
-            while (run.open && currentRun == run) {
-                int len = run.tunIn.read(buf);
-                if (len <= 0) {
-                    if (len < 0) break;
-                    continue;
-                }
-                if (run.inboundQueueSize.get() >= MAX_INBOUND_QUEUE) {
-                    continue;
-                }
-                byte[] copy = new byte[len];
-                System.arraycopy(buf, 0, copy, 0, len);
-                if (offerBoundedPacket(run.inboundPackets, run.inboundQueueSize, copy, MAX_INBOUND_QUEUE)) {
-                    run.selector.wakeup();
+            ParcelFileDescriptor[] cancel = ParcelFileDescriptor.createPipe();
+            try (ParcelFileDescriptor readEnd = cancel[0]; ParcelFileDescriptor writeEnd = cancel[1]) {
+                run.cancelWriter = writeEnd;
+                StructPollfd[] fds = {new StructPollfd(), new StructPollfd()};
+                fds[0].fd = run.tunFd.getFileDescriptor();
+                fds[1].fd = readEnd.getFileDescriptor();
+                fds[0].events = fds[1].events = (short) OsConstants.POLLIN;
+                BooleanSupplier active = () -> run.open && currentRun == run;
+                TunRead input = () -> pollTun(fds, buf);
+                int len;
+                while ((len = nextTunPacket(active, input)) > 0) {
+                    if (run.inboundQueueSize.get() >= MAX_INBOUND_QUEUE) continue;
+                    byte[] copy = Arrays.copyOf(buf, len);
+                    if (offerBoundedPacket(run.inboundPackets, run.inboundQueueSize, copy, MAX_INBOUND_QUEUE)) {
+                        run.selector.wakeup();
+                    }
                 }
             }
         } catch (Throwable ignored) {

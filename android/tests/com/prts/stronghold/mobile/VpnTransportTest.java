@@ -26,6 +26,7 @@ public final class VpnTransportTest {
     }
 
     public static void main(String[] args) throws Exception {
+        testTunWait();
         TcpSession flow = session(20, null);
         java.util.List<TcpSession> flows = Arrays.asList(flow);
         check(selectTimeout(flows, 0) == 200, "connecting");
@@ -47,6 +48,32 @@ public final class VpnTransportTest {
         testTimeoutsAndEviction();
         testDatagrams();
         System.out.println("PASS VpnTransportTest (" + checks + " checks)");
+    }
+
+    private static void testTunWait() throws Exception {
+        int[] reads = {0};
+        long start = System.nanoTime();
+        int len = nextTunPacket(() -> true, () -> ++reads[0] <= 4 ? 0 : 120);
+        check(len == 120 && reads[0] == 5 && System.nanoTime() - start >= 12_000_000L,
+            "repeated empty reads back off and recover");
+        check(nextTunPacket(() -> false, () -> { throw new AssertionError("read after stop"); }) == -1,
+            "cancel before entering poll");
+        java.util.concurrent.atomic.AtomicBoolean open = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.concurrent.CountDownLatch waiting = new java.util.concurrent.CountDownLatch(1);
+        try (java.nio.channels.Selector selector = java.nio.channels.Selector.open()) {
+            java.util.concurrent.FutureTask<Integer> task = new java.util.concurrent.FutureTask<>(() ->
+                nextTunPacket(open::get, () -> {
+                    waiting.countDown();
+                    selector.select(1500);
+                    return 42;
+                }));
+            Thread reader = new Thread(task);
+            reader.start();
+            check(waiting.await(1, java.util.concurrent.TimeUnit.SECONDS), "reader entered wait");
+            open.set(false);
+            selector.wakeup();
+            check(task.get(500, java.util.concurrent.TimeUnit.MILLISECONDS) == -1, "cancel discards a late read");
+        }
     }
 
     private static ParsedPacket parsePacket(byte[] raw) {

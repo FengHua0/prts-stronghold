@@ -3070,7 +3070,7 @@ function installCovenantOcr({
           });
         }
 
-        // Stage 2：屏优先快路径抓 1080p（优先锁定 Stage 1 命中的屏幕），未命中时回退游戏窗口，后台轮询始终保持窗口可见。
+        // Stage 2：优先锁定 Stage 1 命中的屏幕，后台轮询始终保持窗口可见。
         const captured = await captureForAutoPoll(
           { width: 1920, height: 1080 },
           { preferredSourceKey: sourceKey, isFastRetry, isAutoSupplement, winInfo },
@@ -3116,8 +3116,8 @@ function installCovenantOcr({
         let result = evaluateRecognizedFrame(ocr.lines, bgra, size.width, size.height, evalOpts);
         let { canMergePartial, validOpening } = checkOpening(result);
 
-        // 若整屏抓帧未通过开局门控（例如右侧窗口化游戏被 0..80% 裁剪截断），立即回退抓取游戏窗口补救一次
-        if (!validOpening && !captured.isWindow) {
+        // 与 captureForAutoPoll 同一约束：只有没有窗口探针的旧入口才允许自动抓窗。
+        if (!validOpening && !captured.isWindow && typeof getGameWindowState !== 'function') {
           const winFallback = await captureGameOrScreen(false, { width: 1920, height: 1080 });
           if (disposed || !autoPollEnabled || mainWindow.isDestroyed() || seqAtStart !== manualRequestSeq) return;
           if (winFallback) {

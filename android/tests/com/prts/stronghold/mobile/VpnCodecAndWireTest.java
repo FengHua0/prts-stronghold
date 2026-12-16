@@ -997,7 +997,7 @@ public final class VpnCodecAndWireTest {
         }
         check(isActiveBond(BattleCaptureState.getSeatBonds(3), "炎", 3), "炎=3 activates");
 
-        // 11. 校验 StrongholdVpnService 有界入站队列保护与 OverlayService 100ms 合并节流
+        // 11. 校验 StrongholdVpnService 有界入站队列保护与 OverlayService 合并节流
         java.util.concurrent.ConcurrentLinkedQueue<byte[]> vpnQ = new java.util.concurrent.ConcurrentLinkedQueue<>();
         java.util.concurrent.atomic.AtomicInteger vpnQSize = new java.util.concurrent.atomic.AtomicInteger(0);
         for (int i = 0; i < StrongholdVpnService.MAX_INBOUND_QUEUE; i++) {
@@ -1033,14 +1033,14 @@ public final class VpnCodecAndWireTest {
             },
             rendered::add
         );
-        throttle.submit("F1");
+        throttle.submit(() -> "F1", false);
         check(rendered.size() == 1 && "F1".equals(rendered.get(0)), "first frame renders immediately at t=0");
         clock[0] = 15L;
-        throttle.submit("F2");
+        throttle.submit(() -> { throw new AssertionError("coalesced F2 was built"); }, false);
         clock[0] = 45L;
-        throttle.submit("F3");
+        throttle.submit(() -> { throw new AssertionError("coalesced F3 was built"); }, false);
         clock[0] = 90L;
-        throttle.submit("F4");
+        throttle.submit(() -> "F4", false);
         check(rendered.size() == 1 && delayedTasks.size() == 1 && delayedAt.get(0) == 250L,
             "burst schedules single trailing flush at t=250");
         clock[0] = 250L;
@@ -1049,14 +1049,27 @@ public final class VpnCodecAndWireTest {
 
         // New window burst followed by leading-edge takeover before delayed task runs
         clock[0] = 260L;
-        throttle.submit("F5");
+        throttle.submit(() -> { throw new AssertionError("stale F5 was built"); }, false);
         check(rendered.size() == 2 && delayedTasks.size() == 2 && delayedAt.get(1) == 500L,
             "F5 inside new window scheduled for t=500");
         clock[0] = 515L;
-        throttle.submit("F6");
+        throttle.submit(() -> "F6", false);
         delayedTasks.get(1).run(); // stale delayed flush must be no-op
         check(rendered.equals(Arrays.asList("F1", "F4", "F6")), "leading-edge F6 supersedes stale F5 without duplicate flush: " + rendered);
+        throttle.submit(() -> { throw new AssertionError("settlement revived a queued tail"); }, false);
+        throttle.submit(() -> "end", true);
+        throttle.submit(() -> "R1", true);
+        delayedTasks.get(2).run();
+        check(rendered.equals(Arrays.asList("F1", "F4", "F6", "end", "R1")), "end and restart preempt pending tail");
+        throttle.submit(() -> {
+            throttle.submit(() -> "stop", true);
+            return "interrupted";
+        }, false);
+        delayedTasks.get(3).run();
+        check(rendered.get(rendered.size() - 1).equals("stop") && !rendered.contains("interrupted"),
+            "stop during snapshot construction supersedes in-flight tail");
 
+        testLivePollCache();
         testDownstreamWindowAndResets();
         testBossMilestonesAndSceneBonds();
         testRealtimeFrames();
@@ -1099,6 +1112,58 @@ public final class VpnCodecAndWireTest {
             out.write(new byte[7]);
         }
         BattleCaptureState.accept(singleFrame(1, wrapFrame(310, bytes.toByteArray())), now);
+    }
+
+    private static void testLivePollCache() throws Exception {
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.setStatus(true, "running", "capture");
+        sceneAt(1, 3, 1000);
+        runtimeAt(2, 3, 1, 1001);
+        String first = BattleCaptureState.jsonForLivePoll(1001);
+        org.json.JSONObject baseline = new org.json.JSONObject(first);
+        check(baseline.similar(snapshot()), "live polling and full report agree before prep trace");
+        long version = BattleCaptureState.getStateVersion();
+        for (int i = 0; i < 500; i++) {
+            BattleCaptureState.notePacket();
+            if (i % 10 == 0) runtimeAt(2, 3, 1, 1002 + i);
+        }
+        check(version == BattleCaptureState.getStateVersion(), "repeated 310 and packets are counters only");
+        check(first == BattleCaptureState.jsonForLivePoll(2200), "same cached string before 1200ms");
+        org.json.JSONObject full = snapshot();
+        check(full.getInt("packets") == baseline.getInt("packets") + 500
+            && full.getInt("messages") == baseline.getInt("messages") + 50, "full export always gets exact counters");
+        String counters = BattleCaptureState.jsonForLivePoll(2201);
+        check(new org.json.JSONObject(counters).similar(full), "counter flush retains every business field");
+        check(counters == BattleCaptureState.jsonForLivePoll(5000), "no periodic rebuild when nothing changed");
+        BattleCaptureState.notePacket();
+        runtimeAt(3, 3, 1, 5001);
+        org.json.JSONObject ready = new org.json.JSONObject(BattleCaptureState.jsonForLivePoll(5001));
+        check(ready.getJSONObject("player_game_states").getInt("1") == 3 && ready.similar(snapshot()),
+            "ready state bypasses counter window");
+        sceneAt(1, 4, 5002);
+        String battle = BattleCaptureState.jsonForLivePoll(5002);
+        check("self".equals(new org.json.JSONObject(battle).getString("phase")), "phase advances immediately");
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(1, 0, 90, -1, 0, -1))), 5002);
+        check(battle == BattleCaptureState.jsonForLivePoll(5002), "ordinary step keeps the cached report");
+        sceneAt(2, 3, 5003);
+        check(new org.json.JSONObject(BattleCaptureState.jsonForLivePoll(5003)).getInt("round") == 2, "new round bypasses cache");
+        BattleCaptureState.noteGameConnectionClosed();
+        String end = BattleCaptureState.jsonForLivePoll(5003);
+        check("end".equals(new org.json.JSONObject(end).getString("phase")), "same-tick disconnect invalidates poll");
+        BattleCaptureState.notePacket();
+        check(end == BattleCaptureState.jsonForLivePoll(5004), "late packet cannot restore old live report");
+        sceneAt(1, 3, 5005);
+        String restarted = BattleCaptureState.jsonForLivePoll(5005);
+        check("prep".equals(new org.json.JSONObject(restarted).getString("phase")), "restart preempts ended cache");
+        sceneAt(1, 8, 5005);
+        org.json.JSONObject finished = new org.json.JSONObject(BattleCaptureState.jsonForLivePoll(5005));
+        check("end".equals(finished.getString("phase")) && finished.similar(snapshot()), "302 end bypasses live cache");
+        BattleCaptureState.setStatus(false, "idle", "stopped");
+        org.json.JSONObject stopped = new org.json.JSONObject(BattleCaptureState.jsonForLivePoll());
+        check(!stopped.getBoolean("running") && "stopped".equals(stopped.getString("message"))
+            && "idle".equals(stopped.getString("status")), "bridge and LAN entry sees stop immediately");
+        BattleCaptureState.resetMatch();
+        check(new org.json.JSONObject(BattleCaptureState.jsonForLivePoll()).getInt("round") == 0, "reset clears cached match");
     }
 
     private static void testPrepPace() throws Exception {

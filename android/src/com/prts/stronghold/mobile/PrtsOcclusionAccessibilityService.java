@@ -68,7 +68,7 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
             }
         } finally { node.discardDisplayList(); }
     }
-    private final OverlayOcclusion gate = new OverlayOcclusion();
+    private final OverlayOcclusion gate = new OverlayOcclusion(Build.VERSION.SDK_INT);
     private int foreground = OverlayOcclusion.UNKNOWN;
     private volatile long epoch;
     private long generation;
@@ -104,12 +104,16 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
         if (changeVisibility) OverlayService.onOcclusionServiceChanged(true);
     }
 
-    static void reset() {
+    static void reset() { reset(true); }
+
+    static void reset(boolean releaseBuffers) {
         PrtsOcclusionAccessibilityService s = connected;
         if (s == null) return;
         s.epoch++;
         s.main.removeCallbacks(s.probe);
         s.gate.reset();
+        // 与在途缩图串行，离局/切出后不再持有目标；下次点击时由 probe 懒建。
+        if (releaseBuffers) s.worker.execute(s::releaseTarget);
     }
 
     static void onGameTouch() {
@@ -144,7 +148,14 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
         int scale = OverlayService.currentExpectedUiScalePct();
         try {
             takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
-                @Override public void onFailure(int code) { complete(ticket, fit, -1); }
+                @Override public void onFailure(int code) {
+                    if (code == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && ticket == epoch
+                            && fit == OverlayService.currentFitGeneration() && ready()
+                            && gate.retryAfterLimit(SystemClock.uptimeMillis())) {
+                        gate.finish();
+                        schedule();
+                    } else complete(ticket, fit, -1);
+                }
                 @Override public void onSuccess(ScreenshotResult result) {
                     HardwareBuffer buffer = result.getHardwareBuffer();
                     if (ticket != epoch || fit != OverlayService.currentFitGeneration() || !ready()) {

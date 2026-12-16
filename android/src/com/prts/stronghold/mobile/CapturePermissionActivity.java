@@ -23,7 +23,7 @@ public class CapturePermissionActivity extends Activity {
     }
 
     private void fail(String message) {
-        if (isRound()) RoundScanState.stop(message);
+        if (isRound()) RoundScanState.permissionFailed(message);
         else CovenantScanState.set("cancelled", message);
         OverlayService.showAfterScan();
     }

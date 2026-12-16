@@ -10,6 +10,7 @@
 - **历史踩坑**：`OverlayVisibilityController` 设置 `requireVisualAnchorWhenIdle=true` + `safeDegradeOnAuthLost=true`，且 `CovenantScanService` 在 `standby` 态不关 `VirtualDisplay`/`ImageReader` 持续全屏抓帧。实测导致：① 未授权前左框完全不显示；② 锁定校准后共享不关，手机持续发烫且系统通知栏常驻「正在共享或录制屏幕」隐藏其他应用通知详情；③ 手动停共享立刻掉框；④ 正常棋盘因像素亮度误判卡死「待确认」。
 - **涉事文件**：`android/.../OverlayVisibilityController.java`、`OverlayVisibilityRules.java`、`CovenantScanService.java`、`public/catalog/android-overlay-rules.json`。
 - **正确模式**：协议抓包是局内/阶段/货架的权威真相源，**常态 0 录屏直驱显示左框与商店框**；`MediaProjection` 仅作为「盟约 OCR 扫图」等瞬时任务按需拉起，任务结束立即 `projection.stop()` 销毁 `VirtualDisplay` 与 `ImageReader`。
+- **回合 OCR**：`GuideWebView.RoundBridge` 暂停不能只改状态，否则虚拟屏仍在推帧。先作废旧识别，再由 `CovenantScanService` 释放虚拟屏、经 `retireReader` 在读帧线程回收 `ImageReader` 并停止共享。Android 14+ 不能复用旧授权重建虚拟屏；仅用户点继续才重请授权。`RoundScanState` 分离授权请求和同步进度，拒绝可重试，同尺寸复用区域，尺寸变更重新框选。
 
 ### 1.2 严禁按 7 维精细像素（含 `rotation` / `top` / `bottom`）切分校准档案键
 - **历史踩坑**：`OverlayCalibrationState.Screen.key()` 使用 `w/h/left/right/top/bottom/rotation`，导致玩家左右翻转横屏（`rotation=1↔3`）或系统栏/小白条波动 1px 即命中空档案，表现为「每一把都要重新校准、没有记忆」。
@@ -20,10 +21,11 @@
 - **历史踩坑**：红魔 9 Pro+ 等机型上，未显式加 `FLAG_HARDWARE_ACCELERATED`，收起抽屉频繁 `removeView(panel)` 撕毁 Chromium `AwDrawFn` 且未对称 `onPause()/onResume()`，叠加悬浮窗 CSS `100dvh`，导致重展开常驻半透明空白，必须手动拖动/滑动才刷出画面；高压内存杀后台后若无 `onRenderProcessGone` 也会永久死白。
 - **涉事文件**：`android/.../OverlayService.java`、`GuideWebView.java`、`src/mobile/mobile.css`、`src/mobile/telemetryMobile.css`。
 - **正确模式**：统一带 `FLAG_HARDWARE_ACCELERATED`；对局内收起改为 `View.GONE` 保活 + `onPause/onResume` 对称（仅切出游戏/销毁才 `removeView`）；展开与撤遮罩后做受拖拽保护的原生 1px relayout 轻推 + Web 2-rAF 刷新；CSS 改为 `position: fixed; inset: 0; width: 100%; height: 100%`；补齐 `onRenderProcessGone` 安全重建。
+- **冷开与热开**：`OverlayService` 仅抽屉传 `skipSplash=true`。首个有效视觉回调后才可热开立即同步，保留异步探测与超时恢复；遮罩、渲染进程丢失和 WebView 重建都要清就绪标记，否则展开事件可能早于新页面监听器。
 
 ### 1.4 无障碍仅按点击补充遮挡判断，不接管协议与校准
 - **边界**：Android 11+ 的 `PrtsOcclusionAccessibilityService` 只订阅窗口状态变化，用前台包名控制切出收隐；截图只由顶栏（穿透锁定时用解锁钮）收到的外点触发。没有点击就没有截图，未开启、撤权和不可用画面均按协议显示。禁止读窗口节点、模拟操作、保存或上传帧。
-- **正确模式**：前台游戏局内、抽屉收起、未取点且有目标框时，从最近一次点击计时 `+180/+550ms`，单飞、间隔至少 `360ms`。只对同一次点击的两帧投票；切局、切阶段、旋转或退后台使旧采样失效。详情、弹窗命中时左标根视图和底框一起 `GONE` 并卸窗，恢复仍走协议。静帧回放验证检测器，不能替代 ROM 外点分发、耗电和实战时序实测。
+- **正确模式**：前台游戏局内、抽屉收起、未取点且有目标框时，`OverlayOcclusion` 从最近一次点击计时 `+180/+550ms`，单飞；API 30 两次至少间隔 `1050ms`，API 31+ 至少 `360ms`。系统限频拒绝不算一票，同次点击最多退避补一次。切局、切阶段、旋转或退后台使旧采样失效；离局或切出时由截图 worker 串行回收缩图缓冲，下次按需重建。按 `LEFT` / `BOTH` 区分商店卡详情和整屏弹窗，恢复仍走协议。静帧回放不能替代 ROM 外点分发、耗电和实战时序实测。
 
 ### 1.5 抽屉输入必须等系统窗口真正获焦
 - **根因**：等网页 `focusin` 才申请悬浮窗焦点，立刻 `showSoftInput` 时窗口可能尚未获焦，第一次点击只挪动光标。
@@ -58,6 +60,9 @@
 ### 2.5 官服 90% 商店和详情必须分开验
 - V3_1 卡面阶数和价格分处左上与右上，置灰、快捷键及已购槽会改变亮度。锁定坐标仍须验证商店存在；详情背后有货架时要检查最终遮挡掩码。详情蓝条的右端不能只按 100% 取样。
 
+### 2.6 自动禁选 OCR 的整屏复核也不能枚举窗口
+- `electron/covenant-ocr.cjs`：即使 `captureForAutoPoll` 只抓屏，`pollOnce` 的整屏 OCR 未通过门控时再抓窗，也会触发 Windows 全窗枚举并阻塞手动请求。生产注入 `getGameWindowState` 时两阶段都禁自动抓窗；手动保留窗口兜底。回归必须带生产探针，走到第二阶段 OCR 未命中。
+
 ---
 
 ## M3 · Android 本地 VPN 抓包栈与实时快照推送
@@ -67,12 +72,14 @@
 - **涉事文件**：`android/.../StrongholdVpnService.java`、`PacketCodec.java`。
 - **正确模式**：启用 `SO_KEEPALIVE`，健康连接空闲 `>= 600s` 才发 `FIN | ACK`，重新起算关闭等待时间，避免立刻回收后把对端 ACK 当孤立段复位。启动按物理网快照选出口，副网 `onAvailable` 只登记、不抢占；主网 `onLost` 才重选。TCP/UDP 均先 `protect()` 再 `bindSocket()`，绑定失败保留受保护的直连。
 - **协议边界**：复用 `ParsedPacket` 时逐包重置 SYN 选项，区分未提供 `WSCALE` 和 shift 为 0；双方 SYN 窗口都不缩放，后续按各自方向换算。乱序段先限接收窗再比较序号，排除半圈歧义；拒绝截断包和未重组的 IPv4 分片，不能把半包当整包确认。回归见 `android/tests/.../VpnTransportTest.java`，JVM 选网策略测试不能替代真机出口验证。
+- **TUN 空闲**：`StrongholdVpnService.runTunReader` 不受反应堆 `Selector` 约束，不能非阻塞空读后直接重试。读写共用 TUN，保留非阻塞写端；读端 `Os.poll` 同时等待 TUN 和取消管道，关停关闭管道写端唤醒，空读另做短退避。不要只靠跨线程关闭 TUN 中断阻塞读。
 - **长期备选**：若极端兼容问题仍存在，再评估 Apache-2.0/BSD 成熟用户态栈如 `lwIP`/`smoltcp`；`zdtun` 为 GPLv3，不可直接闭源合入。
 
 ### 3.2 备战帧更新 `pieceIds` 必须无条件触发浮层快照推送
 - **历史踩坑**：买到第 2 只同干员（如烈夏）后商店第 3 只未亮「差1追金」。`updateShopLevels` 旧逻辑未检测 `pieceIds` 变化，`runtime` 仅更新棋子时可能漏推。`preparation` 虽丢弃返回值，但 `shouldPushOverlay` 初值为 `true`，仅凭此不能断定实局漏推；还须核对自席、货架和持有量。
 - **涉事文件**：`android/.../BattleCaptureState.java`。
 - **正确模式**：按有效席位比较棋子实例与棋子 ID（含卖空），变化时标脏，备战帧保留 `|=`，与货架变化一起推送。只在明确单人模式下用 1P 兜底，多人局不能凭首个 306 认自席。验证要看浮层入口收到的版本，不能只手动构造快照。
+- **高频包**：`BattleCaptureState.jsonForLivePoll` 由桥和 LAN 共用，业务版本或运行状态变化立刻失效，只有计数变动才限频，完整导出不走该缓存。`OverlayService` 节流前先观察轻量帧，放行后才汇总快照；换回合、换阶段、停抓、离局及己方棋子或货架变化必须立即发送并取消旧尾帧，取抓包锁时不得持节流锁。
 
 ### 3.3 出怪预告、飞行提醒与手动滚动分别按目标波次和当前回合驱动
 - **涉事文件**：`src/desktop/HudStripApp.tsx`、`src/shared/flyingEnemies.json`、`android/.../BattleCaptureState.java`、`OverlayService.java`、`src/mobile/MobileCapturePanel.tsx`。

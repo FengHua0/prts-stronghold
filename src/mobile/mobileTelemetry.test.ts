@@ -40,6 +40,7 @@ const {
   resolveMobileWaves,
   mobileWaveFocusKey,
   listenForWaveExpand,
+  readMobileCapturePoll,
   shouldEmitMobileAutoSync,
   visibleMobileBonds,
 } = await import('./MobileCapturePanel');
@@ -497,6 +498,36 @@ test('Mobile Boss rank cards prefer floored bossHpPct and fall back to Math.floo
   assert.match(html, /边界席位.*?19%/);
   assert.match(html, /旧壳席位.*?19%/);
   assert.doesNotMatch(html, /80\.4%|19\.6%|19\.9%|19\.8%|20%/);
+});
+
+test('原生轮询复用未变快照，计数不触发业务更新，同毫秒换阶段和终局立即可见', () => {
+  const cap = buildTestCaptureState();
+  withMockBrowser(cap, null, () => {
+    const bridge = window.PRTSCapture!;
+    const first = readMobileCapturePoll(bridge);
+    for (let i = 0; i < 20; i++) assert.equal(readMobileCapturePoll(bridge, first), first);
+    cap.packets += 500;
+    cap.messages += 50;
+    const counts = readMobileCapturePoll(bridge, first);
+    assert.notEqual(counts, first);
+    assert.equal(counts.signature, first.signature);
+    assert.equal(readMobileCapturePoll(bridge, counts).state?.packets, cap.packets);
+    cap.round = 15;
+    cap.phase = 'boss';
+    const boss = readMobileCapturePoll(bridge, counts);
+    assert.notEqual(boss.signature, counts.signature);
+    assert.equal(shouldEmitMobileAutoSync(boss.state), true);
+    cap.phase = 'end';
+    const ended = readMobileCapturePoll(bridge, boss);
+    assert.notEqual(ended.signature, boss.signature);
+    assert.equal(shouldEmitMobileAutoSync(ended.state), false);
+    assert.equal(readMobileCapturePoll(bridge, ended), ended);
+    assert.equal(readBestNativeLiveRound(15), null);
+    cap.running = false;
+    const stopped = readMobileCapturePoll(bridge, ended);
+    assert.equal(stopped.state?.running, false);
+    assert.equal(shouldEmitMobileAutoSync(stopped.state), false);
+  });
 });
 
 test('Mobile R0 auto-sync key includes bannedOperators and triggers at round 0', () => {
