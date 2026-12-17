@@ -192,3 +192,14 @@
   - 单测/回放：[x]（视频三灵巧 45/45、助力 59/59 完整保留，作战结束 70→0、回合+5 78→0；1,121 样本内置与 JSON 一致，Batch 4 21/21 与 20 官图 0/20 误杀） ｜ 官服实机（含联防开始/回合开始同类横幅）：[ ]
 - [x] **B10-5 [P1 · 四端赏金飞行怪排除防空预警]** 保留 Python 采集与战报「额外出怪」展示并补全 `prep_extras` 中文名（如 `enemy_10040_cnvbln` → 节日气球）；TS（`battleReportData.ts`、`HudStripApp.tsx`、`LiteCockpitView.tsx`、`MumuDrawerApp.tsx`、`MobileSecondScreen.tsx`）与 Android（`BattleCaptureState.java`）统一在聚合前按来源排除负批次（`action < 0` / `actionIndex < 0`），同 ID 区分来源且仅赏金波次占位不跳报下一波。
   - 单测/编译：[x] ｜ 四端实局赏金飞行波次实测：[ ]
+
+---
+
+## Batch 10B · 公开推广前底壳审查、PC HUD 多屏记忆、趣味工具扩展架构与电台逐槽模式（2026-12-17）
+
+- [x] **B10B-1 [P1 · PC HUD 取消隐藏确认 & 多显示器/DPI 位置记忆]** 移除 Full/Lite/MuMu 3 处关闭 HUD 确认弹窗并加连点意图防抖；`electron/hud-overlay.cjs` 改为隐藏复用活窗（取消 4 秒重置与跨屏抹除）、按拓扑指纹 `placementsByLayout`（上限 12 套，支持负坐标/不同 DPI/主屏互换/拔屏自动回退不覆写原布局/重接恢复/旧配置与损坏配置兼容）+ `will-move`/`moved`/`WM_EXITSIZEMOVE` 拖拽防误判与取消防锁死；主程序系统菜单与 HUD 设置补低干扰「重置悬浮窗位置」，零触碰 `game-overlay.cjs` 跟随游戏定位层。
+  - 单测/编译：[x]（Node 回归覆盖单/双/三屏、100%–200% DPI、负坐标、热插拔与崩溃恢复） ｜ Windows 真实混合 DPI 多屏拖动与热插拔：[ ]
+- [x] **B10B-2 [架构 · 底壳长期维护审查 & 趣味工具轻量注册隔离]** 抽出 `funToolsRegistry.ts`、`FunToolErrorBoundary.tsx`、`TacticalRadioPanel.tsx`，`FunToolsView.tsx` 全由注册表驱动（`lazyFunTool` 分包、独立错误边界重试、默认切走卸载释放资源、电台保活、`createFunToolStorage` 隔离存储、`.d-fun-tabs` 多工具横向滚动兼容四主题），新增维护指南 `docs/FUN_TOOLS_AND_SHELL_MAINTENANCE.md`；顺修底壳审查发现的 Android `HotUpdateManager.java:671` 清单未过校验先赋值 P1 隐患并补回归。
+  - 单测/编译：[x]（`funToolsRegistry.test.ts` 已并入 `npm test`，Electron 离屏验完四主题 × 三字号 × 13 标签、故障隔离与清理） ｜ 真实跨版本热更升级回退与实机工具切换：[ ]
+- [x] **B10B-3 [需求 · 罗德岛电台循环/单次细分至 01 与 03 逐槽]** 移除顶部旧全局开关，将 `playbackMode: 'loop' | 'once'` 细分至「01 阶段底曲」`SLOT 01~04` 及「03 干员专属处决曲」每位干员 3 槽位（排除 `02` 提示音与 `E1/E2` 单次事件音），`advanceRadioRuntimeState` 用 `completedOnceKeys`（不含 `mode_id`）实现干员单次播完释放锁定并回落阶段底曲；兼容迁移旧配置与旧版 ZIP，新版 ZIP 往返与单槽/全部还原全通。
+  - 单测/编译：[x]（24/24 电台与配置包单测 + 隔离 Chrome 自然播完/回落 + 真实 IndexedDB 2 次配额故障/中止回滚 + 96 组布局检查） ｜ 官服实局与大音频包实测：[ ]

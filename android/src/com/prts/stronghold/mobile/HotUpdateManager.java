@@ -668,9 +668,10 @@ final class HotUpdateManager {
         Exception manifestFailure = null;
         for (String candidate : urls) {
             try {
-                m = json(manifestFetch.get(candidate, 1024 * 1024));
-                if (m.optInt("schemaVersion") != 1 || !product.equals(m.opt("product")) || !"android".equals(m.opt("platform")))
+                JSONObject parsed = json(manifestFetch.get(candidate, 1024 * 1024));
+                if (parsed.optInt("schemaVersion") != 1 || !product.equals(parsed.opt("product")) || !"android".equals(parsed.opt("platform")))
                     throw new IOException("更新清单与当前产品不匹配");
+                m = parsed;
                 manifestFailure = null;
                 break;
             } catch (Exception failure) {

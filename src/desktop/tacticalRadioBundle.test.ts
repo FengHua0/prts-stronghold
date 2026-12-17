@@ -44,12 +44,15 @@ async function deflated(files: [string, Blob][]) {
 test('STORE round trip preserves all three tabs and promotes bare phase and opt: audio into the library', async () => {
   assert.equal(await radioCrc32(new Blob(['123456789'])), 0xcbf43926);
   const radio = defaultRadioConfig();
-  radio.playbackMode = 'once';
+  radio.slots.bp.playbackMode = 'once';
+  radio.slots.combat.playbackMode = 'once';
   radio.customTracks = [{ id: 'one', name: 'one.wav', size: wav.size, addedAt: 1 }];
   radio.slots.bp = { ...radio.slots.bp, source: 'custom', customName: '旧底曲.wav' };
   radio.eventSlots.selfKo = { enabled: true, source: 'custom', customName: '旧事件曲.wav' };
   const op = createOperatorRadioEntry('char_1035_wisdel', '维什戴尔');
-  op.slots.golden = { ...radio.eventSlots.selfKo };
+  op.slots.golden = { ...radio.eventSlots.selfKo, playbackMode: 'once' };
+  op.slots.deployed = { enabled: true, source: 'preset', presetId: 'clip4', playbackMode: 'loop' };
+  op.slots.bossTop1.playbackMode = 'once';
   radio.operatorEntries = [op];
   const sfx = defaultEventSfxConfig();
   sfx.rules.shop_target_hit.customTrackName = '提示音.wav';
@@ -61,7 +64,10 @@ test('STORE round trip preserves all three tabs and promotes bare phase and opt:
   assert.equal(header.getUint16(8, true), 0);
   const loaded = await importRadioBundle(result.zip);
   assert.deepEqual(loaded.radio, result.radio);
-  assert.equal(loaded.radio.playbackMode, 'once');
+  assert.deepEqual(Object.values(loaded.radio.slots).map(slot => slot.playbackMode), ['once', 'loop', 'loop', 'once']);
+  assert.deepEqual(Object.values(loaded.radio.operatorEntries[0].slots).map(slot => slot.playbackMode), ['once', 'once', 'loop']);
+  assert.equal(Object.hasOwn(loaded.radio, 'playbackMode'), false);
+  assert.equal(loaded.radio.eventSlots.selfKo.playbackMode, undefined);
   assert.deepEqual(loaded.eventSfx, sfx);
   assert.deepEqual(loaded.missing, []);
   assert.equal(loaded.audio.size, 4);
@@ -71,6 +77,31 @@ test('STORE round trip preserves all three tabs and promotes bare phase and opt:
   assert.equal(loaded.radio.eventSlots.selfKo.customTrackId, loaded.radio.operatorEntries[0].slots.golden.customTrackId);
   assert.equal(loaded.audio.get('sfx:shop_target_hit')?.type, 'audio/wav');
   assert.deepEqual(await loaded.audio.get('track:one')?.arrayBuffer(), await wav.arrayBuffer());
+});
+
+test('legacy ZIP once migrates to all phases only and explicit slot modes take precedence', async () => {
+  const op = createOperatorRadioEntry('char_1035_wisdel', '维什戴尔');
+  op.slots.golden = { enabled: true, source: 'preset', presetId: 'clip1' };
+  const radio = { ...defaultRadioConfig(), playbackMode: 'once', operatorEntries: [op] };
+  for (const slot of [...Object.values(radio.slots), ...Object.values(op.slots)]) Reflect.deleteProperty(slot, 'playbackMode');
+  const read = async () => importRadioBundle(await deflated([
+    ['manifest.json', new Blob([JSON.stringify({ ...config(), radio })])],
+  ]));
+  const restored = await read();
+  assert.deepEqual(Object.values(restored.radio.slots).map(slot => slot.playbackMode), ['once', 'once', 'once', 'once']);
+  assert.deepEqual(Object.values(restored.radio.operatorEntries[0].slots).map(slot => slot.playbackMode), ['loop', 'loop', 'loop']);
+  assert.equal(restored.radio.operatorEntries[0].slots.golden.presetId, 'clip1');
+  radio.slots.boss.playbackMode = 'loop';
+  op.slots.golden.playbackMode = 'once';
+  const mixed = await read();
+  assert.equal(mixed.radio.slots.boss.playbackMode, 'loop');
+  assert.equal(mixed.radio.operatorEntries[0].slots.golden.playbackMode, 'once');
+  for (const target of [radio, radio.slots.bp, op.slots.golden, radio.eventSlots.allyKo]) {
+    const previous = Reflect.get(target, 'playbackMode');
+    Reflect.set(target, 'playbackMode', 'bad');
+    await assert.rejects(read(), /非法/);
+    Reflect.set(target, 'playbackMode', previous);
+  }
 });
 
 test('missing and corrupt audio are removed from the snapshot only and reported by title', async () => {
@@ -92,12 +123,12 @@ test('missing and corrupt audio are removed from the snapshot only and reported 
 
 test('DEFLATE and a legacy manifest retain existing sfx:* in one readwrite transaction', async () => {
   const manifest = { ...config(), audio: [{ id: 'track:a', path: 'audio/0.bin', type: 'audio/wav' }] };
-  Reflect.deleteProperty(manifest.radio, 'playbackMode');
+  for (const slot of Object.values(manifest.radio.slots)) Reflect.deleteProperty(slot, 'playbackMode');
   const bundle = await importRadioBundle(await deflated([
     ['manifest.json', new Blob([JSON.stringify(manifest)])], ['audio/', new Blob()], ['audio/0.bin', wav],
   ]));
   assert.equal(bundle.eventSfx, undefined);
-  assert.equal(bundle.radio.playbackMode, 'loop');
+  assert.equal(bundle.radio.slots.bp.playbackMode, 'loop');
   assert.deepEqual(await bundle.audio.get('track:a')?.arrayBuffer(), await wav.arrayBuffer());
   const keys = new Set(['track:old', 'sfx:shop_target_hit']);
   const request = { result: [...keys], onsuccess: () => {} };
@@ -129,7 +160,9 @@ test('DEFLATE and a legacy manifest retain existing sfx:* in one readwrite trans
 });
 
 test('quota errors on either config write and late IDB failures preserve the previous audio and raw configs', async () => {
-  const bundle = await exportRadioBundle(defaultRadioConfig(), defaultEventSfxConfig(), new Map([['track:new', wav]]));
+  const radio = defaultRadioConfig();
+  radio.slots.prep.playbackMode = 'once';
+  const bundle = await exportRadioBundle(radio, defaultEventSfxConfig(), new Map([['track:new', wav]]));
   for (const failAt of [1, 2, 'error', 'abort'] as const) {
     const old = new Map([[RADIO_STORAGE_KEY, ' { "volume": 0.1 } '], [EVENT_SFX_STORAGE_KEY, '{"enabled":false}']]);
     const current = new Map(old);

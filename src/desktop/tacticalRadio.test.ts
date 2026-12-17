@@ -10,11 +10,13 @@ import {
   createOperatorRadioEntry,
   createRadioRuntimeState,
   defaultOptionalSlotConfig,
+  defaultOperatorSlotConfig,
   defaultRadioConfig,
   defaultSlotConfig,
+  isOptionalSlotCustomized,
   isRadioConfigCustomized,
   isSlotCustomized,
-  markPhaseCompleted,
+  markOnceCompleted,
   markSelfKoCompleted,
   matchesOperatorUnit,
   removeCustomTrackFromConfig,
@@ -68,9 +70,10 @@ test('tacticalRadio exposes 4 built-in clips and valid defaults for BP, Prep, Ev
   assert.equal(isRadioConfigCustomized(cfg), false);
 
   const newOp = createOperatorRadioEntry('char_1035_wisdel', '维什戴尔');
-  assert.deepEqual(newOp.slots.bossTop1, defaultOptionalSlotConfig());
-  assert.deepEqual(newOp.slots.golden, defaultOptionalSlotConfig());
-  assert.deepEqual(newOp.slots.deployed, defaultOptionalSlotConfig());
+  for (const slot of Object.values(newOp.slots)) {
+    assert.deepEqual(slot, { enabled: false, source: 'none', playbackMode: 'loop' });
+    assert.equal(isOptionalSlotCustomized(slot), false);
+  }
 
   assert.equal(isSlotCustomized('bp', defaultSlotConfig('bp')), false);
   assert.equal(isSlotCustomized('bp', { ...defaultSlotConfig('bp'), presetId: 'clip2' }), true);
@@ -81,15 +84,73 @@ test('tacticalRadio exposes 4 built-in clips and valid defaults for BP, Prep, Ev
   }
 });
 
+test('legacy once applies only to missing phase modes, while operator defaults, events and resets stay independent', () => {
+  const legacy = {
+    playbackMode: 'once',
+    slots: { bp: { source: 'preset', presetId: 'clip2' } },
+    operatorEntries: [{ charId: 'char_1035_wisdel', name: '维什戴尔', slots: {
+      golden: { enabled: true, source: 'preset', presetId: 'clip2' },
+    } }],
+  };
+  const restored = restoreRadioConfig(JSON.stringify(legacy));
+  assert.deepEqual(Object.values(restored.slots).map(s => s.playbackMode), ['once', 'once', 'once', 'once']);
+  assert.deepEqual(Object.values(restored.operatorEntries[0].slots).map(s => s.playbackMode), ['loop', 'loop', 'loop']);
+  assert.equal(restored.operatorEntries[0].slots.golden.presetId, 'clip2');
+  assert.equal(Object.hasOwn(restored, 'playbackMode'), false);
+  const mixed = restoreRadioConfig(JSON.stringify({ ...legacy, slots: { bp: { playbackMode: 'loop' } } }));
+  assert.equal(mixed.slots.bp.playbackMode, 'loop');
+  assert.equal(mixed.slots.prep.playbackMode, 'once');
+  assert.equal(mixed.eventSlots.selfKo.playbackMode, undefined);
+
+  const config = defaultRadioConfig();
+  config.slots.bp.playbackMode = 'once';
+  assert.equal(isSlotCustomized('bp', config.slots.bp), true);
+  assert.equal(isRadioConfigCustomized(config), true);
+  config.slots.bp = defaultSlotConfig('bp');
+  assert.equal(config.slots.bp.playbackMode, 'loop');
+  assert.equal(isRadioConfigCustomized(config), false);
+  const entry = restored.operatorEntries[0];
+  entry.slots.deployed.playbackMode = 'once';
+  assert.equal(isOptionalSlotCustomized(entry.slots.deployed), true);
+  assert.deepEqual(restoreRadioConfig(JSON.stringify(restored)), restored);
+  entry.slots.deployed = defaultOperatorSlotConfig();
+  assert.equal(entry.slots.deployed.playbackMode, 'loop');
+  assert.equal(isOptionalSlotCustomized(entry.slots.deployed), false);
+  assert.deepEqual(defaultRadioConfig(), config);
+});
+
+test('BP once stays silent through repeated OCR frames and leaves prep looping even on the same track', () => {
+  const config = defaultRadioConfig();
+  config.enabled = true;
+  config.slots.bp.playbackMode = 'once';
+  config.slots.prep.presetId = config.slots.bp.presetId;
+  const bp = { config, nowMs: 1, report: null, banSync: { ...idleBan, ocrStatus: 'scanning' as const, ocrSeenCount: 3 } };
+  const first = advanceRadioRuntimeState(createRadioRuntimeState(), bp);
+  assert.equal(first.playback?.slotId, 'bp');
+  assert.equal(first.playback?.once, true);
+  const done = markOnceCompleted(first.nextState, first.playback!);
+  const refresh = advanceRadioRuntimeState(done, bp);
+  assert.equal(refresh.playback, null);
+  assert.equal(advanceRadioRuntimeState(refresh.nextState, bp).playback, null);
+  const idle = advanceRadioRuntimeState(done, { ...bp, banSync: idleBan });
+  assert.equal(advanceRadioRuntimeState(idle.nextState, bp).playback?.slotId, 'bp');
+  const report = readBattleReport({ capture: { match: 1, round: 1 }, players: { 1: 'A' }, rounds: { 1: { phase: 'prep' } } });
+  const prep = advanceRadioRuntimeState(done, { ...bp, report, banSync: { ...idleBan, liveRound: 1 } });
+  assert.equal(prep.playback?.slotId, 'prep');
+  assert.equal(prep.playback?.once, false);
+  assert.equal(markOnceCompleted(prep.nextState, prep.playback!), prep.nextState);
+});
+
 test('once suppresses refreshes only for the completed match, round, phase and track, without blocking previews', () => {
   const config = defaultRadioConfig();
   config.enabled = true;
-  assert.equal(restoreRadioConfig('{"enabled":true}').playbackMode, 'loop');
+  assert.equal(restoreRadioConfig('{"enabled":true}').slots.prep.playbackMode, 'loop');
   assert.equal(isRadioConfigCustomized(config), false);
-  config.playbackMode = 'once';
-  assert.equal(restoreRadioConfig(JSON.stringify(config)).playbackMode, 'once');
+  config.slots.prep.playbackMode = 'once';
+  assert.equal(restoreRadioConfig(JSON.stringify(config)).slots.prep.playbackMode, 'once');
   assert.equal(isRadioConfigCustomized(config), true);
   config.slots.combat.enabled = true;
+  config.slots.combat.playbackMode = 'once';
   config.slots.combat.presetId = config.slots.prep.presetId;
   const input = (round = 5, phase = 'prep', match = 1, mode = 'mode_multi_abyss') => ({
     report: readBattleReport({
@@ -102,7 +163,7 @@ test('once suppresses refreshes only for the completed match, round, phase and t
   assert.notEqual(initial.report?.mode, input().report?.mode);
   const first = advanceRadioRuntimeState(createRadioRuntimeState(), initial);
   assert.equal(first.playback?.once, true);
-  const done = markPhaseCompleted(first.nextState, first.playback!);
+  const done = markOnceCompleted(first.nextState, first.playback!);
   const refresh = advanceRadioRuntimeState(done, { ...input(), nowMs: 2000, customRev: 3 });
   assert.equal(refresh.playback, null);
   const preview = advanceRadioRuntimeState(refresh.nextState, { ...input(), previewTarget: { kind: 'slot', id: 'prep' } });
@@ -111,13 +172,108 @@ test('once suppresses refreshes only for the completed match, round, phase and t
   for (const next of [input(6), input(5, 'self'), input(5, 'prep', 2)]) {
     const res = advanceRadioRuntimeState(done, next);
     assert.equal(res.playback?.once, true);
-    assert.notEqual(res.playback?.key, done.completedPhase);
+    assert.notEqual(res.playback?.key, first.playback?.key);
   }
   config.slots.prep.presetId = 'clip1';
   assert.ok(advanceRadioRuntimeState(done, input()).playback);
   config.slots.prep.presetId = 'clip3';
-  config.playbackMode = 'loop';
+  config.slots.prep.playbackMode = 'loop';
   assert.equal(advanceRadioRuntimeState(done, input()).playback?.once, false);
+});
+
+function operatorInput(config: TacticalRadioConfig, round: number, nowMs: number, mode = 'mode_multi_abyss', phase = round >= 14 ? 'boss' : 'prep') {
+  const deployed = config.operatorEntries.map(({ charId, name }, i) => ({
+    inst_id: i + 1, chess_id: `c${i}`, char_id: charId, name, tier: 6, is_golden: true,
+  }));
+  const report = readBattleReport({
+    capture: { match: 21, round, self: 1 },
+    battle_config: { mode_id: mode },
+    players: { 1: 'A', 2: 'B' }, hp: { 1: 15, 2: 10 },
+    rounds: { [round]: { phase, ...(phase === 'boss' ? {
+      boss_hp: 10_000_000,
+      boss_official: [{ player: 1, identifier: 101, char_id: deployed[0].char_id, operator_name: deployed[0].name, damage: 900_000 }],
+    } : {}) } },
+    lineups: { 1: { seat: 1, round, deployed, bench: [] } },
+  });
+  return { config, report, banSync: { ...idleBan, liveRound: round }, nowMs };
+}
+
+for (const { id: kind } of OPERATOR_SLOT_METAS) {
+  test(`${kind} once releases its lock, falls back without consuming the phase and ignores late mode_id`, () => {
+    const entry = createOperatorRadioEntry('char_1035_wisdel', '维什戴尔');
+    const config = { ...defaultRadioConfig(), enabled: true, operatorBgmEnabled: true, operatorEntries: [entry] };
+    const round = kind === 'bossTop1' ? 14 : 5;
+    const phase = kind === 'bossTop1' ? 'boss' : 'prep';
+    const base = config.slots[phase];
+    base.playbackMode = 'once';
+    entry.slots[kind] = { enabled: true, source: 'preset', presetId: base.presetId, playbackMode: 'once' };
+    const start = operatorInput(config, round, 0, '');
+    const initial = advanceRadioRuntimeState(createRadioRuntimeState(), start);
+    const live = advanceRadioRuntimeState(initial.nextState, { ...start, nowMs: 10_000 });
+    assert.equal(live.playback?.operatorSlotKind, kind);
+    assert.equal(live.playback?.once, true);
+    assert.equal(kind === 'bossTop1' ? live.nextState.bossLockedCharId : live.nextState.opLockCharId, entry.charId);
+    const done = markOnceCompleted(live.nextState, live.playback!);
+    assert.equal(live.nextState.completedOnceKeys.size, 0);
+    const refresh = operatorInput(config, round, 11_000);
+    assert.notEqual(start.report?.mode, refresh.report?.mode);
+    const fallback = advanceRadioRuntimeState(done, refresh);
+    assert.equal(fallback.playback?.slotId, phase);
+    assert.equal(fallback.playback?.once, true);
+    assert.notEqual(fallback.playback?.key, live.playback?.key);
+    assert.equal(fallback.nextState.bossLockedCharId, null);
+    assert.equal(fallback.nextState.opLockCharId, null);
+    assert.equal(fallback.nextOpLockExpiryMs, null);
+    assert.equal(advanceRadioRuntimeState(fallback.nextState, { ...refresh, nowMs: 40_000 }).playback?.key, fallback.playback?.key);
+
+    const allDone = markOnceCompleted(fallback.nextState, fallback.playback!);
+    assert.equal(allDone.completedOnceKeys.size, 2);
+    assert.equal(advanceRadioRuntimeState(allDone, refresh).playback, null);
+    base.enabled = false;
+    assert.equal(advanceRadioRuntimeState(done, refresh).playback, null);
+    base.enabled = true;
+    const preview = advanceRadioRuntimeState(allDone, {
+      ...refresh, previewTarget: { kind: 'operator', id: `${entry.charId}:${kind}`, charId: entry.charId, slotKind: kind },
+    });
+    assert.equal(preview.playback?.sourceKind, 'preview');
+    assert.equal(markOnceCompleted(preview.nextState, preview.playback!), preview.nextState);
+    assert.equal(advanceRadioRuntimeState(preview.nextState, refresh).playback, null);
+    const nextRound = advanceRadioRuntimeState(allDone, operatorInput(config, round + 1, 25_000));
+    assert.equal(nextRound.playback?.operatorSlotKind, kind);
+    assert.notEqual(nextRound.playback?.key, live.playback?.key);
+    entry.slots[kind].presetId = 'clip1';
+    assert.equal(advanceRadioRuntimeState(allDone, refresh).playback?.operatorSlotKind, kind);
+    entry.slots[kind].presetId = base.presetId;
+    entry.slots[kind].playbackMode = 'loop';
+    const looping = advanceRadioRuntimeState(allDone, refresh);
+    assert.equal(looping.playback?.operatorSlotKind, kind);
+    assert.equal(looping.playback?.once, false);
+  });
+}
+
+test('completed golden and deployed tracks yield to other eligible slots even inside the original lock', () => {
+  const a = createOperatorRadioEntry('char_1035_wisdel', '维什戴尔');
+  const b = createOperatorRadioEntry('char_4133_logos', '逻各斯');
+  const config = { ...defaultRadioConfig(), enabled: true, operatorBgmEnabled: true, operatorEntries: [a, b] };
+  const track = { ...makeCustomOptionalSlot('same', 'same.mp3'), playbackMode: 'once' as const };
+  config.customTracks = [{ id: 'same', name: 'same.mp3', size: 1024, addedAt: 1 }];
+  a.slots.golden = { ...track };
+  a.slots.deployed = { ...track };
+  b.slots.golden = { ...track };
+  const input = operatorInput(config, 5, 1);
+  let state = createRadioRuntimeState();
+  for (const [entry, kind] of [[a, 'golden'], [b, 'golden'], [a, 'deployed']] as const) {
+    const result = advanceRadioRuntimeState(state, input);
+    assert.equal(result.playback?.operatorCharId, entry.charId);
+    assert.equal(result.playback?.operatorSlotKind, kind);
+    state = markOnceCompleted(result.nextState, result.playback!);
+  }
+  assert.equal(advanceRadioRuntimeState(state, { ...input, customRev: 4 }).playback?.slotId, 'prep');
+  const combat = operatorInput(config, 5, 2000, 'mode_multi_abyss', 'self');
+  assert.equal(advanceRadioRuntimeState(state, combat).playback, null);
+  config.customTracks.push({ id: 'replacement', name: 'same.mp3', size: 1024, addedAt: 2 });
+  a.slots.golden.customTrackId = 'replacement';
+  assert.equal(advanceRadioRuntimeState(state, combat).playback?.operatorSlotKind, 'golden');
 });
 
 test('restoreRadioConfig sanitizes corrupt JSON, migrates legacy v1 cleanly, and cascades deleteCustomTrack', () => {
@@ -187,7 +343,7 @@ test('restoreRadioConfig sanitizes corrupt JSON, migrates legacy v1 cleanly, and
   assert.equal(sanitized.eventSlots.allyKo.customName, 'ko.mp3');
   assert.equal(sanitized.operatorEntries.length, 1);
   assert.equal(sanitized.operatorEntries[0].slots.bossTop1.customName, 'exec.mp3');
-  assert.deepEqual(sanitized.operatorEntries[0].slots.golden, { enabled: false, source: 'none' });
+  assert.deepEqual(sanitized.operatorEntries[0].slots.golden, defaultOperatorSlotConfig());
   assert.equal(sanitized.operatorEntries[0].slots.deployed.presetId, 'clip2');
   assert.equal(isRadioConfigCustomized(sanitized), true);
 
@@ -196,7 +352,7 @@ test('restoreRadioConfig sanitizes corrupt JSON, migrates legacy v1 cleanly, and
     ...sanitized,
     slots: {
       ...sanitized.slots,
-      bp: { enabled: true, source: 'custom', presetId: 'clip1', customTrackId: 'trkB', customName: 'exec.mp3', customSize: 9000 },
+      bp: { ...defaultSlotConfig('bp'), source: 'custom', customTrackId: 'trkB', customName: 'exec.mp3', customSize: 9000 },
     },
     eventSlots: {
       selfKo: makeCustomOptionalSlot('trkB', 'exec.mp3', true),
@@ -209,7 +365,7 @@ test('restoreRadioConfig sanitizes corrupt JSON, migrates legacy v1 cleanly, and
   assert.equal(afterDeleteB.slots.bp.presetId, 'clip1');
   assert.deepEqual(afterDeleteB.eventSlots.selfKo, { enabled: false, source: 'none' });
   assert.equal(afterDeleteB.eventSlots.allyKo.customTrackId, 'trkA');
-  assert.deepEqual(afterDeleteB.operatorEntries[0].slots.bossTop1, { enabled: false, source: 'none' });
+  assert.deepEqual(afterDeleteB.operatorEntries[0].slots.bossTop1, defaultOperatorSlotConfig());
   assert.equal(afterDeleteB.operatorEntries[0].slots.deployed.source, 'preset');
 });
 

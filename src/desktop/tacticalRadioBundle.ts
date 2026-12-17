@@ -326,16 +326,34 @@ function sameSchema(raw: unknown, clean: unknown): boolean {
     Object.hasOwn(clean, k) && sameSchema(Reflect.get(raw, k), Reflect.get(clean, k)));
 }
 
+// 只补齐旧版缺少的模式字段，其他字段仍须通过完整结构校验。
+function migratePlaybackModes(raw: TacticalRadioConfig & { playbackMode?: unknown }) {
+  const legacy = raw.playbackMode;
+  check(legacy === undefined || legacy === 'loop' || legacy === 'once', '电台播放模式非法');
+  delete raw.playbackMode;
+  for (const slot of Object.values(raw.slots ?? {})) {
+    if (slot && typeof slot === 'object' && !Object.hasOwn(slot, 'playbackMode')) slot.playbackMode = legacy ?? 'loop';
+  }
+  if (Array.isArray(raw.operatorEntries)) {
+    for (const entry of raw.operatorEntries) {
+      for (const slot of Object.values(entry?.slots ?? {})) {
+        if (slot && typeof slot === 'object' && !Object.hasOwn(slot, 'playbackMode')) slot.playbackMode = 'loop';
+      }
+    }
+  }
+}
+
 export async function importRadioBundle(zip: Blob): Promise<RadioBundle> {
   const files = await readZip(zip);
   const manifest = files.get('manifest.json');
   check(manifest, '缺少电台清单');
   files.delete('manifest.json');
   const data = JSON.parse(decoder.decode(await manifest.arrayBuffer()));
-  check(data?.schema === 1 && data.radio && Array.isArray(data.audio) && data.audio.length <= MAX_FILES, '无效的电台清单');
+  check(data?.schema === 1 && data.radio && typeof data.radio === 'object' && Array.isArray(data.audio) && data.audio.length <= MAX_FILES, '无效的电台清单');
+  migratePlaybackModes(data.radio);
   const radio = restoreRadioConfig(JSON.stringify(data.radio));
   const sfx = data.eventSfx === undefined ? undefined : restoreEventSfxConfig(JSON.stringify(data.eventSfx));
-  check(sameSchema({ playbackMode: 'loop', ...data.radio }, radio) && sameSchema(data.eventSfx, sfx), '电台配置非法或存在重复 ID');
+  check(sameSchema(data.radio, radio) && sameSchema(data.eventSfx, sfx), '电台配置非法或存在重复 ID');
   const missing = data.missing ?? [];
   check(Array.isArray(missing) && missing.length <= MAX_FILES &&
     missing.every(n => typeof n === 'string' && n.length <= MAX_MISSING_NAME), '缺失清单无效');

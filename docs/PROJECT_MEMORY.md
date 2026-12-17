@@ -107,6 +107,7 @@
 ### 5.1 改原生可见性/门控默认行为时，必须同步更新内置与云端 `catalog/*.json`
 - **历史踩坑**：仅修改 `OverlayVisibilityRules.java` 默认值而漏改 `public/catalog/android-overlay-rules.json`，会导致加载 JSON 时旧字段（如 `requireVisualAnchorWhenIdle: true`）把新行为静默覆写回老逻辑。
 - **正确模式**：Java/Electron 规则默认值、`public/catalog/*.json` 及关联单测必须同批修改并验证生效来源。
+- **清单校验顺序（Android）**：`HotUpdateManager.check()` 拉取多源清单时，必须先用局部 `parsed` 完成 `schemaVersion/product/platform` 校验后再赋值给 `m`，严禁校验前提前写入 `m`（否则后续备用源全部网络失败时会误用前面未过校验的错误平台清单）。
 
 ### 5.2 安卓网页副屏主机只读已激活的网页资源
 - **边界**：`LanHostServer` 只为本地私网提供网页，优先 `currentSlot()` + `HotUpdateFiles.child`，再回退 APK `assets/` 根目录。不要为副屏打开 `openUiAsset("index.html")`，以免代替主机激活待更新版本或登记启动尝试；不要另打第二份网页。静态资源按路径与类型白名单开放，不提供 `product.json`。
@@ -124,7 +125,9 @@
   - 抠图/透明通道/白边/安全区等机械验收先跑 Python 像素断言再抽看 `1` 张拼图；多轮生图与大批量盲测截图隔离给子代理或独立短会话；
   - 逼近 400–500 轮 / 20 万 token、累计看图超 15–20 张或报 `request inline media budget exceeded` 时，严禁原线程硬试“继续”，立即从报错前最近正常节点以纯文本摘要 Fork 或凭 `docs/WORK_PLAN.md` 新开上下文接力。
 
-## M7 · 桌面电台导入与播放身份
+## M7 · 桌面 HUD 多屏记忆、趣味工具扩展与电台状态机
 
+- **HUD 多屏与 DPI 位置记忆（`electron/hud-overlay.cjs`）**：隐藏 HUD 应复用窗口（`hide()/showInactive()`）且不再因 4 秒内开关或跨屏清空位置偏好；按拓扑键 `placementsByLayout`（最多 12 套，支持负坐标与 DPI 相对锚点）独立存储单屏/多屏偏好，拔屏回退绝不覆写原多屏记录；Windows 用 `will-move` + `moved` 配对识别真实手动拖动，并挂 `WM_EXITSIZEMOVE`（`0x0232`）与超时自愈防止取消拖拽导致 `manualMove` 卡死。
+- **趣味工具扩展与异常隔离（`src/desktop/funToolsRegistry.ts`、`FunToolsView.tsx`、`FunToolErrorBoundary.tsx`）**：新增本地小工具/小游戏统一在 `FUN_TOOLS` 声明并 `lazyFunTool` 分包；默认 `keepAliveInBackground: false` 切走即卸载释资源（仅战术电台保活），每个工具独立 `ErrorBoundary` 隔离防牵连主程序与抓包/HUD。
 - `src/desktop/tacticalRadio.ts` 先提交音频再写配置会在配额不足时丢掉旧曲库。替换前保留两份配置原串，在同一活动 IndexedDB 事务内同步写配置，失败立即中止并恢复旧值。外部中止时挂起请求也会冒泡 `AbortError`，不要重复 `abort()`。用 Electron 实际数据库复验两次配置写入失败和异步中止。
-- `advanceRadioRuntimeState` 的单次播放身份只取局次、回合、阶段和曲目。协议稍后补全 `mode_id` 会改变元数据，纳入身份会让同一阶段重播。
+- `advanceRadioRuntimeState` 的单次播放身份（含 `01` 阶段底曲与 `03` 干员专属处决曲逐槽 `'once'` 完成键 `completedOnceKeys`）只取局次、回合、槽位/干员与曲目，不纳入 `mode_id`；`03` 槽位单次播完后通过 `canPlayOperator` 释放锁定并自然回落，且兼容迁移旧版全局 `playbackMode`。

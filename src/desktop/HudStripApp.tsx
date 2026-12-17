@@ -4052,14 +4052,20 @@ export default function HudStripApp({
                 </div>
 
                 <div className="d-hud-v2-tools">
+                  {isOverlaySafeGpu && hudApi?.recall && (
+                    <button type="button" className="d-hud-v2-tool-btn" title="重置悬浮窗位置"
+                      aria-label="重置悬浮窗位置" onClick={() => void hudApi.recall?.()}>
+                      <RotateCcw size={12} />
+                    </button>
+                  )}
                   {!isOverlaySafeGpu && <>
                     <FrameSessionControls state={gameOverlayState} onState={setGameOverlayState} compact />
                     <button
                       type="button"
                       className="d-hud-v2-tool-btn"
                       aria-expanded={companionCalOpen}
-                      title="描框设置"
-                      aria-label="描框设置"
+                      title="悬浮窗与描框设置"
+                      aria-label="悬浮窗与描框设置"
                       onClick={() => setCompanionCalOpen(v => !v)}
                     >
                       <Settings2 size={12} />
@@ -4194,6 +4200,14 @@ export default function HudStripApp({
                       </div>
                     </div>
                   </details>
+                  {hudApi?.recall && (
+                    <div className="d-hud-v2-cal-row">
+                      <button type="button" className="d-hud-v2-cal-btn" onClick={() => void hudApi.recall?.()}>
+                        <RotateCcw size={12} aria-hidden />
+                        重置悬浮窗位置
+                      </button>
+                    </div>
+                  )}
                 </div>
                 );
               })()}

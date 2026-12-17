@@ -694,6 +694,22 @@ public final class HotUpdateManagerTest {
         Files.write(new File(dir4, "hot-update/state.json").toPath(), utf(tamperedState.toString()));
         HotUpdateManager tamperedMgr = f4.start("2.4.0");
         check("builtin".equals(state(tamperedMgr).getString("activeKind")), "slot with minNativeVersion > nativeVersion rejected");
+
+        // 9. 首源返回错误平台清单且后续备用源失败时，绝不可继续采信未通过校验的首源清单
+        File dir5 = new File(root, "wrong-platform-fallback-fail");
+        JSONObject wrongManifest = new JSONObject()
+            .put("schemaVersion", 1).put("product", "fixture").put("platform", "windows")
+            .put("ui", new JSONObject(PATCH1));
+        HotUpdateManager.ManifestFetch wrongThenFail = (url, limit) -> {
+            if (url.startsWith("https://api.prts325.top")) return utf(wrongManifest.toString());
+            throw new IOException("fallback down");
+        };
+        HotUpdateManager wrongMgr = new HotUpdateManager(dir5, "fixture", "2.4.0",
+            "https://api.prts325.top/v1/manifest.json", PEM, (u, l, p) -> new byte[0], () -> {}, null, wrongThenFail, null);
+        wrongMgr.checkForUpdates();
+        JSONObject wrongState = settled(wrongMgr);
+        check("error".equals(wrongState.getString("status")) && wrongState.isNull("availableUi"),
+            "mismatched manifest must not leak when fallback sources fail");
     }
 
     public static void main(String[] args) throws Exception {

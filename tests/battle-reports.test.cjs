@@ -2336,6 +2336,7 @@ test('HUD content height resizes at the user anchor through collapse, peek and s
   overlay.setScale('sm');
   overlay.setOpen(true);
   const win = overlay.getWindow();
+  win.emit('will-move');
   win.setBounds({ ...win.getBounds(), ...anchor });
   const checkBounds = (height, width = HUD_SCALES.sm.width) =>
     assert.deepEqual(win.getBounds(), { ...anchor, width, height });
@@ -2775,12 +2776,21 @@ test('focus loss, brief disconnect, bounded resume and confirmed end', t => {
   assert.equal(ended, true, 'clearing the source during a restart cannot reactivate a pending leave');
 });
 
-test('overlay headers collapse only; exit requires separate confirmation', () => {
+test('overlay headers collapse only; mobile keeps separate exit while desktop HUD toggles without confirmation', () => {
   const read = name => fs.readFileSync(path.resolve(__dirname, '..', name), 'utf8');
   const service = read('android/src/com/prts/stronghold/mobile/OverlayService.java');
   assert.doesNotMatch(service, /toolbarChip\(panelTopBar, "×"/);
   assert.match(service, /toolbarChip\(panelTopBar, "收起".*collapseDrawer/);
   assert.doesNotMatch(read('src/desktop/HudStripApp.tsx'), /setOpen\(false\)/);
   for (const name of ['MobileApp', 'TelemetryMobileApp']) assert.match(read(`src/mobile/${name}.tsx`), /<OverlayExit onExit=/);
-  for (const name of ['App', 'desktop/TelemetryApp', 'desktop/MumuDrawerApp']) assert.match(read(`src/${name}.tsx`), /hudState\?\.open && !window.confirm/);
+  for (const name of ['App', 'desktop/TelemetryApp', 'desktop/MumuDrawerApp']) {
+    const src = read(`src/${name}.tsx`);
+    assert.doesNotMatch(src, /hudState\?\.open && !window.confirm|confirm\([^)]*关闭悬浮窗/);
+    assert.match(src, /onContextMenu=[\s\S]*?recall/i);
+    if (name !== 'desktop/MumuDrawerApp') {
+      assert.match(src, /role="menuitem"[^>]+onClick=\{recallHud\}[\s\S]*?重置悬浮窗位置/);
+      assert.match(src, /aria-pressed=\{Boolean\(hudState\?\.open\)\}/);
+    }
+  }
+  assert.match(read('src/desktop/HudStripApp.tsx'), /hudApi\.recall\?\.\(\)[\s\S]*?重置悬浮窗位置/);
 });

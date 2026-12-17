@@ -999,6 +999,26 @@ export default function App() {
     title: string;
   } | null>(null);
   const [hudState, setHudState] = useState<HudOverlayState | null>(null);
+  const hudOpenIntent = useRef<{ open: boolean } | null>(null);
+  const toggleHud = () => {
+    setSysMenuOpen(false);
+    const hud = desktopAPI?.hud;
+    if (!hud) return;
+    const intent = { open: !(hudOpenIntent.current?.open ?? hudState?.open) };
+    hudOpenIntent.current = intent;
+    void hud.setOpen(intent.open).finally(() => {
+      if (hudOpenIntent.current === intent) hudOpenIntent.current = null;
+    });
+  };
+  const recallHud = () => {
+    setSysMenuOpen(false);
+    const hud = desktopAPI?.hud;
+    if (hud?.recall) void hud.recall();
+    else {
+      void hud?.setDock?.('center');
+      void hud?.setOpen(true);
+    }
+  };
   const [hudAutoPassthrough, setHudAutoPassthrough] = useState(readHudAutoPassthrough);
   useEffect(() => subscribeHudAutoPassthrough(() => setHudAutoPassthrough(readHudAutoPassthrough())), []);
   const [lanState, setLanState] = useState<LanSyncState | null>(null);
@@ -1031,12 +1051,14 @@ export default function App() {
     const hud = desktopAPI?.hud;
     const lan = desktopAPI?.lanSync;
     let mounted = true;
+    let receivedHudPush = false;
     const offHud = hud?.onState(next => {
+      receivedHudPush = true;
       if (mounted) setHudState(prev => (isSameHudCoreState(prev, next) ? prev : next));
     });
     const offLan = lan?.onState(next => { if (mounted) setLanState(next); });
     void hud?.getState().then(next => {
-      if (mounted) setHudState(prev => (isSameHudCoreState(prev, next) ? prev : next));
+      if (mounted && !receivedHudPush) setHudState(prev => (isSameHudCoreState(prev, next) ? prev : next));
     }).catch(() => {});
     void lan?.getState().then(next => { if (mounted) setLanState(next); }).catch(() => {});
     return () => {
@@ -1570,23 +1592,13 @@ export default function App() {
           {desktopAPI?.hud && (
             <button
               type="button"
-              onClick={() => {
-                setSysMenuOpen(false);
-                if (hudState?.open && !window.confirm('关闭悬浮窗？如只想收起面板，请点浮窗上的「收起」。')) return;
-                void desktopAPI.hud?.setOpen(!hudState?.open);
-              }}
+              onClick={toggleHud}
               onContextMenu={(e) => {
                 e.preventDefault();
-                setSysMenuOpen(false);
-                if (typeof desktopAPI.hud?.recall === 'function') {
-                  void desktopAPI.hud.recall();
-                } else {
-                  void desktopAPI.hud?.setDock?.('center');
-                  void desktopAPI.hud?.setOpen(true);
-                }
+                recallHud();
               }}
               aria-pressed={Boolean(hudState?.open)}
-              title="打开/关闭桌面置顶悬浮窗（右键强制复位召回当前屏幕顶边）"
+              title="显示或隐藏悬浮窗（右键重置位置）"
               className={`d-button d-small d-pin-btn${hudState?.open ? ' is-pinned' : ''}`}
             >
               <AppWindow size={13} />
@@ -1745,6 +1757,12 @@ export default function App() {
                 <TelemetryPrivacyToggle variant="desktop" />
 
                 <div className="d-sysmenu-list">
+                  {desktopAPI?.hud && (
+                    <button type="button" role="menuitem" className="d-sysmenu-item" onClick={recallHud}>
+                      <AppWindow size={14} />
+                      <span className="d-sysmenu-item-text">重置悬浮窗位置</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"

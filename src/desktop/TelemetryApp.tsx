@@ -244,6 +244,26 @@ export default function TelemetryApp({
   const [pinPending, setPinPending] = useState(false);
   const [layoutPending, setLayoutPending] = useState(false);
   const [hudState, setHudState] = useState<HudOverlayState | null>(null);
+  const hudOpenIntent = useRef<{ open: boolean } | null>(null);
+  const toggleHud = () => {
+    setSysMenuOpen(false);
+    const hud = desktopAPI?.hud;
+    if (!hud) return;
+    const intent = { open: !(hudOpenIntent.current?.open ?? hudState?.open) };
+    hudOpenIntent.current = intent;
+    void hud.setOpen(intent.open).finally(() => {
+      if (hudOpenIntent.current === intent) hudOpenIntent.current = null;
+    });
+  };
+  const recallHud = () => {
+    setSysMenuOpen(false);
+    const hud = desktopAPI?.hud;
+    if (hud?.recall) void hud.recall();
+    else {
+      void hud?.setDock?.('center');
+      void hud?.setOpen(true);
+    }
+  };
   const [lanState, setLanState] = useState<LanSyncState | null>(null);
   const [lanDialogOpen, setLanDialogOpen] = useState(false);
   const [hudAutoPassthrough, setHudAutoPassthrough] = useState(readHudAutoPassthrough);
@@ -297,7 +317,9 @@ export default function TelemetryApp({
       if (next.clientSource !== undefined) setClientSource(next.clientSource);
       if (next.placement !== undefined) setMumuPlacement(next.placement ?? null);
     };
+    let receivedHudPush = false;
     const offHud = desktopAPI?.hud?.onState(next => {
+      receivedHudPush = true;
       if (mounted) setHudState(prev => (isSameHudCoreState(prev, next) ? prev : next));
     });
     const offLan = desktopAPI?.lanSync?.onState(next => {
@@ -305,7 +327,7 @@ export default function TelemetryApp({
     });
     const offLayout = desktopAPI?.windowLayout?.onState?.(applyLayout);
     void desktopAPI?.hud?.getState().then(next => {
-      if (mounted) setHudState(prev => (isSameHudCoreState(prev, next) ? prev : next));
+      if (mounted && !receivedHudPush) setHudState(prev => (isSameHudCoreState(prev, next) ? prev : next));
     }).catch(() => {});
     void desktopAPI?.lanSync?.getState().then(next => {
       if (mounted) setLanState(next);
@@ -783,20 +805,12 @@ export default function TelemetryApp({
               type="button"
               className="lite-tool-btn lite-secondary-tool"
               aria-pressed={Boolean(hudState?.open)}
-              aria-label={hudState?.open ? '关闭悬浮窗' : '打开悬浮窗'}
-              title="打开/关闭置顶悬浮窗（右键强制复位召回当前屏幕顶边）"
-              onClick={() => {
-                if (hudState?.open && !window.confirm('关闭悬浮窗？如只想收起面板，请点浮窗上的「收起」。')) return;
-                void desktopAPI?.hud?.setOpen(!hudState?.open);
-              }}
+              aria-label={hudState?.open ? '隐藏悬浮窗' : '显示悬浮窗'}
+              title="显示或隐藏悬浮窗（右键重置位置）"
+              onClick={toggleHud}
               onContextMenu={(e) => {
                 e.preventDefault();
-                if (typeof desktopAPI?.hud?.recall === 'function') {
-                  void desktopAPI.hud.recall();
-                } else {
-                  void desktopAPI?.hud?.setDock?.('center');
-                  void desktopAPI?.hud?.setOpen(true);
-                }
+                recallHud();
               }}
             >
               <AppWindow size={13} />
@@ -956,6 +970,12 @@ export default function TelemetryApp({
                 <TelemetryPrivacyToggle variant="desktop" />
 
                 <div className="d-sysmenu-list">
+                  {desktopAPI?.hud && (
+                    <button type="button" role="menuitem" className="d-sysmenu-item" onClick={recallHud}>
+                      <AppWindow size={14} />
+                      <span className="d-sysmenu-item-text">重置悬浮窗位置</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     role="menuitem"

@@ -706,11 +706,17 @@ export default function MumuDrawerApp({
     return VISIBLE_BAN_OPERATORS.map(op => op.name);
   }, [classifiedBannedOps.all, opBanQuery, opBanScope]);
 
+  const hudOpenIntent = useRef<{ open: boolean } | null>(null);
   const toggleHudWindow = async () => {
     const hudApi = window.electronAPI?.hud;
     if (!hudApi) return;
-    if (hudState?.open && !window.confirm('关闭悬浮窗？如只想收起面板，请点浮窗上的「收起」。')) return;
-    await hudApi.setOpen(!hudState?.open);
+    const intent = { open: !(hudOpenIntent.current?.open ?? hudState?.open) };
+    hudOpenIntent.current = intent;
+    try {
+      await hudApi.setOpen(intent.open);
+    } finally {
+      if (hudOpenIntent.current === intent) hudOpenIntent.current = null;
+    }
   };
 
   const scanDisplay = deriveBanScanDisplay(banSync);

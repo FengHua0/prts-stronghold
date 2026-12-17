@@ -1658,6 +1658,7 @@ test('HUD 2.0: installHudOverlay supports dock positioning, companion prefs pers
     assert.equal(win.bounds.x + win.bounds.width, gameWorkArea.x + gameWorkArea.width - 24);
 
     // User dragging top ribbon persists custom position across restarts
+    win.emit('will-move');
     win.bounds = { ...win.bounds, x: 2140, y: 54 };
     win.emit('moved');
 
@@ -1741,7 +1742,8 @@ test('HUD 2.0: installHudOverlay supports dock positioning, companion prefs pers
   }
 });
 
-test('HUD visibility resilience: stale closed guard, tempHidden reset, mixed-DPI drift filter, cross-display rescue, display-removed clamp, and game focus topmost reassertion', () => {
+test('HUD visibility resilience: preserve a secondary anchor, reuse on reopen, debounce removal, and reassert topmost', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-hud-resilience-'));
   const mainFrame = { url: 'prts://app/' };
   const mainWindow = {
@@ -1802,9 +1804,8 @@ test('HUD visibility resilience: stale closed guard, tempHidden reset, mixed-DPI
     destroy() { this.destroyed = true; }
   }
 
-  let clock = 10_000;
   try {
-    // Seed poisoned userPosition on Display 2 while both game & mainWindow are on Display 1
+    // Legacy absolute position on Display 2, while game and mainWindow are on Display 1.
     fs.writeFileSync(path.join(tmpDir, 'hud-prefs.json'), JSON.stringify({
       userPosition: { x: 2400, y: 20 },
       dock: 'center',
@@ -1819,57 +1820,57 @@ test('HUD visibility resilience: stale closed guard, tempHidden reset, mixed-DPI
       Window: AsyncCloseHudWindow,
       screenApi,
       getGameBounds: () => ({ x: 0, y: 0, width: 2048, height: 1152 }),
-      now: () => clock,
     });
     const invoke = (ch, arg) => handlers.get(ch)({ sender: mainWindow.webContents, senderFrame: mainFrame }, arg);
 
-    // 1. Cross-display orphan rescue: stale Display 2 userPosition is discarded so HUD opens on Display 1
+    // 1. A valid secondary anchor is independent of the game and main window.
     invoke('hud-overlay-open', true);
     const win1 = created[0];
-    assert.ok(win1.bounds.x >= 0 && win1.bounds.x < 2048, `expected HUD on Display 1, got x=${win1.bounds.x}`);
-    assert.equal(win1.bounds.y, 0);
+    assert.equal(win1.bounds.x, 2400);
+    assert.equal(win1.bounds.y, 20);
     win1.emit('ready-to-show');
     assert.equal(win1.isVisible(), true);
 
     // 2. High-DPI ±2px async moved event right after programmatic setBounds must NOT poison userPosition
     const beforeX = win1.bounds.x;
     win1.bounds = { ...win1.bounds, x: beforeX + 2, y: 1 };
-    clock += 80;
+    t.mock.timers.tick(80);
     win1.emit('moved');
     hud.flushPersistedPrefs();
     const prefsAfterDpiJitter = JSON.parse(fs.readFileSync(path.join(tmpDir, 'hud-prefs.json'), 'utf8'));
-    assert.equal(prefsAfterDpiJitter.userPosition, null);
+    assert.deepEqual(prefsAfterDpiJitter.userPosition, { x: 2400, y: 20 });
+    assert.equal(prefsAfterDpiJitter.lastUserPlacement.displayId, 2);
+    assert.equal(Object.keys(prefsAfterDpiJitter.placementsByLayout).length, 1);
 
     // 3. Win32 iconic (-32000, -32000) moved event must be rejected
     win1.bounds = { ...win1.bounds, x: -32000, y: -32000 };
-    clock += 1000;
+    t.mock.timers.tick(1000);
+    win1.emit('will-move');
     win1.emit('moved');
     hud.flushPersistedPrefs();
     const prefsAfterIconic = JSON.parse(fs.readFileSync(path.join(tmpDir, 'hud-prefs.json'), 'utf8'));
-    assert.equal(prefsAfterIconic.userPosition, null);
+    assert.deepEqual(prefsAfterIconic.userPosition, { x: 2400, y: 20 });
 
     // 4. Genuine user drag on Display 1 IS recorded
+    win1.emit('will-move');
     win1.bounds = { ...win1.bounds, x: 420, y: 48 };
     win1.emit('moved');
     hud.flushPersistedPrefs();
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tmpDir, 'hud-prefs.json'), 'utf8')).userPosition, { x: 420, y: 48 });
 
-    // 5. tempHidden latch + stale async close race: close(oldWin) -> rapid reopen(newWin) -> oldWin emits 'closed' late
+    // 5. Hide during capture and rapidly reopen. No close/recreate or automatic recall.
     assert.equal(hud.setTemporarilyHidden(true), true);
     assert.equal(win1.isVisible(), false);
     invoke('hud-overlay-open', false);
-    clock += 500; // within 4000ms rapid toggle -> triggers automatic recall + clears userPosition & tempHidden
+    t.mock.timers.tick(500);
     invoke('hud-overlay-open', true);
-    const win2 = created[1];
-    assert.equal(hud.getWindow(), win2);
-    // Simulate late async 'closed' from win1 — MUST NOT destroy state or wipe win2!
-    win1.emit('closed');
-    assert.equal(hud.getWindow(), win2);
+    const win2 = hud.getWindow();
+    assert.equal(win2, win1);
+    assert.equal(created.length, 1);
     assert.equal(hud.getState().open, true);
-    win2.emit('ready-to-show');
     assert.equal(win2.isVisible(), true);
-    // Rapid OFF->ON reset dragged y=48 back to top-edge dock y=0
-    assert.equal(win2.bounds.y, 0);
+    assert.equal(win2.bounds.x, 420);
+    assert.equal(win2.bounds.y, 48);
 
     // 6. Focus-regain / Win+D recovery via reassertTopmost({ ensureVisible: true })
     win2.hide();
@@ -1895,14 +1896,17 @@ test('HUD visibility resilience: stale closed guard, tempHidden reset, mixed-DPI
     assert.equal(win2.bounds.height, 320);
 
     // 7. Display removed while HUD dragged onto Display 2 -> auto-clamps back onto Display 1
+    win2.emit('will-move');
     win2.bounds = { ...win2.bounds, x: 2400, y: 40 };
-    clock += 1000;
+    t.mock.timers.tick(1000);
     win2.emit('moved');
     connectedDisplays = [display1];
     screenEmitter.emit('display-removed');
+    t.mock.timers.tick(120);
     assert.ok(win2.bounds.x >= 0 && win2.bounds.x + win2.bounds.width <= 2048);
 
     // 8. Explicit hud-overlay-recall IPC force-centers onto Display 1 top edge
+    win2.emit('will-move');
     win2.bounds = { ...win2.bounds, x: 300, y: 300 };
     win2.emit('moved');
     const recalled = invoke('hud-overlay-recall');
@@ -1910,10 +1914,13 @@ test('HUD visibility resilience: stale closed guard, tempHidden reset, mixed-DPI
     assert.equal(win2.bounds.y, 0);
 
     // 9. Pre-ready focus-regain must NOT flash blank window before ready-to-show/did-finish-load
-    invoke('hud-overlay-open', false);
-    clock += 5000;
+    win2.destroy();
+    win2.emit('closed');
+    t.mock.timers.tick(5000);
     invoke('hud-overlay-open', true);
-    const win3 = created[2];
+    const win3 = created[1];
+    win2.emit('closed');
+    assert.equal(hud.getWindow(), win3, 'late closed from an old window cannot close its replacement');
     assert.equal(win3.isVisible(), false);
     assert.equal(hud.reassertTopmost({ ensureVisible: true }), false);
     assert.equal(win3.isVisible(), false);
@@ -1926,6 +1933,298 @@ test('HUD visibility resilience: stale closed guard, tempHidden reset, mixed-DPI
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+function hudDisplay(id, x = 0, y = 0, width = 1920, height = 1080, scaleFactor = 1) {
+  const bounds = { x, y, width, height };
+  return { id, label: `Panel ${id}`, bounds, workArea: { ...bounds, height: height - 40 }, scaleFactor, internal: id === 1 };
+}
+
+function hudLayoutFixture(t, displays, { prefs, autoReady = true } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-hud-layout-'));
+  const file = path.join(dir, 'hud-prefs.json');
+  if (prefs) fs.writeFileSync(file, prefs);
+  const app = Object.assign(new EventEmitter(), { getPath: () => dir, commandLine: { hasSwitch: () => false } });
+  const { FakeOverlayWindow, instances } = createFakeWindowClass({ autoReady });
+  FakeOverlayWindow.prototype.setFocusable = function (value) { this.focusable = value; };
+  const handlers = new Map();
+  const pushed = [];
+  const main = {
+    isDestroyed: () => false, isMinimized: () => false,
+    getBounds: () => ({ x: 40, y: 40, width: 800, height: 500 }),
+    webContents: {
+      mainFrame: { url: 'prts://app/' },
+      send: (channel, data) => { if (channel === 'hud-overlay-state') pushed.push(data); },
+    },
+  };
+  const screen = Object.assign(new EventEmitter(), {
+    getPrimaryDisplay: () => f.primary,
+    getAllDisplays: t.mock.fn(() => f.displays),
+  });
+  const f = {
+    app, screen, main, displays, primary: displays[0], game: null, instances, handlers, pushed, file,
+    peekCount: 0, restores: 0,
+    read: () => JSON.parse(fs.readFileSync(file, 'utf8')),
+    invoke: (name, value) => handlers.get(`hud-overlay-${name}`)({ sender: main.webContents, senderFrame: main.webContents.mainFrame }, value),
+    open() { this.invoke('open', true); return this.hud.getWindow(); },
+    drag(x, y) {
+      const win = this.hud.getWindow();
+      win.emit('will-move');
+      win.bounds = { ...win.bounds, x, y };
+      win.emit('moved');
+    },
+    change(next, event = 'display-metrics-changed', primary = next[0]) {
+      this.displays = next;
+      this.primary = primary;
+      screen.emit(event);
+      t.mock.timers.tick(120);
+    },
+    restart() {
+      this.hud?.dispose();
+      this.hud = installHudOverlay({
+        app, mainWindow: main, screenApi: screen, Window: FakeOverlayWindow,
+        product: { shortName: 'PRTS', mode: 'full' }, getGameBounds: () => f.game,
+        ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), removeHandler: ch => handlers.delete(ch) },
+        onCloseWhileCollapsed: () => { f.restores++; },
+        createPeekWatcher: (_key, onChange) => {
+          f.peekCount++;
+          f.peek = onChange;
+          return { stop() { f.peekCount--; } };
+        },
+      });
+    },
+  };
+  f.restart();
+  t.after(() => {
+    f.hud.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return f;
+}
+
+test('HUD rapid IPC toggles reuse one window, cancel hidden work and restore the collapsed drawer once', (t) => {
+  const f = hudLayoutFixture(t, [hudDisplay(1)], { autoReady: false });
+  const win = f.open();
+  f.invoke('open', false);
+  win.emit('ready-to-show');
+  win.webContents.emit('did-finish-load');
+  assert.equal(win.isVisible(), false);
+  f.open();
+  f.invoke('collapse', true);
+  f.invoke('peek-key', 'alt');
+  f.drag(117, 972);
+  f.peek(true);
+  assert.equal(win.bounds.y, 760);
+  f.peek(false);
+  for (let i = 0; i < 8; i++) {
+    f.invoke('open', false);
+    f.invoke('open', false);
+    assert.equal(f.peekCount, 0);
+    assert.equal(f.pushed.at(-1).open, win.isVisible());
+    f.peek(true);
+    assert.equal(f.hud.getState().peeking, false);
+    f.open();
+    f.open();
+    assert.equal(f.peekCount, 1);
+    assert.equal(f.pushed.at(-1).open, true);
+    assert.equal(win.isVisible(), true);
+    assert.deepEqual(win.bounds, { x: 117, y: 972, width: 580, height: 36 });
+  }
+  assert.equal(f.instances.length, 1);
+  f.hud.openAtBounds({ x: 300, y: 25 }, { drawerCollapsed: true });
+  f.invoke('open', false);
+  f.invoke('open', false);
+  assert.equal(f.restores, 1);
+  f.open();
+  assert.equal(win.bounds.y, 972);
+  for (const name of ['display-added', 'display-removed', 'display-metrics-changed']) {
+    assert.equal(f.screen.listenerCount(name), 1);
+    f.screen.emit(name);
+  }
+  const reads = f.screen.getAllDisplays.mock.callCount();
+  f.hud.dispose();
+  t.mock.timers.tick(30000);
+  assert.equal(f.screen.getAllDisplays.mock.callCount(), reads);
+  assert.deepEqual(f.screen.eventNames(), []);
+  assert.equal(f.app.listenerCount('before-quit'), 0);
+  assert.equal(f.handlers.size, 0);
+  assert.equal(f.peekCount, 0);
+  assert.equal(win.isDestroyed(), true);
+  assert.deepEqual(f.read().userPosition, { x: 117, y: 972 });
+});
+
+test('HUD unplug, single-screen drag, replug and restart preserve independent preferences even with a new display id', (t) => {
+  const a = hudDisplay(1);
+  const b = hudDisplay(2, -1920, 0);
+  const f = hudLayoutFixture(t, [a, b]);
+  const win = f.open();
+  f.invoke('content-height', { height: 34, width: 640, ribbon: true });
+  f.drag(-1300, 310);
+  f.hud.flushPersistedPrefs();
+  const dual = f.read();
+  const [dualKey] = Object.keys(dual.placementsByLayout);
+  assert.equal(dual.lastUserPlacement.displayId, 2);
+  assert.deepEqual(dual.lastUserPlacement.workArea, b.workArea);
+  assert.equal(dual.lastUserPlacement.physicalSize, '1920x1080');
+  const reads = f.screen.getAllDisplays.mock.callCount();
+  f.displays = [a];
+  for (let i = 0; i < 10; i++) f.screen.emit('display-metrics-changed');
+  f.screen.emit('display-removed');
+  win.bounds.x = 30;
+  win.emit('moved');
+  t.mock.timers.tick(119);
+  assert.equal(f.screen.getAllDisplays.mock.callCount(), reads);
+  t.mock.timers.tick(1);
+  assert.equal(f.screen.getAllDisplays.mock.callCount(), reads + 1);
+  assert.deepEqual(win.bounds, { x: 640, y: 0, width: 640, height: 34 });
+  t.mock.timers.tick(1000);
+  win.bounds.x = 32;
+  win.emit('moved');
+  f.hud.reassertTopmost({ ensureVisible: true });
+  assert.equal(win.bounds.x, 640);
+  f.hud.flushPersistedPrefs();
+  assert.deepEqual(f.read(), dual);
+  f.drag(410, 203);
+  f.hud.flushPersistedPrefs();
+  assert.deepEqual(f.read().placementsByLayout[dualKey], dual.lastUserPlacement);
+  assert.equal(Object.keys(f.read().placementsByLayout).length, 2);
+  const reconnected = { ...b, id: 202 };
+  f.change([reconnected, a], 'display-added', a);
+  assert.deepEqual(win.bounds, { x: -1300, y: 310, width: 640, height: 34 });
+  f.hud.setTemporarilyHidden(true);
+  f.change([a], 'display-removed');
+  assert.equal(win.isVisible(), false);
+  f.hud.setTemporarilyHidden(false);
+  assert.equal(win.bounds.x, 410);
+  f.change([a, b], 'display-added');
+  assert.equal(win.bounds.x, -1300);
+  f.invoke('open', false);
+  f.change([a], 'display-removed');
+  assert.equal(win.isVisible(), false);
+  assert.equal(f.open().bounds.x, 410);
+  f.invoke('recall');
+  assert.equal(win.bounds.y, 0);
+  f.restart();
+  assert.equal(f.open().bounds.y, 0);
+  f.change([a, b], 'display-added');
+  assert.equal(f.hud.getWindow().bounds.x, -1300);
+  assert.equal(f.hud.getWindow().bounds.y, 310);
+});
+
+test('HUD hidden crash and interrupted reload never resurrect a hidden or disposed window', (t) => {
+  const f = hudLayoutFixture(t, [hudDisplay(1)]);
+  const first = f.open();
+  f.drag(290, 110);
+  f.invoke('open', false);
+  first.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+  assert.equal(first.isDestroyed(), true);
+  assert.equal(f.hud.getState().open, false);
+  const second = f.open();
+  assert.equal(second.bounds.x, 290);
+  second.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+  f.invoke('open', false);
+  t.mock.timers.tick(3000);
+  assert.equal(second.isDestroyed(), true);
+  assert.equal(second.calls.filter(c => c.method === 'loadURL').length, 1);
+  const third = f.open();
+  f.hud.setTemporarilyHidden(true);
+  f.hud.dispose();
+  t.mock.timers.tick(30000);
+  assert.equal(third.calls.filter(c => c.method === 'showInactive').length, 1);
+  assert.equal(f.instances.length, 3);
+});
+
+test('HUD legacy bottom ribbon position survives preset sizing, panel expansion and restart', (t) => {
+  const f = hudLayoutFixture(t, [hudDisplay(1)], { prefs: JSON.stringify({ userPosition: { x: 700, y: 1000 } }) });
+  for (let i = 0; i < 2; i++) {
+    const win = f.open();
+    assert.equal(win.bounds.y, 760);
+    for (const [height, y] of [[34, 1000], [440, 600], [34, 1000]]) {
+      f.invoke('content-height', { height, width: 640, ribbon: true });
+      assert.equal(win.bounds.y, y);
+    }
+    f.restart();
+    assert.deepEqual(f.read().userPosition, { x: 700, y: 1000 });
+  }
+});
+
+test('HUD moves between right, left and above, follows primary swaps, DPI, changed resolution and work area', (t) => {
+  const a = hudDisplay(1);
+  const b = hudDisplay(2, 1920);
+  const f = hudLayoutFixture(t, [a, b]);
+  const win = f.open();
+  f.drag(1920 + 670, 380);
+  for (const [pixels, scale] of [[1920, 1.25], [2560, 1], [3840, 1.5], [3840, 1.75], [3840, 2]]) {
+    const width = Math.round(pixels / scale);
+    const height = Math.round(pixels * 9 / 16 / scale);
+    const left = hudDisplay(2, -width, 0, width, height, scale);
+    left.workArea.y = 40;
+    f.change([a, left]);
+    assert.equal(win.bounds.x, -width + Math.round((width - 580) / 2));
+    assert.equal(win.bounds.y, 40 + Math.round((height - 40 - 280) / 2));
+    const before = win.getBounds();
+    f.invoke('collapse', true);
+    assert.deepEqual(win.bounds, { ...before, height: 36 });
+    f.invoke('collapse', false);
+    assert.deepEqual(win.bounds, before);
+  }
+  const above = hudDisplay(2, 0, -1080);
+  const third = hudDisplay(3, -1920);
+  f.change([a, above, third], 'display-added');
+  assert.equal(win.bounds.y, -700);
+  f.drag(1325, -340);
+  f.restart();
+  const loaded = f.open();
+  assert.equal(loaded.bounds.y, -340);
+  const saved = f.read().lastUserPlacement;
+  assert.equal(saved.anchorX, 'right');
+  assert.equal(saved.anchorY, 'bottom');
+  assert.equal(saved.fromRight, 15);
+  assert.equal(saved.fromBottom, 20);
+  const newPrimary = hudDisplay(2, 0, 0, 2560, 1440, 1.5);
+  f.change([newPrimary, hudDisplay(1, 0, 1440), third]);
+  assert.deepEqual(loaded.bounds, { x: 1965, y: 1100, width: 580, height: 280 });
+  f.change([a, third, { ...above, label: 'Replaced', id: 22 }]);
+  assert.equal(loaded.bounds.y, -340, 'physical size and internal flag identify the remaining panel');
+  f.change([a, b]);
+  assert.equal(loaded.bounds.x, 2590, 'exact layout wins over the latest drag');
+  assert.equal(loaded.bounds.y, 380);
+});
+
+test('HUD invalid prefs, disconnected legacy positions, dock fallback priority and bounded debounced persistence', (t) => {
+  const a = hudDisplay(1);
+  const b = hudDisplay(2, 1920);
+  const c = hudDisplay(3, 0, -1080);
+  const f = hudLayoutFixture(t, [a, b, c], { prefs: '{broken' });
+  f.game = b.bounds;
+  f.main.getBounds = () => c.bounds;
+  const win = f.open();
+  assert.equal(win.bounds.x, 2590);
+  f.game = null;
+  f.invoke('recall');
+  assert.equal(win.bounds.y, -1080);
+  f.main.isMinimized = () => true;
+  f.invoke('recall');
+  assert.equal(win.bounds.y, 0);
+  f.hud.dispose();
+  fs.writeFileSync(f.file, JSON.stringify({
+    userPosition: { x: -1360, y: 131 }, lastUserPlacement: { rx: -2 }, placementsByLayout: { '[bad]': {} },
+  }));
+  f.restart();
+  assert.equal(f.open().bounds.y, 0);
+  f.change([a, hudDisplay(2, -1920)]);
+  assert.equal(f.hud.getWindow().bounds.x, -1360);
+  f.hud.flushPersistedPrefs();
+  const previous = f.read();
+  for (let i = 0; i < 15; i++) {
+    f.change([a, hudDisplay(i + 20, 1920)]);
+    f.drag(2030 + i, 55);
+  }
+  assert.deepEqual(f.read(), previous);
+  f.app.emit('before-quit');
+  assert.equal(Object.keys(f.read().placementsByLayout).length, 12);
+  assert.deepEqual(f.read().userPosition, { x: 2044, y: 55 });
 });
 
 test('game-overlay notifies onGameFocusRegained even when shop/companion overlay itself is hidden (lobby focus)', () => {
