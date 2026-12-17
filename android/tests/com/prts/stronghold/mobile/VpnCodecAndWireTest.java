@@ -121,7 +121,7 @@ public final class VpnCodecAndWireTest {
         return baos.toByteArray();
     }
 
-    private static byte[] buildFrame300(int seed, String[] bannedBonds, int state, int round, String previewEnemy, int previewCnt, int previewRound) throws Exception {
+    static byte[] buildFrame300(int seed, String[] bannedBonds, int state, int round, String previewEnemy, int previewCnt, int previewRound) throws Exception {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(baos);
         writeStr(out, "mode_multi_hard");
@@ -369,6 +369,114 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.resetMatch();
     }
 
+    static byte[] buildConnection310(int seat, int conn, int hp) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        out.writeShort(1);
+        out.writeByte(seat);
+        out.writeBoolean(hp == 0);
+        out.writeByte(conn);
+        out.writeByte(4);
+        out.writeShort(hp);
+        out.writeByte(2);
+        out.write(new byte[7]);
+        return wrapFrame(310, bytes.toByteArray());
+    }
+
+    private static void connection310(int seat, int conn, int hp) throws Exception {
+        BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, buildConnection310(seat, conn, hp)));
+    }
+
+    private static void testOverlayPresence() throws Exception {
+        java.lang.reflect.Field field = OverlayService.class.getDeclaredField("frames");
+        field.setAccessible(true);
+        OverlayFrameState frames = (OverlayFrameState) field.get(null);
+        OverlayService.MatchHudState hud = new OverlayService.MatchHudState();
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.setStatus(true, "running", "");
+        String[] bans = {"swiftShip"};
+        BattleCaptureState.accept(singleFrame(1, buildFrame300(701, bans, 3, 4, "enemy_1005_yokai_2", 3, 4)));
+        byte[] prep = buildPrep306(1, 4, new int[]{10}, new int[]{9101}, new int[1][0],
+                new int[]{65537}, new int[0], new int[0], 9101, 9102);
+        BattleCaptureState.accept(singleFrame(1, prep));
+        connection310(2, 3, 10);
+        connection310(1, 2, 10);
+        BattleCaptureState.TelemetrySnapshot shop = BattleCaptureState.buildTelemetrySnapshot();
+        check(frames.shopLive(shop) && shop.selfShopGoods.size() == 2 && OverlayService.flyingWaveAlert(shop, null) != null,
+                "another player quitting and self reconnecting keep shelf and flight alert");
+        hud.observe(shop, frames.live(shop), false, false, false);
+        hud.detailQuickHidden = true;
+        String archive = BattleCaptureState.json();
+        BattleCaptureState.noteGameConnectionClosing();
+        BattleCaptureState.TelemetrySnapshot closing = BattleCaptureState.buildTelemetrySnapshot();
+        BattleCaptureState.TelemetrySnapshot display = frames.forDisplay(closing);
+        hud.observe(closing, display.inMatch(), false, false, false);
+        check(!frames.live(shop) && !closing.confirmedExit() && display.currentRound == 0 && display.selfShopGoods.isEmpty()
+                && display.cumulativeLeak == null && OverlayService.flyingWaveAlert(closing, null) == null
+                && !hud.standbyAutoMinimized && hud.detailQuickHidden, "last flow closing only hides the display");
+        check(archive.equals(BattleCaptureState.json()), "tentative disconnect does not change any report field");
+        BattleCaptureState.noteGameConnectionClosing();
+        BattleCaptureState.notePacket();
+        BattleCaptureState.setStatus(true, "running", "");
+        check(!frames.live(BattleCaptureState.buildTelemetrySnapshot()), "packet counters and status cannot reopen HUD");
+        connection310(1, 2, 10);
+        BattleCaptureState.TelemetrySnapshot resumed = BattleCaptureState.buildTelemetrySnapshot();
+        hud.observe(resumed, frames.live(resumed), false, false, false);
+        check(frames.shopLive(resumed) && !frames.shopLive(shop) && hud.detailQuickHidden
+                && resumed.selfShopGoods.equals(shop.selfShopGoods), "identical fresh 310 resumes, not a stale tail");
+        BattleCaptureState.noteGameConnectionClosing();
+        BattleCaptureState.setStatus(false, "idle", "");
+        BattleCaptureState.setStatus(true, "running", "");
+        check(!frames.live(BattleCaptureState.buildTelemetrySnapshot()), "restart during pending disconnect stays in standby");
+        connection310(1, 1, 10);
+        resumed = BattleCaptureState.buildTelemetrySnapshot();
+        check(frames.live(resumed) && !frames.shopLive(resumed), "first new event after restart restores rows but not stale goods");
+        BattleCaptureState.accept(singleFrame(1, prep));
+        check(frames.shopLive(BattleCaptureState.buildTelemetrySnapshot()), "fresh 306 restores shelf after VPN restart");
+        connection310(1, 1, 0);
+        BattleCaptureState.TelemetrySnapshot spectating = BattleCaptureState.buildTelemetrySnapshot();
+        check(spectating.selfHp == 0 && frames.live(spectating), "elimination is not a voluntary quit");
+        BattleCaptureState.noteGameConnectionClosing();
+        BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, buildConnection310(1, 3, 0)), false);
+        BattleCaptureState.TelemetrySnapshot quit = BattleCaptureState.buildTelemetrySnapshot();
+        display = frames.forDisplay(quit);
+        hud.observe(quit, display.inMatch(), false, false, false);
+        check(quit.presence == BattleCaptureState.OverlayPresence.EXITED && quit.confirmedExit()
+                && hud.standbyAutoMinimized && !hud.detailQuickHidden && !frames.live(spectating)
+                && display.selfShopGoods.isEmpty() && display.currentRound == 0 && display.cumulativeLeak == null
+                && OverlayService.flyingWaveAlert(quit, null) == null, "own conn=3 confirms exit even on a closing stream");
+        org.json.JSONObject report = snapshot();
+        check(report.getInt("round") == 4 && report.getInt("selfSeat") == 1 && "prep".equals(report.getString("phase"))
+                && report.getJSONObject("player_conn_states").getInt("1") == 3 && report.getInt("prep_trace_count") > 0,
+                "exit keeps original phase, player, shop trace and conn state in archive");
+        connection310(2, 1, 10);
+        connection310(1, 2, 10);
+        check(!frames.live(BattleCaptureState.buildTelemetrySnapshot()), "peer updates or conn=2 cannot undo explicit quit");
+        connection310(1, 1, 10);
+        resumed = BattleCaptureState.buildTelemetrySnapshot();
+        hud.observe(resumed, frames.live(resumed), false, false, false);
+        check(frames.shopLive(resumed) && !hud.standbyAutoMinimized, "same-match online frame restores HUD");
+        connection310(1, 3, 10);
+        BattleCaptureState.accept(singleFrame(1, buildFrame300(702, bans, 4, 1, null, 0, 0)));
+        BattleCaptureState.accept(singleFrame(0, buildSelfFinish311(1, new int[0], new int[0])));
+        BattleCaptureState.TelemetrySnapshot finish = BattleCaptureState.buildTelemetrySnapshot();
+        check(frames.live(finish) && finish.matchId != quit.matchId && finish.selfShopGoods.isEmpty()
+                && "self".equals(finish.phase), "new 300 resets quit and 311 is not an exit");
+        sceneAt(1, 7, 2000);
+        check(frames.live(BattleCaptureState.buildTelemetrySnapshot()), "ordinary settle stays in match");
+        sceneAt(14, 6, 3000);
+        sceneAt(14, 7, 4000);
+        check(frames.live(BattleCaptureState.buildTelemetrySnapshot())
+                && snapshot().getJSONObject("bossRounds").getJSONObject("14").getBoolean("boss_ended"),
+                "boss settlement ends boss accounting, not the match");
+        BattleCaptureState.noteGameConnectionClosing();
+        BattleCaptureState.noteGameConnectionClosed();
+        BattleCaptureState.TelemetrySnapshot end = BattleCaptureState.buildTelemetrySnapshot();
+        check(end.confirmedExit() && "end".equals(end.phase) && !frames.live(end), "formal close ends the archived match");
+        BattleCaptureState.setStatus(false, "idle", "");
+        BattleCaptureState.resetMatch();
+    }
+
     private static StrongholdWireDecoder.Event spawnPlan(StrongholdWireDecoder.SpawnPreview... rows) throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(bytes);
@@ -448,6 +556,7 @@ public final class VpnCodecAndWireTest {
         testShopSnapshotDelivery();
         testOverlayMatchExit();
         testFlyingWaveAlert();
+        testOverlayPresence();
         // 1. PacketCodec IPv4 + TCP (含 MSS 选项) 与 UDP 往返校验
         int clientIp = (10 << 24) | (215 << 16) | (173 << 8) | 1;
         int serverIp = (47 << 24) | (100 << 16) | (1 << 8) | 2;
@@ -2006,7 +2115,7 @@ public final class VpnCodecAndWireTest {
         return wrapFrame(302, baos.toByteArray());
     }
 
-    private static byte[] buildSelfFinish311(int round, int[] escapedIds, int[] tokenIds) throws Exception {
+    static byte[] buildSelfFinish311(int round, int[] escapedIds, int[] tokenIds) throws Exception {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(baos);
         out.writeByte(round);

@@ -67,9 +67,9 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
         try {
             renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
             try (Image frame = target.acquireLatestImage()) {
-                if (frame == null) return -1;
+                if (frame == null) return OverlayOcclusion.UNKNOWN;
                 Image.Plane rgba = frame.getPlanes()[0];
-                if (rgba.getPixelStride() != 4) return -1;
+                if (rgba.getPixelStride() != 4) return OverlayOcclusion.UNKNOWN;
                 return OverlayFrameVisibility.occlusion(rgba.getBuffer(), width, height, rgba.getRowStride(),
                     Math.round(left*ratio), Math.round(right*ratio), Math.round(cutL*ratio), Math.round(cutR*ratio),
                     exit, clock, scale, OverlayVisibilityRules.loadActive(this));
@@ -78,8 +78,13 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
     }
     private final OverlayOcclusion gate = new OverlayOcclusion(Build.VERSION.SDK_INT);
     private volatile long epoch;
-    private long generation;
     private final Runnable probe = this::capture;
+    private final Runnable expiry = () -> {
+        if (gate.expire(SystemClock.uptimeMillis())) {
+            OverlayService.refreshOcclusion();
+            schedule();
+        }
+    };
 
     static int resolveStatus(int sdk, boolean running, boolean granted) {
         if (sdk < 30) return UNSUPPORTED;
@@ -122,6 +127,7 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
         return resolveStatus(sdk, connected != null, false);
     }
 
+    static boolean isActive() { return connected != null; }
     static boolean away() {
         PrtsOcclusionAccessibilityService s = connected;
         return s != null && s.gate.away();
@@ -132,7 +138,7 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
     }
     static boolean hideShop() {
         PrtsOcclusionAccessibilityService s = connected;
-        return s != null && s.gate.shopHidden();
+        return s != null && s.gate.shopState() != OverlayOcclusion.ShopState.OPEN;
     }
 
     static void onLaunchingGame() {
@@ -141,15 +147,12 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
     }
 
     @Override protected void onServiceConnected() {
-        try {
-            super.onServiceConnected();
-            if (Build.VERSION.SDK_INT < 30) return;
-            boolean restore = away();
-            gate.forgetWindow();
-            connected = this;
-            reset(false);
-            notifyConnection(restore);
-        } catch (RuntimeException error) { recover("connect"); }
+        super.onServiceConnected();
+        if (Build.VERSION.SDK_INT < 30) return;
+        boolean restore = away();
+        gate.forgetWindow();
+        connected = this;
+        notifyConnection(restore);
     }
 
     private String inputPackage() {
@@ -162,72 +165,79 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
         if (connected != this || event == null) return;
-        try {
-            if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
-            String pkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
-            String name = event.getClassName() == null ? "" : event.getClassName().toString();
-            boolean full = event.isFullScreen();
-            int next = OverlayOcclusion.classifyWindowEvent(pkg, name, full, getPackageName(), full ? inputPackage() : "");
-            if (OverlayService.isHudRunning() || MainActivity.isVisible()) SceneDiagnostics.window(pkg, name, full, next);
-            boolean wasAway = gate.away();
-            if (!gate.switchWindow(next)) return;
-            reset();
-            if (wasAway != gate.away()) OverlayService.onOcclusionServiceChanged(true);
-            else OverlayService.refreshOcclusion();
-        } catch (RuntimeException error) { recover("window"); }
+        if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
+        String pkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
+        String name = event.getClassName() == null ? "" : event.getClassName().toString();
+        boolean full = event.isFullScreen();
+        int next = OverlayOcclusion.classifyWindowEvent(pkg, name, full, getPackageName(), inputPackage());
+        if (OverlayService.isHudRunning() || MainActivity.isVisible()) SceneDiagnostics.window(pkg, name, full, next);
+        boolean wasAway = gate.away();
+        boolean wasCapture = gate.canCapture();
+        if (!gate.switchWindow(next)) return;
+        if (!gate.canCapture()) reset();
+        if (wasAway != gate.away()) OverlayService.onOcclusionServiceChanged(true);
+        else if (wasCapture != gate.canCapture()) OverlayService.refreshOcclusion();
     }
 
-    private void recover(String stage) {
-        Log.w(TAG, "Reset after " + stage + " failure");
-        if (connected != this) return;
-        gate.forgetWindow();
-        reset();
-        try { OverlayService.onOcclusionServiceChanged(true); }
-        catch (RuntimeException unavailable) { Log.w(TAG, "Overlay refresh unavailable"); }
-    }
-
-    static void reset() { reset(true); }
-
-    static void reset(boolean releaseBuffers) {
+    static void reset() {
         PrtsOcclusionAccessibilityService s = connected;
         if (s == null) return;
         s.epoch++;
         s.main.removeCallbacks(s.probe);
+        s.main.removeCallbacks(s.expiry);
         s.gate.reset();
-        // 与在途缩图串行，离局/切出后不再持有目标；下次点击时由 probe 懒建。
-        if (releaseBuffers) s.releaseAsync();
+        s.worker.execute(s::releaseTarget);
     }
 
-    private void releaseAsync() {
-        try { worker.execute(this::releaseTarget); }
-        catch (java.util.concurrent.RejectedExecutionException stopped) { Log.w(TAG, "Screenshot worker stopped"); }
+    static void onProtocol(BattleCaptureState.OverlayFrame frame, boolean shelfReady) {
+        PrtsOcclusionAccessibilityService s = connected;
+        if (s == null) return;
+        boolean suspect = frame != null && frame.vpnRunning
+                && frame.presence == BattleCaptureState.OverlayPresence.SUSPECT;
+        if (frame == null || (!frame.inMatch() && !suspect)) {
+            if (s.gate.hasMatch()) reset();
+            return;
+        }
+        if (!s.gate.canCapture()) return;
+        if (s.gate.changedMatch(frame)) reset();
+        long now = SystemClock.uptimeMillis();
+        boolean changed = s.gate.protocol(frame, now);
+        if (shelfReady && s.gate.shelf(frame.currentRound, now)) changed = true;
+        if (changed) s.schedule();
     }
 
     static void onGameTouch() {
         PrtsOcclusionAccessibilityService s = connected;
-        if (s == null || !s.ready()) return;
-        s.epoch++;
+        if (s == null || s.gate.suspect() || !s.ready()) return;
         s.gate.touch(SystemClock.uptimeMillis());
-        s.generation = OverlayService.currentFitGeneration();
+        s.schedule();
+    }
+
+    static void onHudReady(boolean review) {
+        PrtsOcclusionAccessibilityService s = connected;
+        if (s == null || !s.ready()) return;
+        if (review && !s.gate.suspect()) s.gate.review(SystemClock.uptimeMillis());
         s.schedule();
     }
 
     private void schedule() {
         main.removeCallbacks(probe);
+        main.removeCallbacks(expiry);
+        if (gate.deadline() >= 0) main.postAtTime(expiry, gate.deadline());
         long delay = gate.remaining(SystemClock.uptimeMillis());
         if (delay >= 0 && ready()) main.postDelayed(probe, delay);
     }
 
     private boolean ready() {
-        return Build.VERSION.SDK_INT >= 30 && connected == this && !gate.away()
-                && OverlayService.canProbeOcclusion();
+        return connected == this && gate.canCapture() && OverlayService.canProbeOcclusion(gate.suspect());
     }
 
     private void capture() {
-        if (!ready() || generation != OverlayService.currentFitGeneration()) return;
+        if (!ready()) return;
         long now = SystemClock.uptimeMillis();
         if (!gate.begin(now)) return;
-        long ticket = epoch, fit = generation;
+        // 取点、屏幕或局次变更走 epoch；自动拟合的代次还会因普通买卡和换阶段改变。
+        long ticket = epoch;
         int w = OverlayService.getFullScreenWidth(), h = OverlayService.getFullScreenHeight();
         int left = OverlayService.currentGameLeftInset(w, h), right = OverlayService.currentGameRightInset(w, h);
         int cutL = OverlayService.captureCutout(w, false), cutR = OverlayService.captureCutout(w, true);
@@ -236,62 +246,50 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
         try {
             takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
                 @Override public void onFailure(int code) {
-                    if (code == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && ticket == epoch
-                            && fit == OverlayService.currentFitGeneration() && ready()
-                            && gate.retryAfterLimit(SystemClock.uptimeMillis())) {
-                        gate.finish();
-                        schedule();
-                    } else complete(ticket, fit, -1);
+                    complete(ticket, OverlayOcclusion.UNKNOWN, code == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT);
                 }
                 @Override public void onSuccess(ScreenshotResult result) {
                     HardwareBuffer buffer = result.getHardwareBuffer();
-                    if (ticket != epoch || fit != OverlayService.currentFitGeneration() || !ready()) {
+                    if (ticket != epoch || !ready()) {
                         buffer.close();
-                        complete(ticket, fit, -1);
+                        complete(ticket, OverlayOcclusion.UNKNOWN, false);
                         return;
                     }
-                    try {
-                        worker.execute(() -> {
-                            int mask = -1;
-                            Bitmap hardware = null;
-                            try (HardwareBuffer owned = buffer) {
-                                if (epoch != ticket || owned.getWidth() != w || owned.getHeight() != h) return;
-                                hardware = Bitmap.wrapHardwareBuffer(owned, result.getColorSpace());
-                                if (hardware == null) return;
-                                mask = probe(hardware, left, right, cutL, cutR, exit, clock, scale);
-                            } catch (RuntimeException | OutOfMemoryError ignored) {
-                                // 受保护画面或低内存均退回协议显示。
-                                releaseTarget();
-                            } finally {
-                                if (hardware != null) hardware.recycle();
-                                final int outcome = mask;
-                                main.post(() -> complete(ticket, fit, outcome));
-                            }
-                        });
-                    } catch (RuntimeException rejected) {
-                        buffer.close();
-                        complete(ticket, fit, -1);
-                    }
+                    worker.execute(() -> {
+                        int mask = OverlayOcclusion.UNKNOWN;
+                        Bitmap hardware = null;
+                        try (HardwareBuffer owned = buffer) {
+                            if (epoch != ticket || owned.getWidth() != w || owned.getHeight() != h) return;
+                            hardware = Bitmap.wrapHardwareBuffer(owned, result.getColorSpace());
+                            if (hardware == null) return;
+                            mask = probe(hardware, left, right, cutL, cutR, exit, clock, scale);
+                        } catch (RuntimeException | OutOfMemoryError error) {
+                            Log.w(TAG, "Screenshot conversion unavailable");
+                            releaseTarget();
+                        } finally {
+                            if (hardware != null) hardware.recycle();
+                            final int outcome = mask;
+                            main.post(() -> complete(ticket, outcome, false));
+                        }
+                    });
                 }
             });
-        } catch (RuntimeException unavailable) { complete(ticket, fit, -1); }
+        } catch (RuntimeException unavailable) { complete(ticket, OverlayOcclusion.UNKNOWN, false); }
     }
 
-    private void complete(long ticket, long fit, int mask) {
-        gate.finish();
-        if (ticket == epoch && fit == OverlayService.currentFitGeneration() && ready()) {
-            if (mask < 0) gate.reset();
-            if (mask < 0 || gate.observe(mask)) OverlayService.refreshOcclusion();
+    private void complete(long ticket, int mask, boolean limited) {
+        if (ticket != epoch || !ready()) {
+            gate.finish();
+        } else if (gate.complete(SystemClock.uptimeMillis(), mask, limited)) {
+            OverlayService.refreshOcclusion();
         }
-        schedule();
+        if (connected == this) schedule();
     }
 
     @Override public void onInterrupt() {
         if (connected != this) return;
-        try {
-            reset();
-            OverlayService.refreshOcclusion();
-        } catch (RuntimeException error) { recover("interrupt"); }
+        reset();
+        OverlayService.refreshOcclusion();
     }
 
     private void notifyConnection(boolean windowChanged) {
@@ -302,29 +300,20 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
     private void disconnect() {
         if (connected != this) return;
         boolean restore = gate.away();
-        try { reset(); }
-        finally {
-            connected = null;
-            gate.forgetWindow();
-            notifyConnection(restore);
-        }
+        reset();
+        connected = null;
+        gate.forgetWindow();
+        notifyConnection(restore);
     }
 
     @Override public boolean onUnbind(Intent intent) {
-        try { disconnect(); }
-        catch (RuntimeException error) { recover("unbind"); }
-        try { return super.onUnbind(intent); }
-        catch (RuntimeException error) { Log.w(TAG, "System unbind failed"); return false; }
+        disconnect();
+        return super.onUnbind(intent);
     }
 
     @Override public void onDestroy() {
-        try { disconnect(); }
-        catch (RuntimeException error) { recover("destroy"); }
-        try {
-            releaseAsync();
-            worker.shutdown();
-        } catch (RuntimeException error) { Log.w(TAG, "Screenshot worker shutdown failed"); }
-        try { super.onDestroy(); }
-        catch (RuntimeException error) { Log.w(TAG, "System destroy failed"); }
+        disconnect();
+        worker.shutdown();
+        super.onDestroy();
     }
 }

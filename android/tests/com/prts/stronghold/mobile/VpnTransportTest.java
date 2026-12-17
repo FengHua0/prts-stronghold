@@ -46,8 +46,69 @@ public final class VpnTransportTest {
         testPhysicalNetworks();
         testIdleAndBackpressure();
         testTimeoutsAndEviction();
+        testStrongholdClosing();
         testDatagrams();
         System.out.println("PASS VpnTransportTest (" + checks + " checks)");
+    }
+
+    private static TcpSession gameSession(int port) throws Exception {
+        TcpSession game = new TcpSession(new SessionKey(HTTPS.srcIp, port, HTTPS.dstIp, 8443), null, 20, 100, true, 0);
+        game.state = TcpSession.STATE_ESTABLISHED;
+        byte[] finish = VpnCodecAndWireTest.buildSelfFinish311(4, new int[0], new int[0]);
+        queueClientPayload(game, finish, 0, finish.length, game.clientNextSeq);
+        check(game.sawStrongholdEvent, "311 uplink identifies game stream");
+        return game;
+    }
+
+    private static void testStrongholdClosing() throws Exception {
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.setStatus(true, "running", "");
+        byte[] opening = VpnCodecAndWireTest.buildFrame300(901, new String[0], 4, 4, null, 0, 0);
+        BattleCaptureState.accept(new StrongholdWireDecoder().feed(StrongholdWireDecoder.DIR_DOWN, opening, 0, opening.length).get(0));
+        TcpSession first = gameSession(51001), second = gameSession(51002);
+        TcpSession https = session(10, null);
+        TcpSession unknown = new TcpSession(new SessionKey(HTTPS.srcIp, 51003, HTTPS.dstIp, 8443), null, 20, 100, true, 0);
+        noteStrongholdClosing(https, Arrays.asList(unknown));
+        noteStrongholdClosing(unknown, Arrays.asList(https));
+        check(BattleCaptureState.buildTelemetrySnapshot().inMatch(), "HTTPS and unrecognized connections cannot hide HUD");
+        first.clientFinReceived = true;
+        noteStrongholdClosing(first, Arrays.asList(first, second, https));
+        check(BattleCaptureState.buildTelemetrySnapshot().inMatch(), "one client FIN leaves another game stream active");
+        second.startFin(1000, false);
+        noteStrongholdClosing(second, Arrays.asList(first, second, https));
+        BattleCaptureState.TelemetrySnapshot suspect = BattleCaptureState.buildTelemetrySnapshot();
+        check(!suspect.inMatch() && !suspect.confirmedExit() && "self".equals(suspect.phase), "last EOF hides before final ACK");
+        noteStrongholdClosing(first, Arrays.asList(second, https));
+        check(suspect.stateVersion == BattleCaptureState.getStateVersion(), "closing callback is idempotent");
+        TcpSession rejoined = gameSession(51004);
+        check(BattleCaptureState.buildTelemetrySnapshot().inMatch(), "fresh game stream resumes without new 300");
+        rejoined.clientFinReceived = true;
+        noteStrongholdClosing(rejoined, Arrays.asList(first, second, rejoined));
+        check(BattleCaptureState.buildTelemetrySnapshot().presence == BattleCaptureState.OverlayPresence.SUSPECT,
+                "client FIN on last live stream suspends HUD");
+        byte[] tail = VpnCodecAndWireTest.buildConnection310(2, 1, 7);
+        for (StrongholdWireDecoder.Event ev : rejoined.decoder.feed(StrongholdWireDecoder.DIR_DOWN, tail, 0, tail.length)) {
+            BattleCaptureState.accept(ev, !rejoined.isClosing());
+        }
+        BattleCaptureState.TelemetrySnapshot afterTail = BattleCaptureState.buildTelemetrySnapshot();
+        org.json.JSONObject report = new org.json.JSONObject(BattleCaptureState.json());
+        check(afterTail.presence == BattleCaptureState.OverlayPresence.SUSPECT && !afterTail.inMatch()
+                && report.getJSONObject("player_conn_states").getInt("2") == 1
+                && report.getJSONArray("seats").getJSONObject(1).getInt("hp") == 7,
+                "teammate 310 tail updates the archive without reviving HUD");
+        TcpSession live = gameSession(51005);
+        check(BattleCaptureState.buildTelemetrySnapshot().inMatch(), "only a live stream resumes after the tail");
+        long idleAt = live.lastActiveAt + TCP_IDLE_MS;
+        check(maintenanceAction(live, idleAt) == TcpMaintenance.FIN, "idle game stream also schedules FIN");
+        live.startFin(idleAt, true);
+        noteStrongholdClosing(live, Arrays.asList(rejoined, live));
+        check(live.isClosing() && BattleCaptureState.buildTelemetrySnapshot().presence == BattleCaptureState.OverlayPresence.SUSPECT,
+                "maintenance FIN suspends HUD before final ACK");
+        rejoined = gameSession(51006);
+        noteStrongholdClosing(rejoined, Arrays.asList(first, second, https));
+        check(!BattleCaptureState.buildTelemetrySnapshot().inMatch(), "last RST or removal hides despite old half-closed streams");
+        BattleCaptureState.setStatus(false, "idle", "");
+        BattleCaptureState.resetMatch();
     }
 
     private static void testTunWait() throws Exception {

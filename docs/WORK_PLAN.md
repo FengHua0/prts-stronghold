@@ -204,3 +204,16 @@
 - [x] **B10B-3 [需求 · 罗德岛电台循环/单次细分至 01 与 03 逐槽]** 移除顶部旧全局开关，将 `playbackMode: 'loop' | 'once'` 细分至「01 阶段底曲」`SLOT 01~04` 及「03 干员专属处决曲」每位干员 3 槽位（排除 `02` 提示音与 `E1/E2` 单次事件音），`advanceRadioRuntimeState` 用 `completedOnceKeys`（不含 `mode_id`）实现干员单次播完释放锁定并回落阶段底曲；兼容迁移旧配置与旧版 ZIP，新版 ZIP 往返与单槽/全部还原全通。
   - 单测/编译：[x]（24/24 电台与配置包单测 + 隔离 Chrome 自然播完/回落 + 真实 IndexedDB 2 次配额故障/中止回滚 + 96 组布局检查） ｜ 官服实局与大音频包实测：[ ]
 - [x] **测试线发包**：基于 `19a04fd`（含 `0bb9cb1` + `19a04fd`）重编四端 `v3.3.0` 安装包并归档 `release/v3.3.0/`，SDK 36 Android Full `vc=34`（`d891d4a7...`）/ Lite `vc=13`（`f91a34e9...`）签名一致，`dist/` 留 `stronghold`；直传杭州 OSS 私有测试线 `releases/test-v330-19a04fd-74fac100/`，4 条链接均经 IPv4 匿名 Range GET 206、总字节数、文件魔数与 ETag 校验通过；旧批 `releases/test-v330-e78de69-9c83508c/` 4 个对象已清理并核验 `HEAD 404`；未碰公开热更、KV、`README.md` 与 Git tag。
+
+---
+
+## Batch 11 · `v3.3.0` 公开推广前 Android 专项体验大改（智能避让重构、买卡残框、离局秒清与顶栏瘦身 · 2026-12-18）
+
+- [x] **B11-1 [P0 · 买卡后商店残框冻结]** 修复 `OverlayService.refreshShopOverlay()` 因 `WindowAttachmentRegistry.addOrUpdate()` 同窗更新返回 `false` 而跳过 `invalidate()` 与 `lastShopRender` 更新的根因；移除薄包装并将异常捕获收窄至系统窗口挂载，补齐 `A+B → A → A+B → 空` 回归单测。
+  - 单测/编译：[x] ｜ 真机实测（连续买卡/刷新/全清空）：[ ]
+- [x] **B11-2 [P0 · 协议 + VPN 秒清离局，护住战报与 TCP 保活]** `BattleCaptureState` 新增 `OverlayPresence { NORMAL, SUSPECT, EXITED }` 与 `matchId`/`selfBoardVersion`，本人 `connState == 3` 确认退出立即清显示（不误伤 `2=断线中` 与淘汰观战）；`StrongholdVpnService` 最后活跃卫戍流 FIN/EOF/主动 FIN/关闭即置 `SUSPECT` 暂隐，半关闭旧流尾包照常归档但禁复活 HUD，活跃新流恢复；保持 `TCP_IDLE_MS=600s`、`TCP_CLOSING_MS=15s` 与 3 秒终局宽限不变。
+  - 单测/编译：[x] ｜ 真机实测（中途退出/正常结算/断线重连）：[ ]
+- [x] **B11-3 [P0 · 方案 1 事件驱动短时避让重构与全遮挡补全]** `OverlayOcclusion` 升级位掩码 `LEFT/SHOP/BOTH/UNKNOWN` 分位双帧确认，引入点击（`+120/+480ms` + 冲突 `DECIDE` + `1400/2800ms` 双尾探 + 本人 `selfBoardVersion` 落子复核）、阶段切换/疑似断流复核、有命中目标时才启动的 10 帧有界开店窗（`OPEN_MS` 第 8 帧 `8100ms`、`(round, phase)` 区分 `special_prep → prep`、超时 `!leftHidden()` 可靠 fail-open、末段限频保底确认）；新增 `COVERED` 窗口态分离 HUD 显隐与截图资格彻底堵住外部非全屏小窗误采；`OverlayFrameVisibility` 统一左/中停靠 `no_hud` + `bareBoard()` 判定（`allowShopDuringTeammateOverview=false`，同步 `public/catalog/android-overlay-rules.json`），三处隐私说明同步用户定稿文案。
+  - 单测/编译/离线回放：[x]（`npm test` 全绿；1,696 次双分辨率 × 双规则 × 左/中停靠回放，`v2` 25/25 `BOTH`、20 官图 0/20 误杀左栏、`v1` 与高频段同源一致；SDK 36 Full/Lite 编译通过） ｜ 真机实测（开启/关闭双态、ROM 外点与小窗分发、API 30/31 实际限频与功耗）：[ ]
+- [x] **B11-4 [UX · 保护项 + 确认离局自动收球 + 局内顶栏瘦身]** 普通回合结束横幅与 `settle` 保留左栏仅停商店；手动 `藏左` 跨阶段保持、横屏收球保留商店描框且展开后触发 `onHudReady(true)`；确认离局自动缩为待机悬浮球、待机临时展开/收球不覆写局内偏好并同步 Web 按钮状态、新局恢复手动偏好；横屏局内顶栏收紧顶距 `4dp` / 高度 `24dp` / 阵容标题上限 `112dp` 以减少遮挡原生回合/阶段/血量。
+  - 单测/编译：[x] ｜ 真机实测（平板/折叠屏/刘海屏避让、24dp 触控与跨局收放体验）：[ ]

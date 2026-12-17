@@ -2,18 +2,22 @@ package com.prts.stronghold.mobile;
 
 import java.util.Locale;
 
-/** 主线程上的两帧确认。常态不计时、不采样，退出游戏或撤权时丢弃整次点击。 */
+/** 主线程上的有界事件窗口。外点、阶段复核和开店共用同一个截图名额。 */
 final class OverlayOcclusion {
-    static final int CLEAR = 0, LEFT = 1, BOTH = 3;
-    static final int UNKNOWN = 0, GAME = 1, OTHER = 2;
-    static final long FIRST_MS = 180, SECOND_MS = 550;
+    static final int UNKNOWN = -1, CLEAR = 0, LEFT = 1, SHOP = 2, BOTH = LEFT | SHOP;
+    static final int GAME = 1, OTHER = 2, COVERED = 3;
+    static final long FIRST_MS = 120, SECOND_MS = 480;
     private static final long ANDROID_11_INTERVAL_MS = 1050;
+    private static final long[] OPEN_MS = {120, 620, 1370, 2370, 3570, 4870, 6270, 8100, 9270, 10270};
+    static final long OPEN_LIMIT_MS = 10800;
+    enum ShopState { WAIT_OPEN, OPEN, CLOSED }
+    private enum Shot { PAIR, DECIDE, TAIL, RESTORE }
     static final String[] GAMES = {
         "com.hypergryph.arknights", "com.hypergryph.arknights.bilibili",
         "com.YoStarEN.Arknights", "com.YoStarJP.Arknights", "com.YoStarKR.Arknights", "tw.txwy.and.arknights"
     };
     private static final String[] OVERLAY_PACKAGES = {
-        "com.xiaomi.joyose", "com.miui.freeform", "com.miui.touchassistant", "com.miui.screenrecorder",
+        "com.xiaomi.joyose", "com.miui.touchassistant", "com.miui.screenrecorder",
         "com.lbe.security.miui", "com.miui.notification", "com.xiaomi.barrage", "com.miui.misightservice",
         "com.miui.powerkeeper", "com.miui.daemon", "com.miui.contentcatcher", "com.android.permissioncontroller",
         "com.google.android.permissioncontroller", "com.android.packageinstaller", "com.miui.packageinstaller",
@@ -28,11 +32,17 @@ final class OverlayOcclusion {
     };
     private int foreground = UNKNOWN;
     private final long minInterval;
-    private long lastShot;
-    private long next = -1, second = -1;
+    private long lastShot, retryAt;
+    private long next = -1, second = -1, tail = -1, tail2 = -1;
+    private Shot nextKind, inFlight;
     private boolean busy, retried;
-    private int pending = -1;
-    private int hidden;
+    private int pending = UNKNOWN, hidden;
+    private int matchId = -1, round, shopRound, boardVersion;
+    private String phase, shopPhase;
+    private boolean suspect;
+    private long openStart = -1, openAt = -1;
+    private int openIndex;
+    private boolean seenShelf;
 
     OverlayOcclusion(int sdk) {
         minInterval = sdk == 30 ? ANDROID_11_INTERVAL_MS : 360;
@@ -41,7 +51,7 @@ final class OverlayOcclusion {
 
     static int classifyWindowEvent(String pkg, String className, boolean full, String own, String ime) {
         for (String game : GAMES) if (game.equals(pkg)) return GAME;
-        if (!full || pkg == null || pkg.isEmpty() || pkg.equals(own) || pkg.equals(ime)
+        if (pkg == null || pkg.isEmpty() || pkg.equals(own) || pkg.equals(ime)
                 || "com.android.systemui".equals(pkg) || "android".equals(pkg)
                 || className == null || className.isEmpty()) return UNKNOWN;
         for (String overlay : OVERLAY_PACKAGES) if (overlay.equals(pkg)) return UNKNOWN;
@@ -49,14 +59,15 @@ final class OverlayOcclusion {
         if (name.startsWith("android.widget.") || name.startsWith("android.view.")) return UNKNOWN;
         for (String part : OVERLAY_CLASSES) if (name.contains(part)) return UNKNOWN;
         if ("com.miui.securitycenter".equals(pkg) && !name.endsWith("activity")) return UNKNOWN;
-        return OTHER;
+        return full ? OTHER : COVERED;
     }
 
     boolean away() { return foreground == OTHER; }
+    boolean canCapture() { return foreground == GAME; }
 
     // 覆盖层关闭时底下的 Activity 不一定重发事件，忽略它们并保留上次确切的前台。
     boolean switchWindow(int next) {
-        if (next == UNKNOWN || next == foreground) return false;
+        if (next == UNKNOWN || next == foreground || (away() && next == COVERED)) return false;
         foreground = next;
         return true;
     }
@@ -69,45 +80,177 @@ final class OverlayOcclusion {
 
     void forgetWindow() { foreground = UNKNOWN; }
 
-    void touch(long now) {
-        pending = -1;
-        retried = false;
-        next = now + FIRST_MS;
-        second = now + SECOND_MS;
+    boolean hasMatch() { return matchId != -1; }
+    boolean changedMatch(BattleCaptureState.OverlayFrame frame) {
+        return hasMatch() && (matchId != frame.matchId || frame.currentRound < round);
     }
+    boolean suspect() { return suspect; }
+
+    // 同局阶段只结束旧的开店窗，已确认遮挡继续有效，直到有两帧相反证据。
+    boolean protocol(BattleCaptureState.OverlayFrame frame, long now) {
+        boolean lost = frame.presence == BattleCaptureState.OverlayPresence.SUSPECT;
+        boolean moved = boardVersion != frame.selfBoardVersion;
+        boardVersion = frame.selfBoardVersion;
+        boolean sameRound = round == frame.currentRound;
+        boolean phaseChanged = !frame.phase.equals(phase);
+        if (hasMatch() && lost == suspect && sameRound && !phaseChanged
+                && !(moved && leftHidden() && !lost)) return false;
+        boolean recheck = hasMatch() && (lost || suspect || !isPrep(frame.phase) || leftHidden()
+                || (sameRound && phaseChanged && isPrep(phase)));
+        matchId = frame.matchId;
+        round = frame.currentRound;
+        phase = frame.phase;
+        suspect = lost;
+        if (lost || !isPrep(phase) || round != shopRound || !phase.equals(shopPhase)) closeWait();
+        if (recheck) review(now);
+        return true;
+    }
+
+    private static boolean isPrep(String phase) {
+        return "prep".equals(phase) || "special_prep".equals(phase);
+    }
+
+    boolean shelf(int currentRound, long now) {
+        if (shopRound == currentRound && phase.equals(shopPhase)) return false;
+        if (!busy && remaining(now) < 0) pending = UNKNOWN;
+        shopRound = currentRound;
+        shopPhase = phase;
+        openStart = now;
+        openIndex = 0;
+        openAt = now + OPEN_MS[0];
+        seenShelf = false;
+        return true;
+    }
+
+    ShopState shopState() {
+        if (openStart >= 0) return ShopState.WAIT_OPEN;
+        return shopHidden() ? ShopState.CLOSED : ShopState.OPEN;
+    }
+    long deadline() { return openStart >= 0 ? openStart + OPEN_LIMIT_MS : -1; }
+    boolean expire(long now) {
+        if (openStart < 0 || now < deadline()) return false;
+        closeWait();
+        if (!leftHidden()) {
+            hidden &= ~SHOP;
+            if (pending != UNKNOWN && (pending & LEFT) == 0) pending = UNKNOWN;
+        }
+        return true;
+    }
+
+    private void closeWait() {
+        openStart = openAt = -1;
+    }
+
+    void review(long now) {
+        if (!busy && remaining(now) < 0) pending = UNKNOWN;
+        retried = false;
+        next = earlier(next, now + FIRST_MS);
+        nextKind = Shot.PAIR;
+        second = now + SECOND_MS;
+        tail = tail2 = -1;
+    }
+
+    void touch(long now) {
+        review(now);
+        tail = now + 1400;
+        tail2 = now + 2800;
+    }
+
+    private static long earlier(long a, long b) {
+        return a < 0 ? b : b < 0 ? a : Math.min(a, b);
+    }
+
     // 正在处理时只等完成回调；不靠定时重试寻找空闲时间。
     long remaining(long now) {
-        if (busy || next < 0) return -1;
-        return Math.max(0, Math.max(next, lastShot + minInterval) - now);
+        if (busy) return -1;
+        long due = next >= 0 || hidden == CLEAR ? next : tail;
+        long earliest = Math.max(now, Math.max(retryAt, lastShot + minInterval));
+        if (openAt >= 0 && Math.max(earliest, openAt) < deadline()) due = earlier(due, openAt);
+        return due < 0 ? -1 : Math.max(earliest, due) - now;
     }
+
     boolean begin(long now) {
         if (remaining(now) != 0) return false;
         busy = true;
         lastShot = now;
-        next = second;
-        second = -1;
-        return true;
-    }
-    void finish() { busy = false; }
-    // 限频拒绝不算一帧：保留本次点击的上一票和剩余帧，每次点击最多补一次。
-    boolean retryAfterLimit(long now) {
-        if (retried) return false;
-        retried = true;
-        second = next;
-        next = now + ANDROID_11_INTERVAL_MS;
-        return true;
-    }
-    void reset() { next = second = pending = -1; hidden = CLEAR; }
-    boolean leftHidden() { return (hidden & LEFT) != 0; }
-    boolean shopHidden() { return hidden == BOTH; }
-    boolean observe(int mask) {
-        if (pending != mask) {
-            pending = mask;
-            return false;
+        inFlight = null;
+        if (next >= 0 && now >= next) {
+            inFlight = nextKind;
+            next = second;
+            second = -1;
+        } else if (next < 0 && tail >= 0 && now >= tail && hidden != CLEAR) {
+            inFlight = Shot.TAIL;
+            tail = tail2;
+            tail2 = -1;
         }
-        pending = -1;
-        if (hidden == mask) return false;
-        hidden = mask;
+        if (openAt >= 0 && now >= openAt) {
+            openAt = ++openIndex < OPEN_MS.length ? openStart + OPEN_MS[openIndex] : -1;
+        }
         return true;
+    }
+
+    void finish() { busy = false; }
+
+    boolean complete(long now, int mask, boolean limited) {
+        finish();
+        if (limited) {
+            retryAt = now + ANDROID_11_INTERVAL_MS;
+            if (inFlight == null && openStart >= 0) openAt = earlier(openAt, retryAt);
+            if (!retried && inFlight == Shot.PAIR && second < 0) {
+                retried = true;
+                second = next;
+                next = retryAt;
+                nextKind = inFlight;
+                return false;
+            }
+        }
+        int previous = pending;
+        boolean changed = observe(mask);
+        if (next < 0) {
+            if (!limited && inFlight == Shot.PAIR && previous != mask
+                    && ((previous != UNKNOWN && mask != UNKNOWN) || (pending != UNKNOWN && pending != hidden))) {
+                nextKind = Shot.DECIDE;
+                next = lastShot + minInterval;
+            } else if (inFlight == Shot.TAIL && (mask == UNKNOWN || (hidden & ~mask) != 0)) {
+                tail = tail2 = -1;
+                if (mask != UNKNOWN) {
+                    nextKind = Shot.RESTORE;
+                    next = lastShot + minInterval;
+                }
+            }
+            if (next < 0 && hidden == CLEAR) tail = tail2 = -1;
+        }
+        return changed;
+    }
+
+    void reset() {
+        next = second = tail = tail2 = -1;
+        closeWait();
+        pending = UNKNOWN;
+        hidden = CLEAR;
+        matchId = -1;
+        round = shopRound = boardVersion = 0;
+        phase = shopPhase = null;
+        suspect = false;
+    }
+    boolean leftHidden() { return (hidden & LEFT) != 0; }
+    boolean shopHidden() { return (hidden & SHOP) != 0; }
+    boolean observe(int mask) {
+        if (mask == UNKNOWN) return false;
+        int before = hidden;
+        ShopState prior = shopState();
+        // 相邻有效帧中相同的位各自生效；另一位变化不抵消本位。
+        if (pending != UNKNOWN) {
+            int agreed = BOTH & ~(pending ^ mask);
+            hidden = (hidden & ~agreed) | (mask & agreed);
+        }
+        pending = mask;
+        if (openStart >= 0 && lastShot >= openStart) {
+            boolean visible = (mask & SHOP) == 0;
+            if (visible && seenShelf) closeWait();
+            else if (visible) openAt = earlier(openAt, lastShot + minInterval);
+            seenShelf = visible;
+        }
+        return before != hidden || prior != shopState();
     }
 }

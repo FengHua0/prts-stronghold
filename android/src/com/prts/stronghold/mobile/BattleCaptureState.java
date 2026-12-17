@@ -245,8 +245,13 @@ final class BattleCaptureState {
         }
     }
 
+    enum OverlayPresence { NORMAL, SUSPECT, EXITED }
+
     // 节流前只观察离局、重连和货架所需的字段，不提前汇总波次、漏兜和首领。
     static class OverlayFrame {
+        final OverlayPresence presence;
+        final int matchId;
+        final int selfBoardVersion;
         final String modeId;
         final List<ShopGoodSnapshot> selfShopGoods;
         final long stateVersion;
@@ -258,7 +263,11 @@ final class BattleCaptureState {
         final EventLogEntry latestLog;
 
         OverlayFrame(boolean running, int round, String phase, int seat, int hp, String mode,
-                     List<ShopGoodSnapshot> goods, EventLogEntry latestLog, long version) {
+                     List<ShopGoodSnapshot> goods, EventLogEntry latestLog, long version, int matchId,
+                     OverlayPresence presence, int selfBoardVersion) {
+            this.matchId = matchId;
+            this.presence = presence;
+            this.selfBoardVersion = selfBoardVersion;
             vpnRunning = running;
             currentRound = round;
             this.phase = phase;
@@ -270,9 +279,13 @@ final class BattleCaptureState {
             stateVersion = version;
         }
 
+        boolean confirmedExit() {
+            return vpnRunning && (presence == OverlayPresence.EXITED || "idle".equals(phase) || "lobby".equals(phase)
+                || "end".equals(phase) || "result".equals(phase));
+        }
+
         boolean inMatch() {
-            return vpnRunning && currentRound > 0 && !"idle".equals(phase) && !"lobby".equals(phase)
-                && !"end".equals(phase) && !"result".equals(phase);
+            return vpnRunning && currentRound > 0 && presence == OverlayPresence.NORMAL && !confirmedExit();
         }
     }
 
@@ -307,9 +320,21 @@ final class BattleCaptureState {
             List<EventLogEntry> recentLogs, String modeId, List<ShopGoodSnapshot> goods,
             Map<String, Integer> owned, Set<String> golden, long stateVersion
         ) {
-            super(vpnRunning, currentRound, phase, selfSeat, selfHp, modeId,
-                Collections.unmodifiableList(new ArrayList<>(goods)),
-                recentLogs == null || recentLogs.isEmpty() ? null : recentLogs.get(0), stateVersion);
+            this(new OverlayFrame(vpnRunning, currentRound, phase, selfSeat, selfHp, modeId, goods,
+                    recentLogs == null || recentLogs.isEmpty() ? null : recentLogs.get(0), stateVersion, 0, OverlayPresence.NORMAL, 0),
+                banCount, forecastRound, forecastEnemies, nextTwoWaves, allWaves, activeRoundHasLeaks,
+                cumulativeLeak, currentRoundLeak, boss, recentLogs, owned, golden);
+        }
+
+        private TelemetrySnapshot(
+            OverlayFrame frame, int banCount, int forecastRound, List<EnemyCount> forecastEnemies,
+            List<RoundWave> nextTwoWaves, List<RoundWave> allWaves, boolean activeRoundHasLeaks,
+            LeakSnapshot cumulativeLeak, LeakSnapshot currentRoundLeak, BossSnapshot boss,
+            List<EventLogEntry> recentLogs, Map<String, Integer> owned, Set<String> golden
+        ) {
+            super(frame.vpnRunning, frame.currentRound, frame.phase, frame.selfSeat, frame.selfHp, frame.modeId,
+                Collections.unmodifiableList(new ArrayList<>(frame.selfShopGoods)), frame.latestLog,
+                frame.stateVersion, frame.matchId, frame.presence, frame.selfBoardVersion);
             this.selfOwnedCounts = Collections.unmodifiableMap(new HashMap<>(owned));
             this.selfGoldenNames = Collections.unmodifiableSet(new HashSet<>(golden));
             this.banCount = banCount;
@@ -609,6 +634,8 @@ final class BattleCaptureState {
     private static int currentRound = 0;
     private static String phase = "idle";
     private static int selfSeat = 0;
+    private static int selfBoardVersion;
+    private static OverlayPresence overlayPresence = OverlayPresence.NORMAL;
     private static int stageSeed = 0;
     private static String stageId = "";
     private static String bossIdRaw = "";
@@ -1018,6 +1045,8 @@ final class BattleCaptureState {
 
     private static void clearMatch() {
         livePoll = null;
+        overlayPresence = OverlayPresence.NORMAL;
+        selfBoardVersion = 0;
         selfShopGoods = Collections.emptyList();
         if (matchSerial > 0) {
             prevTraceMatchSerial = matchSerial;
@@ -1080,11 +1109,15 @@ final class BattleCaptureState {
     }
 
     static synchronized void accept(StrongholdWireDecoder.Event ev) {
-        accept(ev, System.currentTimeMillis(), System.nanoTime() / 1_000_000L);
+        accept(ev, true);
+    }
+
+    static synchronized void accept(StrongholdWireDecoder.Event ev, boolean liveStream) {
+        accept(ev, System.currentTimeMillis(), System.nanoTime() / 1_000_000L, liveStream);
     }
 
     static synchronized void accept(StrongholdWireDecoder.Event ev, long now) {
-        accept(ev, now, now);
+        accept(ev, now, now, true);
     }
 
     private static void assignSelfSeat(int seat) {
@@ -1115,6 +1148,10 @@ final class BattleCaptureState {
     }
 
     static synchronized void accept(StrongholdWireDecoder.Event ev, long wallNowMs, long monoNowMs) {
+        accept(ev, wallNowMs, monoNowMs, true);
+    }
+
+    static synchronized void accept(StrongholdWireDecoder.Event ev, long wallNowMs, long monoNowMs, boolean liveStream) {
         long now = wallNowMs;
         if (ev == null) return;
         if ("phase".equals(ev.kind) && stageSeed != 0 && ev.stageSeed == stageSeed
@@ -1124,6 +1161,7 @@ final class BattleCaptureState {
         int prevRound = currentRound;
         String prevPhase = phase;
         int prevSeat = selfSeat, prevMatch = matchSerial;
+        OverlayPresence prevPresence = overlayPresence;
         String prevMode = modeId;
         Map<Integer, Integer> prevPieces = pieceIds.get(selfSeat);
         List<ShopGoodSnapshot> prevShelf = selfShopGoods;
@@ -1497,6 +1535,16 @@ final class BattleCaptureState {
             || !finishedBySeat.entrySet().containsAll(ev.finishedBySeat.entrySet());
         playerGameStates.putAll(ev.gameStateBySeat);
         playerConnStates.putAll(ev.connStateBySeat);
+        // 半关闭流仍归档并识别本人退出，但尾包（包括会清局的 300）不是重连证据。
+        if (selfSeat >= 1 && selfSeat <= 4 && playerConnStates.getOrDefault(selfSeat, 0) == 3) {
+            overlayPresence = OverlayPresence.EXITED;
+        } else if (!liveStream) {
+            overlayPresence = prevPresence;
+        } else if (!ev.fromRejoin && (ev.round <= 0 || ev.round >= currentRound)
+                && (overlayPresence == OverlayPresence.SUSPECT || prevSeat != selfSeat
+                    || ev.connStateBySeat.getOrDefault(selfSeat, 0) == 1)) {
+            overlayPresence = OverlayPresence.NORMAL;
+        }
         finishedBySeat.putAll(ev.finishedBySeat);
         for (int seat : ev.finishedBySeat.keySet()) {
             if (seatHp(seat) > 0) stateChanged |= eliminatedAt.remove(seat) != null;
@@ -1532,11 +1580,14 @@ final class BattleCaptureState {
             shouldPushOverlay = true;
         }
         if ("end".equals(phase)) selfShopGoods = Collections.emptyList();
-        if (currentRound > 0 && currentRound != prevRound && !"end".equals(phase)) {
+        if (liveStream && currentRound > 0 && currentRound != prevRound && !"end".equals(phase)
+                && overlayPresence == OverlayPresence.NORMAL) {
             try { OverlayService.notifyObservedRound(currentRound); } catch (Throwable ignored) {}
         }
+        boolean localBoard = "board_position".equals(ev.kind) && ev.seat == selfSeat && selfSeat > 0;
+        if (localBoard) selfBoardVersion++;
         // updateShopLevels 仅在棋子实例/ID 真正变化时替换该席 map，包括合成、升金和卖空。
-        boolean urgent = currentRound != prevRound || !phase.equals(prevPhase) || selfSeat != prevSeat
+        boolean urgent = overlayPresence != prevPresence || currentRound != prevRound || !phase.equals(prevPhase) || selfSeat != prevSeat
             || matchSerial != prevMatch || !modeId.equals(prevMode) || prevPieces != pieceIds.get(selfSeat)
             || !sameShelf(prevShelf, selfShopGoods) || ev.squadSlotsBySeat.containsKey(selfSeat);
         if (urgent || shouldPushOverlay || !counterOnly) stateVersion++;
@@ -1544,7 +1595,6 @@ final class BattleCaptureState {
         else LanHostServer.onCaptureUpdated();
         boolean localShop = ev.shopGoodsBySeat.containsKey(selfSeat)
             && ("phase".equals(ev.kind) || "preparation".equals(ev.kind)) && ev.round == currentRound;
-        boolean localBoard = "board_position".equals(ev.kind) && ev.seat == selfSeat;
         if ((localShop || localBoard) && selfSeat >= 1 && selfSeat <= 4 && currentRound >= 1
                 && seatHp(selfSeat) != 0 && ("prep".equals(phase) || "special_prep".equals(phase))) {
             if (prepTrace.length() >= PREP_TRACE_MAX_FRAMES) {
@@ -2809,6 +2859,11 @@ final class BattleCaptureState {
         return sb.toString();
     }
 
+    private static OverlayFrame overlayFrame() {
+        return new OverlayFrame(running, currentRound, phase, selfSeat, seatHp(selfSeat), modeId, selfShopGoods,
+            eventLogs.isEmpty() ? null : eventLogs.get(eventLogs.size() - 1), stateVersion, matchSerial, overlayPresence, selfBoardVersion);
+    }
+
     static synchronized TelemetrySnapshot buildTelemetrySnapshot() {
         int fcRound = pickForecastRound();
         List<EnemyCount> fcList = fcRound > 0 ? getSpawnList(fcRound) : Collections.<EnemyCount>emptyList();
@@ -2818,7 +2873,6 @@ final class BattleCaptureState {
         LeakSnapshot curLeak = buildLeakSnapshot(curR);
         LeakSnapshot cumLeak = buildLeakSnapshot(0);
         boolean activeHasLeaks = curLeak.totalLeaks > 0 || curLeak.totalEscaped > 0 || "assist".equals(phase);
-        int myHp = selfSeat >= 1 && selfSeat <= 4 ? seatHp(selfSeat) : -1;
         Map<String, Integer> owned = new HashMap<>();
         Set<String> golden = new HashSet<>();
         for (int ident : pieceIds.getOrDefault(selfSeat, Collections.emptyMap()).values()) {
@@ -2829,15 +2883,23 @@ final class BattleCaptureState {
             else owned.put(name, owned.getOrDefault(name, 0) + 1);
         }
         return new TelemetrySnapshot(
-            running, currentRound, phase, selfSeat, myHp, bansConfirmed ? bannedCovenants.size() : -1,
+            overlayFrame(), bansConfirmed ? bannedCovenants.size() : -1,
             fcRound, fcList, nextTwo, allWaves, activeHasLeaks, cumLeak, curLeak, buildBossSnapshot(),
-            getRecentLogs(12), modeId, selfShopGoods, owned, golden, stateVersion
+            getRecentLogs(12), owned, golden
         );
+    }
+
+    static synchronized void noteGameConnectionClosing() {
+        if (!overlayFrame().inMatch()) return;
+        overlayPresence = OverlayPresence.SUSPECT;
+        stateVersion++;
+        pushToOverlay();
     }
 
     static synchronized void noteGameConnectionClosed() {
         if (currentRound <= 0 || "idle".equals(phase) || "end".equals(phase)) return;
         phase = "end";
+        overlayPresence = OverlayPresence.NORMAL;
         selfShopGoods = Collections.emptyList();
         stateVersion++;
         pushToOverlay();
@@ -2859,9 +2921,7 @@ final class BattleCaptureState {
     private static void pushToOverlay(boolean urgent) {
         LanHostServer.onCaptureUpdated();
         try {
-            OverlayService.updateTelemetrySnapshot(new OverlayFrame(running, currentRound, phase, selfSeat,
-                seatHp(selfSeat), modeId, selfShopGoods, eventLogs.isEmpty() ? null : eventLogs.get(eventLogs.size()-1),
-                stateVersion), urgent);
+            OverlayService.updateTelemetrySnapshot(overlayFrame(), urgent);
         } catch (Throwable ignored) {}
     }
 

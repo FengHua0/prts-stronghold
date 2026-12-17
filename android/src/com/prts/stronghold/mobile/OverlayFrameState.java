@@ -10,7 +10,7 @@ final class OverlayFrameState {
     private boolean running;
     private BattleCaptureState.OverlayFrame retained;
     private List<BattleCaptureState.ShopGoodSnapshot> retainedGoods;
-    private int round, selfSeat, widestSlot;
+    private int matchId, round, selfSeat, widestSlot;
     private String mode;
     private volatile boolean sharedContentVisible = true;
 
@@ -20,6 +20,12 @@ final class OverlayFrameState {
     synchronized void observe(BattleCaptureState.OverlayFrame snap) {
         if (snap != null && snap.stateVersion <= version) return;
         if (snap != null) version = snap.stateVersion;
+        boolean suspect = snap != null && snap.presence == BattleCaptureState.OverlayPresence.SUSPECT;
+        if (suspect && running && snap.vpnRunning) {
+            // 暂隐使排队中的旧帧失效，同局重连仍沿用买卡前观测到的货架宽度。
+            firstLiveVersion = Long.MAX_VALUE;
+            return;
+        }
         if (snap == null || !snap.inMatch() || !running) {
             firstLiveVersion = Long.MAX_VALUE;
             running = snap != null && snap.vpnRunning;
@@ -28,7 +34,7 @@ final class OverlayFrameState {
             // setStatus(true) republishes the old round. A status/version bump
             // alone is not evidence that the game has produced a new state.
             retained = running && snap.inMatch() ? snap : null;
-            retainedGoods = retained == null || retained.selfShopGoods.isEmpty() ? null : retained.selfShopGoods;
+            retainedGoods = running && (retained != null || suspect) && !snap.selfShopGoods.isEmpty() ? snap.selfShopGoods : null;
             return;
         }
         // Snapshots copy the list but retain the immutable entries until an
@@ -48,10 +54,11 @@ final class OverlayFrameState {
             firstLiveVersion = Long.MAX_VALUE;
             widestSlot = 0;
         }
-        if (round != snap.currentRound || selfSeat != snap.selfSeat || !Objects.equals(mode, snap.modeId)) {
+        if (matchId != snap.matchId || round != snap.currentRound || selfSeat != snap.selfSeat || !Objects.equals(mode, snap.modeId)) {
             widestSlot = 0;
             firstLiveVersion = Long.MAX_VALUE;
         }
+        matchId = snap.matchId;
         round = snap.currentRound;
         selfSeat = snap.selfSeat;
         mode = snap.modeId;

@@ -17,7 +17,8 @@ final class SceneDiagnostics {
     static synchronized void window(String pkg, String name, boolean full, int result) {
         try {
             JSONObject row = new JSONObject().put("pkg", pkg).put("class", name).put("full", full)
-                    .put("result", result == OverlayOcclusion.GAME ? "GAME" : result == OverlayOcclusion.OTHER ? "OTHER" : "UNKNOWN");
+                    .put("result", result == OverlayOcclusion.GAME ? "GAME" : result == OverlayOcclusion.OTHER ? "OTHER"
+                            : result == OverlayOcclusion.COVERED ? "COVERED" : "UNKNOWN");
             if (windows.size() == 6) windows.removeFirst();
             windows.addLast(row);
         } catch (org.json.JSONException ignored) {}

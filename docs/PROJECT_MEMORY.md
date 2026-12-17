@@ -23,10 +23,12 @@
 - **正确模式**：统一带 `FLAG_HARDWARE_ACCELERATED`；对局内收起改为 `View.GONE` 保活 + `onPause/onResume` 对称（仅切出游戏/销毁才 `removeView`）；展开与撤遮罩后做受拖拽保护的原生 1px relayout 轻推 + Web 2-rAF 刷新；CSS 改为 `position: fixed; inset: 0; width: 100%; height: 100%`；补齐 `onRenderProcessGone` 安全重建。
 - **冷开与热开**：`OverlayService` 仅抽屉传 `skipSplash=true`。首个有效视觉回调后才可热开立即同步，保留异步探测与超时恢复；遮罩、渲染进程丢失和 WebView 重建都要清就绪标记，否则展开事件可能早于新页面监听器。
 
-### 1.4 无障碍仅按点击补充遮挡判断，不接管协议与校准
-- **边界**：Android 11+ 的 `PrtsOcclusionAccessibilityService` 只订阅窗口状态变化，用前台包名控制切出收隐；截图只由顶栏（穿透锁定时用解锁钮）收到的外点触发。没有点击就没有截图，未开启、撤权和不可用画面均按协议显示。禁止读窗口节点、模拟操作、保存或上传帧。
-- **正确模式**：前台游戏局内、抽屉收起、未取点且有目标框时，`OverlayOcclusion` 从最近一次点击计时 `+180/+550ms`，单飞；API 30 两次至少间隔 `1050ms`，API 31+ 至少 `360ms`。系统限频拒绝不算一票，同次点击最多退避补一次。切局、切阶段、旋转或退后台使旧采样失效；离局或切出时由截图 worker 串行回收缩图缓冲，下次按需重建。按 `LEFT` / `BOTH` 区分商店卡详情和整屏弹窗，恢复仍走协议。静帧回放不能替代 ROM 外点分发、耗电和实战时序实测。
-- **切出判定与服务状态**：`TYPE_WINDOW_STATE_CHANGED` 严禁仅凭包名非游戏就判 `OTHER`；HyperOS 游戏加速（`com.miui.securitycenter`/`com.xiaomi.joyose`）、Toast、录屏条等非全屏或覆盖层窗口会在进游 ~200ms 后发事件，误判会导致 `syncChromeVisibility()` 清空全 UI 且底层游戏不再重发事件而永久死锁隐藏。必须按全屏、非覆盖层类名及 ROM 游戏助手包名过滤，显式进游清除设置页遗留 `OTHER`；服务状态须结合 `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` 与 `AccessibilityManager` 区分「未开启 / 已授权但服务断开 / 运行中」，不得仅查内存 `connected != null`。横屏收球（`ribbonMinimizedToBall`）仅收顶栏/左标/预警条，不得隐藏商店描框，且悬浮球须挂 `FLAG_WATCH_OUTSIDE_TOUCH` 以维持收球态弹窗避让。
+### 1.4 无障碍事件驱动短时避让、商店同窗重绘与协议秒清离局
+- **边界**：Android 11+ 的 `PrtsOcclusionAccessibilityService` 仅在用户主动开启后工作，仅订阅窗口状态变化，**严格分离 HUD 显隐（`away() == OTHER`）与截图资格（`canCapture() == GAME`）**；外部应用非全屏/小窗/分屏归为 `COVERED`（不粗暴撤掉 HUD，但立即 `reset()` 撤销采样资格与待执行任务，绝不对外部小窗截全屏，`OTHER -> COVERED` 不复活已藏 HUD）；`UNKNOWN` 降级协议显示不猜前台。禁止读窗口节点、模拟操作、保存上传帧或常驻后台轮询。三处隐私文案（`occlusion.xml`、`MainActivity.java`、`OcclusionSettings.tsx`）须与真实行为 100% 一致。
+- **有界采样与位掩码**：点击（`+120/+480ms` + 冲突 `DECIDE` + `1400/2800ms` 双段有界尾探 + 本人 `selfBoardVersion` 落子复核）、阶段切换/疑似断流复核与有目标命中时的开店窗（`OPEN_MS` 10 帧上限 `10800ms`，同回合按 `(round, phase)` 区分 `special_prep -> prep`）共用单飞名额；API 30 间隔 `1050ms`，API 31+ `360ms`。`OverlayOcclusion` 用位掩码 `LEFT(1)/SHOP(2)/BOTH(3)/UNKNOWN(-1)` 分位独立双帧确认，`expire()` 超时时仅在 `!leftHidden()` 清 `SHOP` 位可靠 fail-open（弹窗 `BOTH` 保持 `CLOSED`），末帧见到货架或独立开店采样限频用 `earlier(openAt, ...)` 保留 deadline 内确认机会；零目标回合不启动开店窗。
+- **左停靠与同窗重绘坑**：`OverlayFrameVisibility` 的 `no_hud` 严禁因 `exitBlocked=true`（左停靠）跳过（否则真实加载页/大厅会从 `BOTH` 退化漏藏左栏），须在 `occlusion()` 中结合 `centerDark < scrimCenterDarkMin` 与 `bareBoard()` 统一区分裸棋盘与暗幕结算/加载页；`WindowAttachmentRegistry.addOrUpdate()` 在同窗更新时返回 `false`，`refreshShopOverlay()` **严禁**以返回值门控 `invalidate()` 与 `lastShopRender`，否则买空单个目标槽位会残框冻结。普通回合结束横幅（`settlement_banner` / `notifyRoundFinish` / `settle`）仅停商店描框，**严禁**误隐左伴生栏；手动 `藏左` 跨阶段不自动洗回，横屏收球不隐藏商店描框，展开后必调 `onHudReady(true)`。
+- **协议秒清离局与半关闭旧流**：`BattleCaptureState` 区分 `OverlayPresence { NORMAL, SUSPECT, EXITED }`——本人 `connState == 3`（不含 `2=断线中` 与淘汰观战）立即 `EXITED` 并触发待机自动收球（不覆写局内偏好，Web 按钮同步实际态）；`StrongholdVpnService` 最后一条活跃卫戍流收到客户端 FIN / 上游 EOF / 主动 FIN / 关闭时立即置 `SUSPECT` 暂隐（保留 `TCP_IDLE_MS=600s`、`TCP_CLOSING_MS=15s` 与 3 秒终局宽限及战报归档），**半关闭流（`isClosing()`）的后续尾包继续归档但严禁把 `SUSPECT` 复活为 `NORMAL`**。
+- **服务状态**：结合 `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` 与 `AccessibilityManager` 区分「未开启 / 已授权但服务断开 / 运行中」，不得仅查内存 `connected != null`；静帧离线回放不能替代真机 ROM 小窗/外点分发、API 30/31 限频、安全区与功耗实测。
 
 ### 1.5 抽屉输入必须等系统窗口真正获焦
 - **根因**：等网页 `focusin` 才申请悬浮窗焦点，立刻 `showSoftInput` 时窗口可能尚未获焦，第一次点击只挪动光标。

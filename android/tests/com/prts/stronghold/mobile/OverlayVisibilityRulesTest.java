@@ -11,7 +11,7 @@ import java.nio.file.Files;
  * - Hot-read rules config (public/catalog/android-overlay-rules.json + slot reload + clamping)
  * - Per-region positive strong-anchor visibility (left & shop independent)
  * - Global modal dark scrim & Gaussian blur veto
- * - Teammate overview allowing independent shop
+ * - Teammate overview vs. detail with an independently visible shop
  * - Manual calibration and live HUD isolation
  * - Background / frame-stall / authorization-loss safe fail-closed degradation
  * - Android 12+ click-through & docked ribbon overlap bounds invariants
@@ -137,7 +137,8 @@ public final class OverlayVisibilityRulesTest {
                     && !ctrl.isShopAllowed(1700 + loaded.frameStallMs, loaded), "revoked background hides both");
             ctrl.onForegroundResumed(7, 1800 + loaded.frameStallMs);
             checkProtocolAllowed(ctrl, loaded, 1801 + loaded.frameStallMs);
-            check(loaded.allowShopDuringTeammateOverview, "teammate overview allows independent shop");
+            check(!loaded.allowShopDuringTeammateOverview && loaded.boardTileEdgeMin == 0.12f
+                    && loaded.boardRowEdgeMin == 0.56f && loaded.boardEdgeContrast == 25, "overview and board defaults " + loaded.source);
             check(loaded.paperMin == 210 && loaded.paperSat == 24, "exclude snow and balloon avenue");
             check(loaded.minMatchedPortraits == 2 && loaded.shopMinSlots == 3, "positive strong anchor minimums");
             check(loaded.frameStallMs >= 1500L && loaded.probeIntervalMs >= 150L, "sane timing bounds");
@@ -382,7 +383,7 @@ public final class OverlayVisibilityRulesTest {
             }
             check(!AndroidOverlayGeometry.detectDetailBlueBar(frame, limit-1, w, h, stride, 4, 0), "short detail buffer");
             check(OverlayFrameVisibility.occlusion(frame, w, h, stride, 0, 0, 0, 0, false, false, 100, rules)
-                    == OverlayOcclusion.CLEAR, "incomplete RGBA is not an occlusion");
+                    == OverlayOcclusion.UNKNOWN, "incomplete RGBA cannot restore a hidden layer");
         }
         for (boolean bgra : new boolean[]{false, true}) {
             int w = 384, h = 216, stride = w * 4;
@@ -392,6 +393,8 @@ public final class OverlayVisibilityRulesTest {
             fillRect(frame, stride, w, h, 201, 92, 260, 126, 230, 230, 230, bgra);
             check("settlement_banner".equals(OverlayFrameVisibility.evaluateFrame(frame, frame.limit(), w, h,
                     stride, 4, order, 0, 0, 0, 0, false, false, 100, rules).vetoReason), "plain banner " + order);
+            if (!bgra) check(OverlayFrameVisibility.occlusion(frame, w, h, stride, 0, 0, 0, 0, false, false, 100, rules)
+                    == OverlayOcclusion.SHOP, "normal broadcast only withholds the shelf");
             fillRect(frame, stride, w, h, 245, 92, 260, 126, 236, 192, 72, bgra);
             check(!"settlement_banner".equals(OverlayFrameVisibility.evaluateFrame(frame, frame.limit(), w, h,
                     stride, 4, order, 0, 0, 0, 0, false, false, 100, rules).vetoReason), "yellow reward " + order);
@@ -449,9 +452,13 @@ public final class OverlayVisibilityRulesTest {
                 combat, combat.limit(), w, h, stride, 4, 0, 0, 0, 0, false, false, 100, rules);
             check(!v.globalVeto && v.leftAllowed && !v.shopAllowed,
                 "combat board with TV blink keeps left visible and hides shop");
+            check(OverlayFrameVisibility.occlusion(combat,w,h,stride,0,0,0,0,false,false,100,rules)
+                    == OverlayOcclusion.SHOP, "no shelf during combat");
+            check(OverlayFrameVisibility.occlusion(combat,w,h,stride,0,0,0,0,true,false,100,rules)
+                    == OverlayOcclusion.SHOP, "portraits keep the left-docked combat board visible");
         }
 
-        // 3. Teammate Overview: exit crisp, center+lower covered by dark teammate cards, shop open -> L=0, S=1!
+        // 3. Teammate overview: the visible shelf underneath is not interactive.
         {
             ByteBuffer overview = ByteBuffer.allocate(stride * h);
             paintCheckerTextures(overview, stride, w, h, 146, 134, 102, 26, false);
@@ -462,15 +469,15 @@ public final class OverlayVisibilityRulesTest {
             paintShopShelf(overview, stride, w, h, 0, 1f, 100, 1, 3, false);
             OverlayFrameVisibility.FrameVerdict v = OverlayFrameVisibility.evaluateRgbaFrame(
                 overview, overview.limit(), w, h, stride, 4, 0, 0, 0, 0, false, false, 100, rules);
-            check(!v.globalVeto && !v.leftAllowed && v.shopAllowed && v.teammateOverviewLikely,
-                "teammate overview hides left while independently allowing shop");
+            check(!v.globalVeto && !v.leftAllowed && !v.shopAllowed && v.teammateOverviewLikely,
+                "teammate overview hides both even with four shelf slots");
             // Same even when ribbon is docked left (exitBlocked=true)
             OverlayFrameVisibility.FrameVerdict vBlocked = OverlayFrameVisibility.evaluateRgbaFrame(
                 overview, overview.limit(), w, h, stride, 4, 0, 0, 0, 0, true, false, 100, rules);
-            check(!vBlocked.globalVeto && !vBlocked.leftAllowed && vBlocked.shopAllowed,
-                "teammate overview with left-docked ribbon still allows independent shop");
+            check(!vBlocked.globalVeto && !vBlocked.leftAllowed && !vBlocked.shopAllowed,
+                "teammate overview with left-docked ribbon still hides shop");
             check(OverlayFrameVisibility.occlusion(overview,w,h,stride,0,0,0,0,false,false,100,rules)
-                    == OverlayOcclusion.LEFT, "overview mask");
+                    == OverlayOcclusion.BOTH, "overview mask");
             fillRect(overview, stride, w, h, 800, 550, 1100, 580, 220, 220, 220, false);
             check(OverlayFrameVisibility.occlusion(overview,w,h,stride,0,0,0,0,false,false,100,rules)
                     == OverlayOcclusion.BOTH, "confirmation on top of the shelf");
@@ -539,6 +546,8 @@ public final class OverlayVisibilityRulesTest {
                 collapsed, collapsed.limit(), w, h, stride, 4, 0, 0, 0, 0, false, false, 100, rules);
             check(v.leftAllowed && !v.shopAllowed && v.shopControlsPresent && v.matchedShopSlots == 0,
                 "collapsed shop (controls only, 0 slots) does not draw shop highlights; 2-player urgent amber clock allows left");
+            check(OverlayFrameVisibility.occlusion(collapsed,w,h,stride,0,0,0,0,false,false,100,rules)
+                    == OverlayOcclusion.SHOP, "collapsed controls must not reopen the shop");
         }
 
         // 9. Dark map (bf-05 style: dark far-left cliff edge, illuminated mid-board) + 20:9 asymmetric left notch bar -> L=1, S=1
@@ -568,6 +577,20 @@ public final class OverlayVisibilityRulesTest {
             OverlayFrameVisibility.FrameVerdict vi = OverlayFrameVisibility.evaluateRgbaFrame(
                 black, 64, w, h, stride, 4, 0, 0, 0, 0, false, false, 100, rules);
             check(vi.globalVeto && "invalid_buffer".equals(vi.vetoReason), "truncated buffer vetoed");
+        }
+        {
+            ByteBuffer loading = ByteBuffer.allocate(stride * h);
+            paintCheckerTextures(loading, stride, w, h, 60, 60, 60, 35, false);
+            check(OverlayFrameVisibility.occlusion(loading,w,h,stride,0,0,0,0,true,false,100,rules)
+                    == OverlayOcclusion.BOTH, "dark result cards with grid-like edges are not a bare board");
+            paintCheckerTextures(loading, stride, w, h, 130, 110, 100, 28, false);
+            check(OverlayFrameVisibility.occlusion(loading,w,h,stride,0,0,0,0,true,false,100,rules)
+                    == OverlayOcclusion.SHOP, "unobscured bare board stays visible under left dock");
+            fillRect(loading, stride, w, h, 0, 250, w, 800, 115, 115, 115, false);
+            check(OverlayFrameVisibility.occlusion(loading,w,h,stride,0,0,0,0,false,false,100,rules)
+                    == OverlayOcclusion.BOTH, "loading background without any HUD anchors");
+            check(OverlayFrameVisibility.occlusion(loading,w,h,stride,0,0,0,0,true,false,100,rules)
+                    == OverlayOcclusion.BOTH, "left dock cannot exempt loading from the missing-HUD check");
         }
     }
 

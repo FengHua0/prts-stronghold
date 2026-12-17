@@ -82,6 +82,8 @@ final class OverlayVisibilityRules {
     final float rimContrastMin;
     final float boardCenterDarkMax;
     final float boardLowerDarkMax;
+    final float boardTileEdgeMin, boardRowEdgeMin;
+    final int boardEdgeContrast;
     final boolean requireActiveClock;
     final float clockSkyCyanMax;
     final float clockWhiteMin;
@@ -156,6 +158,7 @@ final class OverlayVisibilityRules {
         float rimContrastMin,
         float boardCenterDarkMax,
         float boardLowerDarkMax,
+        float boardTileEdgeMin, float boardRowEdgeMin, int boardEdgeContrast,
         boolean requireActiveClock,
         float clockSkyCyanMax,
         float clockWhiteMin,
@@ -226,6 +229,9 @@ final class OverlayVisibilityRules {
         this.rimContrastMin = rimContrastMin;
         this.boardCenterDarkMax = boardCenterDarkMax;
         this.boardLowerDarkMax = boardLowerDarkMax;
+        this.boardTileEdgeMin = boardTileEdgeMin;
+        this.boardRowEdgeMin = boardRowEdgeMin;
+        this.boardEdgeContrast = boardEdgeContrast;
         this.requireActiveClock = requireActiveClock;
         this.clockSkyCyanMax = clockSkyCyanMax;
         this.clockWhiteMin = clockWhiteMin;
@@ -268,8 +274,8 @@ final class OverlayVisibilityRules {
             0.30f, 12, 34, 0.075f, 0.045f, 0.050f,
             55, 0.45f, 0.58f, 0.52f, 0.80f, 0.76f, 0.45f,
             2, 78, 0.30f, 165, 55, 0.04f, 115, 30, 75, 0.01f,
-            130f, 40f, 0.55f, 0.50f, true, 0.08f, 0.35f, 0.10f, 0.25f,
-            3, 2, 36, 88, 4, 104, 9, 14, 20, true,
+            130f, 40f, 0.55f, 0.50f, 0.12f, 0.56f, 25, true, 0.08f, 0.35f, 0.10f, 0.25f,
+            3, 2, 36, 88, 4, 104, 9, 14, 20, false,
             new float[]{576f, 378f, 1344f, 702f},
             new float[]{180f, 16f, 1620f, 140f},
             new float[]{180f, 820f, 1620f, 1040f},
@@ -457,6 +463,9 @@ final class OverlayVisibilityRules {
                 clampFloat(left, "rimContrastMin", d.rimContrastMin, 15f, 120f),
                 clampFloat(left, "boardCenterDarkMax", d.boardCenterDarkMax, 0.25f, 0.90f),
                 clampFloat(left, "boardLowerDarkMax", d.boardLowerDarkMax, 0.25f, 0.90f),
+                clampFloat(left, "boardTileEdgeMin", d.boardTileEdgeMin, 0.05f, 0.50f),
+                clampFloat(left, "boardRowEdgeMin", d.boardRowEdgeMin, 0.30f, 0.90f),
+                clampInt(left, "boardEdgeContrast", d.boardEdgeContrast, 12, 80),
                 optBool(left, "requireActiveClock", d.requireActiveClock),
                 clampFloat(left, "clockSkyCyanMax", d.clockSkyCyanMax, 0.02f, 0.30f),
                 clampFloat(left, "clockWhiteMin", d.clockWhiteMin, 0.15f, 0.80f),

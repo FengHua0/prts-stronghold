@@ -150,8 +150,16 @@ public final class OverlayRoundContinuityTest {
         check(!AndroidOverlayGeometry.isWideHudCanvas(904, 2316, 2.75f), "foldable narrow cover portrait stays ball mode");
         check(OverlayService.normalizeCutoutMarginPct(-5) == -1 && OverlayService.normalizeCutoutMarginPct(19) == 12
             && OverlayService.normalizeCutoutMarginPct(0) == 0, "margin preference limits");
-        for (String phase : Arrays.asList("idle", "lobby", "end", "settle", "result"))
+        for (String phase : Arrays.asList("idle", "lobby", "end", "result"))
             check("off".equals(OverlayService.resolveEffectiveLeftCompanionView("dps", phase, 15, true, true)), phase);
+        check("leak".equals(OverlayService.resolveEffectiveLeftCompanionView("auto", "settle", 6, true, false)),
+                "regular finish banner keeps leak rows");
+        check("dps".equals(OverlayService.resolveEffectiveLeftCompanionView("auto", "settle", 14, true, false))
+                && "dps".equals(OverlayService.resolveEffectiveLeftCompanionView("auto", "settle", 13, true, true)),
+                "boss settlement retains damage rows");
+        check("bonds".equals(OverlayService.resolveEffectiveLeftCompanionView("bonds", "settle", 6, true, false))
+                && "off".equals(OverlayService.resolveEffectiveLeftCompanionView("off", "settle", 6, true, false)),
+                "finish respects explicit left mode");
         check("leak".equals(OverlayService.resolveEffectiveLeftCompanionView("auto", "battle_wait", 5, true, false)), "battle_wait -> leak");
         check("dps".equals(OverlayService.resolveEffectiveLeftCompanionView("auto", "boss_wait", 13, true, false)), "boss_wait -> dps");
         BattleCaptureState.SeatLeakRow elim1 = new BattleCaptureState.SeatLeakRow(1, "1P", false, 0, 1, 10, 0, 0, 10, Collections.<BattleCaptureState.BondStatus>emptyList());
@@ -210,6 +218,225 @@ public final class OverlayRoundContinuityTest {
         int depth = AndroidOverlayGeometry.maxOverlapDepthForIndex(new AndroidOverlayGeometry.RectInt[]{null, shop, null, null}, 1);
         float alpha = AndroidOverlayGeometry.passThroughOverlayAlpha(0.79f, 0.8f, depth);
         check(depth == 1 && alpha > 0 && alpha < 0.8f, "ball leaves only the pass-through shelf in the opacity budget");
+    }
+
+    private static void testShopOpening(java.lang.reflect.Method restore, String legacy) throws ReflectiveOperationException {
+        OverlayFrameState frames = new OverlayFrameState();
+        frames.observe(shelf(0, "idle", 1, -1, false));
+        BattleCaptureState.TelemetrySnapshot prep = shelf(4, "prep", 2, 1, false);
+        frames.observe(prep);
+        check(OverlayService.shopTargetReady(true, true, frames, prep) && !PrtsOcclusionAccessibilityService.isActive(),
+                "pure protocol shelf without accessibility");
+        java.lang.reflect.Field telemetry = OverlayService.class.getDeclaredField("liveTelemetry");
+        java.lang.reflect.Method matches = OverlayService.class.getDeclaredMethod("currentShopMatches");
+        telemetry.setAccessible(true);
+        matches.setAccessible(true);
+        Object previousSnapshot = telemetry.get(null);
+        OverlayOcclusion firstHit = new OverlayOcclusion(31);
+        firstHit.protocol(prep, 0);
+        try {
+            telemetry.set(null, prep);
+            check(Collections.emptyMap().equals(matches.invoke(null)) && firstHit.remaining(0) == -1,
+                    "a nonempty shelf without matching targets does not need an opening sample");
+            restore.invoke(null, new JSONObject(legacy).put("coreNames", new org.json.JSONArray().put("核心")).toString());
+            telemetry.set(null, shelf(4, "prep", 3, 1, true));
+            check(Collections.emptyMap().equals(matches.invoke(null)), "purchased targets are not a match");
+            BattleCaptureState.TelemetrySnapshot refresh = shelf(4, "prep", 4, 2, false);
+            telemetry.set(null, refresh);
+            check(Collections.singletonMap(3, "核心必抓").equals(matches.invoke(null)) && !firstHit.protocol(refresh, 500)
+                    && firstHit.shelf(refresh.currentRound, 500) && firstHit.remaining(500) == 120,
+                    "first same-round hit starts the opening window without a phase change");
+        } finally {
+            telemetry.set(null, previousSnapshot);
+            restore.invoke(null, legacy);
+        }
+        PrtsOcclusionAccessibilityService.onProtocol(prep, true);
+        check(!PrtsOcclusionAccessibilityService.hideShop(), "disconnected service never blocks the shelf");
+        OverlayOcclusion instant = new OverlayOcclusion(31);
+        instant.protocol(prep, 0);
+        instant.observe(OverlayOcclusion.LEFT);
+        instant.shelf(prep.currentRound, 100);
+        check(instant.begin(220), "first opening sample");
+        instant.complete(230, OverlayOcclusion.LEFT, false);
+        check(!instant.leftHidden() && instant.shopState() == OverlayOcclusion.ShopState.WAIT_OPEN,
+                "old isolated vote cannot confirm a new window");
+        check(instant.begin(580), "visible shelf accelerates second sample");
+        instant.complete(590, OverlayOcclusion.CLEAR, false);
+        check(instant.shopState() == OverlayOcclusion.ShopState.OPEN && instant.remaining(590) == -1
+                && instant.deadline() == -1, "shop votes agree despite left changes; no extra sampling");
+        for (int sdk : new int[]{30, 31}) {
+            OverlayOcclusion gate = new OverlayOcclusion(sdk);
+            gate.protocol(prep, 0);
+            check(gate.shelf(prep.currentRound, 0) && gate.shopState() == OverlayOcclusion.ShopState.WAIT_OPEN,
+                    "new round waits before drawing");
+            long now = 0, previous = -2000;
+            int shots = 0;
+            while (gate.remaining(now) >= 0) {
+                now += gate.remaining(now);
+                check(++shots <= 10 && now - previous >= (sdk == 30 ? 1050 : 360) && gate.begin(now),
+                        "bounded single-flight opening shots " + sdk);
+                previous = now;
+                gate.complete(now + 10, now < 8000 ? OverlayOcclusion.SHOP : OverlayOcclusion.CLEAR, false);
+                check(!gate.leftHidden(), "shop transition never hides left");
+                if (now < 8000) check(gate.shopState() == OverlayOcclusion.ShopState.WAIT_OPEN, "no premature shelf");
+                now += 10;
+            }
+            check(now >= 8000 && now < 10800 && gate.deadline() == -1
+                    && gate.shopState() == OverlayOcclusion.ShopState.OPEN && !gate.shopHidden(),
+                    "8-second transition opens and stops " + sdk);
+            for (int i = 0; i < 3; i++) {
+                BattleCaptureState.TelemetrySnapshot purchase = shelf(4, "prep", 3 + i, i, i == 1);
+                check(!gate.protocol(purchase, now) && !gate.shelf(purchase.currentRound, now)
+                        && gate.shopState() == OverlayOcclusion.ShopState.OPEN && gate.remaining(now) == -1,
+                        "same-round refresh/purchase cannot rearm");
+            }
+            gate.observe(OverlayOcclusion.SHOP);
+            gate.observe(OverlayOcclusion.SHOP);
+            check(gate.shopState() == OverlayOcclusion.ShopState.CLOSED && !gate.leftHidden()
+                    && !gate.shelf(4, now), "collapsed shop stays closed on stale protocol");
+            gate.observe(OverlayOcclusion.LEFT);
+            gate.observe(OverlayOcclusion.LEFT);
+            check(gate.shopState() == OverlayOcclusion.ShopState.OPEN && gate.leftHidden(), "detail over restored shelf");
+            BattleCaptureState.TelemetrySnapshot settle = shelf(4, "settle", 6, -1, false);
+            check(gate.protocol(settle, now) && gate.leftHidden() && gate.remaining(now) >= 0,
+                    "phase transition retains confirmed votes and requests review");
+            for (int i = 0; i < 2; i++) {
+                now += gate.remaining(now);
+                check(gate.begin(now), "phase review frame");
+                gate.complete(now + 5, OverlayOcclusion.SHOP, false);
+            }
+            check(!gate.leftHidden() && gate.remaining(now) == -1, "settlement recovers left and stops");
+            BattleCaptureState.TelemetrySnapshot next = shelf(5, "special_prep", 7, 1, false);
+            gate.protocol(next, now);
+            check(gate.shelf(next.currentRound, now), "next special prep re-arms");
+            BattleCaptureState.OverlayFrame lost = new BattleCaptureState.OverlayFrame(true, 5, next.phase, next.selfSeat,
+                    next.selfHp, next.modeId, next.selfShopGoods, next.latestLog, 8, next.matchId,
+                    BattleCaptureState.OverlayPresence.SUSPECT, next.selfBoardVersion);
+            check(gate.protocol(lost, now) && gate.suspect() && gate.deadline() == -1 && gate.remaining(now) >= 0,
+                    "suspect replaces wait with a short review");
+            check(!gate.protocol(lost, now + 100) && !gate.changedMatch(next), "duplicate loss cannot extend review");
+            check(gate.changedMatch(prep), "round rewind invalidates previous match");
+            gate.reset();
+            check(gate.remaining(now) == -1 && !gate.hasMatch() && !gate.shopHidden(), "end releases all windows");
+        }
+        for (int sdk : new int[]{30, 31}) {
+            for (int mask : new int[]{OverlayOcclusion.UNKNOWN, OverlayOcclusion.SHOP, OverlayOcclusion.BOTH}) {
+                OverlayOcclusion gate = new OverlayOcclusion(sdk);
+                gate.protocol(prep, 0);
+                gate.shelf(prep.currentRound, 0);
+                long now = 0;
+                for (int i = 0; i < 10; i++) {
+                    now += gate.remaining(now);
+                    check(gate.begin(now) && (i != 7 || now == 8100), "timeout budget " + sdk + "/" + i);
+                    gate.complete(now + 5, mask, false);
+                }
+                check(gate.remaining(now) == -1 && !gate.expire(10799) && gate.expire(10800), "deadline without polling");
+                if (mask == OverlayOcclusion.BOTH) {
+                    check(gate.leftHidden() && gate.shopState() == OverlayOcclusion.ShopState.CLOSED, "modal survives expiry");
+                } else {
+                    check(gate.shopState() == OverlayOcclusion.ShopState.OPEN && !gate.shopHidden(), "no shelf fails open");
+                    gate.observe(OverlayOcclusion.SHOP);
+                    check(!gate.shopHidden(), "expired shop vote cannot immediately hide again");
+                }
+                gate.reset();
+                gate.protocol(prep, now);
+                gate.shelf(prep.currentRound, now);
+                gate.reset();
+                check(gate.deadline() == -1 && gate.shopState() == OverlayOcclusion.ShopState.OPEN, "permission loss releases wait immediately");
+            }
+            testLateShelf(sdk, prep);
+            OverlayOcclusion gate = new OverlayOcclusion(sdk);
+            BattleCaptureState.TelemetrySnapshot special = shelf(4, "special_prep", 1, 1, false);
+            gate.protocol(special, 0);
+            check(gate.shelf(4, 0) && gate.deadline() == 10800, "special prep opens its own window");
+            check(gate.protocol(prep, 100) && gate.deadline() == -1 && gate.remaining(100) == 120,
+                    "same-round prep closes special prep and schedules edge review");
+            check(gate.shelf(4, 100) && gate.deadline() == 10900 && !gate.shelf(4, 200)
+                    && !gate.protocol(prep, 300) && gate.deadline() == 10900, "regular prep rearms exactly once");
+        }
+    }
+
+    private static void testLateShelf(int sdk, BattleCaptureState.TelemetrySnapshot prep) {
+        for (boolean limited : new boolean[]{false, true}) {
+            OverlayOcclusion gate = new OverlayOcclusion(sdk);
+            gate.protocol(prep, 0);
+            gate.shelf(prep.currentRound, 0);
+            long now = 0;
+            for (int i = 0; i < 8; i++) {
+                now += gate.remaining(now);
+                check(gate.begin(now), "delayed shop " + i);
+                gate.complete(now + 5, OverlayOcclusion.SHOP, false);
+            }
+            check(now == 8100 && gate.begin(9270), "penultimate scheduled frame");
+            gate.complete(9275, limited ? OverlayOcclusion.UNKNOWN : OverlayOcclusion.SHOP, limited);
+            long last = 9275 + gate.remaining(9275);
+            check(last == (limited ? 10325 : sdk == 30 ? 10320 : 10270) && gate.begin(last), "last shot respects retry floor");
+            gate.complete(last + 5, OverlayOcclusion.CLEAR, false);
+            check(gate.shopState() == OverlayOcclusion.ShopState.WAIT_OPEN, "a single visible shelf is not enough");
+            if (sdk == 31) {
+                check(gate.remaining(last + 5) == 355 && gate.begin(last + 360), "last frame can still request confirmation");
+                gate.complete(last + 365, OverlayOcclusion.CLEAR, false);
+            } else {
+                check(gate.remaining(last + 5) == -1 && gate.expire(10800), "API 30 cannot fit another shot before deadline");
+            }
+            check(gate.shopState() == OverlayOcclusion.ShopState.OPEN && gate.remaining(10800) == -1, "late opening stops");
+        }
+        OverlayOcclusion retry = new OverlayOcclusion(sdk);
+        retry.protocol(prep, 0);
+        retry.shelf(4, 0);
+        long now = 0;
+        for (int i = 0; i < 9; i++) {
+            now += retry.remaining(now);
+            check(retry.begin(now), "shelf before a limited confirmation " + i);
+            retry.complete(now + 5, i == 8 ? OverlayOcclusion.CLEAR : OverlayOcclusion.SHOP, false);
+        }
+        now += retry.remaining(now);
+        check(retry.begin(now), "confirmation consumes last scheduled slot");
+        retry.complete(now + 5, OverlayOcclusion.UNKNOWN, true);
+        if (sdk == 31) {
+            check(retry.remaining(now + 5) == 1050 && retry.begin(now + 1055), "limited final confirmation is retried in budget");
+            retry.complete(now + 1060, OverlayOcclusion.CLEAR, false);
+        } else {
+            check(retry.remaining(now + 5) == -1 && retry.expire(10800), "late retry cannot overrun API 30 deadline");
+        }
+        check(retry.shopState() == OverlayOcclusion.ShopState.OPEN, "limited final frame never locks the shelf");
+    }
+
+    private static void testBoardReview() throws Exception {
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.setStatus(true, "running", "");
+        byte[] opening = VpnCodecAndWireTest.buildFrame300(902, new String[0], 3, 4, null, 0, 0);
+        BattleCaptureState.accept(new StrongholdWireDecoder().feed(StrongholdWireDecoder.DIR_DOWN, opening, 0, opening.length).get(0));
+        for (int sdk : new int[]{30, 31}) {
+            OverlayOcclusion gate = new OverlayOcclusion(sdk);
+            BattleCaptureState.OverlayFrame initial = BattleCaptureState.buildTelemetrySnapshot();
+            gate.protocol(initial, 0);
+            byte[] move = {1, 0, 1, 0, 0, 0, 99, 0, 0, 0, 2, 0, 0, 0, 0};
+            BattleCaptureState.accept(StrongholdWireDecoder.decodeMessage(StrongholdWireDecoder.DIR_DOWN, 328, move, 0, move.length));
+            BattleCaptureState.OverlayFrame visible = BattleCaptureState.buildTelemetrySnapshot();
+            check(visible.selfBoardVersion == initial.selfBoardVersion + 1 && !gate.protocol(visible, 1000)
+                    && gate.remaining(1000) == -1, "visible board needs no extra shots");
+            gate.observe(OverlayOcclusion.LEFT);
+            gate.observe(OverlayOcclusion.LEFT);
+            move[0] = 2;
+            BattleCaptureState.accept(StrongholdWireDecoder.decodeMessage(StrongholdWireDecoder.DIR_DOWN, 328, move, 0, move.length));
+            check(!gate.protocol(BattleCaptureState.buildTelemetrySnapshot(), 5000) && gate.remaining(5000) == -1,
+                    "a teammate board cannot trigger review");
+            move[0] = 1;
+            move[10] = 3;
+            BattleCaptureState.accept(StrongholdWireDecoder.decodeMessage(StrongholdWireDecoder.DIR_DOWN, 328, move, 0, move.length));
+            BattleCaptureState.OverlayFrame landed = BattleCaptureState.buildTelemetrySnapshot();
+            check(gate.protocol(landed, 9000) && !gate.protocol(landed, 9100) && gate.remaining(9100) == 20,
+                    "landing after long drag requests one review");
+            check(gate.begin(9120), "landing first frame");
+            gate.complete(9125, OverlayOcclusion.CLEAR, false);
+            long confirm = 9125 + gate.remaining(9125);
+            check(gate.leftHidden() && gate.begin(confirm), "landing second frame");
+            gate.complete(confirm + 5, OverlayOcclusion.CLEAR, false);
+            check(!gate.leftHidden() && gate.remaining(confirm + 5) == -1, "landing restores left then stops");
+        }
+        BattleCaptureState.setStatus(false, "idle", "");
+        BattleCaptureState.resetMatch();
     }
 
     private static void testShopHighlights() throws java.io.IOException {
@@ -312,10 +539,53 @@ public final class OverlayRoundContinuityTest {
     private static void testRibbonWidthBudget() {
         for (int width : new int[]{360, 410, 490, 640, 720, 820, 1024, 1280}) {
             for (int density : new int[]{1, 2, 3}) {
-                int budget = OverlayService.ribbonTitleBudget((width - 16) * density, 380 * density, 6 * density, 42 * density);
+                int budget = OverlayService.ribbonTitleBudget((width - 16) * density, 380 * density, density, false);
                 check(budget == (width >= 444 ? (width - 402) * density : 0),
                         "fixed buttons before title, no chip reservation: " + width + "@" + density);
+                check(OverlayService.ribbonTitleBudget((width - 16) * density, 380 * density, density, true)
+                        == Math.min(budget, 112 * density), "in-game title cap: " + width + "@" + density);
             }
+        }
+        check(OverlayService.ribbonTitleBudget(1280, 900, 2.75f, true) == 308
+                && OverlayService.ribbonTitleBudget(1030, 900, 2.75f, true) == 0,
+                "fractional density honors the cap and drops title before clipping controls");
+    }
+
+    private static void testStandbyBall() {
+        BattleCaptureState.TelemetrySnapshot idle = shelf(0, "idle", 1, -1, false);
+        BattleCaptureState.TelemetrySnapshot prep = shelf(4, "prep", 2, 1, false);
+        BattleCaptureState.TelemetrySnapshot settle = shelf(4, "settle", 3, -1, false);
+        BattleCaptureState.TelemetrySnapshot next = shelf(5, "prep", 4, 1, false);
+        BattleCaptureState.TelemetrySnapshot end = shelf(5, "end", 5, -1, false);
+        for (boolean manual : new boolean[]{false, true}) {
+            OverlayService.MatchHudState hud = new OverlayService.MatchHudState();
+            hud.observe(idle, false, false, false, false);
+            check(!hud.standbyAutoMinimized, "cold startup is not a match exit");
+            hud.observe(prep, true, false, false, false);
+            hud.detailQuickHidden = true;
+            hud.observe(settle, true, false, false, false);
+            hud.observe(next, true, false, false, false);
+            check(hud.detailQuickHidden && hud.ballMode(true, manual, true, false) == manual,
+                    "manual hide and ball survive settlement and next prep");
+            hud.observe(next, false, false, false, false);
+            check(!hud.standbyAutoMinimized && hud.detailQuickHidden, "retained frame is not an exit");
+            hud.observe(end, false, false, false, false);
+            check(hud.ballMode(true, manual, true, false) && !hud.detailQuickHidden, "confirmed end enters standby ball");
+            check(hud.expandInStandby(), "standby expansion is temporary");
+            hud.observe(end, false, false, false, false);
+            check(!hud.ballMode(true, manual, true, false), "duplicate end must not override user expansion");
+            check(hud.collapseInStandby() && hud.ballMode(true, manual, true, false) && hud.expandInStandby(),
+                    "standby can collapse and re-expand without changing the next match");
+            hud.observe(shelf(1, "prep", 6, 1, false), true, false, false, false);
+            check(!hud.standbyAutoMinimized && !hud.standbyUserExpanded && hud.ballMode(true, manual, true, false) == manual,
+                    "next match restores original manual choice");
+        }
+        for (int blocked = 0; blocked < 3; blocked++) {
+            OverlayService.MatchHudState hud = new OverlayService.MatchHudState();
+            hud.observe(prep, true, false, false, false);
+            hud.observe(end, false, blocked == 0, blocked == 1, blocked == 2);
+            hud.observe(end, false, false, false, false);
+            check(!hud.standbyAutoMinimized, "drawer/menu/calibration prevents forced collapse " + blocked);
         }
     }
 
@@ -379,7 +649,7 @@ public final class OverlayRoundContinuityTest {
                 "bounded recovery leaves explicit retry");
     }
 
-    public static void main(String[] args) throws ReflectiveOperationException, java.io.IOException {
+    public static void main(String[] args) throws Exception {
         java.lang.reflect.Method restore = OverlayService.class.getDeclaredMethod("applyShopTargetsJsonSync", String.class);
         restore.setAccessible(true);
         java.lang.reflect.Field autoTrack = OverlayService.class.getDeclaredField("shopAutoTrackBoardNonGold");
@@ -396,6 +666,9 @@ public final class OverlayRoundContinuityTest {
         testLiveBondLayers();
         testShopHighlights();
         testBallShop();
+        testShopOpening(restore, legacy);
+        testBoardReview();
+        testStandbyBall();
         testRibbonWidthBudget();
         check(OverlayService.staleStripRound(4, 9, false, true, false), "remount during live follow");
         check(!OverlayService.staleStripRound(4, 9, true, true, false), "manual rewind during VPN capture");
@@ -893,6 +1166,31 @@ public final class OverlayRoundContinuityTest {
         reg.addOrUpdate(asyncAttachHost, fakeRibbon, "p3");
         reg.sweepAll(asyncAttachHost, true);
         check(wmGlobal.isEmpty() && reg.size() == 0, "sweepAll clears every tracked overlay window");
+
+        Object shop = new Object();
+        List<Set<Integer>> draws = new ArrayList<>();
+        Set<String> targets = new java.util.HashSet<>(Arrays.asList("星极", "霜叶"));
+        Set<String> none = Collections.emptySet();
+        BattleCaptureState.ShopGoodSnapshot a = new BattleCaptureState.ShopGoodSnapshot(0, 2, 230, false, "", "", "星极", false);
+        BattleCaptureState.ShopGoodSnapshot b = new BattleCaptureState.ShopGoodSnapshot(1, 1, 0, false, "", "", "霜叶", false);
+        int adds = hostOps[0], updates = hostOps[1];
+        for (List<BattleCaptureState.ShopGoodSnapshot> goods : Arrays.asList(Arrays.asList(a, b),
+                Collections.singletonList(a), Arrays.asList(a, b), Collections.<BattleCaptureState.ShopGoodSnapshot>emptyList())) {
+            BattleCaptureState.TelemetrySnapshot snap = new BattleCaptureState.TelemetrySnapshot(true, 4, "prep", 1,
+                    20, 0, 0, null, null, null, false, null, null, null, null, "", goods,
+                    Collections.emptyMap(), none, draws.size() + 1);
+            java.util.Map<Integer, String> hits = OverlayService.computeShopHighlights(snap, targets, none, none,
+                    none, none, true, true, true, none);
+            if (hits.isEmpty()) reg.remove(asyncAttachHost, shop, true);
+            else {
+                reg.addOrUpdate(asyncAttachHost, shop, "same bounds");
+                draws.add(hits.keySet());
+            }
+        }
+        check(draws.size() == 3 && draws.get(0).size() == 2 && draws.get(1).equals(Collections.singleton(5))
+                && draws.get(2).equals(draws.get(0)), "A+B -> A -> A+B redraws both same-window changes");
+        check(hostOps[0] == adds + 1 && hostOps[1] == updates + 2 && reg.size() == 0 && wmGlobal.isEmpty(),
+                "empty shelf removes the only shop window, including before VSYNC");
 
         // 5. 悬浮窗 WebView IME 输入类型净化：剥离密码安全键盘变体并强制关闭横屏全屏 Extract UI
         int webPwd = android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD;

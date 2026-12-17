@@ -58,6 +58,9 @@
     "rimContrastMin": 40,
     "boardCenterDarkMax": 0.55,
     "boardLowerDarkMax": 0.50,
+    "boardTileEdgeMin": 0.12,
+    "boardRowEdgeMin": 0.56,
+    "boardEdgeContrast": 25,
     "combatEdgeMin": 0.045,
     "modalDarkMax": 0.58,
     "requireActiveClock": true,
@@ -78,7 +81,7 @@
     "cardTierDarkMin": 9,
     "cardMidInteriorMin": 14,
     "emptySlotNavyMin": 20,
-    "allowDuringTeammateOverview": true
+    "allowDuringTeammateOverview": false
   },
   "rois": {
     "centerNonBlack": [576, 378, 1344, 702],

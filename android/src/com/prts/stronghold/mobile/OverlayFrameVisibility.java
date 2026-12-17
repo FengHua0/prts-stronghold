@@ -10,8 +10,7 @@ import java.nio.ByteBuffer;
  * 2. Independent positive strong anchors for the left teammate portrait column (compact 2/3/4-seat
  *    portrait pitch + active round clock + unoccluded playfield).
  * 3. Independent positive strong anchors for the bottom shop shelf (wallet gold + dark pill +
- *    neutral collapse control + >=3 card or empty NO-INFO slots), allowing shop highlights during
- *    teammate overview while keeping the left companion hidden.
+ *    neutral collapse control + >=3 card or empty NO-INFO slots). A full overview covers both layers.
  */
 final class OverlayFrameVisibility {
     enum PixelOrder {
@@ -112,27 +111,64 @@ final class OverlayFrameVisibility {
 
     private OverlayFrameVisibility() {}
 
-    // 无障碍只做有正向证据的遮挡否决，缺头像、缺时钟均不阻断协议出框。
+    // 无障碍按区域投票。缺失任一局内标志不能单独否决左栏。
     static int occlusion(ByteBuffer pixels, int w, int h, int stride, int left, int right,
             int cutLeft, int cutRight, boolean exitBlocked, boolean clockBlocked,
             int scale, OverlayVisibilityRules rules) {
-        if (!rules.enabled || pixels == null || w < 320 || h < 180 || stride < 4L * w
-                || (h - 1L) * stride + 4L * w > pixels.limit()) return OverlayOcclusion.CLEAR;
+        if (!rules.enabled) return OverlayOcclusion.CLEAR;
+        if (pixels == null || w < 320 || h < 180 || stride < 4L * w
+                || (h - 1L) * stride + 4L * w > pixels.limit()) return OverlayOcclusion.UNKNOWN;
         FrameVerdict v = evaluateRgbaFrame(pixels, pixels.limit(), w, h, stride, 4,
                 left, right, cutLeft, cutRight, exitBlocked, clockBlocked, scale, rules);
-        if (v.globalVeto) return "all_black".equals(v.vetoReason) ? OverlayOcclusion.CLEAR : OverlayOcclusion.BOTH;
-        if ("detail".equals(v.leftReason) || v.teammateOverviewLikely || (v.centerDarkRatio >= rules.boardCenterDarkMax
-                && v.lowerDarkRatio >= rules.boardLowerDarkMax)) {
-            return v.shopAllowed ? OverlayOcclusion.LEFT : OverlayOcclusion.BOTH;
+        if (v.globalVeto) {
+            if ("all_black".equals(v.vetoReason)) return OverlayOcclusion.UNKNOWN;
+            if ("settlement_banner".equals(v.vetoReason)) return OverlayOcclusion.SHOP;
+            // 结算卡片也有成排边缘。HUD 全缺时，左停靠不能让暗幕借格线冒充裸棋盘。
+            boolean uncertain = "modal_blur".equals(v.vetoReason)
+                    || ("no_hud".equals(v.vetoReason) && v.centerDarkRatio < rules.scrimCenterDarkMin);
+            if (!uncertain || !bareBoard(pixels, w, h, stride, rules)) return OverlayOcclusion.BOTH;
         }
+        // 确认退出时自身顶栏仍很锐利；中央与下方的大面积暗幕独立于边缘密度。
+        if (v.teammateOverviewLikely || (v.centerDarkRatio >= rules.boardCenterDarkMax
+                && v.lowerDarkRatio >= rules.boardLowerDarkMax)) return OverlayOcclusion.BOTH;
+        int mask = v.shopAllowed ? OverlayOcclusion.CLEAR : OverlayOcclusion.SHOP;
+        if ("detail".equals(v.leftReason)) return mask | OverlayOcclusion.LEFT;
         int natural = AndroidOverlayGeometry.resolveHorizontalInset(w, h, 0, 0, -1);
         for (int origin : uniqueInts(left, natural, cutLeft, 0)) {
             if (origin <= w * 0.14f && AndroidOverlayGeometry.detectDetailBlueBar(
                     pixels, pixels.limit(), w, h, stride, 4, origin)) {
-                return v.shopAllowed ? OverlayOcclusion.LEFT : OverlayOcclusion.BOTH;
+                return mask | OverlayOcclusion.LEFT;
             }
         }
-        return OverlayOcclusion.CLEAR;
+        return mask;
+    }
+
+    // 纯棋盘也可能没有 HUD。中央格线与横贯下方的整备区边界必须同时存在，
+    // 不能把加载页的一条进度线或虚化弹窗后的零星轮廓当成棋盘。
+    private static boolean bareBoard(ByteBuffer pixels, int w, int h, int stride, OverlayVisibilityRules rules) {
+        int step = Math.max(1, Math.round(h / 135f));
+        int dx = Math.min(step, w / 10) * 4;
+        int tiles = 0;
+        for (int row = 0; row < 28; row++) {
+            int y = Math.round(h * (0.28f + 0.40f * row / 27));
+            for (int col = 0; col < 48; col++) {
+                int off = y * stride + Math.round(w * (0.15f + 0.70f * col / 47)) * 4;
+                if (Math.abs(lum255(pixels, off, 0, 2) - lum255(pixels, off + dx, 0, 2))
+                        >= rules.boardEdgeContrast) tiles++;
+            }
+        }
+        if (tiles < 28 * 48 * rules.boardTileEdgeMin) return false;
+        for (int row = 0; row < 64; row++) {
+            int y = Math.round(h * (0.65f + 0.26f * row / 63));
+            int edges = 0;
+            for (int col = 0; col < 48; col++) {
+                int off = y * stride + Math.round(w * (0.15f + 0.70f * col / 47)) * 4;
+                if (Math.abs(lum255(pixels, off, 0, 2) - lum255(pixels, off + step * stride, 0, 2))
+                        >= rules.boardEdgeContrast) edges++;
+            }
+            if (edges >= 48 * rules.boardRowEdgeMin) return true;
+        }
+        return false;
     }
 
     static FrameVerdict evaluateRgbaFrame(
@@ -311,7 +347,7 @@ final class OverlayFrameVisibility {
 
         // 8. Global modal dark scrim / foreign dark window veto
         // Full-screen modal scrim dims/replaces top-left exit chrome AND darkens center playfield.
-        // Teammate overview keeps top-left exit chrome crisp AND bottom shop lit, so it is NOT vetoed!
+        // Teammate overview can leave the exit and shelf lit; check its board coverage below.
         if (!exitBlocked && !exitClear && centerDark >= cfg.scrimCenterDarkMin) {
             return veto("modal_dark_scrim", topEdge, botEdge, centerDark, lowerDark, exitCrimson, clock.skyCyan);
         }
@@ -378,6 +414,10 @@ final class OverlayFrameVisibility {
         boolean portraitsOk = portraits.matchedSlots >= cfg.minMatchedPortraits;
         boolean detail = texture == OverlayTextures.Match.DETAIL || thinCyanText(buf, safeLimit, w, h, rowStride, pixelStride,
                 effLeft, baseScale, rOff, bOff);
+        if (!detail && !exitClear && portraits.matchedSlots == 0 && !rawShopPositive
+                && !clock.active && !selector) {
+            return veto("no_hud", topEdge, botEdge, centerDark, lowerDark, exitCrimson, clock.skyCyan);
+        }
         boolean leftAllowed = !detail && portraitsOk && clockGateOk && boardOpenOk;
 
         String leftReason;
