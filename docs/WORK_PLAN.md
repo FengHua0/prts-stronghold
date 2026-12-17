@@ -203,3 +203,4 @@
   - 单测/编译：[x]（`funToolsRegistry.test.ts` 已并入 `npm test`，Electron 离屏验完四主题 × 三字号 × 13 标签、故障隔离与清理） ｜ 真实跨版本热更升级回退与实机工具切换：[ ]
 - [x] **B10B-3 [需求 · 罗德岛电台循环/单次细分至 01 与 03 逐槽]** 移除顶部旧全局开关，将 `playbackMode: 'loop' | 'once'` 细分至「01 阶段底曲」`SLOT 01~04` 及「03 干员专属处决曲」每位干员 3 槽位（排除 `02` 提示音与 `E1/E2` 单次事件音），`advanceRadioRuntimeState` 用 `completedOnceKeys`（不含 `mode_id`）实现干员单次播完释放锁定并回落阶段底曲；兼容迁移旧配置与旧版 ZIP，新版 ZIP 往返与单槽/全部还原全通。
   - 单测/编译：[x]（24/24 电台与配置包单测 + 隔离 Chrome 自然播完/回落 + 真实 IndexedDB 2 次配额故障/中止回滚 + 96 组布局检查） ｜ 官服实局与大音频包实测：[ ]
+- [x] **测试线发包**：基于 `19a04fd`（含 `0bb9cb1` + `19a04fd`）重编四端 `v3.3.0` 安装包并归档 `release/v3.3.0/`，SDK 36 Android Full `vc=34`（`d891d4a7...`）/ Lite `vc=13`（`f91a34e9...`）签名一致，`dist/` 留 `stronghold`；直传杭州 OSS 私有测试线 `releases/test-v330-19a04fd-74fac100/`，4 条链接均经 IPv4 匿名 Range GET 206、总字节数、文件魔数与 ETag 校验通过；旧批 `releases/test-v330-e78de69-9c83508c/` 4 个对象已清理并核验 `HEAD 404`；未碰公开热更、KV、`README.md` 与 Git tag。
