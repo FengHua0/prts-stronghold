@@ -2129,7 +2129,7 @@ test('companionUiVisible auto-hides left companion strip when operator detail dr
     assert.equal(f.shopConfigWrites.at(-1).checkCompanionUi, false);
 
     // The last assignment in the watcher must not overwrite the veto with a pixel vote.
-    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /companionUiVisible = companionGate\.CompanionVisible\(checkCompanionUi, windowClear, sampledCompanion, exitBlocked,\s+sceneGate.Obstruction != Cover.Clear\)/);
+    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /companionUiVisible = companionGate\.CompanionVisible\(checkCompanionUi, windowClear, sampledCompanion, exitBlocked,\s+sceneGate.BlocksCompanion\)/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /bool windowClear = !occluded && !prtsOccluded && foregroundClear && !inFocusSettle;/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /EvaluateOperatorDetailBlueBar/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /EvaluateBoardHudState/);
@@ -3133,7 +3133,7 @@ public static class OverlayRegression {
         bool blue=PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(strip,1010,640,1920,1080,165,0);
         Require(blue==detail,"short dim HP bar "+state);
         gate.Sample(frame,blue,PrtsGameViewportWatcher.TextureCover(strip,1010,640,1920,1080,165,0,frame));
-        bool left=rail.CompanionVisible(true,true,true,false,gate.Obstruction!=PrtsGameViewportWatcher.Cover.Clear);
+        bool left=rail.CompanionVisible(true,true,true,false,gate.BlocksCompanion);
         clearSamples=detail||hard?0:clearSamples+1;
         Require(left==(clearSamples>=2) && gate.ProbeShop==!hard,"terrain "+rgb[0]+" "+state);
         if (state=="watch") Require(gate.FreezeBoard,"spectating freezes board");
@@ -3147,6 +3147,51 @@ public static class OverlayRegression {
         Require(visible==expected,"shelf transition "+state);
         if (!visible) misses=0;
       }
+    }
+  }
+  static void Broadcasts(byte[] scene, byte[] detail) {
+    var gate=new PrtsGameViewportWatcher.SceneGate();
+    var rail=new PrtsGameViewportWatcher.CompanionGate();
+    byte[] strip=new byte[1009*640*4];
+    byte[] banner=null;
+    int misses=0;
+    foreach (int top in new[]{0,89,82,79,81,87,0}) {
+      byte[] frame=(byte[])scene.Clone();
+      if (top!=0) {
+        Fill(frame,384,115,74,154,68,55,56,63);
+        int paperLight=top==79?230:170;
+        Fill(frame,384,150,91,112,36,paperLight,paperLight,paperLight);
+        Fill(frame,384,131,top,105,4,69,42,166);
+        Fill(frame,384,151,top>85?127:131,103,3,105,47,199);
+        banner=frame;
+      }
+      var texture=PrtsGameViewportWatcher.TextureCover(strip,1009,640,1920,1080,165,0,frame);
+      gate.Sample(frame,false,texture);
+      Require(rail.CompanionVisible(true,true,true,false,gate.BlocksCompanion),"broadcast flicker at "+top);
+      if (top!=0) Require(gate.Obstruction==PrtsGameViewportWatcher.Cover.Broadcast
+        && !gate.ProbeShop && gate.FreezeBoard && !gate.NoProbeVisible(true,true,2,ref misses),"broadcast holds only the shop");
+    }
+    byte[] paper=(byte[])banner.Clone(), dark=(byte[])banner.Clone(), chat=(byte[])banner.Clone(), lobby=(byte[])banner.Clone();
+    Fill(paper,384,130,91,135,49,230,230,230);
+    Fill(dark,384,115,94,154,38,21,22,25);
+    for(int x=120;x<255;x+=20) Fill(dark,384,x,99,12,13,174,173,180);
+    Fill(chat,384,7,150,80,35,18,18,18);
+    for(int x=15;x<45;x+=5) Fill(chat,384,x,153,2,28,0,158,239);
+    Fill(lobby,384,6,5,22,19,120,120,120);
+    bool blue=PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(detail,1010,640,1920,1080,165,0);
+    Require(blue,"operator drawer fixture");
+    foreach(var frame in new[]{paper,dark,chat,lobby,banner}) {
+      gate.Sample(frame,frame==banner && blue,PrtsGameViewportWatcher.Cover.Clear);
+      Require(gate.BlocksCompanion && !gate.ProbeShop && !rail.CompanionVisible(true,true,true,false,gate.BlocksCompanion),
+        "paper, dark dialog, chat, exit and drawer override the broadcast");
+      for(int i=0;i<2;i++) {
+        gate.Sample(banner,false,PrtsGameViewportWatcher.Cover.Clear);
+        Require(rail.CompanionVisible(true,true,true,false,gate.BlocksCompanion)==(i==1),"two fresh samples restore rail during broadcast");
+      }
+    }
+    foreach(var texture in new[]{PrtsGameViewportWatcher.Cover.Popup,PrtsGameViewportWatcher.Cover.Detail}) {
+      gate.Sample(banner,false,texture);
+      Require(gate.BlocksCompanion && !gate.ProbeShop,"independent texture veto wins");
     }
   }
   static void AmbiguousShop(int pct) {
@@ -3391,6 +3436,7 @@ public static class OverlayRegression {
     Fill(occludedDetail,1010,0,390,175,11,0,159,255);
     Fill(occludedDetail,1010,468,390,210,11,0,159,255);
     Require(PrtsGameViewportWatcher.EvaluateOperatorDetailBlueBar(occludedDetail,1010,640,1920,1080,165,0),"companion-occluded thick detail bar still hides");
+    Broadcasts(waiting,occludedDetail);
     byte[] shortBar = new byte[1010*640*4];
     Fill(shortBar,1010,0,327,552,10,0,159,255);
     Fill(shortBar,1010,142,327,323,10,42,44,53);
@@ -3632,7 +3678,44 @@ test('texture bank accepts numeric bounds only and falls back for malformed patc
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test('round finish pulse suppresses the visible overlay once and never overrides a later modal', async () => {
+test('round finish keeps companions live, respects manual hide and never restores a closed match', () => {
+  const f = createFixture({ withShopCheckWatcher: true });
+  try {
+    const rail = { visible: true, view: 'bonds', round: 1, rows: [{ seat: 1, shopLevel: 3, bonds: [] }] };
+    const feed = { status: 'listening', reportEnded: false,
+      report: { capture: { match: 1, round: 1, finishedRound: 1, phase: 'settle' } } };
+    f.overlay.syncPayload({ matchKey: '1:std:', active: true, totalSlots: 5, companions: rail,
+      shopMarkers: [{ visualSlot: 2, kind: 'operator', tier: 'key', name: '测试', badge: '核心', subtag: '' }] });
+    const view = { ...fittedFrame, sceneGuard: true, shopUiVisible: true, companionUiVisible: true,
+      shopCheckSeq: f.shopConfigWrites.at(-1).seq };
+    f.emitViewport(view);
+    const lastPush = () => f.instances[0].sent.filter(m => m.channel === 'game-overlay-payload-push').at(-1).payload;
+    assert.equal(lastPush().viewport.shopUiVisible, true);
+    f.overlay.updateBattleFeed(feed);
+    assert.equal(f.overlay.isVisible(), true);
+    assert.equal(f.overlay.getState().shopUiVisible, false);
+    assert.equal(lastPush().viewport.shopUiVisible, false);
+    assert.equal(lastPush().viewport.companionUiVisible, true);
+    f.overlay.syncCompanions({ ...rail, round: 2 });
+    assert.equal(lastPush().companions.round, 2);
+    assert.equal(lastPush().viewport.shopUiVisible, false);
+    f.emitViewport({ ...view, companionUiVisible: false });
+    assert.equal(f.overlay.isVisible(), false, 'real modal during the pulse');
+    f.emitViewport(view);
+    assert.equal(f.overlay.isVisible(), true);
+    f.overlay.syncCompanions({ visible: false, view: 'off', rows: [] });
+    f.overlay.updateBattleFeed(feed);
+    f.emitViewport(view);
+    assert.equal(f.overlay.isVisible(), false);
+    assert.equal(f.shopConfigWrites.at(-1).checkCompanionUi, false);
+    f.overlay.syncCompanions(rail);
+    f.overlay.updateBattleFeed({ ...feed, reportEnded: true });
+    assert.equal(f.overlay.isVisible(), false);
+    assert.equal(lastPush().companions, null);
+  } finally { f.cleanup(); }
+});
+
+test('round finish pulse suppresses the shop once and never overrides a later modal', async () => {
   const f = createFixture();
   try {
     const view = { client:'pc', x:0,y:0,width:1920,height:1080,foreground:true,occluded:false,dragging:false };

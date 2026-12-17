@@ -60,6 +60,7 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import { deriveBanScanDisplay, type BattleBanSyncState } from './battleBanSync';
 import {
   defaultBossRound,
+  forecastSpawns,
   REPORT_ROUNDS,
   type PreviewRoundFilter,
 } from './battleReportData';
@@ -594,8 +595,8 @@ export default function MumuDrawerApp({
   const waveWarning = useMemo(() => {
     type WaveItem = { id: string; name: string; count: number | null; boss?: true };
     if (!report || report.preview.length === 0) return null;
-    const planRows = report.preview.filter(p => p.kind === 'plan');
-    const sourceRows = planRows.length > 0 ? planRows : report.preview;
+    const sourceRows = forecastSpawns(report.preview);
+    if (!sourceRows.length) return null;
     const byRound = new Map<number, Map<string, WaveItem>>();
     for (const sp of sourceRows) {
       const bucket = byRound.get(sp.round) ?? new Map<string, WaveItem>();

@@ -1362,7 +1362,7 @@ final class BattleCaptureState {
             if (currentRound > 1) {
                 boolean hasR1 = false;
                 for (StrongholdWireDecoder.SpawnPreview sp : ev.spawnPreviews) {
-                    if (sp.roundNumber == 1) { hasR1 = true; break; }
+                    if (sp.roundNumber == 1 && sp.actionIndex >= 0) { hasR1 = true; break; }
                 }
                 if (hasR1) {
                     spawnPlanByRound.clear();
@@ -2486,7 +2486,8 @@ final class BattleCaptureState {
         if (previews == null || previews.isEmpty()) return;
         Map<Integer, Map<String, Integer>> batchByRound = new LinkedHashMap<>();
         for (StrongholdWireDecoder.SpawnPreview sp : previews) {
-            if (sp.roundNumber < 1 || sp.roundNumber > 15 || sp.count <= 0) continue;
+            // 负索引是赏金等额外刷怪。按行动过滤后再合并，保留同 ID 的正常波次。
+            if (sp.actionIndex < 0 || sp.roundNumber < 1 || sp.roundNumber > 15 || sp.count <= 0) continue;
             Map<String, Integer> map = batchByRound.get(sp.roundNumber);
             if (map == null) {
                 map = new LinkedHashMap<>();

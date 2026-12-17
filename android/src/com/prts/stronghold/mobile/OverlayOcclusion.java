@@ -1,5 +1,7 @@
 package com.prts.stronghold.mobile;
 
+import java.util.Locale;
+
 /** 主线程上的两帧确认。常态不计时、不采样，退出游戏或撤权时丢弃整次点击。 */
 final class OverlayOcclusion {
     static final int CLEAR = 0, LEFT = 1, BOTH = 3;
@@ -10,6 +12,21 @@ final class OverlayOcclusion {
         "com.hypergryph.arknights", "com.hypergryph.arknights.bilibili",
         "com.YoStarEN.Arknights", "com.YoStarJP.Arknights", "com.YoStarKR.Arknights", "tw.txwy.and.arknights"
     };
+    private static final String[] OVERLAY_PACKAGES = {
+        "com.xiaomi.joyose", "com.miui.freeform", "com.miui.touchassistant", "com.miui.screenrecorder",
+        "com.lbe.security.miui", "com.miui.notification", "com.xiaomi.barrage", "com.miui.misightservice",
+        "com.miui.powerkeeper", "com.miui.daemon", "com.miui.contentcatcher", "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller", "com.android.packageinstaller", "com.miui.packageinstaller",
+        "cn.nubia.gamelauncher", "com.oplus.games", "com.coloros.gamespace", "com.heytap.game",
+        "com.vivo.game", "com.vivo.gamecube", "com.samsung.android.game.gametools",
+        "com.huawei.gameassistant", "com.hihonor.gameassistant", "com.blackshark.gamehelper",
+        "com.asus.gamewidget", "com.rog.gamegenie"
+    };
+    private static final String[] OVERLAY_CLASSES = {
+        "toast", "popup", "overlay", "float", "gamebooster", "gameturbo", "gamespace",
+        "sidebar", "screenrecord", "inputmethod", "statusbar", "navigationbar", "dialog"
+    };
+    private int foreground = UNKNOWN;
     private final long minInterval;
     private long lastShot;
     private long next = -1, second = -1;
@@ -22,12 +39,35 @@ final class OverlayOcclusion {
         lastShot = -minInterval;
     }
 
-    static int foreground(String pkg, String own, String ime) {
-        if (pkg == null || pkg.isEmpty() || pkg.equals(own) || pkg.equals(ime)
-                || "com.android.systemui".equals(pkg) || "android".equals(pkg)) return UNKNOWN;
+    static int classifyWindowEvent(String pkg, String className, boolean full, String own, String ime) {
         for (String game : GAMES) if (game.equals(pkg)) return GAME;
+        if (!full || pkg == null || pkg.isEmpty() || pkg.equals(own) || pkg.equals(ime)
+                || "com.android.systemui".equals(pkg) || "android".equals(pkg)
+                || className == null || className.isEmpty()) return UNKNOWN;
+        for (String overlay : OVERLAY_PACKAGES) if (overlay.equals(pkg)) return UNKNOWN;
+        String name = className.toLowerCase(Locale.ROOT);
+        if (name.startsWith("android.widget.") || name.startsWith("android.view.")) return UNKNOWN;
+        for (String part : OVERLAY_CLASSES) if (name.contains(part)) return UNKNOWN;
+        if ("com.miui.securitycenter".equals(pkg) && !name.endsWith("activity")) return UNKNOWN;
         return OTHER;
     }
+
+    boolean away() { return foreground == OTHER; }
+
+    // 覆盖层关闭时底下的 Activity 不一定重发事件，忽略它们并保留上次确切的前台。
+    boolean switchWindow(int next) {
+        if (next == UNKNOWN || next == foreground) return false;
+        foreground = next;
+        return true;
+    }
+
+    boolean onLaunchingGame() {
+        if (!away()) return false;
+        foreground = UNKNOWN;
+        return true;
+    }
+
+    void forgetWindow() { foreground = UNKNOWN; }
 
     void touch(long now) {
         pending = -1;

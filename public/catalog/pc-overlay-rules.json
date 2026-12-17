@@ -25,6 +25,8 @@
     "spectatorBar": [147,181,237,189,80,55],
     "spectatorText": [165,181,218,189,195,6],
     "settlementBanner": [201,92,260,126,140,55],
-    "spectatorCyan": [147,181,237,189,100,65]
+    "spectatorCyan": [147,181,237,189,100,65],
+    "broadcastTop": [130,74,265,96,105,45],
+    "broadcastBottom": [130,123,265,139,105,30]
   }
 }

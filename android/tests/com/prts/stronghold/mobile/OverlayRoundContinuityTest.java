@@ -161,6 +161,57 @@ public final class OverlayRoundContinuityTest {
         check(!OverlayService.areAllPopulatedSeatsEliminated(Arrays.asList(elim1, alive2)), "at least one alive seat keeps left companion visible");
     }
 
+    private static BattleCaptureState.TelemetrySnapshot shelf(int round, String phase, long version, int slot, boolean purchased) {
+        List<BattleCaptureState.ShopGoodSnapshot> goods = slot < 0 ? Collections.emptyList() : Collections.singletonList(
+                new BattleCaptureState.ShopGoodSnapshot(slot, 1, 1, purchased, "", "", "核心", false));
+        return new BattleCaptureState.TelemetrySnapshot(true, round, phase, 1,
+                20, 0, 0, null, null, null, false, null, null, null, null, "", goods,
+                Collections.emptyMap(), Collections.emptySet(), version);
+    }
+
+    private static void testBallShop() {
+        OverlayFrameState frames = new OverlayFrameState();
+        frames.observe(shelf(0, "idle", 1, -1, false));
+        BattleCaptureState.TelemetrySnapshot initial = shelf(4, "prep", 2, 1, false);
+        frames.observe(initial);
+        boolean wide = OverlayService.shopLiveReady(frames.live(initial), true, true);
+        for (boolean minimized : new boolean[]{true, false, true}) {
+            check(OverlayService.isBallCollapsedState(true, minimized, true, false) == minimized
+                    && OverlayService.shopTargetReady(wide, true, frames, initial), "shelf survives ball/ribbon transitions");
+            check(!OverlayService.shopTargetReady(wide, false, frames, initial), "minimize and expand respect shop off");
+        }
+        check(!OverlayService.shopLiveReady(true, false, true) && OverlayService.shopLiveReady(true, false, false)
+                && !OverlayService.shopLiveReady(false, true, false), "collapsed portrait, expanded portrait and hidden chrome");
+        OverlayOcclusion gate = new OverlayOcclusion(31);
+        gate.observe(OverlayOcclusion.BOTH);
+        check(gate.observe(OverlayOcclusion.BOTH) && gate.shopHidden()
+                && OverlayService.shopTargetReady(wide, true, frames, initial), "hidden shop still accepts outside taps");
+        gate.observe(OverlayOcclusion.CLEAR);
+        check(gate.observe(OverlayOcclusion.CLEAR) && !gate.shopHidden(), "close confirmation restores shop");
+        Set<String> empty = Collections.emptySet();
+        for (int i = 0; i < 4; i++) {
+            BattleCaptureState.TelemetrySnapshot current = shelf(i == 3 ? 5 : 4, "prep", 3 + i, i, i == 2);
+            frames.observe(current);
+            check(OverlayService.shopTargetReady(wide, true, frames, current), "shop changes stay live in ball mode");
+            java.util.Map<Integer, String> matches = OverlayService.computeShopHighlights(current,
+                    Collections.singleton("核心"), empty, empty, empty, empty, true, true, true, empty);
+            check(i == 2 ? matches.isEmpty() : matches.size() == 1 && "核心必抓".equals(matches.get(5 - i)),
+                    "refresh, purchase and new round replace old slots");
+            check(OverlayService.computeShopHighlights(current, empty, empty, empty, empty, empty, true, true, true, empty).isEmpty(),
+                    "removing a target clears its highlight");
+        }
+        check(!OverlayService.shopTargetReady(wide, true, frames, initial), "previous-round shelf cannot return");
+        for (String phase : new String[]{"prep", "self", "end"}) {
+            BattleCaptureState.TelemetrySnapshot closed = shelf(5, phase, 7 + checks, "prep".equals(phase) ? -1 : 1, false);
+            frames.observe(closed);
+            check(!OverlayService.shopTargetReady(wide, true, frames, closed), "closed or ended shelf " + phase);
+        }
+        AndroidOverlayGeometry.RectInt shop = new AndroidOverlayGeometry.RectInt(180, 774, 1500, 300);
+        int depth = AndroidOverlayGeometry.maxOverlapDepthForIndex(new AndroidOverlayGeometry.RectInt[]{null, shop, null, null}, 1);
+        float alpha = AndroidOverlayGeometry.passThroughOverlayAlpha(0.79f, 0.8f, depth);
+        check(depth == 1 && alpha > 0 && alpha < 0.8f, "ball leaves only the pass-through shelf in the opacity budget");
+    }
+
     private static void testShopHighlights() throws java.io.IOException {
         String[] names = {"追金", "核心", "装备", "过渡", "已购", "已金"};
         List<BattleCaptureState.ShopGoodSnapshot> goods = new ArrayList<>();
@@ -344,6 +395,7 @@ public final class OverlayRoundContinuityTest {
         testOverlayGeometry();
         testLiveBondLayers();
         testShopHighlights();
+        testBallShop();
         testRibbonWidthBudget();
         check(OverlayService.staleStripRound(4, 9, false, true, false), "remount during live follow");
         check(!OverlayService.staleStripRound(4, 9, true, true, false), "manual rewind during VPN capture");

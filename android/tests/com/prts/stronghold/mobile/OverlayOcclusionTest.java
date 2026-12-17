@@ -9,14 +9,74 @@ public final class OverlayOcclusionTest {
         checks++;
     }
 
-    public static void main(String[] args) {
+    private static int classify(String pkg, String name, boolean full) {
+        return OverlayOcclusion.classifyWindowEvent(pkg, name, full, "own", "ime");
+    }
+
+    private static void testWindows() {
         for (String game : OverlayOcclusion.GAMES) {
-            check(OverlayOcclusion.foreground(game, "own", "ime") == OverlayOcclusion.GAME, "recognize " + game);
+            check(classify(game, "android.app.Dialog", false) == OverlayOcclusion.GAME, "recognize " + game);
         }
-        for (String transientWindow : new String[]{"own", "ime", "android", "com.android.systemui", null}) {
-            check(OverlayOcclusion.foreground(transientWindow, "own", "ime") == OverlayOcclusion.UNKNOWN, "ignore transient");
+        for (String pkg : new String[]{"own", "ime", "android", "com.android.systemui", null, "",
+                "com.xiaomi.joyose", "com.miui.screenrecorder", "com.android.permissioncontroller",
+                "com.google.android.permissioncontroller", "com.vivo.gamecube", "cn.nubia.gamelauncher",
+                "com.oplus.games", "com.samsung.android.game.gametools", "com.huawei.gameassistant"}) {
+            check(classify(pkg, "MainActivity", true) == OverlayOcclusion.UNKNOWN, "ignore transient " + pkg);
         }
-        check(OverlayOcclusion.foreground("com.hypergryph.arknights.fake", "own", "ime") == OverlayOcclusion.OTHER, "exact package");
+        check(classify("com.hypergryph.arknights.fake", "MainActivity", true) == OverlayOcclusion.OTHER, "exact package");
+        String security = "com.miui.securitycenter";
+        check(classify(security, "com.miui.gamebooster.GameTurboActivity", true) == OverlayOcclusion.UNKNOWN, "game turbo");
+        check(classify(security, "TouchAssistant", true) == OverlayOcclusion.UNKNOWN, "security helper");
+        check(classify(security, "MainActivity", true) == OverlayOcclusion.OTHER, "security app itself");
+        check(classify("com.tencent.mm", "LauncherUI", false) == OverlayOcclusion.UNKNOWN, "floating chat");
+        OverlayOcclusion gate = new OverlayOcclusion(34);
+        int game = classify(OverlayOcclusion.GAMES[0], "GameActivity", true);
+        check(gate.switchWindow(classify("com.android.settings", "Settings", true)) && gate.away(), "settings hidden");
+        check(gate.onLaunchingGame() && !gate.away(), "explicit launch clears stale settings without a game event");
+        check(gate.switchWindow(game) && !gate.away(), "launch did not invent a game event");
+        check(!gate.onLaunchingGame() && !gate.switchWindow(game), "repeat launch keeps known game");
+        for (String name : new String[]{"android.widget.FrameLayout", "android.view.View", "android.app.Dialog",
+                "android.app.AlertDialog", "Toast", "tool.PopupWindow", "FloatView", "OverlayActivity", "SideBar",
+                "tool.GameSpace", "ScreenRecordService", "InputMethod", "StatusBar", "NavigationBar", "", null}) {
+            int result = classify("tool", name, true);
+            check(result == OverlayOcclusion.UNKNOWN && !gate.switchWindow(result) && !gate.away(), "ignore " + name);
+        }
+        for (String[] app : new String[][]{{"com.miui.home", "com.miui.home.launcher.Launcher"},
+                {"com.tencent.mm", "com.tencent.mm.ui.LauncherUI"}, {"com.tencent.mobileqq", "SplashActivity"},
+                {"com.android.settings", "Settings$AccessibilitySettingsActivity"}, {"com.android.chrome", "ChromeTabbedActivity"}}) {
+            int result = classify(app[0], app[1], true);
+            check(result == OverlayOcclusion.OTHER && gate.switchWindow(result) && gate.away(), "leave for " + app[0]);
+            check(!gate.switchWindow(classify(security, "GameBooster", false)) && gate.away(), "popup does not revive HUD");
+            check(gate.switchWindow(game) && !gate.away(), "game restored from " + app[0]);
+        }
+        for (int i = 0; i < 8; i++) SceneDiagnostics.window("tool", "Overlay" + i, false, OverlayOcclusion.UNKNOWN);
+        org.json.JSONArray recent = SceneDiagnostics.recentWindows();
+        check(recent.length() == 6 && "Overlay2".equals(recent.getJSONObject(0).getString("class"))
+                && recent.getJSONObject(5).length() == 4 && !recent.getJSONObject(5).getBoolean("full")
+                && "UNKNOWN".equals(recent.getJSONObject(5).getString("result")), "bounded window metadata only");
+    }
+
+    private static void testAuthorization() {
+        for (String pkg : new String[]{"com.prts.stronghold.mobile", "com.stronghold.telemetry"}) {
+            String service = ".PrtsOcclusionAccessibilityService";
+            String full = pkg + "/" + pkg + service, abbreviated = pkg + "/" + service;
+            for (String id : new String[]{full, abbreviated}) {
+                String match = PrtsOcclusionAccessibilityService.listedComponent("other/.Service:" + id + ":more/.Service", full, abbreviated);
+                check(id.equals(match) && PrtsOcclusionAccessibilityService.resolveStatus(34, false, match != null) == 2,
+                        "retained authorization with disconnected service " + id);
+            }
+            for (String list : new String[]{null, "", "other/" + pkg + service, abbreviated + "Backup", pkg + "/.OtherService"}) {
+                boolean listed = PrtsOcclusionAccessibilityService.listedComponent(list, full, abbreviated) != null;
+                check(!listed && PrtsOcclusionAccessibilityService.resolveStatus(30, false, listed) == 0, "exact component only");
+            }
+        }
+        check(PrtsOcclusionAccessibilityService.resolveStatus(30, true, false) == 1, "active before settings propagate");
+        check(PrtsOcclusionAccessibilityService.resolveStatus(29, false, true) == -1, "unsupported below Android 11");
+    }
+
+    public static void main(String[] args) {
+        testWindows();
+        testAuthorization();
         OverlayOcclusion gate = new OverlayOcclusion(31);
         check(!gate.leftHidden() && !gate.shopHidden(), "no authorization or samples required");
         check(gate.remaining(1000) == -1 && !gate.begin(1000), "no idle shots");

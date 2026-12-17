@@ -1,4 +1,4 @@
 <resources>
     <bool name="occlusion_supported">false</bool>
-    <string name="occlusion_description">智能避让（可选）：切出明日方舟时隐藏浮窗。在游戏对局中点击后才临时截取画面，在本机判断详情、总览和弹窗，随即丢弃。不持续录屏，不读取聊天或隐私文字，不模拟操作。</string>
+    <string name="occlusion_description">查看《明日方舟》的详情、总览或弹窗时，左侧信息栏会自动让开，关闭后恢复。切出游戏时隐藏助手，回到游戏时恢复。\n\n智能避让不持续录屏。只在对局中点击后临时识别画面，在本机判断后立即丢弃，不保存、不上传。不读取聊天内容或窗口文字，不自动点击或操作游戏。\n\n此功能可选，随时可以关闭，关闭后仍能使用战报和商店描框。</string>
 </resources>

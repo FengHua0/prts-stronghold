@@ -521,9 +521,9 @@ final class GuideWebView {
             if (overlay) view.post(() -> OverlayService.setPanelFocusableFromBridge(view, focusable));
         }
         @JavascriptInterface public int occlusionStatus() {
-            if (android.os.Build.VERSION.SDK_INT < 30) return -1;
-            return PrtsOcclusionAccessibilityService.enabled() ? 1 : 0;
+            return PrtsOcclusionAccessibilityService.status(appContext);
         }
+        @JavascriptInterface public String occlusionAppName() { return appContext.getString(R.string.app_name); }
         @JavascriptInterface public void openAccessibilitySettings() {
             view.post(() -> MainActivity.openOcclusionSettings(appContext, false));
         }

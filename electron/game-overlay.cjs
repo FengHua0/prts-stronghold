@@ -91,7 +91,9 @@ function withSceneRules(script, root) {
       cfg.regions.spectatorBar ?? [147,181,237,189,80,55],
       cfg.regions.spectatorText ?? [165,181,218,189,195,6],
       cfg.regions.settlementBanner ?? [201,92,260,126,140,55],
-      cfg.regions.spectatorCyan ?? [147,181,237,189,100,65]);
+      cfg.regions.spectatorCyan ?? [147,181,237,189,100,65],
+      cfg.regions.broadcastTop ?? [130,74,265,96,105,45],
+      cfg.regions.broadcastBottom ?? [130,123,265,139,105,30]);
     if (!Number.isInteger(cfg.confirmFrames) || cfg.confirmFrames < 1 || cfg.confirmFrames > 5
       || !rows.every(row => Array.isArray(row) && row.length === 6 && row.every(Number.isSafeInteger)
         && row[0] >= 0 && row[0] < row[2] && row[2] <= 384 && row[1] >= 0 && row[1] < row[3] && row[3] <= 216
@@ -1505,7 +1507,7 @@ public static class PrtsGameViewportWatcher {
       return false;
     }
   }
-  public enum Cover { Clear, Detail, Popup }
+  public enum Cover { Clear, Detail, Popup, Broadcast }
   public static Cover TextureCover(byte[] strip,int w,int h,int fullW,int fullH,int top,int inset,byte[] thumb) {
     double scale=Math.Min((fullW-2*inset)/1200.0,fullH/675.0);
     if(scale<=0) return Cover.Clear;
@@ -1525,7 +1527,8 @@ public static class PrtsGameViewportWatcher {
     6,41,27,140,55,6, 6,5,28,24,55,3, 327,162,383,198,55,10, 2,178,55,215,55,4,
     325,27,379,42,145,18, 125,194,260,210,125,12, 338,42,370,56,125,3,
     7,150,87,185,50,25, 7,150,87,185,145,7, 147,181,237,189,80,55, 165,181,218,189,195,6,
-    201,92,260,126,140,55, 147,181,237,189,100,65
+    201,92,260,126,140,55, 147,181,237,189,100,65,
+    130,74,265,96,105,45, 130,123,265,139,105,30
   };
   static PrtsGameViewportWatcher() { /*scene-config*/ }
 
@@ -1638,9 +1641,33 @@ public static class PrtsGameViewportWatcher {
     return false;
   }
 
+  // 广播纸带进出时上下边会移动，分别找横贯纸面的紫色条，单侧装饰不算。
+  static bool BroadcastEdge(byte[] thumb, int id) {
+    int k=id*6, width=SceneRules[k+2]-SceneRules[k];
+    for (int y=SceneRules[k+1]; y<SceneRules[k+3]; y++) {
+      int purple=0;
+      for (int x=SceneRules[k]; x<SceneRules[k+2]; x++) {
+        int i=(384*y+x)*4, b=thumb[i], g=thumb[i+1], r=thumb[i+2];
+        if (b>=SceneRules[k+4] && b-r>27 && b-g>45 && r+25>g) purple++;
+      }
+      if (purple*100 >= width*SceneRules[k+5]) return true;
+    }
+    return false;
+  }
+
+  static bool PhaseBroadcast(byte[] thumb) {
+    return !Region(thumb,6) && BroadcastEdge(thumb,21) && BroadcastEdge(thumb,22);
+  }
+
+  static Cover SceneCover(byte[] thumb, bool exitBlocked) {
+    if (thumb == null || thumb.Length < 384*216*4) return Cover.Clear;
+    if ((!exitBlocked && !Region(thumb,0)) || ThinCyanText(thumb)) return Cover.Popup;
+    if (!CentralPopup(thumb)) return Cover.Clear;
+    return PhaseBroadcast(thumb) ? Cover.Broadcast : Cover.Popup;
+  }
+
   public static bool CompanionObstructed(byte[] thumb, bool exitBlocked) {
-    if (thumb == null || thumb.Length < 384*216*4) return false;
-    return (!exitBlocked && !Region(thumb,0)) || CentralPopup(thumb) || ThinCyanText(thumb);
+    return SceneCover(thumb,exitBlocked) == Cover.Popup;
   }
 
   // Bit 1 describes the native rail for scene sampling only. Bit 2 allows a shelf probe.
@@ -1677,6 +1704,7 @@ public static class PrtsGameViewportWatcher {
   public sealed class SceneGate {
     int leftHits, shopHits, visible, missed;
     public Cover Obstruction { get; private set; }
+    public bool BlocksCompanion { get { return Obstruction == Cover.Detail || Obstruction == Cover.Popup; } }
     public bool ProbeShop { get; private set; }
     public bool FreezeBoard { get; private set; }
     bool hardStop;
@@ -1687,9 +1715,11 @@ public static class PrtsGameViewportWatcher {
         FreezeBoard = true;
         return Observe(0);
       }
-      if (texture == Cover.Popup || CompanionObstructed(thumb,false)) {
+      Cover cover = texture == Cover.Popup ? Cover.Popup : SceneCover(thumb,false);
+      if (cover != Cover.Clear) {
         Reset();
-        Obstruction = Cover.Popup;
+        // 广播仍立即停商店并冻结锚点；同时出现的真实详情优先避让。
+        Obstruction = blue || texture == Cover.Detail ? Cover.Popup : cover;
         return 0;
       }
       Obstruction = blue ? Cover.Detail : texture;
@@ -2721,7 +2751,7 @@ public static class PrtsGameViewportWatcher {
             }
 
             companionUiVisible = companionGate.CompanionVisible(checkCompanionUi, windowClear, sampledCompanion, exitBlocked,
-              sceneGate.Obstruction != Cover.Clear);
+              sceneGate.BlocksCompanion);
             if (checkCompanionUi && sampledCompanion && companionGate.SteadyTicks == 0)
               burstUntil = nowMs + BurstMs;
             if (!checkShopUi || shelfInMotion || freezeShelfFit) shelf.Freeze();
@@ -3641,8 +3671,13 @@ function installGameOverlay({
   let tempHidden = false;
   let finishTimer = null;
   let finishedKey = '';
-  // A finish event can only suppress rendering, never authorize it. Keep sampling
-  // throughout so the banner template takes over even when the animation runs late.
+  // 回合结算只压住旧货架，左标仍由当前载荷和实时遮挡决定。
+  function refreshFinishVisibility() {
+    reconcileWindow();
+    pushPayloadToOverlay();
+    broadcastState();
+  }
+
   function observeRoundFinish(capture) {
     if (disposed || !capture) return;
     const round = capture.finishedRound;
@@ -3653,9 +3688,9 @@ function installGameOverlay({
     if (finishTimer) clearTimeout(finishTimer);
     finishTimer = setTimeout(() => {
       finishTimer = null;
-      if (!disposed) reconcileWindow();
+      if (!disposed) refreshFinishVisibility();
     }, 1250);
-    reconcileWindow();
+    refreshFinishVisibility();
   }
   let disposed = false;
   let shortcutAvailable = false;
@@ -3858,7 +3893,7 @@ function installGameOverlay({
     if (pick) return 'ready';
     if (!prefs.enabled && !hasCompanionContent) return 'shop-disabled';
     if (prefs.enabled && !hasShopContent && !hasCompanionContent) return 'no-shop-targets';
-    if (prefs.enabled && hasShopContent && currentViewport.shopUiVisible === false && !(!currentViewport.sceneGuard && prefs.shopProtocolPriority && shopVisualDegraded)) {
+    if (prefs.enabled && hasShopContent && !isShopUiVisible()) {
       return 'shop-visual-hidden';
     }
     return 'ready';
@@ -3894,14 +3929,16 @@ function installGameOverlay({
     };
   }
 
+  function isShopUiVisible() {
+    return Boolean(!finishTimer && currentViewport
+      && (currentViewport.shopUiVisible !== false || (!currentViewport.sceneGuard && prefs.shopProtocolPriority && shopVisualDegraded)),
+    );
+  }
+
   function getState() {
     const available = !safeGpu && !watcherFailed;
     const calibration = calibrationState();
     const reason = safeGpu ? 'safe-gpu' : (watcherFailed ? 'watcher-failed' : '');
-    const effectiveShopVisible = Boolean(
-      currentViewport
-      && (currentViewport.shopUiVisible !== false || (!currentViewport.sceneGuard && prefs.shopProtocolPriority && shopVisualDegraded)),
-    );
     const physW = currentViewport?.physicalRect?.width || 0;
     const physH = currentViewport?.physicalRect?.height || 0;
     const dipW = currentViewport?.dipRect?.width || 0;
@@ -3926,7 +3963,7 @@ function installGameOverlay({
       prtsOccluded: Boolean(currentViewport?.prtsOccluded),
       sceneGuard: Boolean(currentViewport?.sceneGuard),
       scenePaused: Boolean(currentViewport?.scenePaused), exitCovered: Boolean(currentViewport?.exitCovered),
-      shopUiVisible: effectiveShopVisible,
+      shopUiVisible: isShopUiVisible(),
       shopVisualConfirmed: Boolean(shopVisualConfirmed),
       shopVisualDegraded: Boolean(shopVisualDegraded),
       companionUiVisible: Boolean(!currentViewport || currentViewport.companionUiVisible !== false),
@@ -3945,10 +3982,6 @@ function installGameOverlay({
   }
 
   function buildPayloadPush() {
-    const effectiveShopVisible = Boolean(
-      currentViewport
-      && (currentViewport.shopUiVisible !== false || (!currentViewport.sceneGuard && prefs.shopProtocolPriority && shopVisualDegraded)),
-    );
     const physW = currentViewport?.physicalRect?.width || 0;
     const dipW = currentViewport?.dipRect?.width || 0;
     const dpiScalePct = (physW > 0 && dipW > 0) ? Math.round((physW / dipW) * 100) : 100;
@@ -3973,7 +4006,7 @@ function installGameOverlay({
             prtsOccluded: Boolean(currentViewport.prtsOccluded),
             sceneGuard: currentViewport.sceneGuard,
             scenePaused: currentViewport.scenePaused, exitCovered: currentViewport.exitCovered,
-            shopUiVisible: effectiveShopVisible,
+            shopUiVisible: isShopUiVisible(),
             companionUiVisible: currentViewport.companionUiVisible !== false,
             dragging: Boolean(currentViewport.dragging),
           }
@@ -4339,11 +4372,11 @@ function installGameOverlay({
     const shouldShow = pick ? pick.phase !== 'waiting' && canPickHere() : computeGameOverlayShouldShow({
       disposed,
       safeGpu,
-      tempHidden: tempHidden || Boolean(finishTimer),
+      tempHidden,
       enabled: prefs.enabled,
       viewport: currentViewport,
       hasVisibleContent,
-      hasShopContent,
+      hasShopContent: hasShopContent && !finishTimer,
       hasCompanionContent,
       companionLockVisible: Boolean(latestCompanions?.lockVisible),
       keepVisibleWhenUnfocused: prefs.keepVisibleWhenUnfocused,

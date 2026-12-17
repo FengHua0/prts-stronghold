@@ -1,7 +1,9 @@
 package com.prts.stronghold.mobile;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.hardware.HardwareBuffer;
@@ -10,8 +12,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.Log;
 import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityManager;
 import android.graphics.HardwareRenderer;
 import android.graphics.RenderNode;
 import android.media.Image;
@@ -19,8 +23,10 @@ import android.media.ImageReader;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** 只订阅窗口切换；游戏区点击由已存在的顶栏报告，不读取节点、不注入手势。 */
+/** 只订阅窗口切换；游戏区点击由顶栏、解锁钮或悬浮球报告，不读取节点、不注入手势。 */
 public final class PrtsOcclusionAccessibilityService extends AccessibilityService {
+    static final int UNSUPPORTED = -1, DISABLED = 0, ACTIVE = 1, DISCONNECTED = 2;
+    private static final String TAG = "OverlayOcclusion";
     private static volatile PrtsOcclusionAccessibilityService connected;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -30,8 +36,10 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
     private RenderNode node;
 
     private void releaseTarget() {
-        if (renderer != null) renderer.destroy();
-        if (target != null) target.close();
+        try { if (renderer != null) renderer.destroy(); }
+        catch (RuntimeException error) { Log.w(TAG, "Renderer release failed"); }
+        try { if (target != null) target.close(); }
+        catch (RuntimeException error) { Log.w(TAG, "Image reader release failed"); }
         renderer = null;
         target = null;
         node = null;
@@ -69,39 +77,113 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
         } finally { node.discardDisplayList(); }
     }
     private final OverlayOcclusion gate = new OverlayOcclusion(Build.VERSION.SDK_INT);
-    private int foreground = OverlayOcclusion.UNKNOWN;
     private volatile long epoch;
     private long generation;
     private final Runnable probe = this::capture;
 
-    static boolean enabled() { return Build.VERSION.SDK_INT >= 30 && connected != null; }
-    static boolean away() { return enabled() && connected.foreground == OverlayOcclusion.OTHER; }
-    static boolean hideLeft() { return enabled() && connected.gate.leftHidden(); }
-    static boolean hideShop() { return enabled() && connected.gate.shopHidden(); }
-
-    @Override protected void onServiceConnected() {
-        super.onServiceConnected();
-        if (Build.VERSION.SDK_INT < 30) return;
-        connected = this;
-        OverlayService.onOcclusionServiceChanged(false);
+    static int resolveStatus(int sdk, boolean running, boolean granted) {
+        if (sdk < 30) return UNSUPPORTED;
+        if (running) return ACTIVE;
+        return granted ? DISCONNECTED : DISABLED;
     }
 
-    @Override public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (connected != this || event == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                || event.getPackageName() == null) return;
-        String pkg = event.getPackageName().toString();
-        String ime = "";
+    static String listedComponent(String services, String full, String abbreviated) {
+        if (services == null) return null;
+        for (String id : services.split(":")) {
+            if (full.equals(id) || abbreviated.equals(id)) return id;
+        }
+        return null;
+    }
+
+    static int status(Context context) {
+        int sdk = Build.VERSION.SDK_INT;
+        if (sdk < 30 || connected != null) return resolveStatus(sdk, connected != null, false);
+        ComponentName self = new ComponentName(context, PrtsOcclusionAccessibilityService.class);
+        int enabled = -1;
+        try {
+            String services = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            String listed = listedComponent(services, self.flattenToString(), self.flattenToShortString());
+            // 最后一个服务被回收后，总开关可能随绑定状态变为 0，授权列表仍是恢复依据。
+            if (listed != null && self.equals(ComponentName.unflattenFromString(listed))) return resolveStatus(sdk, connected != null, true);
+            enabled = Settings.Secure.getInt(context.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, -1);
+        } catch (RuntimeException unavailable) { Log.w(TAG, "Cannot read accessibility settings"); }
+        if (enabled != 0) {
+            try {
+                AccessibilityManager manager = context.getSystemService(AccessibilityManager.class);
+                if (manager != null) {
+                    for (AccessibilityServiceInfo info : manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
+                        if (info != null && info.getId() != null && self.equals(ComponentName.unflattenFromString(info.getId()))) {
+                            return resolveStatus(sdk, connected != null, true);
+                        }
+                    }
+                }
+            } catch (RuntimeException unavailable) { Log.w(TAG, "Cannot query accessibility manager"); }
+        }
+        return resolveStatus(sdk, connected != null, false);
+    }
+
+    static boolean away() {
+        PrtsOcclusionAccessibilityService s = connected;
+        return s != null && s.gate.away();
+    }
+    static boolean hideLeft() {
+        PrtsOcclusionAccessibilityService s = connected;
+        return s != null && s.gate.leftHidden();
+    }
+    static boolean hideShop() {
+        PrtsOcclusionAccessibilityService s = connected;
+        return s != null && s.gate.shopHidden();
+    }
+
+    static void onLaunchingGame() {
+        PrtsOcclusionAccessibilityService s = connected;
+        if (s != null && s.gate.onLaunchingGame()) reset();
+    }
+
+    @Override protected void onServiceConnected() {
+        try {
+            super.onServiceConnected();
+            if (Build.VERSION.SDK_INT < 30) return;
+            boolean restore = away();
+            gate.forgetWindow();
+            connected = this;
+            reset(false);
+            notifyConnection(restore);
+        } catch (RuntimeException error) { recover("connect"); }
+    }
+
+    private String inputPackage() {
         try {
             String id = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
             ComponentName input = id == null ? null : ComponentName.unflattenFromString(id);
-            if (input != null) ime = input.getPackageName();
-        } catch (RuntimeException ignored) {}
-        int next = OverlayOcclusion.foreground(pkg, getPackageName(), ime);
-        if (next == OverlayOcclusion.UNKNOWN || next == foreground) return;
-        boolean changeVisibility = foreground == OverlayOcclusion.OTHER || next == OverlayOcclusion.OTHER;
-        foreground = next;
+            return input == null ? "" : input.getPackageName();
+        } catch (RuntimeException unavailable) { return ""; }
+    }
+
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (connected != this || event == null) return;
+        try {
+            if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
+            String pkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
+            String name = event.getClassName() == null ? "" : event.getClassName().toString();
+            boolean full = event.isFullScreen();
+            int next = OverlayOcclusion.classifyWindowEvent(pkg, name, full, getPackageName(), full ? inputPackage() : "");
+            if (OverlayService.isHudRunning() || MainActivity.isVisible()) SceneDiagnostics.window(pkg, name, full, next);
+            boolean wasAway = gate.away();
+            if (!gate.switchWindow(next)) return;
+            reset();
+            if (wasAway != gate.away()) OverlayService.onOcclusionServiceChanged(true);
+            else OverlayService.refreshOcclusion();
+        } catch (RuntimeException error) { recover("window"); }
+    }
+
+    private void recover(String stage) {
+        Log.w(TAG, "Reset after " + stage + " failure");
+        if (connected != this) return;
+        gate.forgetWindow();
         reset();
-        if (changeVisibility) OverlayService.onOcclusionServiceChanged(true);
+        try { OverlayService.onOcclusionServiceChanged(true); }
+        catch (RuntimeException unavailable) { Log.w(TAG, "Overlay refresh unavailable"); }
     }
 
     static void reset() { reset(true); }
@@ -113,7 +195,12 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
         s.main.removeCallbacks(s.probe);
         s.gate.reset();
         // 与在途缩图串行，离局/切出后不再持有目标；下次点击时由 probe 懒建。
-        if (releaseBuffers) s.worker.execute(s::releaseTarget);
+        if (releaseBuffers) s.releaseAsync();
+    }
+
+    private void releaseAsync() {
+        try { worker.execute(this::releaseTarget); }
+        catch (java.util.concurrent.RejectedExecutionException stopped) { Log.w(TAG, "Screenshot worker stopped"); }
     }
 
     static void onGameTouch() {
@@ -132,7 +219,7 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
     }
 
     private boolean ready() {
-        return Build.VERSION.SDK_INT >= 30 && connected == this && foreground != OverlayOcclusion.OTHER
+        return Build.VERSION.SDK_INT >= 30 && connected == this && !gate.away()
                 && OverlayService.canProbeOcclusion();
     }
 
@@ -201,27 +288,43 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
 
     @Override public void onInterrupt() {
         if (connected != this) return;
-        reset();
-        if (foreground != OverlayOcclusion.OTHER) foreground = OverlayOcclusion.UNKNOWN;
-        OverlayService.refreshOcclusion();
+        try {
+            reset();
+            OverlayService.refreshOcclusion();
+        } catch (RuntimeException error) { recover("interrupt"); }
+    }
+
+    private void notifyConnection(boolean windowChanged) {
+        OverlayService.onOcclusionServiceChanged(windowChanged);
+        MainActivity.onOcclusionConnectionChanged();
     }
 
     private void disconnect() {
         if (connected != this) return;
-        reset();
-        connected = null;
-        OverlayService.onOcclusionServiceChanged(foreground == OverlayOcclusion.OTHER);
+        boolean restore = gate.away();
+        try { reset(); }
+        finally {
+            connected = null;
+            gate.forgetWindow();
+            notifyConnection(restore);
+        }
     }
 
     @Override public boolean onUnbind(Intent intent) {
-        disconnect();
-        return super.onUnbind(intent);
+        try { disconnect(); }
+        catch (RuntimeException error) { recover("unbind"); }
+        try { return super.onUnbind(intent); }
+        catch (RuntimeException error) { Log.w(TAG, "System unbind failed"); return false; }
     }
 
     @Override public void onDestroy() {
-        disconnect();
-        worker.execute(this::releaseTarget);
-        worker.shutdown();
-        super.onDestroy();
+        try { disconnect(); }
+        catch (RuntimeException error) { recover("destroy"); }
+        try {
+            releaseAsync();
+            worker.shutdown();
+        } catch (RuntimeException error) { Log.w(TAG, "Screenshot worker shutdown failed"); }
+        try { super.onDestroy(); }
+        catch (RuntimeException error) { Log.w(TAG, "System destroy failed"); }
     }
 }

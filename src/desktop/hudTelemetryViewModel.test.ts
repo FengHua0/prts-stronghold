@@ -13,7 +13,7 @@ import { BOND_ID_TO_COVENANT } from './covenantBonds';
 import { META_COMPS } from '../data/strongholdData';
 import { CURRENT_SEQUENCE_ID, resolveCompSequence } from '../data/seasonMeta';
 import { computeFlooredBossHpPct } from './bossAttribution';
-import { readBattleReport, type BattleRound } from './battleReportData';
+import { forecastSpawns, readBattleReport, type BattleRound } from './battleReportData';
 import {
   HUD_PREP_REMINDERS_STORAGE_KEY,
   HUD_V2_GUIDE_FONT_DEFAULT_PX,
@@ -2485,6 +2485,45 @@ test('HUD 飞行条跟随预告，不越过地面波；切出、待机、终局�
   for (const html of [render(5, 'prep'), render(6, 'prep', false), render(6, 'idle'), render(6, 'end'), render(7, 'prep')]) {
     assert.doesNotMatch(html, /hud-flying-alert/);
   }
+});
+
+test('HUD 只统计正常批次，赏金飞行怪不触发提醒、叠加数量或沿用邻波提醒', async () => {
+  const { default: HudStripApp } = await import('./HudStripApp');
+  const { DEFAULT_SHOP_OVERLAY_PREFS } = await import('./shopTargetStore');
+  const ground = { round: 4, action: 0, enemy_id: 'enemy_1006_shield_2', name: '重装防御组长', count: 4 };
+  const drone = { ...ground, enemy_id: 'enemy_1005_yokai_2', name: '妖怪MKII', count: 3 };
+  const balloon = { ...ground, enemy_id: 'enemy_10040_cnvbln', name: '节日气球', count: 2 };
+  const extra = { player: 2, effect: 123, enemy_id: balloon.enemy_id, count: 1 };
+  const render = (spawn_plan: typeof ground[], bonus = extra) => renderToStaticMarkup(createElement(HudStripApp, {
+    previewState: { open: true, locked: false, shortcut: '', status: 'listening', dock: 'center', leftMode: 'auto',
+      guide: { compTitle: '', paceTip: '', round: 4 }, report: {
+        capture: { match: 950, round: 4, self: 1, phase: 'prep' }, players: { 1: '甲', 2: '乙' },
+        rounds: { 4: { phase: 'prep', prep_extras: [bonus] } },
+        battle_config: { mode_id: 'mode_multi_hard' }, spawn_plan,
+      } },
+    initialGameOverlayState: { ...DEFAULT_SHOP_OVERLAY_PREFS, available: true, safeGpu: false,
+      visible: true, hasVisibleContent: true, dragging: false, foreground: true },
+    ribbonV2: true, initialExpanded: false,
+  }));
+  assert.doesNotMatch(render([ground]), /hud-flying-alert/);
+  assert.match(render([drone], { ...extra, enemy_id: ground.enemy_id }), /R04 飞行怪.*妖怪MKII ×3</);
+  assert.match(render([drone]), /R04 飞行怪.*妖怪MKII ×3</);
+  assert.doesNotMatch(render([]), /hud-flying-alert/);
+  assert.doesNotMatch(render([{ ...drone, round: 3 }, { ...drone, round: 5 }]), /hud-flying-alert/);
+  assert.match(render([balloon, { ...balloon, action: -1, count: 7 }]), /R04 飞行怪.*节日气球 ×2</);
+});
+
+test('战报保留额外出怪中文名，实战回退与公共预告均排除负批次', () => {
+  const id = 'enemy_10040_cnvbln';
+  const data = readBattleReport({ players: { 1: '甲', 2: '乙' }, rounds: { 4: {
+    prep_extras: [{ player: 2, effect: 123, enemy_id: id, count: 1 }],
+    wave_power: { rows: [-1, 0].map(action => ({
+      player: 1, action, planned: 2, enemies: [{ id, name: '节日气球', planned: 2 }],
+    })) },
+  } }, spawn_plan: [{ round: 4, action: -2, enemy_id: id, count: 5 }] });
+  assert.ok(data);
+  assert.equal(data.preview.find(row => row.kind === 'plan' && row.action === -1)?.name, '节日气球');
+  assert.deepEqual(forecastSpawns(data.preview).map(row => [row.kind, row.action, row.count]), [['battle', 0, 2]]);
 });
 
 test('HUD ignores stale boss and prep data after end, including an old R15 guide and a held mouse', async () => {

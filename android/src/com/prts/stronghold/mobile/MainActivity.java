@@ -63,6 +63,8 @@ public class MainActivity extends Activity {
     private Button serverSwitchBtn;
     private LinearLayout root;
     private boolean overlayRequestedOnPause;
+    private int lastOcclusionStatus = PrtsOcclusionAccessibilityService.UNSUPPORTED;
+    private AlertDialog occlusionDialog;
     private int guideCrashCount;
     private long lastGuideCrashMs;
 
@@ -95,19 +97,71 @@ public class MainActivity extends Activity {
         catch (RuntimeException ignored) { Toast.makeText(context, "请从系统设置手动打开", Toast.LENGTH_SHORT).show(); }
     }
 
-    private void showOcclusionGuide() {
-        if (Build.VERSION.SDK_INT < 30) return;
-        String message = "在无障碍设置中选择「" + getString(R.string.app_name) + "」。对局中点击后才在本机短暂看两帧，打开干员或装置详情、同盟总览和弹窗时让左标躲开，切出游戏就隐藏浮窗。"
-                + "不持续录屏，不因常驻录屏发热或隐藏通知内容。不保存或上传画面，不读取聊天和隐私文字，不模拟点击、不干预游戏。"
-                + "\n\n不开也能正常抓包看战报、显示左标、商店描框、记住校准和离局自动隐藏。看详情时可点顶栏「藏左」，看完点「显左」。";
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("无障碍智能避让（可选）")
-                .setPositiveButton("前往无障碍设置", (d, w) -> openOcclusionSettings(this, false))
-                .setNegativeButton("返回", null);
-        if (Build.VERSION.SDK_INT >= 33) {
-            message += "\n\n若提示「受限设置」：\n1. 打开应用信息 → 右上角三点 → 允许受限设置。\n2. 返回无障碍设置，再开启本应用。";
-            dialog.setNeutralButton("打开应用信息", (d, w) -> openOcclusionSettings(this, true));
+    private void occlusionSection(LinearLayout content, String heading, String... lines) {
+        TextView title = label(heading, 14, 0xff7ceeff, true);
+        title.setPadding(0, dp(14), 0, dp(2));
+        content.addView(title);
+        for (String line : lines) {
+            TextView text = label("• " + line, 13, 0xffdee8f4, false);
+            text.setLineSpacing(dp(3), 1f);
+            text.setPadding(0, dp(4), 0, 0);
+            content.addView(text);
         }
-        dialog.setMessage(message).show();
+    }
+
+    private void showOcclusionGuide() {
+        int status = PrtsOcclusionAccessibilityService.status(this);
+        if (status < 0 || occlusionDialog != null) return;
+        boolean active = status == PrtsOcclusionAccessibilityService.ACTIVE;
+        boolean disconnected = status == PrtsOcclusionAccessibilityService.DISCONNECTED;
+        String action = active ? "管理设置" : disconnected ? "去重新开启" : "前往设置";
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), 0, dp(20), dp(16));
+        scroll.addView(content);
+        if (disconnected) {
+            TextView warning = label("系统仍保留授权，服务已断开。请到无障碍设置中关闭后再开启一次。", 13, 0xfffbbf24, true);
+            warning.setPadding(0, dp(12), 0, 0);
+            content.addView(warning);
+        }
+        occlusionSection(content, "开启后有什么用？",
+                "查看干员、装置或盟约详情时，左侧信息栏会自动隐藏，关闭详情后恢复。",
+                "打开同盟总览、交流面板或弹窗时，助手会让开被挡住的区域。",
+                "切出去回消息或回桌面时，助手会隐藏，回到游戏后恢复。");
+        occlusionSection(content, "不开启可以吗？",
+                "可以。抓包战报、左侧信息栏、商店描框和校准记忆都能正常使用。",
+                "挡住画面时，点顶栏「藏左」，看完再点「显左」。");
+        occlusionSection(content, "为什么需要无障碍权限？",
+                "只用来判断是否在《明日方舟》中、有没有打开需要避让的界面，以便隐藏或恢复助手。");
+        occlusionSection(content, "隐私与安全",
+                "不持续录屏。只在对局中点击后临时识别画面，在本机判断后立即丢弃，不保存、不上传。",
+                "不读取聊天内容或窗口文字，不自动点击，也不会替你操作游戏。");
+        occlusionSection(content, "如何开启或关闭？",
+                "点「" + action + "」，在系统无障碍设置中找到「" + getString(R.string.app_name)
+                        + "」，打开开关并确认授权。随时可以在同一处关闭。");
+        occlusionSection(content, "服务断开怎么办？",
+                "若从最近任务划掉应用后服务断开，可开启后台保活，或到无障碍设置重新开启一次。");
+        if (Build.VERSION.SDK_INT >= 33) {
+            occlusionSection(content, "提示「受限设置」？",
+                    "确认信任此应用后，在应用信息右上角点「⋮」，选择「允许受限设置」，再返回无障碍设置开启。");
+            actionButton(content, "打开应用信息", 0xff14304d, 0xff275478, 0xff7ceeff, 46,
+                    v -> openOcclusionSettings(this, true));
+        }
+        TextView title = label("智能避让 · " + (active ? "已开启" : disconnected ? "服务已断开" : "可选"), 17, 0xfff5f7ff, true);
+        title.setPadding(dp(20), dp(16), dp(20), dp(6));
+        AlertDialog dialog = new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setCustomTitle(title).setView(scroll)
+                .setNegativeButton(active ? "关闭" : disconnected ? "稍后再说" : "暂不开启", null)
+                .setPositiveButton(action, (d, w) -> openOcclusionSettings(this, false)).create();
+        dialog.setOnDismissListener(d -> occlusionDialog = null);
+        occlusionDialog = dialog;
+        dialog.show();
+        if (dialog.getWindow() != null) dialog.getWindow().setBackgroundDrawable(box(0xff101c2b, 2, 0xff275478));
+        Button pos = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Button neg = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+        if (pos != null) pos.setTextColor(0xff7ceeff);
+        if (neg != null) neg.setTextColor(0xffb4c9dd);
     }
 
     @Override public void onCreate(Bundle savedInstanceState) {
@@ -346,7 +400,7 @@ public class MainActivity extends Activity {
         boolean urgent,
         View.OnClickListener action
     ) {
-        if ("✓".equals(statusDot) && !permissionsExpanded) return;
+        if ("✓".equals(statusDot) && action == null && !permissionsExpanded) return;
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -360,11 +414,13 @@ public class MainActivity extends Activity {
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
         TextView heading = label(statusDot + " " + title, 12.5f, statusColor, true);
-        TextView detail = label(desc, 11.2f, 0xffaeb8d8, false);
-        detail.setPadding(0, dp(2), 0, 0);
-        detail.setLineSpacing(dp(2), 1f);
         left.addView(heading);
-        left.addView(detail);
+        if (desc != null) {
+            TextView detail = label(desc, 11.2f, 0xffaeb8d8, false);
+            detail.setPadding(0, dp(2), 0, 0);
+            detail.setLineSpacing(dp(2), 1f);
+            left.addView(detail);
+        }
         LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, -2, 1f);
         leftLp.rightMargin = dp(8);
         row.addView(left, leftLp);
@@ -522,6 +578,32 @@ public class MainActivity extends Activity {
         return "① 开启本机实时抓包 · 建议进局前先开";
     }
 
+    static void onOcclusionConnectionChanged() {
+        MainActivity activity = currentInstance;
+        if (activity == null || !visible || activity.isFinishing() || activity.isDestroyed()) return;
+        activity.updatePermission();
+        if (activity.guide != null) activity.guide.evaluateJavascript(
+                "window.dispatchEvent(new Event('prts-hud-prefs-changed'))", null);
+    }
+
+    private void addOcclusionRow() {
+        int status = PrtsOcclusionAccessibilityService.status(this);
+        if (status < 0) return;
+        boolean active = status == PrtsOcclusionAccessibilityService.ACTIVE;
+        boolean disconnected = status == PrtsOcclusionAccessibilityService.DISCONNECTED;
+        if (visible && active && lastOcclusionStatus >= 0 && lastOcclusionStatus != status) {
+            if (occlusionDialog != null) occlusionDialog.dismiss();
+            Toast.makeText(this, "智能避让已开启。查看游戏详情时，左侧信息栏将自动隐藏，关闭详情后恢复。", Toast.LENGTH_LONG).show();
+        }
+        if (visible) lastOcclusionStatus = status;
+        addChecklistRow(checklistBody, active ? "✓" : disconnected ? "▲" : "○",
+                active ? 0xff34d399 : disconnected ? 0xfffbbf24 : 0xff93c5fd,
+                active ? "智能避让 · 已开启" : disconnected ? "智能避让 · 服务已断开" : "无障碍智能避让（可选）",
+                active ? null : disconnected ? "系统仍保留授权。请重新开启智能避让，其他功能可正常使用。"
+                        : "查看游戏详情时自动隐藏挡住画面的左侧信息栏，关闭后恢复。切出游戏自动隐藏助手，回游戏恢复。不开启也能正常使用助手。",
+                active ? "管理设置" : disconnected ? "去恢复" : "查看说明", false, v -> showOcclusionGuide());
+    }
+
     private void updatePermission() {
         boolean canOverlay = Settings.canDrawOverlays(this);
         boolean vpnOn = BattleCaptureState.isRunning();
@@ -568,13 +650,7 @@ public class MainActivity extends Activity {
                     "允许在《明日方舟》上层展示顶栏、左框与侧边抽屉。",
                     null, false, null);
             }
-            if (Build.VERSION.SDK_INT >= 30) {
-                boolean enabled = PrtsOcclusionAccessibilityService.enabled();
-                addChecklistRow(checklistBody, enabled ? "✓" : "○", enabled ? 0xff34d399 : 0xff93c5fd,
-                        "无障碍智能避让 · " + (enabled ? "已开启" : "可选，未开启"),
-                        "看详情时让左标躲开，切出游戏隐藏浮窗。不持续录屏，不开也能正常使用「藏左」。",
-                        "查看设置", false, v -> showOcclusionGuide());
-            }
+            if (Build.VERSION.SDK_INT >= 30) addOcclusionRow();
             // 2. 通知权限（Android 13+）
             if (Build.VERSION.SDK_INT >= 33 && !hasNotify) {
                 addChecklistRow(checklistBody, "▲", 0xfffbbf24,
@@ -751,6 +827,7 @@ public class MainActivity extends Activity {
         try {
             startForegroundService(new Intent(this, OverlayService.class));
             if (hadGuide) showHome();
+            PrtsOcclusionAccessibilityService.onLaunchingGame();
             if (!launchArknightsPackage(targetPkg)) {
                 moveTaskToBack(true);
                 Toast.makeText(this, overlayLabel() + "已开启，请切换至明日方舟", Toast.LENGTH_SHORT).show();
@@ -969,6 +1046,7 @@ public class MainActivity extends Activity {
         if (currentInstance == this) currentInstance = null;
         updates.unlisten(updateListener);
         if (updateDialog != null) updateDialog.dismiss();
+        if (occlusionDialog != null) occlusionDialog.dismiss();
         closeGuide();
         super.onDestroy();
     }

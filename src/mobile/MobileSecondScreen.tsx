@@ -37,6 +37,7 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import {
   defaultBossRound,
   isHiddenBossRound,
+  isNormalSpawn,
   readBattleReport,
   REPORT_SEATS,
   reportLeader,
@@ -677,7 +678,7 @@ export function MobileSecondScreen({
   const bossPool = report?.telemetry?.enemyPool?.boss;
 
   const upcomingSpawns = useMemo(() => {
-    const planSpawns = (report?.preview ?? []).filter(p => p.round === liveRound && p.kind === 'plan').slice(0, 6);
+    const planSpawns = (report?.preview ?? []).filter(p => p.round === liveRound && p.kind === 'plan' && isNormalSpawn(p)).slice(0, 6);
     if (planSpawns.length > 0) return planSpawns;
     const capForecast = mobileCapture?.forecastEnemies ?? [];
     if (capForecast.length > 0) {

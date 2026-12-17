@@ -10,8 +10,20 @@ import org.json.JSONObject;
 /** Local-only, fixed-size telemetry. Never retain MediaProjection buffers or text. */
 final class SceneDiagnostics {
     private static final ArrayDeque<Integer> events = new ArrayDeque<>();
+    private static final ArrayDeque<JSONObject> windows = new ArrayDeque<>();
     private static long generation = -1, sampledAt;
     private static String lightMap = "";
+
+    static synchronized void window(String pkg, String name, boolean full, int result) {
+        try {
+            JSONObject row = new JSONObject().put("pkg", pkg).put("class", name).put("full", full)
+                    .put("result", result == OverlayOcclusion.GAME ? "GAME" : result == OverlayOcclusion.OTHER ? "OTHER" : "UNKNOWN");
+            if (windows.size() == 6) windows.removeFirst();
+            windows.addLast(row);
+        } catch (org.json.JSONException ignored) {}
+    }
+
+    static synchronized JSONArray recentWindows() { return new JSONArray(windows); }
 
     static synchronized void observe(long session, boolean detail, boolean left, boolean shop,
             boolean teamData, boolean shopData) {
@@ -58,6 +70,7 @@ final class SceneDiagnostics {
         boolean active = CovenantScanService.hasActiveProjection();
         try {
             JSONObject out = new JSONObject().put("width", w).put("height", h)
+                    .put("windows", recentWindows())
                     .put("captureHealth", CovenantScanService.captureHealth())
                     .put("density", context.getResources().getDisplayMetrics().densityDpi)
                     .put("left", OverlayService.captureCutout(w, false)).put("right", OverlayService.captureCutout(w, true));

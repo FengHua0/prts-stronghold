@@ -14,7 +14,9 @@ import {
 } from 'lucide-react';
 import {
   defaultBossRound,
+  forecastSpawns,
   hasBossDamage,
+  isNormalSpawn,
   reportBossRounds,
   roundMetrics,
   roundUncoveredTotal,
@@ -82,8 +84,7 @@ function summarizeRoundTone(row: BattleRound, report: BattleReport, leaks: LaneM
 }
 
 function aggregateWaveSpawns(report: BattleReport, roundNo: number) {
-  const planRows = report.preview.filter(p => p.kind === 'plan' && p.round === roundNo);
-  const source = planRows.length > 0 ? planRows : report.preview.filter(p => p.round === roundNo);
+  const source = forecastSpawns(report.preview.filter(p => p.round === roundNo));
   const merged = new Map<string, { id: string; name: string; count: number | null; boss?: true }>();
   for (const sp of source) {
     const k = `${sp.boss ? '1' : '0'}:${sp.id}:${sp.name}`;
@@ -160,7 +161,9 @@ export function LiteCockpitView({
     const nextRound = liveRound < 15 ? liveRound + 1 : null;
     const nextSpawns = nextRound ? aggregateWaveSpawns(report, nextRound) : [];
     if (!curSpawns.length && !nextSpawns.length) {
-      const fallbackRound = report.preview.find(p => p.round >= liveRound)?.round ?? report.preview[0].round;
+      const normal = report.preview.filter(isNormalSpawn);
+      if (!normal.length) return null;
+      const fallbackRound = normal.find(p => p.round >= liveRound)?.round ?? normal[0].round;
       return {
         curRound: fallbackRound,
         curSpawns: aggregateWaveSpawns(report, fallbackRound),

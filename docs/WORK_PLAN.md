@@ -177,3 +177,18 @@
 - [ ] **真机/官服**：抓包空闲 CPU、取消耗时与长连接；红魔抽屉冷热开、崩溃恢复和停表；Android 14+ 暂停释放、重授权和旋转；API 30/31+ 避让和显存；高包频 HUD、LAN 和终局重连；Win11 多窗自动与手动 OCR。
 
 本批不做第三梯队大文件拆分、`800ms` 看门狗清理或 PC 回焦/视觉确认时序调整。
+
+---
+
+## Batch 10 · `v3.3.0` 测试线 · 安卓无障碍死锁根治、通俗文案、收球保描框、PC 阶段横幅与赏金飞行怪隔离（2026-12-17）
+
+- [x] **B10-1 [P0 · Android 无障碍开启后整 UI 消失与强杀状态失真]** `OverlayOcclusion.classifyWindowEvent` 过滤非全屏、非 Activity 视图/弹窗类与 HyperOS/多 ROM 游戏加速覆盖层，仅真实全屏切换至其他应用判 `OTHER`；`MainActivity.startOverlayWithPackage` 显式进游清除设置页遗留 `OTHER`；`PrtsOcclusionAccessibilityService.status(Context)` 结合 `Settings.Secure` / `AccessibilityManager` 区分「未开启 / 已授权但服务断开 / 运行中」，补异常隔离、6 条非隐私窗口诊断摘要与开启成功反馈 Toast。
+  - 单测/编译：[x] ｜ 真机实测（小米 HyperOS 两条复现路径与划杀恢复）：[ ]
+- [x] **B10-2 [UX · Android 5 处无障碍说明文案重构]** 同步重写首页权限行（开启态保持简洁可管理、断开态提示去恢复）、游戏内左标菜单三态、PRTS 深色可滚动说明弹窗（固定底栏按钮 + Android 13+ 受限设置与保活帮助）、系统无障碍 XML 描述与抽屉 `OcclusionSettings.tsx` 三态分层文案，品牌名动态读取 `R.string.app_name`。
+  - 单测/编译：[x] ｜ 真机横竖屏与小屏排版实测：[ ]
+- [x] **B10-3 [P1 · Android 收球保留商店描框]** `OverlayService` 拆分 `liveMatchWindowReady` / `shopLiveReady` / `shopTargetReady`，横屏收球仅收顶栏/左标/预警条、商店描框持续显示与更新（保留竖屏折叠安全）；悬浮球挂 `FLAG_WATCH_OUTSIDE_TOUCH` 转发外点、`canProbeOcclusion()` 支持收球态商店弹窗避让，关闭描框/离局/切出仍按原规则隐藏。
+  - 单测/编译：[x] ｜ 真机收球态刷店/买卡/触控穿透与外点避让：[ ]
+- [x] **B10-4 [P1 · PC 阶段提示横幅不再误隐藏左标]** 671 帧视频实测定位 `SettlementBanner` 误命中（作战结束 69 帧 + 回合 02/+5 77 帧，共 148 帧误隐）及 `observeRoundFinish` 1.25s 全窗隐藏；新增 `Cover.Broadcast`（非暗黑详情 + 上下紫边 `broadcastTop/broadcastBottom`，同步 `public/catalog/pc-overlay-rules.json`），广播横幅仍立即停商店并冻结锚点但不隐藏左标，同时出现真实详情或手动隐藏仍优先避让。
+  - 单测/回放：[x]（视频三灵巧 45/45、助力 59/59 完整保留，作战结束 70→0、回合+5 78→0；1,121 样本内置与 JSON 一致，Batch 4 21/21 与 20 官图 0/20 误杀） ｜ 官服实机（含联防开始/回合开始同类横幅）：[ ]
+- [x] **B10-5 [P1 · 四端赏金飞行怪排除防空预警]** 保留 Python 采集与战报「额外出怪」展示并补全 `prep_extras` 中文名（如 `enemy_10040_cnvbln` → 节日气球）；TS（`battleReportData.ts`、`HudStripApp.tsx`、`LiteCockpitView.tsx`、`MumuDrawerApp.tsx`、`MobileSecondScreen.tsx`）与 Android（`BattleCaptureState.java`）统一在聚合前按来源排除负批次（`action < 0` / `actionIndex < 0`），同 ID 区分来源且仅赏金波次占位不跳报下一波。
+  - 单测/编译：[x] ｜ 四端实局赏金飞行波次实测：[ ]

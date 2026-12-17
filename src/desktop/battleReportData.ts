@@ -1,5 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import { BOSS_ENCOUNTERS } from '../data/bossEncounterData';
+import reportEnemyNames from '../mobile/reportEnemyNames.json';
 import { getActiveSeasonCatalog } from '../data/seasonCatalog';
 import strongholdChessCatalogJson from '../data/strongholdChessCatalog.json';
 import {
@@ -56,7 +57,7 @@ const number = (value: unknown) => typeof value === 'number' && Number.isFinite(
 const leakCount = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 const round = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 15 ? value : null;
 const seat = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 4 ? value : null;
-const action = (value: unknown) => value === -1 ? -1 : number(value);
+const action = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : null;
 const numberTable = (value: unknown) => Object.fromEntries(REPORT_SEATS.flatMap(id => {
   const data = number(object(value)?.[id]);
   return data === null ? [] : [[id, data]];
@@ -90,6 +91,18 @@ interface Spawn extends Pick<Enemy, 'id' | 'name' | 'count'> {
   kind: 'plan' | 'battle';
   boss?: true;
 }
+
+// 额外出怪保留在战报中，公共预告须在合并同 ID 数量之前排除它们。
+export function isNormalSpawn(row: Spawn) {
+  return row.action === null || row.action >= 0;
+}
+
+export function forecastSpawns(rows: readonly Spawn[]) {
+  const normal = rows.filter(isNormalSpawn);
+  const plans = normal.filter(row => row.kind === 'plan');
+  return plans.length ? plans : normal;
+}
+
 export interface BossHit {
   seat: number;
   identifier: number;
@@ -746,7 +759,7 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
     return [{ id, name: text(row?.name) || id, round: index, action: action(row?.action), count: number(row?.count), kind: 'plan' }];
   });
   const knownBatches = new Set(preview.map(item => spawnKey(item.round, item.action, item.id, item.count)));
-  const enemyNames = new Map(preview.map(item => [item.id, item.name]));
+  const enemyNames = new Map(preview.filter(item => item.name !== item.id).map(item => [item.id, item.name]));
   const result: BattleRound[] = [];
   for (const index of REPORT_ROUNDS) {
     const row = object(rounds[index]);
@@ -864,7 +877,8 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
       const count = number(item?.count);
       if (!id || !count || player === null || (!bossGroups && lines.some(wave => wave.seat === player
           && wave.action === -1 && wave.enemies.some(enemy => enemy.id === id && enemy.count)))) continue;
-      preview.push({ id, name: enemyNames.get(id) ?? id, count, round: index, action: -1, kind: 'plan' });
+      const name = enemyNames.get(id) ?? text(object(reportEnemyNames)?.[id]);
+      preview.push({ id, name: name || id, count, round: index, action: -1, kind: 'plan' });
     }
     const skippedCosts = numberTable(row.skipped_hp_costs);
     const hpCosts = numberTable(row.hp_costs);
@@ -2174,7 +2188,7 @@ export function visibleSpawnRows(report: BattleReport | undefined, kind: Spawn['
     }
     rows = [...totals.values()];
   }
-  const group = (row: Spawn) => row.boss ? 3 : row.action === null ? 2 : row.action === -1 ? 1 : 0;
+  const group = (row: Spawn) => row.boss ? 3 : row.action === null ? 2 : row.action < 0 ? 1 : 0;
   return rows.sort((a, b) => a.round - b.round || group(a) - group(b) || (a.action ?? 0) - (b.action ?? 0));
 }
 

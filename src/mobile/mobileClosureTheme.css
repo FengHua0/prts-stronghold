@@ -178,12 +178,15 @@
   border: 1px solid #263848;
   background: #15212c;
 }
-.m-sysmenu-theme-row.m-occlusion { display: block; font-size: 12px; line-height: 1.55; }
-.m-occlusion summary { cursor: pointer; font-weight: 700; }
+.m-sysmenu-theme-row.m-occlusion { display: block; min-width: 0; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.m-occlusion summary { cursor: pointer; font-weight: 700; padding-block: 4px; }
 .m-occlusion summary svg { display: inline; vertical-align: middle; }
+.m-occlusion strong { display: block; margin-top: 10px; color: var(--mtt-accent, var(--m-accent, currentColor)); }
+.m-occlusion .is-disconnected { color: var(--mtt-danger, var(--accent-crisis, currentColor)); font-weight: 700; }
+.m-occlusion details { margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--mtt-line, var(--m-line, currentColor)); }
 .m-occlusion p, .m-occlusion ol { margin: 6px 0; }
 .m-occlusion ol { padding-inline-start: 18px; list-style: decimal; }
-.m-occlusion .m-sysmenu-item { margin-top: 4px; justify-content: center; }
+.m-occlusion .m-sysmenu-item { margin-top: 8px; justify-content: center; min-height: 42px; }
 .m-sysmenu-row-label {
   display: inline-flex;
   align-items: center;

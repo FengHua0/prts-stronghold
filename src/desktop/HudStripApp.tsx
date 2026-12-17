@@ -19,7 +19,9 @@ import { evaluateCompUnderBans, getRecommendedPaceForRound } from '../utils/tact
 import {
   REPORT_SEATS,
   defaultBossRound,
+  forecastSpawns,
   hasBossDamage,
+  isNormalSpawn,
   readBattleReport,
   reportBossRounds,
   reportLeader,
@@ -1454,8 +1456,7 @@ export default function HudStripApp({
         firstUpcomingWave: null as { round: number; enemies: WaveItem[] } | null,
       };
     }
-    const planRows = parsed.preview.filter(p => p.kind === 'plan');
-    const sourceRows = planRows.length > 0 ? planRows : parsed.preview;
+    const sourceRows = forecastSpawns(parsed.preview);
     const byRound = new Map<number, Map<string, WaveItem>>();
     for (const sp of sourceRows) {
       const bucket = byRound.get(sp.round) ?? new Map<string, WaveItem>();
@@ -1473,8 +1474,11 @@ export default function HudStripApp({
       }));
     // 与 Android pickForecastRound 一致：备战先看本波，已开打或结算后先看下波。
     const isSettled = !['prep', 'special_prep'].includes(parsed.livePhase || activeRound?.phase || '');
+    // 仅收到额外出怪的波次仍占用预告位置，避免回退旧提醒或提前报后续飞行波。
+    const waveRounds = new Set(byRound.keys());
+    for (const row of parsed.preview) if (!isNormalSpawn(row)) waveRounds.add(row.round);
     const chosenRound = resolveHudChosenWaveRound({
-      waveRounds: rawWaves.map(w => w.round),
+      waveRounds: [...waveRounds].sort((a, b) => a - b),
       currentRound: roundNo,
       isSettled,
     });
@@ -1503,13 +1507,13 @@ export default function HudStripApp({
           }
         : null,
     });
-    const upcoming = plan.enrichedWaves.filter(w => w.round >= chosenRound);
     return {
       waveDisplayRows: plan.displayRows,
       spawnRound: chosenRound,
       spawnIsNext: chosenRound > roundNo,
       allWaveRounds: plan.enrichedWaves,
-      firstUpcomingWave: upcoming[0] ?? null,
+      firstUpcomingWave: plan.enrichedWaves.find(w => waveRounds.has(chosenRound)
+        ? w.round === chosenRound : w.round >= chosenRound) ?? null,
     };
   }, [activeRound?.phase, activeScale, bossRounds, fullGuideText, parsed, primaryBossRound, roundNo, trackedOps.length]);
 

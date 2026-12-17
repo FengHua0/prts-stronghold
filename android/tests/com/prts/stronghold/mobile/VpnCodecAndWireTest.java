@@ -276,6 +276,9 @@ public final class VpnCodecAndWireTest {
             BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, prep));
             BattleCaptureState.TelemetrySnapshot snap = BattleCaptureState.buildTelemetrySnapshot();
             check(version.getLong(frames.get(null)) == snap.stateVersion, "same-level purchase reached overlay before throttle");
+            OverlayFrameState live = (OverlayFrameState) frames.get(null);
+            check(OverlayService.shopTargetReady(OverlayService.shopLiveReady(live.live(snap), true, false), true, live, snap),
+                    "landscape ball keeps receiving the 306 shelf and 354 purchase");
             check(snap.selfSeat == 1 && snap.selfOwnedCounts.getOrDefault("烈夏", 0) == count, "solo deployed + bench");
             String label = OverlayService.computeShopHighlights(snap, empty, empty, empty, empty, empty, true, true, true, empty).get(5);
             check((count == 1 ? "场上未精锐" : "差1追金").equals(label), "first and second purchase labels");
@@ -366,6 +369,48 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.resetMatch();
     }
 
+    private static StrongholdWireDecoder.Event spawnPlan(StrongholdWireDecoder.SpawnPreview... rows) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        out.writeShort(rows.length);
+        for (StrongholdWireDecoder.SpawnPreview row : rows) {
+            out.writeByte(row.enemyType);
+            writeStr(out, row.enemyId);
+            out.writeByte(row.actionIndex);
+            out.writeByte(row.count);
+            out.writeByte(row.roundNumber);
+        }
+        return singleFrame(StrongholdWireDecoder.DIR_UP, wrapFrame(303, bytes.toByteArray()));
+    }
+
+    private static void testBountyWaves(String flying, String ground, String[] bans) throws Exception {
+        BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, buildFrame300(599, bans, 3, 5, null, 0, 0)));
+        StrongholdWireDecoder.SpawnPreview bounty = new StrongholdWireDecoder.SpawnPreview(1, flying, -1, 8, 5);
+        StrongholdWireDecoder.Event extras = spawnPlan(bounty);
+        check(extras.spawnPreviews.get(0).actionIndex == -1 && extras.spawnPreviews.get(0).enemyType == 1,
+                "303 preserves signed action index and enemy type");
+        BattleCaptureState.accept(extras);
+        check(BattleCaptureState.getSpawnList(5).isEmpty()
+                && OverlayService.flyingWaveAlert(BattleCaptureState.buildTelemetrySnapshot(), null) == null,
+                "bounty flight alone does not create a regular wave");
+        StrongholdWireDecoder.SpawnPreview normal = new StrongholdWireDecoder.SpawnPreview(1, ground, 0, 4, 5);
+        BattleCaptureState.accept(spawnPlan(normal, bounty));
+        check(BattleCaptureState.getSpawnList(5).size() == 1 && ground.equals(BattleCaptureState.getSpawnList(5).get(0).enemyId)
+                && OverlayService.flyingWaveAlert(BattleCaptureState.buildTelemetrySnapshot(), null) == null,
+                "ground and bounty flight do not trigger anti-air");
+        BattleCaptureState.accept(spawnPlan(bounty, normal, new StrongholdWireDecoder.SpawnPreview(1, flying, 0, 2, 5),
+                new StrongholdWireDecoder.SpawnPreview(2, flying, 3, 1, 5),
+                new StrongholdWireDecoder.SpawnPreview(2, flying, -2, 6, 5)));
+        OverlayService.FlyingWaveAlert mixed = OverlayService.flyingWaveAlert(BattleCaptureState.buildTelemetrySnapshot(), null);
+        check(mixed != null && "妖怪MKII ×3".equals(mixed.summary) && BattleCaptureState.getSpawnList(5).size() == 2,
+                "same ID, only normal actions 0 and 3 count across enemy types");
+        BattleCaptureState.accept(spawnPlan(new StrongholdWireDecoder.SpawnPreview(1, flying, -1, 1, 1)));
+        BattleCaptureState.accept(extras);
+        check(BattleCaptureState.getSpawnList(5).size() == 2 && BattleCaptureState.getSpawnList(1).isEmpty(),
+                "late bounty supplements cannot reset R1 or replace an existing regular wave");
+        BattleCaptureState.resetMatch();
+    }
+
     private static void testFlyingWaveAlert() throws Exception {
         StrongholdEnemyCatalog.loadFromJson(new String(Files.readAllBytes(
             Paths.get("electron/prts_battle_core/enemy_power.json")), StandardCharsets.UTF_8));
@@ -376,6 +421,7 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.resetMatch();
         BattleCaptureState.setStatus(true, "running", "");
         String[] bans = { "swiftShip" };
+        testBountyWaves(flying, ground, bans);
         BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, buildFrame300(600, bans, 3, 5, flying, 3, 5)));
         OverlayService.FlyingWaveAlert first = OverlayService.flyingWaveAlert(BattleCaptureState.buildTelemetrySnapshot(), null);
         check(first != null && first.label.equals("R05 飞行怪") && first.summary.equals("妖怪MKII ×3"), "current prep forecast");
@@ -562,12 +608,15 @@ public final class VpnCodecAndWireTest {
         d306.writeShort(1); d306.writeInt(101); d306.writeInt(65537); d306.writeByte(1); d306.writeByte(0);
         d306.writeShort(1); d306.write(new byte[]{1, 0, 12, 0, 2, 6, 0});
         d306.writeShort(0); d306.writeByte(0); // sp_prepare + 1
-        d306.writeShort(0); // enemies
+        d306.writeShort(1); // prep_extras: 4 bytes, enemy ID, 6 bytes
+        d306.writeInt(1); writeStr(d306, "enemy_1005_yokai_2"); d306.write(new byte[6]);
         d306.writeShort(0); d306.writeByte(0); d306.writeShort(0); // after enemies
         d306.writeShort(0); // special_effects
         writeStr(d306, ""); // skill_id
         d306.write(new byte[13]);
         byte[] f306 = wrapFrame(306, b306.toByteArray());
+        check(singleFrame(StrongholdWireDecoder.DIR_DOWN, f306).spawnPreviews.isEmpty(),
+                "306 prep extras do not enter the spawn plan");
         for (StrongholdWireDecoder.Event e : decoder.feed(StrongholdWireDecoder.DIR_DOWN, f306, 0, f306.length)) {
             BattleCaptureState.accept(e);
         }

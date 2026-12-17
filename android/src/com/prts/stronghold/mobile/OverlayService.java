@@ -680,8 +680,9 @@ public class OverlayService extends Service {
 
     static boolean canProbeOcclusion() {
         OverlayService s = active;
-        return s != null && s.liveHudReady() && s.canSampleHud()
-                && (shopHighlight || !"off".equals(s.currentLeftMode()));
+        if (s == null || !s.canSampleHud()) return false;
+        // 遮挡时描框窗口已移除，仍要允许下一次外点检测弹窗是否关闭。
+        return (s.liveHudReady() && !"off".equals(s.currentLeftMode())) || s.shopTargetReady();
     }
 
     static void refreshOcclusion() {
@@ -757,9 +758,31 @@ public class OverlayService extends Service {
         return frames.visible() && manualWindowReady();
     }
 
-    private boolean liveHudReady() {
-        return calibrationReady() && !expanded && pickLayer == null && !isCurrentlyInBallMode()
+    private boolean liveMatchWindowReady() {
+        return calibrationReady() && !expanded && pickLayer == null
                 && frames.live(liveTelemetry) && !"end".equals(liveTelemetry.phase);
+    }
+
+    private boolean liveHudReady() {
+        return liveMatchWindowReady() && !isCurrentlyInBallMode();
+    }
+
+    private boolean shopLiveReady() {
+        return shopLiveReady(liveMatchWindowReady(), isLandscapeScreen(), portraitBallCollapsed);
+    }
+
+    static boolean shopLiveReady(boolean live, boolean landscape, boolean portraitCollapsed) {
+        return live && (landscape || !portraitCollapsed);
+    }
+
+    private boolean shopTargetReady() {
+        return shopTargetReady(shopLiveReady(), shopHighlight, frames, liveTelemetry);
+    }
+
+    static boolean shopTargetReady(boolean windowReady, boolean enabled, OverlayFrameState state,
+            BattleCaptureState.TelemetrySnapshot snap) {
+        return windowReady && enabled && state.shopLive(snap) && !snap.selfShopGoods.isEmpty()
+                && ("prep".equals(snap.phase) || "special_prep".equals(snap.phase));
     }
 
     private boolean manualWindowReady() {
@@ -860,11 +883,8 @@ public class OverlayService extends Service {
     }
 
     static boolean shouldProbeShelf() {
-        BattleCaptureState.TelemetrySnapshot snap = liveTelemetry;
         OverlayService s = active;
-        return s != null && s.canSampleHud() && shopHighlight && frames.shopLive(snap)
-                && !snap.selfShopGoods.isEmpty()
-                && ("prep".equals(snap.phase) || "special_prep".equals(snap.phase));
+        return s != null && s.canSampleHud() && s.shopTargetReady();
     }
 
     static long currentFitGeneration() { return fitGeneration; }
@@ -1090,12 +1110,12 @@ public class OverlayService extends Service {
 
     static boolean isRibbonDockedLeft() {
         OverlayService s = active;
-        return s != null && "left".equals(s.currentDock());
+        return s != null && !s.isCurrentlyInBallMode() && "left".equals(s.currentDock());
     }
 
     static boolean isRibbonDockedRight() {
         OverlayService s = active;
-        return s != null && "right".equals(s.currentDock());
+        return s != null && !s.isCurrentlyInBallMode() && "right".equals(s.currentDock());
     }
 
     static long currentDetailProbeGeneration() {
@@ -2579,9 +2599,11 @@ public class OverlayService extends Service {
 
         if (Build.VERSION.SDK_INT >= 30) {
             TextView avoidance = new TextView(this);
-            avoidance.setText("无障碍智能避让 · " + (PrtsOcclusionAccessibilityService.enabled() ? "已开" : "未开"));
+            int status = PrtsOcclusionAccessibilityService.status(this);
+            avoidance.setText("智能避让 · " + (status == PrtsOcclusionAccessibilityService.ACTIVE ? "已开启"
+                    : status == PrtsOcclusionAccessibilityService.DISCONNECTED ? "已断开" : "未开启"));
             avoidance.setTextSize(11);
-            avoidance.setTextColor(pal.sec);
+            avoidance.setTextColor(status == PrtsOcclusionAccessibilityService.DISCONNECTED ? pal.accent : pal.sec);
             avoidance.setPadding(dp(8), dp(7), dp(8), dp(7));
             avoidance.setOnClickListener(v -> {
                 dismissLeftModeMenu();
@@ -4227,8 +4249,7 @@ public class OverlayService extends Service {
         long now = SystemClock.elapsedRealtime();
         OverlayVisibilityRules rules = currentRules(this);
         shopHiddenByProbe = shopVisibility.hidden(now);
-        if (!liveHudReady() || !frames.shopLive(liveTelemetry) || !shopHighlight
-                || PrtsOcclusionAccessibilityService.hideShop() || detailAutoHidden
+        if (!shopTargetReady() || PrtsOcclusionAccessibilityService.hideShop() || detailAutoHidden
                 || now < finishHiddenUntil || !visibility.isShopAllowed(now, rules)
                 || maxObscuringOpacityForTouch() <= 0f) {
             detachShopOverlay();
@@ -4379,6 +4400,7 @@ public class OverlayService extends Service {
         ball.setGravity(Gravity.CENTER);
         ball.setElevation(dp(8));
         ballParams = params(dp(48), dp(48), false, true);
+        ballParams.flags |= WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
         ballParams.x = Math.max(0, usableWidth - dp(54));
         ballParams.y = usableHeight / 3;
         setBallScanning(false);
@@ -4396,6 +4418,10 @@ public class OverlayService extends Service {
 
             @Override public boolean onTouch(View view, MotionEvent event) {
                 int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_OUTSIDE) {
+                    PrtsOcclusionAccessibilityService.onGameTouch();
+                    return true;
+                }
                 trackHudGesture(action);
                 if (action == MotionEvent.ACTION_DOWN) {
                     downX = event.getRawX();
@@ -4461,8 +4487,6 @@ public class OverlayService extends Service {
     }
 
     private void minimizeToBall() {
-        PrtsOcclusionAccessibilityService.reset();
-        removeFirstFrameBar();
         hidePanel();
         endCalibration("");
         dismissLeftModeMenu();
@@ -4472,6 +4496,8 @@ public class OverlayService extends Service {
         } else {
             portraitBallCollapsed = true;
         }
+        // 横屏货架仍在时保留已确认的弹窗遮挡，直到下次游戏点击解除。
+        if (!shopTargetReady()) PrtsOcclusionAccessibilityService.reset();
         synchronized (HUD_PREFS_LOCK) { hudLegacyBall = true; }
         attachCollapsedHudViews();
         notifyWebHudPrefsChanged();
@@ -4501,6 +4527,7 @@ public class OverlayService extends Service {
         try {
             if (ballMode) {
                 dismissLeftModeMenu();
+                removeFirstFrameBar();
                 removeFlyingBar();
                 lastRibbonLayoutKey = "";
                 removeOverlayWindow(ribbonView, false);
