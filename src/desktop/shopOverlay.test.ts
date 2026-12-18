@@ -3360,6 +3360,19 @@ test('PC 双框草稿直接使用商店外角，屏外偏移整组拉回，默�
   }
 });
 
+test('校准只接受同一会话、同一目标、同一组点位且已接管点击的回执', async () => {
+  const { frameDraftAccepted, frameDraftPatch } = await import('./framePointFit');
+  const initial = { left: { offsetX: 2, offsetY: 3, scale: 100 }, shop: { offsetX: 5, offsetY: -6, scale: 95 } };
+  const draft = frameDraftPatch('shop', initial, {}, null);
+  const pickDraft = { companionOffsetX: 2, companionOffsetY: 3, companionScale: 100, shopOffsetX: 5, shopOffsetY: -6, shopScale: 95 };
+  const reply = { pickId: 7, pickTarget: 'shop' as const, pickDraft, pickPartial: false, calibrationPending: false };
+  assert.equal(frameDraftAccepted(draft, 7, reply), true);
+  for (const change of [{ pickId: 6 }, { pickTarget: 'left' as const }, { pickTarget: null }, { pickDraft: null },
+    { calibrationPending: true }, { pickPartial: true }, { pickDraft: { ...pickDraft, shopOffsetY: 0 } }]) {
+    assert.equal(frameDraftAccepted(draft, 7, { ...reply, ...change }), false);
+  }
+});
+
 test('常驻双框校准保留手动锁定、重置、取消和无窗口提示，不再显示引导和倒计时', async () => {
   const previewHtml = renderToStaticMarkup(createElement(GameOverlayApp, {
     initialPayload: buildDemoOverlayPayload(100),
@@ -3377,6 +3390,9 @@ test('常驻双框校准保留手动锁定、重置、取消和无窗口提示�
     assert.equal(picker.match(/data-frame="shop"/g)?.length, 5);
     assert.match(picker, initialTarget === 'shop' ? /点卡槽1左上角/ : /点最上头像中心/);
     assert.match(picker, />完成锁定<.*>重置默认<.*>取消</);
+    assert.match(picker, /正在准备校准/);
+    assert.match(picker, /空白处右键取消/);
+    assert.match(picker, /class="go-pick-save" disabled/);
   }
 
   withMockBrowser(() => {

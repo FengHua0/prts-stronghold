@@ -3,7 +3,7 @@ import {
   computeCompanionSlotGeometry, computeShopSlotRect, resolveEffectiveHorizontalInsets,
   type CompanionCalibration, type OverlayAutoInsets, type OverlayRect, type OverlayThemeKey,
 } from './shopOverlayGeometry';
-import type { CalibrationTarget, GameOverlayPrefsPatch } from './shopTargetStore';
+import type { CalibrationTarget, GameOverlayBridgeState, GameOverlayPrefsPatch } from './shopTargetStore';
 
 export interface PickGrid {
   target: CalibrationTarget;
@@ -29,6 +29,17 @@ export function frameDraftPatch(target: CalibrationTarget, initial: Record<Calib
     companionOffsetX: left.offsetX, companionOffsetY: left.offsetY, companionScale: left.scale,
     shopOffsetX: shop.offsetX, shopOffsetY: shop.offsetY, shopScale: shop.scale,
   } satisfies GameOverlayPrefsPatch;
+}
+
+// 主进程也会在拒收草稿时返回当前状态，不能把上一次点选的回执当作已接管。
+export function frameDraftAccepted(draft: ReturnType<typeof frameDraftPatch>, pickId: number,
+  reply: Pick<GameOverlayBridgeState, 'pickId' | 'pickTarget' | 'pickDraft' | 'pickPartial' | 'calibrationPending'>) {
+  const saved = reply.pickDraft;
+  return reply.pickId === pickId && reply.pickTarget === draft.pickTarget && reply.calibrationPending === false
+    && Boolean(reply.pickPartial) === draft.pickPartial && !!saved
+    && saved.companionOffsetX === draft.companionOffsetX && saved.companionOffsetY === draft.companionOffsetY
+    && saved.companionScale === draft.companionScale && saved.shopOffsetX === draft.shopOffsetX
+    && saved.shopOffsetY === draft.shopOffsetY && saved.shopScale === draft.shopScale;
 }
 
 export function frameBoxes(grid: PickGrid, cal: CompanionCalibration) {

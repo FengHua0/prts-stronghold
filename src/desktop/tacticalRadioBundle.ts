@@ -1,5 +1,5 @@
 import {
-  RADIO_MAX_UPLOAD_BYTES, RADIO_SLOTS, defaultOptionalSlotConfig, removeCustomTrackFromConfig,
+  RADIO_MAX_UPLOAD_BYTES, RADIO_SLOTS, audioMime, defaultOptionalSlotConfig, removeCustomTrackFromConfig,
   restoreRadioConfig, type RadioOptionalSlotConfig, type RadioSlotConfig, type TacticalRadioConfig,
 } from './tacticalRadio';
 import { EVENT_SFX_RULES, restoreEventSfxConfig, type EventSfxConfig } from './tacticalEventSfx';
@@ -179,20 +179,6 @@ function validKey(key: string) {
 
 function normalizeMissing(names: Set<string>) {
   return [...new Set(Array.from(names, name => name.slice(0, MAX_MISSING_NAME)))].slice(0, MAX_FILES);
-}
-
-async function audioMime(blob: Blob) {
-  if (!(blob instanceof Blob) || blob.size < 12 || blob.size > RADIO_MAX_UPLOAD_BYTES) return '';
-  const bytes = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
-  const tag = String.fromCharCode(...bytes);
-  if (tag.startsWith('ID3') || (bytes[0] === 255 && (bytes[1] & 0xe6) === 0xe2 && (bytes[1] & 0x18) !== 8)) return 'audio/mpeg';
-  if (tag.startsWith('OggS')) return 'audio/ogg';
-  if (tag.startsWith('fLaC')) return 'audio/flac';
-  if (/^RIFF....WAVE/s.test(tag)) return 'audio/wav';
-  if (tag.slice(4, 8) === 'ftyp') return 'audio/mp4';
-  if (tag.startsWith('\x1a\x45\xdf\xa3')) return 'audio/webm';
-  if (/^FORM....AIF[FC]/s.test(tag)) return 'audio/aiff';
-  return '';
 }
 
 async function validAudio(blob: Blob) {

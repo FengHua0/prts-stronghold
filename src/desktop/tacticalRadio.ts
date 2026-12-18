@@ -703,7 +703,7 @@ export function resolveSelfBossTop1Candidate(
 
 export type RadioTrackSourceSpec =
   | { kind: 'preset'; presetId: RadioPresetId }
-  | { kind: 'custom'; storageKey: string; fallbackPreset?: RadioPresetId };
+  | { kind: 'custom'; storageKey: string };
 
 export interface RadioPreviewTarget {
   kind: 'slot' | 'preset' | 'custom' | 'event' | 'operator';
@@ -728,6 +728,8 @@ export interface ActiveRadioPlayback {
 
 export interface TacticalRadioRuntimeState {
   completedOnceKeys: ReadonlySet<string>;
+  failedSources: ReadonlySet<string>;
+  failureRound: number | null;
   matchKey: string | null;
   initializedMatchKey: string | null;
   handledElimSeats: number[];
@@ -747,6 +749,8 @@ export interface TacticalRadioRuntimeState {
 export function createRadioRuntimeState(): TacticalRadioRuntimeState {
   return {
     completedOnceKeys: new Set(),
+    failedSources: new Set(),
+    failureRound: null,
     matchKey: null,
     initializedMatchKey: null,
     handledElimSeats: [],
@@ -767,6 +771,16 @@ export function createRadioRuntimeState(): TacticalRadioRuntimeState {
 export function markOnceCompleted(state: TacticalRadioRuntimeState, playback: ActiveRadioPlayback): TacticalRadioRuntimeState {
   if (!playback.once || (playback.sourceKind !== 'slot' && playback.sourceKind !== 'operator')) return state;
   return { ...state, completedOnceKeys: new Set(state.completedOnceKeys).add(playback.key) };
+}
+
+function sourceKey(spec: RadioTrackSourceSpec) {
+  return spec.kind === 'custom' ? `custom:${spec.storageKey}` : `preset:${spec.presetId}`;
+}
+
+// 同一文件可能绑定多个槽位。本回合跳过失败的音源，保留单次播放记录和用户配置。
+export function markRadioSourceFailed(state: TacticalRadioRuntimeState, playback: ActiveRadioPlayback): TacticalRadioRuntimeState {
+  if (playback.sourceKind !== 'operator' && playback.sourceKind !== 'slot') return state;
+  return { ...state, failedSources: new Set(state.failedSources).add(sourceKey(playback.resolve)) };
 }
 
 export function markSelfKoCompleted(
@@ -813,7 +827,7 @@ function buildPhaseSlotPlayback(
       sourceKind: isPreview ? 'preview' : 'slot',
       slotId,
       sourceBadge: '',
-      resolve: { kind: 'custom', storageKey, fallbackPreset: slot.presetId },
+      resolve: { kind: 'custom', storageKey },
     };
   }
   const meta = getPresetMeta(slot.presetId);
@@ -927,7 +941,7 @@ function resolvePreviewPlayback(
       once: false,
       sourceKind: 'preview',
       sourceBadge: '',
-      resolve: { kind: 'custom', storageKey: `track:${item.id}`, fallbackPreset: 'clip1' },
+      resolve: { kind: 'custom', storageKey: `track:${item.id}` },
     };
   }
   if (previewTarget.kind === 'slot') {
@@ -992,10 +1006,20 @@ export function advanceRadioRuntimeState(
     };
   }
 
+  if (nextState.failureRound !== round || !config.enabled || livePhase === 'idle') {
+    nextState.failureRound = round;
+    nextState.failedSources = new Set();
+  }
+  const failed = (track: RadioTrackSourceSpec) => nextState.failedSources.has(sourceKey(track));
   let phasePlayback: ActiveRadioPlayback | null = null;
   if (livePhase !== 'idle' && config.slots[livePhase].enabled) {
-    phasePlayback = buildPhaseSlotPlayback(livePhase, config.slots[livePhase], customRev, false);
-    if (config.slots[livePhase].playbackMode === 'once') {
+    const slot = config.slots[livePhase];
+    phasePlayback = buildPhaseSlotPlayback(livePhase, slot, customRev, false);
+    if (phasePlayback.resolve.kind === 'custom' && failed(phasePlayback.resolve)) {
+      phasePlayback = buildPhaseSlotPlayback(livePhase, { ...slot, source: 'preset' }, customRev, false);
+    }
+    if (failed(phasePlayback.resolve)) phasePlayback = null;
+    if (phasePlayback && slot.playbackMode === 'once') {
       phasePlayback.once = true;
       const track = phasePlayback.resolve;
       phasePlayback.key = JSON.stringify([matchKey, round, livePhase, track.kind,
@@ -1014,7 +1038,12 @@ export function advanceRadioRuntimeState(
     return JSON.stringify([matchKey, round, 'op', kind, operatorEntryKey(entry), track]);
   };
   const canPlayOperator = (entry: OperatorRadioEntry, kind: OperatorRadioSlotKind) => {
-    if (!isOptionalSlotPlayable(entry.slots[kind])) return false;
+    const slot = entry.slots[kind];
+    if (!isOptionalSlotPlayable(slot)) return false;
+    if (nextState.failedSources.size) {
+      const track = buildOptionalSlotPlayback(slot, customRev, { once: false, sourceKind: 'operator', sourceBadge: '' });
+      if (track && failed(track.resolve)) return false;
+    }
     const key = operatorOnceKey(entry, kind);
     return key === null || !nextState.completedOnceKeys.has(key);
   };
@@ -1507,6 +1536,38 @@ async function clearRadioCustomTrackBlobs(): Promise<void> {
     tx.onerror = () => reject(tx.error || new Error('IndexedDB clear failed'));
   });
   db.close();
+}
+
+export async function audioMime(blob: Blob) {
+  if (!(blob instanceof Blob) || blob.size < 12 || blob.size > RADIO_MAX_UPLOAD_BYTES) return '';
+  const bytes = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+  const tag = String.fromCharCode(...bytes);
+  if (tag.startsWith('ID3') || (bytes[0] === 255 && (bytes[1] & 0xe6) === 0xe2 && (bytes[1] & 0x18) !== 8)) return 'audio/mpeg';
+  if (tag.startsWith('OggS')) return 'audio/ogg';
+  if (tag.startsWith('fLaC')) return 'audio/flac';
+  if (/^RIFF....WAVE/s.test(tag)) return 'audio/wav';
+  if (tag.slice(4, 8) === 'ftyp') return 'audio/mp4';
+  if (tag.startsWith('\x1a\x45\xdf\xa3')) return 'audio/webm';
+  if (/^FORM....AIF[FC]/s.test(tag)) return 'audio/aiff';
+  return '';
+}
+
+// 文件句柄失效和编码不支持都可能报 NotSupportedError。只重读一次，不能让旧请求抢播。
+export async function playRadioSource(
+  spec: RadioTrackSourceSpec,
+  resolve: (spec: RadioTrackSourceSpec, staleUrl?: string) => Promise<string>,
+  play: (url: string) => Promise<void>,
+  current: () => boolean,
+) {
+  const url = await resolve(spec);
+  if (!current()) return;
+  try {
+    await play(url);
+  } catch (error) {
+    if (!current() || spec.kind !== 'custom' || !(error instanceof Error) || error.name !== 'NotSupportedError') throw error;
+    const fresh = await resolve(spec, url);
+    if (current()) await play(fresh);
+  }
 }
 
 function validateAudioUploadFile(file: File): string | null {
@@ -2025,6 +2086,7 @@ export function useTacticalRadio({
   const stingerAudioRef = useRef<HTMLAudioElement | null>(null);
   const activeDeckRef = useRef<'A' | 'B'>('A');
   const currentKeyRef = useRef<string>('');
+  const fallbackKeyRef = useRef('');
   const generation = useRef(0);
   const importing = useRef(false);
   const fadeTimerRef = useRef<number | null>(null);
@@ -2174,26 +2236,28 @@ export function useTacticalRadio({
     }, Math.max(200, holdMs));
   }, [syncDuckMultiplier]);
 
-  const resolveTrackBlobUrl = useCallback(async (spec: RadioTrackSourceSpec): Promise<string> => {
+  const resolveTrackBlobUrl = useCallback(async (spec: RadioTrackSourceSpec, staleUrl?: string): Promise<string> => {
     const token = generation.current;
     if (spec.kind === 'custom') {
       const cached = customBlobUrlsRef.current.get(spec.storageKey);
-      if (cached) return cached;
-      try {
-        const blob = await getCustomTrackBlob(spec.storageKey);
-        if (blob && token === generation.current) {
-          const url = URL.createObjectURL(blob);
-          customBlobUrlsRef.current.set(spec.storageKey, url);
-          return url;
-        }
-      } catch {
-        // fall through to fallback preset or throw
+      if (cached && cached !== staleUrl) return cached;
+      if (cached) {
+        customBlobUrlsRef.current.delete(spec.storageKey);
+        URL.revokeObjectURL(cached);
       }
-      if (!spec.fallbackPreset) {
-        throw new Error('本地自定义音频文件缺失，请重新上传');
-      }
+      const blob = await getCustomTrackBlob(spec.storageKey);
+      if (!blob?.size || blob.size > RADIO_MAX_UPLOAD_BYTES) throw new Error('本地音频缺失或大小异常');
+      const type = await audioMime(blob) || blob.type;
+      // 正常播放只用切片，异常时才复制单曲，解除对旧 File / ZIP 切片的依赖。
+      const source = staleUrl ? new Blob([await blob.arrayBuffer()], { type }) : blob.slice(0, blob.size, type);
+      if (token !== generation.current) throw new Error('播放已取消');
+      const existing = customBlobUrlsRef.current.get(spec.storageKey);
+      if (existing) return existing;
+      const url = URL.createObjectURL(source);
+      customBlobUrlsRef.current.set(spec.storageKey, url);
+      return url;
     }
-    const presetId = spec.kind === 'preset' ? spec.presetId : spec.fallbackPreset!;
+    const presetId = spec.presetId;
     const cachedPreset = presetBlobUrlsRef.current.get(presetId);
     if (cachedPreset) return cachedPreset;
     const meta = getPresetMeta(presetId);
@@ -2470,7 +2534,8 @@ export function useTacticalRadio({
       return () => { cancelled = true; };
     }
 
-    setError('');
+    if (fallbackKeyRef.current !== activeTrackKey) setError('');
+    fallbackKeyRef.current = '';
     const outgoing = activeDeckRef.current === 'A' ? a : b;
     const nextDeckName = activeDeckRef.current === 'A' ? 'B' : 'A';
     const incoming = nextDeckName === 'A' ? a : b;
@@ -2479,23 +2544,49 @@ export function useTacticalRadio({
     const isEventPreview = activeSelection.sourceKind === 'preview' && Boolean(activeSelection.eventSlotId);
     const activeMatchKeySnapshot = runtimeStateRef.current.matchKey;
 
-    const stopAfterFailure = (message: string) => {
-      if (cancelled || generation.current !== token) return;
+    const current = () => !cancelled && generation.current === token;
+    const stopAfterFailure = (error: unknown) => {
+      if (!current()) return;
       cancelFade();
-      outgoing.onended = null;
-      outgoing.pause();
-      outgoing.volume = 0;
       incoming.onended = null;
       incoming.pause();
       incoming.volume = 0;
+      const name = error instanceof Error ? error.name : '';
+      const location = activeSelection.sourceBadge || (activeSlot ? getSlotMeta(activeSlot).title : '试听');
+      const title = `${location}「${activeSelection.label}」`;
+      const denied = name === 'NotAllowedError';
+      const aborted = name === 'AbortError';
+      if (name === 'NotSupportedError' && activeSelection.resolve.kind === 'custom') {
+        const key = activeSelection.resolve.storageKey;
+        const cached = customBlobUrlsRef.current.get(key);
+        if (cached && cached === incoming.src) {
+          URL.revokeObjectURL(cached);
+          customBlobUrlsRef.current.delete(key);
+        }
+      }
+      if (!denied && !aborted && (activeSelection.sourceKind === 'slot' || activeSelection.sourceKind === 'operator')) {
+        runtimeStateRef.current = markRadioSourceFailed(runtimeStateRef.current, activeSelection);
+        const next = evaluateArbitration(Date.now());
+        if (next && next.key !== activeTrackKey) {
+          fallbackKeyRef.current = next.key;
+          setError(`${title}无法播放，本回合已跳过。请重新导入这首曲目。`);
+          if (!outgoing.paused) applyEffectiveMainVolume();
+          return;
+        }
+      }
+      outgoing.onended = null;
+      outgoing.pause();
+      outgoing.volume = 0;
       currentKeyRef.current = '';
       setIsPlaying(false);
-      setError(message);
+      setError(denied ? `${title}自动播放受限，请点击试听后再试。`
+        : aborted ? `${title}播放已中断，请重新试听。`
+        : `${title}无法读取或解码，请换一首曲目或重新导入。`);
     };
 
-    void resolveTrackBlobUrl(activeSelection.resolve).then(async (url) => {
-      if (cancelled || generation.current !== token) return;
-      outgoing.onended = null;
+    void playRadioSource(activeSelection.resolve, resolveTrackBlobUrl, async (url) => {
+      cancelFade();
+      if (!outgoing.paused) applyEffectiveMainVolume();
       incoming.onended = null;
       incoming.loop = !isOneShot;
       incoming.src = url;
@@ -2521,25 +2612,25 @@ export function useTacticalRadio({
         };
       }
 
-      try {
-        await incoming.play();
-      } catch (playErr) {
-        stopAfterFailure(playErr instanceof Error ? `播放被浏览器拦截或音频解码失败：${playErr.message}` : '音频播放失败，请点击试听确认权限');
-        return;
+      await incoming.play();
+    }, current).then(() => {
+      if (!current()) return;
+      if (activeSelection.sourceKind === 'preview' && runtimeStateRef.current.failedSources.size) {
+        const failedSources = new Set(runtimeStateRef.current.failedSources);
+        failedSources.delete(sourceKey(activeSelection.resolve));
+        runtimeStateRef.current = { ...runtimeStateRef.current, failedSources };
       }
-      if (cancelled || generation.current !== token) return;
+      outgoing.onended = null;
       activeDeckRef.current = nextDeckName;
       currentKeyRef.current = activeTrackKey;
       setIsPlaying(true);
       startCrossfade(incoming, outgoing);
-    }).catch((err) => {
-      stopAfterFailure(err instanceof Error ? err.message : '加载音频失败');
-    });
+    }).catch(stopAfterFailure);
 
     return () => {
       cancelled = true;
     };
-  }, [activeSelection, activeTrackKey, cancelFade, ensureDecks, evaluateArbitration, resolveTrackBlobUrl]);
+  }, [activeSelection, activeSlot, activeTrackKey, applyEffectiveMainVolume, cancelFade, ensureDecks, evaluateArbitration, resolveTrackBlobUrl]);
 
   // Ref-backed playback clock read on demand by FunToolsView only when visible (zero root App re-renders!)
   const getPlaybackClock = useCallback(() => {
@@ -2608,7 +2699,7 @@ export function useTacticalRadio({
       const trackId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
       const storageKey = `track:${trackId}`;
       await putCustomTrackBlob(storageKey, file);
-      customBlobUrlsRef.current.set(storageKey, URL.createObjectURL(file));
+      // 试听与实战都从已提交的曲库取音频，不长期依赖用户选中的原始文件。
       const cleanName = file.name.slice(0, 120);
       return { id: trackId, name: cleanName, size: file.size, addedAt: Date.now() };
     } catch (err) {

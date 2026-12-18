@@ -770,6 +770,28 @@ export default function HudStripApp({
 
   const hasNativeCollapse = Boolean(hudApi?.setCollapsed);
   const hasNativePassthrough = typeof hudApi?.setPassthrough === 'function';
+  // 校准窗和 HUD 是两个原生窗口。只在底壳确认校准已接管后临时让出点击，
+  // 等待、失焦或退出时恢复。不要改手动穿透锁、停靠位置或展开状态。
+  const picking = Boolean(isRibbonV2 && state.open && !isOverlaySafeGpu && gameOverlayState?.visible
+    && gameOverlayState.pickTarget && gameOverlayState.pickDraft && gameOverlayState.calibrationPending === false);
+  const yieldingToPicker = useRef(false);
+  const [pickerHasInput, setPickerHasInput] = useState(false);
+  useEffect(() => {
+    if (!picking || !hudApi?.setPassthrough) return;
+    let alive = true;
+    yieldingToPicker.current = true;
+    void hudApi.setPassthrough({ passthrough: true, forward: false }).then(result => {
+      if (alive) setPickerHasInput(result.ok && result.passthrough);
+    }).catch(() => {});
+    return () => {
+      alive = false;
+      yieldingToPicker.current = false;
+      setPickerHasInput(false);
+      autoPassthroughRef.current = false;
+      setAutoPassthrough(false);
+      void hudApi.setPassthrough?.(false).catch(() => {});
+    };
+  }, [picking, hudApi]);
   const hasNativeContentHeight = typeof hudApi?.setContentHeight === 'function';
   const isCollapsed = hasNativeCollapse ? Boolean(state.collapsed) : localCollapsed;
   const isPeeking = isCollapsed && Boolean(state.peeking || localPeeking);
@@ -785,7 +807,7 @@ export default function HudStripApp({
   };
 
   const engageAutoPassthrough = (next: boolean) => {
-    if (previewState || isSafeGpuRef.current || !hudApi || manualLockedRef.current) return;
+    if (previewState || isSafeGpuRef.current || !hudApi || manualLockedRef.current || yieldingToPicker.current) return;
     if (autoPassthroughRef.current === next) return;
     autoPassthroughRef.current = next;
     setAutoPassthrough(next);
@@ -3723,6 +3745,7 @@ export default function HudStripApp({
         data-brand={isLiteBrand ? 'lite' : 'full'}
         data-dock={dock}
         style={{
+          visibility: picking && pickerHasInput ? 'hidden' : undefined,
           '--hud2-guide-fs': `${guideFontPx}px`,
           '--hud2-guide-op-fs': `${Math.max(10, guideFontPx - 1)}px`,
           '--hud2-guide-op-name-fs': `${Math.max(10.5, guideFontPx - 0.5)}px`,

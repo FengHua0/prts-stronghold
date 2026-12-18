@@ -11,7 +11,7 @@
 .go-pick-tools {
   position: absolute;
   left: 50%;
-  top: 6px;
+  top: clamp(12px, 7vh, 56px);
   transform: translateX(-50%);
   width: min(calc(100% - 12px), 520px);
   box-sizing: border-box;
@@ -24,6 +24,7 @@
   gap: 4px;
   padding: 5px;
   z-index: 1;
+  -webkit-app-region: no-drag;
   cursor: default;
   font-size: 13px;
   border: 1px solid var(--go-comp-line);
@@ -32,7 +33,7 @@
   border-radius: 2px;
 }
 .go-pick-tools button:disabled { opacity: .5; cursor: default; }
-.go-pick-actions button { white-space: nowrap; }
+.go-pick-actions button { white-space: nowrap; min-height: 34px; min-width: 54px; }
 .go-pick-box { text-shadow: 0 1px 2px var(--go-comp-glass); font-weight: 700; }
 @media (max-width: 460px) {
   .go-pick-tools { font-size: 11px; }
@@ -52,12 +53,17 @@
   font-weight: 700;
   color: var(--go-comp-text);
 }
+.go-pick-help {
+  color: var(--go-comp-text-sec);
+  font-size: 12px;
+  text-align: center;
+}
 .go-pick-tools button {
   cursor: pointer;
   background: var(--go-comp-glass);
   color: var(--go-comp-text);
   border: 1px solid var(--go-comp-muted);
-  padding: 5px 9px;
+  padding: 6px 10px;
   font: inherit;
   border-radius: 2px;
 }
@@ -81,3 +87,8 @@
   background: var(--go-comp-glass);
 }
 .go-pick-box { border: 2px solid; outline: 1px solid var(--go-comp-glass); }
+@media (max-width: 460px), (max-height: 460px) {
+  .go-pick-tools { top: 6px; gap: 2px; }
+  .go-pick-tools button { min-width: 36px; min-height: 30px; padding: 4px; }
+  .go-pick-help { font-size: 11px; }
+}

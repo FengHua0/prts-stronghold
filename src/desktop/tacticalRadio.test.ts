@@ -17,7 +17,9 @@ import {
   isRadioConfigCustomized,
   isSlotCustomized,
   markOnceCompleted,
+  markRadioSourceFailed,
   markSelfKoCompleted,
+  playRadioSource,
   matchesOperatorUnit,
   removeCustomTrackFromConfig,
   resolveRadioPhase,
@@ -197,6 +199,60 @@ function operatorInput(config: TacticalRadioConfig, round: number, nowMs: number
   });
   return { config, report, banSync: { ...idleBan, liveRound: round }, nowMs };
 }
+
+test('实战坏曲按音源跳过，保留底曲开关、试听、单次完成记录与跨回合恢复', () => {
+  const entry = createOperatorRadioEntry('op1', '测试干员');
+  entry.slots.deployed = { ...makeCustomOptionalSlot('bad', 'bad.mp3'), playbackMode: 'loop' };
+  const config = { ...defaultRadioConfig(), enabled: true, operatorBgmEnabled: true, operatorEntries: [entry] };
+  const start = operatorInput(config, 4, 0, '', 'self');
+  const first = advanceRadioRuntimeState(createRadioRuntimeState(), start);
+  assert.equal(first.playback?.operatorSlotKind, 'deployed');
+  const blocked = markRadioSourceFailed(first.nextState, first.playback!);
+  assert.equal(advanceRadioRuntimeState(blocked, start).playback, null, '防守底曲默认关闭');
+  const preview = advanceRadioRuntimeState(blocked, { ...start,
+    previewTarget: { kind: 'operator', id: 'op1:deployed', charId: 'op1', slotKind: 'deployed' } });
+  assert.equal(preview.playback?.sourceKind, 'preview');
+  assert.deepEqual(preview.playback?.resolve, first.playback?.resolve);
+  config.slots.combat.enabled = true;
+  config.slots.combat.playbackMode = 'once';
+  config.slots.combat = { ...config.slots.combat, ...makeCustomOptionalSlot('good', 'good.mp3') };
+  const base = advanceRadioRuntimeState(blocked, start);
+  assert.equal(base.playback?.label, 'good.mp3');
+  assert.equal(base.nextState.opLockCharId, null);
+  const missingBase = markRadioSourceFailed(base.nextState, base.playback!);
+  const builtin = advanceRadioRuntimeState(missingBase, start);
+  assert.deepEqual(builtin.playback?.resolve, { kind: 'preset', presetId: 'clip2' });
+  assert.equal(builtin.playback?.once, true);
+  const done = markOnceCompleted(builtin.nextState, builtin.playback!);
+  assert.equal(advanceRadioRuntimeState(done, start).playback, null);
+  assert.equal(advanceRadioRuntimeState(markRadioSourceFailed(builtin.nextState, builtin.playback!), start).playback, null);
+  config.slots.combat.customTrackId = 'bad';
+  assert.equal(advanceRadioRuntimeState(blocked, start).playback?.resolve.kind, 'preset');
+  assert.equal(advanceRadioRuntimeState(done, operatorInput(config, 5, 1000)).playback?.operatorSlotKind, 'deployed');
+  assert.equal(first.nextState.failedSources.size, 0);
+});
+
+test('音源失效只重读一次，权限拒绝、取消和切歌不抢播', async () => {
+  const spec = { kind: 'custom' as const, storageKey: 'track:local' };
+  for (const name of ['NotSupportedError', 'NotAllowedError', 'AbortError']) {
+    const calls: string[] = [];
+    await assert.rejects(playRadioSource(spec, async (_, stale) => stale ? 'new' : 'old',
+      async url => { calls.push(url); throw new DOMException('failed', name); }, () => true), { name });
+    assert.deepEqual(calls, name === 'NotSupportedError' ? ['old', 'new'] : ['old']);
+  }
+  for (const change of [true, false]) {
+    let current = true;
+    const calls: string[] = [];
+    await playRadioSource(spec, async (_, stale) => {
+      if (stale) current = !change;
+      return stale ? 'new' : 'old';
+    }, async url => {
+      calls.push(url);
+      if (url === 'old') throw new DOMException('failed', 'NotSupportedError');
+    }, () => current);
+    assert.deepEqual(calls, change ? ['old'] : ['old', 'new']);
+  }
+});
 
 for (const { id: kind } of OPERATOR_SLOT_METAS) {
   test(`${kind} once releases its lock, falls back without consuming the phase and ignores late mode_id`, () => {
