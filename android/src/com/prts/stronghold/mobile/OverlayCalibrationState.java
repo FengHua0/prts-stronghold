@@ -1,6 +1,5 @@
 package com.prts.stronghold.mobile;
 
-import com.prts.stronghold.mobile.AndroidOverlayGeometry.StandardPin;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.Iterator;
@@ -93,17 +92,17 @@ final class OverlayCalibrationState {
         JSONObject json() throws JSONException {
             JSONObject value = new JSONObject().put("x", x).put("y", y).put("scale", scale);
             if (pin != null) value.put("fit", pin.uiScale).put("l", pin.leftInset).put("r", pin.rightInset);
-            if (pin instanceof StandardPin) {
-                StandardPin base = (StandardPin) pin;
+            if (pin instanceof AndroidOverlayGeometry.StandardPin) {
+                AndroidOverlayGeometry.StandardPin base = (AndroidOverlayGeometry.StandardPin) pin;
                 value.put("baseMargin", base.margin).put("baseMode", base.mode).put("baseUi", base.ui);
             }
             return value;
         }
-        static Group read(JSONObject obj, int width, StandardPin original) {
+        static Group read(JSONObject obj, int width, AndroidOverlayGeometry.StandardPin original) {
             if (obj == null) return null;
             int fit = obj.optInt("fit", -1);
             AndroidOverlayGeometry.HorizontalInsets pin = fit == 0
-                    ? new StandardPin(obj.optInt("baseMargin", original.margin), obj.optInt("baseMode", original.mode),
+                    ? new AndroidOverlayGeometry.StandardPin(obj.optInt("baseMargin", original.margin), obj.optInt("baseMode", original.mode),
                             obj.optInt("baseUi", original.ui))
                     : checkedPin(width, obj.optInt("l", -1), obj.optInt("r", -1), fit);
             return new Group(obj.optInt("x"), obj.optInt("y"), obj.optInt("scale", 100), pin);
@@ -181,7 +180,7 @@ final class OverlayCalibrationState {
         if (!prefix.isEmpty()) try { width = Integer.parseInt(prefix.split("[x/]")[0]); } catch (NumberFormatException ignored) {}
         cal = new AndroidOverlayGeometry.OverlayCalibration(value.optInt("ui", 100), 0, 0, 0, 0, 100, value.optInt("cutout", -1));
         margin = Math.max(-1, Math.min(12, value.optInt("margin", -1)));
-        StandardPin original = standardPin();
+        AndroidOverlayGeometry.StandardPin original = standardPin();
         restore(true, Group.read(value.optJSONObject("left"), width, original));
         restore(false, Group.read(value.optJSONObject("shop"), width, original));
         undoLeft = Group.read(value.optJSONObject("undoLeft"), width, original);
@@ -208,13 +207,13 @@ final class OverlayCalibrationState {
         return true;
     }
 
-    private StandardPin standardPin() {
+    private AndroidOverlayGeometry.StandardPin standardPin() {
         return margin == -1 && cal.cutoutMode == -1 && cal.uiScalePct == 100
-                ? AndroidOverlayGeometry.Position.STANDARD : new StandardPin(margin, cal.cutoutMode, cal.uiScalePct);
+                ? AndroidOverlayGeometry.Position.STANDARD : new AndroidOverlayGeometry.StandardPin(margin, cal.cutoutMode, cal.uiScalePct);
     }
 
     private AndroidOverlayGeometry.HorizontalInsets materialize(AndroidOverlayGeometry.HorizontalInsets pin) {
-        StandardPin base = (StandardPin) pin;
+        AndroidOverlayGeometry.StandardPin base = (AndroidOverlayGeometry.StandardPin) pin;
         AndroidOverlayGeometry.OverlayCalibration original =
                 new AndroidOverlayGeometry.OverlayCalibration(base.ui, 0, 0, 0, 0, 100, base.mode);
         return display.resolve(new AndroidOverlayGeometry.Position(), base.margin, original).physicalBase();
@@ -222,13 +221,13 @@ final class OverlayCalibrationState {
 
     private boolean materializeLegacyPins() {
         boolean changed = false;
-        if (left.pin() instanceof StandardPin) { left.restore(materialize(left.pin())); changed = true; }
-        if (shop.pin() instanceof StandardPin) { shop.restore(materialize(shop.pin())); changed = true; }
-        if (undoLeft != null && undoLeft.pin instanceof StandardPin) {
+        if (left.pin() instanceof AndroidOverlayGeometry.StandardPin) { left.restore(materialize(left.pin())); changed = true; }
+        if (shop.pin() instanceof AndroidOverlayGeometry.StandardPin) { shop.restore(materialize(shop.pin())); changed = true; }
+        if (undoLeft != null && undoLeft.pin instanceof AndroidOverlayGeometry.StandardPin) {
             undoLeft = new Group(undoLeft.x, undoLeft.y, undoLeft.scale, materialize(undoLeft.pin));
             changed = true;
         }
-        if (undoShop != null && undoShop.pin instanceof StandardPin) {
+        if (undoShop != null && undoShop.pin instanceof AndroidOverlayGeometry.StandardPin) {
             undoShop = new Group(undoShop.x, undoShop.y, undoShop.scale, materialize(undoShop.pin));
             changed = true;
         }
