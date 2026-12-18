@@ -90,21 +90,27 @@ npm run build
 
 ## 4. 当前状态快照（七线分区看板 · 滚动覆写）
 
-- **最后更新**：2026-12-18 16:55（Android 封壳 4 项预埋 + 03 跨线数据/门禁收口均已入 `main`；PC `3.3.0-p1` 测试通道双源热更生效，本地 Full/Lite `v3.3.0` APK 已基于 `4417e0b` 重打，公开版 `v3.2.5` 锁定未动）
+- **最后更新**：2026-12-18 18:52（四端校准锁漂移 & 3.2.5→3.3.0 歪框根治入 `main`；4 个 `v3.3.0` 原生底壳已重打验签，全线空闲待回家电脑实测与 Mirror酱 / `05` 正式下发）
 - **同步基线与进度**：
-  - `origin/main` 源码推进至 `4417e0b`：全量 `npm test` 退出 `0`（TS `570/570`、Node `278` 通过 / 缺本地 OCR 附件跳过 `1`、Python `121/121`、Android Java `16` 套全绿）。
-  - **本批核心落地**：① Batch 10–11（HUD 多屏记忆、趣味工具隔离、电台逐槽播放、Android 事件驱动避让 + V3.1 商店自证 + 协议/VPN 秒清离局 + 顶栏瘦身与重置确认）；② 封壳 4 项预埋（`a59ed37`，经 Astra MAX 独立终审清零 1 P0 + 3 P1 + 4 P2）：首领战 `boss_uplink_rows` / 900 点 `boss_timeline` / 精确 `isLowerBound`、四词表与 134 策略家热读（含 VPN 常驻切槽/回滚重载）、横屏收球默认保留左框与描框 + 串行偏好桥口、ROM 覆盖层与时序有限热配（命中返 `COVERED` 严守截屏红线）；③ 03 跨线收口（`4417e0b`）：莫菲丝等阶 `6→5`、校准 5 盟约/3 转职文案、固化 `scripts/validate-mechanisms.mts` + 92/20 回归单测并升级 `skland-import` 技能。
-  - **测试通道产物**：
-    - PC `3.3.0-p1` 测试热更（仅 `uiByNative["3.3.0"]`，`3.0.0–3.2.5` 锁定未动）：Full (`hot-330-p1-w`, `2,744,614 B`, SHA-256 `66e1bef0...`) 与 Lite (`hot-330-p1-lite-w`, `2,356,197 B`, SHA-256 `f2564f97...`) 均通过 OSS + KV + 国内直连 EdgeOne 边缘缓存与实包校验；
-    - 本机 `release/v3.3.0/` 已更新 Full (`vc=34`, SHA-256 `773c8b54...`, 证书 `d891d4a7...`) 与 Lite (`vc=13`, SHA-256 `06db7f98...`, 证书 `f91a34e9...`) 签名 APK（未上传 OSS）。
-- **七线实时态（01~07，空闲无运行中任务）**：
-  - **① `01｜总控 & 四端客户端`**：`4417e0b` 已合入并完成 PC `3.3.0-p1` 测试热更与本地双 APK 重打，`dist/` 留 `stronghold`。
-  - **② `02｜网页广场 & 云端服务`**：`prts-stronghold-api` 与 `plaza.prts325.top` 稳定在线，空闲待命。
-  - **③ `03｜阵容采编 & 图鉴运营`**：V3_1_1 全库 95 套官方阵容机制精修已直推生产 D1 并验 `?since=`，3 项源码/技能收口已由 `01` 并入 `4417e0b`，空闲待命。
-  - **④ `04｜用户工单 & 社区反馈`**：工单 `tk-7d60f01b3ee3` 与 GitHub Issue #2 代码已落地 `v3.3.0`，待 `05` 正式发版联动结单；空闲待命。
-  - **⑤ `05｜发布总闸 & 集中推送`（未获拍板严禁推送）**：现网基线 `v3.2.5`（PC `3.2.5-p4` / Android `3.2.5-p5`）保持原样锁定；待发大版本候选 `v3.3.0`（`4417e0b`，待真机实测确认后由 `05` 统一发版、更新 `README.md`/`.github/readme/`、Mirror酱、GitHub Release 与工单结单）。
+  - `origin/main` 源码推进至 `69e41b0`（含 `d17225a` 根治提交 + `69e41b0` Lite 包名改写编译修复）：`npm test` 退出 `0`（TS `573`、Node `284` 通过 / 缺本地 OCR 附件跳过 `1`、Python `121`、Android Java `16` 套含 54 机型矩阵 474,134 项全绿），三端构建（`telemetry → plaza → stronghold`）全通，`dist/` 留 `stronghold`。
+  - **本批核心落地（`d17225a` + `69e41b0`，经 Astra MAX 独立终审清零 4 P1 + 1 P2）**：① PC 修复 V3.1 价格行 `155`/V3.0 `105` 分离、`ShopAnchor` 2/4/5 票门控与 90% 官服冷启动、锁定固化物理 `{left,right,uiScale}`、单组校准防失败草稿、黑边 3 帧退出防抖及脱敏诊断白名单；② Android 恢复默认对称挖孔（对齐 `v3.2.5`）、商店绘制与探测公式对齐 PC、锁定固化物理基准与分组撤销、原生 `ACTION_SEND` 脱敏过滤及 WebView 诊断接线；③ 同步写入 `docs/PROJECT_MEMORY.md`（`M1.2`/`M2.5`）与 `docs/WORK_PLAN.md`（Batch 12）。
+  - **本机已重打的 4 个 `v3.3.0` 底壳（位于公司机 `release/v3.3.0/`，gitignored 未入库）**：
+    - Full Win64：`PRTS卫戍终端-v3.3.0-Win64.exe`（`143,935,378 B`，SHA-256 `8988e885...c5cde0`）
+    - Lite Win64：`PRTS卫戍终端[Lite]-v3.3.0-Win64.exe`（`126,361,772 B`，SHA-256 `6c533680...554aa6`）
+    - Full Android：`PRTS卫戍终端-v3.3.0-Android.apk`（`vc=34`，`48,398,742 B`，SHA-256 `8734e4af...94d1adc`，证书 `d891d4a7...`）
+    - Lite Android：`PRTS卫戍终端[Lite]-v3.3.0-Android.apk`（`vc=13`，`31,393,087 B`，SHA-256 `637deca9...4119af`，证书 `f91a34e9...`）
+- **七线实时态（01~07 + 08/09，全部空闲无运行中任务）**：
+  - **① `01｜总控 & 四端客户端`**：`69e41b0` 已合入并完成 4 底壳重打，`dist/` 留 `stronghold`。
+  - **② `02｜网页广场 & 云端服务`**：EdgeOne WebSocket (`wss://api.prts325.top/v1/companion/ws`) 已切通；待 `05` 部署 `37ab10c`（`prts-stronghold-api` 延长热更清单边缘缓存 + 游客评论隔离缓存键）。
+  - **③ `03｜阵容采编 & 图鉴运营`**：V3_1_1 全库 95 套官方阵容精修直推 D1 完毕，跨线收口已入 `4417e0b`，空闲待命。
+  - **④ `04｜用户工单 & 社区反馈`**：工单 `tk-7d60f01b3ee3` 与 GH Issue `#2` 代码已入 `v3.3.0`，待 `05` 正式发版联动结单；空闲待命。
+  - **⑤ `05｜发布总闸 & 集中推送`（未获拍板严禁推送）**：现网公开版仍锁 `v3.2.5`（PC `3.2.5-p4` / Android `3.2.5-p5`）；待推池含：① `37ab10c`（`prts-stronghold-api` 部署）；② `v3.3.0` 正式大版本（基线 `69e41b0`，含 GitHub Release、Mirror酱自动分发、夸克网盘、`README.md`/`.github/readme/`、`plaza` 同步及工单结单）。
   - **⑥ `06｜需求预演 & 产品想法`**：无未完预演，空闲待命。
-  - **⑦ `07｜宣发视频 & 物料制作`**：`v3.3.0` 宣发物料就绪（仓外忽略目录），空闲待命。
-- **下一步接续待办**：
-  1. 真机复测 `release/v3.3.0/` 新双端 APK（横屏收球保留左框/描框、ROM 撤权恢复、VPN 常驻切槽/回滚、首领干员上行明细）及 PC `3.3.0-p1` 热更体验。
-  2. 真机全过则交 `05｜发布总闸` 正式发版 `v3.3.0`；运维提醒：EdgeOne `2027-01-03` 前续费、`2027-01-30` 转国内办 ICP 备案，`self-retrospective` 下次瘦身 `iteration_count = 12`。
+  - **⑦ `07｜宣发视频 & 物料制作`**：`v3.3.0` 系列及救急番外 `EP03.5`（描框校准与防闪急救，43.88s 60fps）四件套已成片落盘 `release/v3.3.0-promo-series/ep03.5/`，空闲待命。
+- **回家电脑接续 Mirror酱 下发与 `v3.3.0` 更新操作卡**：
+  1. **底壳文件跨机衔接**：`release/v3.3.0/` 4 个重打安装包不在 Git 内；回家可直接烤走本机 `release/v3.3.0/`（最省事，直接保留同签名 APK），或在家里 `git pull` 至 `69e41b0` 后重打（重打 Android 需家机 `%LOCALAPPDATA%` 具备原签名密钥 `d891d4a7...` / `f91a34e9...`）。
+  2. **Mirror酱 自动分发链路已就绪（`rid: prts-stronghold`）**：`.github/workflows/mirrorchyan_release.yml` 与 `mirrorchyan_release_note.yml` 及 Actions Secret `MirrorChyanUploadToken` 均已在线生效。正式在 `05` 拍板发 GitHub Release `v3.3.0` 时，按与 `v3.2.5` 一致的 **ASCII 附件名**上传四包 + `.sha256`（注意均**不带 `v` 前缀**以匹配 workflow glob）：
+     - `PRTS-Stronghold-Full-3.3.0-Win64.exe` / `PRTS-Stronghold-Lite-3.3.0-Win64.exe`
+     - `PRTS-Stronghold-3.3.0-Android.apk` / `PRTS-Stronghold-Lite-3.3.0-Android.apk`
+     Release 正文末尾附引导行：`[已有 Mirror酱 CDK？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_github_release)`；发布后自动触发 Mirror酱上传与日志同步（亦可用 `gh workflow run mirrorchyan_release.yml -f tag=v3.3.0` 补跑），再核对 `https://mirrorchyan.com/zh/dashboard` 与客户端实测检查更新。
+  3. **上线前最后动作**：实机复验 PC 官服（90% 商店/校准锁/黑边）与 Android 真机（挖孔对称/收球保左框/避让/脱敏分享）→ 在 `05` 拍板部署 `37ab10c`、发 `v3.3.0` Release + Mirror酱 + 夸克网盘 + 同步 `README.md`/`.github/readme/` 与广场下载页 + 结单；运维提醒：EdgeOne `2027-01-03` 前续费、`2027-01-30` 转国内办 ICP 备案，`self-retrospective` 下次瘦身 `iteration_count = 12`。
