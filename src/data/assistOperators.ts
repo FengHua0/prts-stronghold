@@ -70,5 +70,5 @@ export const ASSIST_OPERATORS: readonly AssistOperator[] = [
   ['丰川祥子', 'char_4182_oblvns', 6, '协防干员', 'ground'],
   ['结城理', 'char_4217_makoto', 6, '协防干员', 'ground'],
   ['焰狐龙梓兰', 'char_1048_orchd2', 6, '协防干员', 'high'],
-  ['莫菲丝', 'char_4152_morphs', 6, '维多利亚', 'high'],
+  ['莫菲丝', 'char_4152_morphs', 5, '维多利亚', 'high'],
 ];

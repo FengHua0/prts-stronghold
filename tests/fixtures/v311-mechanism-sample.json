@@ -1,0 +1,863 @@
+[
+  {
+    "id": "plaza-tieba-11258333227",
+    "authorId": null,
+    "authorNickname": "官方",
+    "sourceKind": "plaza",
+    "seasonId": "act3autochess-v3_1_1",
+    "title": "铃兰六炎灼燃维式重锤烛煌·低速爆条",
+    "difficulty": "新手轮椅",
+    "strategist": "铃兰",
+    "likeCount": 0,
+    "commentCount": 0,
+    "favoriteCount": 1,
+    "warningFlag": false,
+    "createdAt": "2026-12-07T04:16:53.111Z",
+    "updatedAt": "2026-12-18T08:38:07.805Z",
+    "lineup": {
+      "schemaVersion": 1,
+      "id": "plaza-tieba-11258333227",
+      "seasonId": "act3autochess-v3_1_1",
+      "cloudCompId": "plaza-tieba-11258333227",
+      "origin": "plaza",
+      "source": "community",
+      "author": {
+        "nickname": "官方"
+      },
+      "updatedAt": "2026-12-18T08:38:07.805Z",
+      "title": "铃兰六炎灼燃维式重锤烛煌·低速爆条",
+      "category": "新手轮椅",
+      "strategist": "铃兰",
+      "strategistNote": "御守之力点锡人叠投资人，或点精锐凯瑟琳筛特殊维式重锤。每次触发产 1 件，3 投资人时一次御守得 2 件，100 层最多 3 件。老鲤在休整期结束时为下个休整期提供资金。联机可借缪尔赛思取变形同构体，随后卖回牌库。",
+      "summary": {
+        "build": "没有赤刃明霄陈、望或灵巧被禁时可走这套。六炎让炎干员攻击附加随机元素损伤，并加快敌人的元素损伤恢复。烛煌带灼燃维式重锤，不追灵巧攻速以放慢弹药消耗。敌人进入灼燃损伤爆发时，烛煌的3技能补充弹药，对爆发中的目标额外造成元素伤害。配合3坚守与3维多利亚稳固阵线。",
+        "tempo": "拜松、截云、锡人、蛇屠箱过渡。三本买风絮和凯瑟琳，早开远见需另补渡桥或空弦。四本留蛇屠箱开 3 坚守；五本用塞雷娅接班，黍配凯瑟琳开 2 远见。老鲤配整备区山、可露希尔开 3 投资人，放大获得时效果，攒钱升六找烛煌。纯飞行波次让余或拜松靠前承伤，方便风絮治疗起飞。",
+        "gear": "通过精锐凯瑟琳筛出灼燃维式重锤与终极维式重锤全交烛煌；第1颗变形同构体配维式重锤给老鲤凑齐3维多利亚，第2颗变形同构体配聚合急救箱给塞雷娅补2聚合。休整期最后2秒严禁压哨三连合成携带变形同构体的核心防断线吞装。",
+        "referenceImageUrl": ""
+      },
+      "coverOps": [
+        "烛煌",
+        "余",
+        "黍",
+        "老鲤",
+        "塞雷娅"
+      ],
+      "prepZone": [
+        "凯瑟琳",
+        "山",
+        "可露希尔"
+      ],
+      "stages": [
+        {
+          "id": "stage-1",
+          "name": "1·坚守投资人平稳开局",
+          "startRound": 1,
+          "endRound": 4,
+          "recommendedLevel": 2,
+          "stageNote": "拜松与蛇屠箱守住路口，截云补后排输出，锡人留在场上或整备区计入投资人人数。",
+          "gearNote": "商店见到基础维式重锤与坚守盾牌提前买入留存。",
+          "units": [
+            {
+              "opId": "拜松",
+              "tier": 1,
+              "skill": 1,
+              "isCore": false,
+              "equips": [],
+              "note": "一费炎与坚守前排，顶主路路口稳血。"
+            },
+            {
+              "opId": "截云",
+              "tier": 2,
+              "skill": 1,
+              "isCore": false,
+              "equips": [],
+              "note": "二本炎与精准远程，前期补充输出与对空。"
+            },
+            {
+              "opId": "锡人",
+              "tier": 2,
+              "skill": 2,
+              "isCore": false,
+              "equips": [],
+              "note": "二本留锡人凑投资人人数，御守点他叠投资人层数。"
+            },
+            {
+              "opId": "蛇屠箱",
+              "tier": 2,
+              "skill": 2,
+              "isCore": false,
+              "equips": [],
+              "note": "二本坚守前排，协助拜松激活2坚守抗线。"
+            }
+          ]
+        },
+        {
+          "id": "stage-2",
+          "name": "2·铃兰点凯瑟琳刷灼燃维式重锤",
+          "startRound": 5,
+          "endRound": 9,
+          "recommendedLevel": 5,
+          "stageNote": "铃兰策略点锡人叠投资人或点凯瑟琳筛锤。R7 用拜松、蛇屠箱和涤火杰西卡开 3 坚守。R9 老鲤补资金，黍配凯瑟琳开远见，塞雷娅到位再换下蛇屠箱。",
+          "gearNote": "灼燃维式重锤留给终盘烛煌，余先穿坚守盾牌抗压。",
+          "units": [
+            {
+              "opId": "余",
+              "tier": 4,
+              "skill": 3,
+              "isCore": true,
+              "equips": [
+                "坚守盾牌"
+              ],
+              "note": "四本炎核心主坦，穿坚守盾牌顶主路正面。"
+            },
+            {
+              "opId": "风絮",
+              "tier": 3,
+              "skill": 2,
+              "isCore": false,
+              "equips": [],
+              "note": "三本炎与聚合治疗，注意射程内需有友军掉血以触发起飞防空。"
+            },
+            {
+              "opId": "拜松",
+              "tier": 1,
+              "skill": 1,
+              "isCore": false,
+              "equips": [],
+              "note": "保留凑炎与坚守人数。"
+            },
+            {
+              "opId": "涤火杰西卡",
+              "tier": 4,
+              "skill": 3,
+              "isCore": false,
+              "equips": [],
+              "note": "四本维多利亚与坚守副坦，分担正面压力。"
+            },
+            {
+              "opId": "凯瑟琳",
+              "tier": 3,
+              "skill": 2,
+              "isCore": false,
+              "equips": [],
+              "note": "获得时产 1 件维式重锤，精锐提高锤子品质；3 投资人时一次御守取 2 件，百投最多 3 件。"
+            },
+            {
+              "opId": "老鲤",
+              "tier": 5,
+              "skill": 2,
+              "isCore": true,
+              "equips": [
+                "维式重锤"
+              ],
+              "note": "五本炎与投资人核心，提前佩维式重锤预备转维多利亚。"
+            },
+            {
+              "opId": "蛇屠箱",
+              "tier": 2,
+              "skill": 2,
+              "isCore": false,
+              "equips": [],
+              "note": "R7 留场作第三名坚守，五本拿到塞雷娅再换下。"
+            }
+          ]
+        },
+        {
+          "id": "stage-3",
+          "name": "3·六炎双锤烛煌成型",
+          "startRound": 10,
+          "endRound": 15,
+          "recommendedLevel": 6,
+          "stageNote": "六炎加快元素损伤恢复，烛煌用3技能在灼燃损伤爆发期间追加元素伤害。塞雷娅与涤火杰西卡协防主路，烛煌居中覆盖下路首领巡逻线。",
+          "gearNote": "烛煌执灼燃维式重锤+终极维式重锤，老鲤转维多利亚，塞雷娅转聚合。",
+          "units": [
+            {
+              "opId": "烛煌",
+              "tier": 6,
+              "skill": 3,
+              "isCore": true,
+              "equips": [
+                "灼燃维式重锤",
+                "终极维式重锤"
+              ],
+              "note": "六炎爆条终极主输出；3技能无需追灵巧攻速，低频高单发对齐元素冷却；站安全高台覆盖下路首领；配灼燃维式重锤+终极维式重锤（缺终极改高阶维式重锤）。"
+            },
+            {
+              "opId": "余",
+              "tier": 4,
+              "skill": 3,
+              "isCore": true,
+              "equips": [
+                "不退者之盾",
+                "坚守盾牌"
+              ],
+              "note": "六炎主坦，仅计炎。开局预设 3 技能，避免拉偏小体型首领；带不退者之盾免控、坚守盾牌加防。"
+            },
+            {
+              "opId": "黍",
+              "tier": 5,
+              "skill": 3,
+              "isCore": false,
+              "equips": [
+                "护盾无人机",
+                "可靠怀表"
+              ],
+              "note": "炎与远见治疗位，3 技能覆盖前排，与整备区凯瑟琳开 2 远见。带护盾无人机和可靠怀表；塞雷娅转聚合后才与风絮开 2 聚合。"
+            },
+            {
+              "opId": "老鲤",
+              "tier": 5,
+              "skill": 2,
+              "isCore": true,
+              "equips": [
+                "变形同构体",
+                "维式重锤"
+              ],
+              "note": "六炎与维多利亚转职核心；2技能站主路侧翼抗伤；必配变形同构体+维式重锤与烛煌、涤火杰西卡凑3维多利亚。"
+            },
+            {
+              "opId": "风絮",
+              "tier": 3,
+              "skill": 2,
+              "isCore": false,
+              "equips": [
+                "双模机械臂"
+              ],
+              "note": "六炎与防空辅助治疗；2技能站前排侧后高台（纯飞行波次让余或拜松靠前吃伤触发治疗起飞）；配双模机械臂。"
+            },
+            {
+              "opId": "拜松",
+              "tier": 1,
+              "skill": 1,
+              "isCore": false,
+              "equips": [
+                "不退者力场"
+              ],
+              "note": "六炎与三坚守低费拼图；1技能站侧路抗线；配不退者力场（缺则改坚守盾牌）。"
+            },
+            {
+              "opId": "涤火杰西卡",
+              "tier": 4,
+              "skill": 3,
+              "isCore": false,
+              "equips": [
+                "护盾无人机"
+              ],
+              "note": "三维多利亚与三坚守协防主坦；3技能分担主路正面压力；配护盾无人机或坚守盾牌。"
+            },
+            {
+              "opId": "塞雷娅",
+              "tier": 5,
+              "skill": 1,
+              "isCore": false,
+              "equips": [
+                "变形同构体",
+                "聚合急救箱"
+              ],
+              "note": "三坚守核心与二聚合转职载体；1技能站主路接敌；配变形同构体+聚合急救箱激活2聚合（未获取变形同构体时改配护盾无人机）。"
+            }
+          ]
+        }
+      ],
+      "mapPositions": {},
+      "rounds": [
+        {
+          "round": 1,
+          "level": 1,
+          "isManual": true,
+          "instruction": "首回合抓拜松站主路阻挡位，补灰喉等一阶远程清杂，不主动空刷商店。"
+        },
+        {
+          "round": 2,
+          "level": 1,
+          "isManual": true,
+          "instruction": "继续停一本锁定拜松或一阶过渡对子，把拜松摆在能吃满首波近战伤害的位置稳血。"
+        },
+        {
+          "round": 3,
+          "level": 2,
+          "isManual": true,
+          "instruction": "升二本买锡人，策略点锡人叠投资人；同步留截云、蛇屠箱和维式重锤。"
+        },
+        {
+          "round": 4,
+          "level": 2,
+          "isManual": true,
+          "instruction": "补截云凑初期双炎，悬赏优先挑稳拿的2资金档位积累升三本底金。"
+        },
+        {
+          "round": 5,
+          "level": 3,
+          "isManual": true,
+          "instruction": "升三本抓风絮与凯瑟琳，把凯瑟琳对子锁住准备晋升精锐产装备。"
+        },
+        {
+          "round": 6,
+          "level": 3,
+          "isManual": true,
+          "instruction": "风絮站前排侧后保证射程内有友军掉血，防止纯飞行波次不开技能漏怪。"
+        },
+        {
+          "round": 7,
+          "level": 4,
+          "isManual": true,
+          "instruction": "四本抓余守主路，拜松、蛇屠箱与涤火杰西卡开 3 坚守，整备区留山。"
+        },
+        {
+          "round": 8,
+          "level": 4,
+          "isManual": true,
+          "instruction": "用御守点精锐凯瑟琳筛灼燃维式重锤，未开 3 投资人时按 1 件规划。"
+        },
+        {
+          "round": 9,
+          "level": 5,
+          "isManual": true,
+          "instruction": "升五本搜老鲤、黍与塞雷娅。用塞雷娅换蛇屠箱，老鲤与整备区山、可露希尔凑 3 投资人，获得时触发两次。"
+        },
+        {
+          "round": 10,
+          "level": 5,
+          "isManual": true,
+          "instruction": "老鲤在下个休整期额外给 1 资金，精锐给 2。御守按需点锡人或凯瑟琳，凯瑟琳退到整备区与黍维持 2 远见。"
+        },
+        {
+          "round": 11,
+          "level": 5,
+          "isManual": true,
+          "instruction": "五碰六优先锁烛煌或缪尔赛思，终极维式重锤靠精锐凯瑟琳争取。勿在最后两秒压哨合卡。"
+        },
+        {
+          "round": 12,
+          "level": 6,
+          "isManual": true,
+          "instruction": "升六本拿烛煌直接替换过渡输出，挂上灼燃维式重锤凭借六炎爆条接管清场。"
+        },
+        {
+          "round": 13,
+          "level": 6,
+          "isManual": true,
+          "instruction": "第1颗变形同构体配维式重锤交给场上老鲤，与烛煌、涤火杰西卡凑齐3维多利亚。"
+        },
+        {
+          "round": 14,
+          "level": 6,
+          "isManual": true,
+          "instruction": "补齐终极维式重锤交烛煌双锤合一，第2颗变形同构体配聚合急救箱给塞雷娅抬续航。"
+        },
+        {
+          "round": 15,
+          "level": 6,
+          "isManual": true,
+          "instruction": "核对下路首领路线让余与塞雷娅顶住正面轰炸，烛煌站安全高台低速连环爆条斩杀首领。"
+        }
+      ],
+      "alliances": [
+        {
+          "name": "炎",
+          "count": 6,
+          "required": true
+        },
+        {
+          "name": "维多利亚",
+          "count": 3,
+          "required": true
+        },
+        {
+          "name": "迅捷",
+          "count": 1,
+          "required": false
+        },
+        {
+          "name": "远见",
+          "count": 2,
+          "required": true
+        },
+        {
+          "name": "投资人",
+          "count": 3,
+          "required": true
+        },
+        {
+          "name": "聚合",
+          "count": 2,
+          "required": true
+        },
+        {
+          "name": "坚守",
+          "count": 3,
+          "required": true
+        },
+        {
+          "name": "协防干员",
+          "count": 1,
+          "required": false
+        }
+      ],
+      "allianceRequirements": {
+        "炎": true,
+        "维多利亚": true,
+        "迅捷": false,
+        "远见": true,
+        "投资人": true,
+        "聚合": true,
+        "坚守": true,
+        "协防干员": false
+      },
+      "banPolicy": {
+        "strictCoreOnly": true,
+        "criticalOperators": [
+          "烛煌",
+          "余",
+          "老鲤"
+        ],
+        "coreCovenants": [
+          "炎",
+          "维多利亚",
+          "坚守",
+          "投资人",
+          "聚合"
+        ]
+      }
+    }
+  },
+  {
+    "id": "plaza-skland-2130871311104637476",
+    "authorId": null,
+    "authorNickname": "官方",
+    "sourceKind": "plaza",
+    "seasonId": "act3autochess-v3_1_1",
+    "title": "变形集群坚守六维·零灵迅奥转莫菲丝",
+    "difficulty": "新手轮椅",
+    "strategist": "“变形者集群”",
+    "likeCount": 0,
+    "commentCount": 0,
+    "favoriteCount": 0,
+    "warningFlag": false,
+    "createdAt": "2026-12-14T04:29:10.114Z",
+    "updatedAt": "2026-12-18T08:38:07.805Z",
+    "lineup": {
+      "schemaVersion": 1,
+      "id": "plaza-skland-2130871311104637476",
+      "seasonId": "act3autochess-v3_1_1",
+      "cloudCompId": "plaza-skland-2130871311104637476",
+      "origin": "plaza",
+      "source": "community",
+      "author": {
+        "nickname": "官方"
+      },
+      "updatedAt": "2026-12-18T08:38:07.805Z",
+      "title": "变形集群坚守六维·零灵迅奥转莫菲丝",
+      "category": "新手轮椅",
+      "strategist": "“变形者集群”",
+      "strategistNote": "首选“变形者集群”：R5/R10/R15 各获得一件变形同构体，第一件留给莫菲丝转奥术。灵巧、迅捷双禁时仍可走六维双坚守。备选渡桥只在四本铺好主力后花3资金做一次特殊刷新，优先出现已部署干员，每局限一次；转职材料需另找。",
+      "summary": {
+        "build": "灵迅双禁用「6 维多利亚 + 3 奥术 + 2 坚守」。前期靠奇迹、远见和2技能水灯心稳血；四本铺开装备，涤火杰西卡在休整期结束时按场上携装干员人数给已激活的维多利亚、坚守叠层。五本让塞雷娅站在涤火杰西卡身后一格并面朝她，复制该特质，合计触发两次。3技能莫菲丝转奥术，与 Miss.Christine、霍尔海雅凑齐3奥术附伤、减抗和反隐。",
+        "tempo": "R1–R2 留一本抓慕斯、镜匠；R3 升二拿 Miss.Christine、星源和云迹开奇迹。R5 升三拿水灯心稳血，凯瑟琳配空弦开远见，留变形同构体和奥术法阵。R7 升四搜涤火杰西卡、白铁与霍尔海雅；先叠维多利亚，第二名坚守上场后再双叠。R10 升五补塞雷娅、维娜·维多利亚和五阶自选莫菲丝，R12 有余钱再升六找替补。",
+        "gear": "莫菲丝带「奥术法阵 + 变形同构体」开3奥术，缺材料先用双伊比利亚骨刺刀或高阶维式重锤。其余人先各带一件，塞雷娅用坚守盾牌，霍尔海雅用可靠怀表。把待升级的重锤先交白铁，他进入休整期时只升级自身携带的装备，再轮流转给队友。",
+        "referenceImageUrl": ""
+      },
+      "coverOps": [
+        "莫菲丝",
+        "涤火杰西卡",
+        "维娜·维多利亚",
+        "白铁",
+        "塞雷娅"
+      ],
+      "prepZone": [
+        "青枳",
+        "凯瑟琳",
+        "烛煌",
+        "酒神",
+        "哈洛德"
+      ],
+      "stages": [
+        {
+          "id": "stage-1",
+          "name": "1·R1-4 低本稳血开奇迹与维底盘",
+          "startRound": 1,
+          "endRound": 4,
+          "recommendedLevel": 2,
+          "stageNote": "R1–R2 稳收赏金。R3 升二拿 Miss.Christine，星源与云迹各留一名开2奇迹，可有一人留整备区。先买维式重锤，三本再找法阵。",
+          "gearNote": "一二本先买维式重锤和坚守盾牌，有余钱买经济玩偶；R5 升三本再买奥术法阵。",
+          "units": [
+            {
+              "opId": "慕斯",
+              "tier": 1,
+              "skill": 1,
+              "isCore": false,
+              "equips": [],
+              "note": ""
+            },
+            {
+              "opId": "镜匠",
+              "tier": 1,
+              "skill": 2,
+              "isCore": false,
+              "equips": [],
+              "note": ""
+            },
+            {
+              "opId": "卡达",
+              "tier": 1,
+              "skill": 2,
+              "isCore": false,
+              "equips": [],
+              "note": ""
+            },
+            {
+              "opId": "Miss.Christine",
+              "tier": 2,
+              "skill": 2,
+              "isCore": false,
+              "equips": [],
+              "note": ""
+            },
+            {
+              "opId": "星源",
+              "tier": 2,
+              "skill": 1,
+              "isCore": false,
+              "equips": [],
+              "note": ""
+            },
+            {
+              "opId": "云迹",
+              "tier": 2,
+              "skill": 2,
+              "isCore": false,
+              "equips": [],
+              "note": "与星源一起激活奇迹，开技叠自身已激活盟约。"
+            }
+          ]
+        },
+        {
+          "id": "stage-2",
+          "name": "2·R5-9 速四找涤火杰西卡核心起叠",
+          "startRound": 5,
+          "endRound": 9,
+          "recommendedLevel": 4,
+          "stageNote": "R5 收好首件变形同构体，拿水灯心稳血。R7 升四搜涤火杰西卡、白铁，先开维多利亚，青枳可暂补第二名坚守。",
+          "gearNote": "先给每名场上干员一件装备，重锤轮流交白铁升级；给莫菲丝预留奥术法阵与变形同构体。",
+          "units": [
+            {
+              "opId": "水灯心",
+              "tier": 3,
+              "skill": 2,
+              "isCore": false,
+              "equips": [],
+              "note": ""
+            },
+            {
+              "opId": "Miss.Christine",
+              "tier": 2,
+              "skill": 2,
+              "isCore": false,
+              "equips": [],
+              "note": ""
+            },
+            {
+              "opId": "涤火杰西卡",
+              "tier": 4,
+              "skill": 2,
+              "isCore": true,
+              "equips": [
+                "坚固维式重锤"
+              ],
+              "note": "开局预设2技能。先叠维多利亚，第二名坚守上场后再叠坚守。"
+            },
+            {
+              "opId": "白铁",
+              "tier": 4,
+              "skill": 3,
+              "isCore": false,
+              "equips": [
+                "战栗维式重锤"
+              ],
+              "note": ""
+            },
+            {
+              "opId": "霍尔海雅",
+              "tier": 4,
+              "skill": 2,
+              "isCore": true,
+              "equips": [],
+              "note": ""
+            },
+            {
+              "opId": "凯瑟琳",
+              "tier": 3,
+              "skill": 2,
+              "isCore": false,
+              "equips": [],
+              "note": ""
+            }
+          ]
+        },
+        {
+          "id": "stage-3",
+          "name": "3·R10-15 六维三奥双坚守终盘成型",
+          "startRound": 10,
+          "endRound": 15,
+          "recommendedLevel": 6,
+          "stageNote": "R10 升五搜塞雷娅、维娜·维多利亚和莫菲丝。塞雷娅贴在涤火杰西卡身后一格并面朝她，复制休整期结束时的叠层。R12 再升六补强。",
+          "gearNote": "奥术法阵 + 变形同构体交莫菲丝点亮3奥术。白铁进入休整期时仅将自身携带的重锤升为精锐，升级后再分给其他人。",
+          "units": [
+            {
+              "opId": "莫菲丝",
+              "tier": 6,
+              "skill": 3,
+              "isCore": true,
+              "equips": [
+                "奥术法阵",
+                "变形同构体"
+              ],
+              "note": "终盘法核主C（3技能），携带奥术法阵+变形同构体激活3奥术爆杀首领，缺球时改双伊比利亚骨刺刀。"
+            },
+            {
+              "opId": "涤火杰西卡",
+              "tier": 4,
+              "skill": 2,
+              "isCore": true,
+              "equips": [
+                "坚固维式重锤"
+              ],
+              "note": "开局预设2技能。休整期结束时，场上每名携装干员使已激活的维多利亚和坚守各加2层，精锐各加4层；塞雷娅面朝她复制一次。"
+            },
+            {
+              "opId": "维娜·维多利亚",
+              "tier": 5,
+              "skill": 3,
+              "isCore": false,
+              "equips": [
+                "加速维式重锤"
+              ],
+              "note": "前排承伤副C兼6维多利亚高阶拼图。"
+            },
+            {
+              "opId": "白铁",
+              "tier": 4,
+              "skill": 3,
+              "isCore": false,
+              "equips": [
+                "电流维式重锤"
+              ],
+              "note": "进入休整期时只把自身携带的装备升为精锐，轮流加工维式重锤，再转交输出位。"
+            },
+            {
+              "opId": "水灯心",
+              "tier": 3,
+              "skill": 2,
+              "isCore": false,
+              "equips": [
+                "维式重锤"
+              ],
+              "note": "开局预设2技能稳血，兼顾输出与六维人数。"
+            },
+            {
+              "opId": "Miss.Christine",
+              "tier": 2,
+              "skill": 2,
+              "isCore": false,
+              "equips": [
+                "战栗维式重锤"
+              ],
+              "note": "2阶双户口神卡，同时占维多利亚与奥术格位，配合霍尔海雅与奥转莫菲丝点亮3奥术。"
+            },
+            {
+              "opId": "塞雷娅",
+              "tier": 5,
+              "skill": 1,
+              "isCore": true,
+              "equips": [
+                "坚守盾牌"
+              ],
+              "note": "站在涤火杰西卡身后一格并面朝她，复制其休整期结束时特质，两人合计触发两次，并开2坚守。"
+            },
+            {
+              "opId": "霍尔海雅",
+              "tier": 4,
+              "skill": 2,
+              "isCore": true,
+              "equips": [
+                "可靠怀表"
+              ],
+              "note": "开局预设2技能，补奥术人数与控制；首领战错开地面主输出区，避免浮空干扰。"
+            }
+          ]
+        }
+      ],
+      "mapPositions": {},
+      "rounds": [
+        {
+          "round": 1,
+          "level": 1,
+          "isManual": true,
+          "instruction": "留一本抓慕斯、镜匠与卡达稳住前排收下首战赏金，不主动空刷商店。"
+        },
+        {
+          "round": 2,
+          "level": 1,
+          "isManual": true,
+          "instruction": "继续留一本补齐低阶战力与慕斯对子，为下回合升二本留足资金。"
+        },
+        {
+          "round": 3,
+          "level": 2,
+          "isManual": true,
+          "instruction": "升二本抓 Miss.Christine，星源和云迹各留一名开2奇迹，允许一人留在整备区；顺手买维式重锤。"
+        },
+        {
+          "round": 4,
+          "level": 2,
+          "isManual": true,
+          "instruction": "二本留哈洛德或渡桥过渡，买经济玩偶，留钱下轮升三找奥术法阵。"
+        },
+        {
+          "round": 5,
+          "level": 3,
+          "isManual": true,
+          "instruction": "领第一件变形同构体，升三本抓水灯心。凯瑟琳搭配空弦开2远见，前者可放整备区。"
+        },
+        {
+          "round": 6,
+          "level": 3,
+          "isManual": true,
+          "instruction": "三本无需强凑精准，重点保血线与攒升四资金，见到奥术法阵立即锁买留作后期转职底材。"
+        },
+        {
+          "round": 7,
+          "level": 4,
+          "isManual": true,
+          "instruction": "升四本搜涤火杰西卡、白铁与霍尔海雅，先开维多利亚；若青枳能上场，再开2坚守。"
+        },
+        {
+          "round": 8,
+          "level": 4,
+          "isManual": true,
+          "instruction": "先给每名场上干员一件装备，休整期结束时涤火杰西卡按携装人数叠已激活盟约；可小漏保经济。"
+        },
+        {
+          "round": 9,
+          "level": 4,
+          "isManual": true,
+          "instruction": "四本追精锐涤火杰西卡，把重锤先交白铁，等进入休整期升级后再转交，留对子准备升五。"
+        },
+        {
+          "round": 10,
+          "level": 5,
+          "isManual": true,
+          "instruction": "领第二件变形同构体，升五本搜塞雷娅与维娜·维多利亚。塞雷娅站在涤火杰西卡身后一格面朝她，开2坚守并复制休整期结束时的叠层。"
+        },
+        {
+          "round": 11,
+          "level": 5,
+          "isManual": true,
+          "instruction": "五本找五阶自选莫菲丝，凑齐6维多利亚；保留奥术法阵和一件变形同构体，暂缺主力可用凯瑟琳补位。"
+        },
+        {
+          "round": 12,
+          "level": 6,
+          "isManual": true,
+          "instruction": "经济充裕再升六，按缺口选烛煌或酒神作维多利亚替补；缺转职材料可拿缪尔赛思补一件变形同构体。"
+        },
+        {
+          "round": 13,
+          "level": 6,
+          "isManual": true,
+          "instruction": "立即将「奥术法阵 + 变形同构体」交给 3 技能莫菲丝点亮 3 奥术，莫菲丝周围留空供卡尔顿生成。"
+        },
+        {
+          "round": 14,
+          "level": 6,
+          "isManual": true,
+          "instruction": "优先追精锐莫菲丝、涤火杰西卡和塞雷娅。检查预设2技能的霍尔海雅射程，与地面输出错位。"
+        },
+        {
+          "round": 15,
+          "level": 6,
+          "isManual": true,
+          "instruction": "领第三件变形同构体，优先补齐莫菲丝奥转。确认6维多利亚、3奥术、2坚守和塞雷娅朝向，再集中火力打首领。"
+        }
+      ],
+      "alliances": [
+        {
+          "name": "维多利亚",
+          "count": 6,
+          "required": true
+        },
+        {
+          "name": "奥术",
+          "count": 3,
+          "required": true
+        },
+        {
+          "name": "坚守",
+          "count": 2,
+          "required": true
+        },
+        {
+          "name": "奇迹",
+          "count": 1,
+          "required": false
+        },
+        {
+          "name": "助力",
+          "count": 1,
+          "required": false
+        },
+        {
+          "name": "独行",
+          "count": 1,
+          "required": false
+        },
+        {
+          "name": "灵巧",
+          "count": 1,
+          "required": false
+        },
+        {
+          "name": "协防干员",
+          "count": 1,
+          "required": false
+        },
+        {
+          "name": "精准",
+          "count": 1,
+          "required": false
+        },
+        {
+          "name": "远见",
+          "count": 1,
+          "required": false
+        }
+      ],
+      "allianceRequirements": {
+        "维多利亚": true,
+        "奥术": true,
+        "坚守": true,
+        "奇迹": false,
+        "助力": false,
+        "独行": false,
+        "灵巧": false,
+        "协防干员": false,
+        "精准": false,
+        "远见": false
+      },
+      "banPolicy": {
+        "strictCoreOnly": true,
+        "criticalOperators": [
+          "莫菲丝",
+          "涤火杰西卡",
+          "塞雷娅",
+          "霍尔海雅"
+        ],
+        "coreCovenants": [
+          "维多利亚",
+          "奥术",
+          "坚守"
+        ]
+      }
+    }
+  }
+]

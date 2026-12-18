@@ -213,7 +213,7 @@ test('assist pool has unique IDs, offline portraits, searchable names and compos
   ]) assert.equal(names(query)[0], name, query);
   for (const [name, tier, queries] of [
     ['诗怀雅', 'III', ['大小姐', 'shy', 'shihuaiya']], ['截云', 'II', ['jy', 'jieyun']],
-    ['镜匠', 'I', ['jj', 'jingjiang']], ['莫菲丝', 'VI', ['mfs', 'mofeisi']],
+    ['镜匠', 'I', ['jj', 'jingjiang']], ['莫菲丝', 'V', ['mfs', 'mofeisi']],
   ] as const) {
     for (const query of queries) assert.ok(names(query).includes(name), query);
     const [portrait] = resolveOperatorAvatars(name);
