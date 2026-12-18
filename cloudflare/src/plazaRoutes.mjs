@@ -1304,8 +1304,11 @@ export async function handleVoteComp(request, env, compId, ctx = null) {
   });
 }
 
-export async function handleListComments(request, env, compId) {
-  const viewer = await resolveSessionUser(request, env);
+export async function handleListComments(request, env, compId, url) {
+  const PUBLIC_GUEST_COMMENTS_CACHE_CONTROL = 'public, max-age=60, s-maxage=120, stale-while-revalidate=300';
+  const hasAuthHeader = Boolean((request.headers.get('Authorization') || '').trim());
+  const isExplicitGuest = url.searchParams.get('guest') === '1';
+  const viewer = !hasAuthHeader && isExplicitGuest ? null : await resolveSessionUser(request, env);
   const rowsRes = await env.DB.prepare(
     `SELECT id, comp_id, author_id, author_nickname, parent_id, reply_to_nickname, content, like_count, status, created_at
      FROM comp_comments WHERE comp_id = ? AND status IN ('visible', 'deleted')
@@ -1337,7 +1340,12 @@ export async function handleListComments(request, env, compId) {
     viewerLiked: viewerLikes.has(r.id),
     createdAt: r.created_at,
   }));
-  return privateJson({ ok: true, items });
+  return !hasAuthHeader && isExplicitGuest
+    ? json({ ok: true, items }, 200, {
+      'Cache-Control': PUBLIC_GUEST_COMMENTS_CACHE_CONTROL,
+      Vary: 'Authorization',
+    })
+    : privateJson({ ok: true, items });
 }
 
 export async function handleCreateComment(request, env, compId, ctx = null) {

@@ -156,7 +156,7 @@ async function getManifest(url, env) {
   };
   const cacheControl = url.searchParams.has('_t')
     ? 'private, no-store'
-    : 'public, max-age=15, s-maxage=15, must-revalidate';
+    : 'public, max-age=300, s-maxage=300, stale-while-revalidate=600';
   return json(manifest, 200, { 'Cache-Control': cacheControl });
 }
 
@@ -392,7 +392,7 @@ export default {
       const compCommentsMatch = /^\/v1\/comps\/([A-Za-z0-9._-]{1,80})\/comments$/.exec(pathname);
       if (compCommentsMatch) {
         const compId = decodeURIComponent(compCommentsMatch[1]);
-        if (method === 'GET') return await handleListComments(request, env, compId);
+        if (method === 'GET') return await handleListComments(request, env, compId, url);
         if (method === 'POST') return await handleCreateComment(request, env, compId, ctx);
       }
       const compDetailMatch = /^\/v1\/comps\/([A-Za-z0-9._-]{1,80})$/.exec(pathname);

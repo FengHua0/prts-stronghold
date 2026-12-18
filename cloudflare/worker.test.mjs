@@ -81,7 +81,7 @@ test('manifest returns an empty typed target and rejects invalid selectors', asy
   const { send } = fixture();
   const response = await send('/v1/manifest.json?product=stronghold');
   assert.equal(response.status, 200);
-  assert.equal(response.headers.get('Cache-Control'), 'public, max-age=15, s-maxage=15, must-revalidate');
+  assert.equal(response.headers.get('Cache-Control'), 'public, max-age=300, s-maxage=300, stale-while-revalidate=600');
   assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
   const bust = await send('/v1/manifest.json?product=stronghold&_t=123456');
   assert.equal(bust.status, 200);
@@ -141,7 +141,7 @@ test('native-specific UI selection publishes only the public manifest and falls 
     for (const nv of [...versions, '2.1.0', 'toString', '']) {
       const response = await send(`/v1/manifest.json?product=stronghold${nv ? '&native=' + nv : ''}`);
       assert.equal(response.status, 200);
-      assert.equal(response.headers.get('Cache-Control'), 'public, max-age=15, s-maxage=15, must-revalidate');
+      assert.equal(response.headers.get('Cache-Control'), 'public, max-age=300, s-maxage=300, stale-while-revalidate=600');
       assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
       assert.deepEqual(await response.json(), { ...empty, updatedAt, ui: versions.includes(nv) ? uiByNative[nv] : fallback });
     }
@@ -2215,6 +2215,36 @@ test('Round 2A security & concurrency: moderation bypasses, private cache header
     })),
   );
   assert.ok(concurrentCommentVotes.every(r => r.status === 200));
+
+  const authorVote = await send(`/v1/comments/${rootCommentId}/vote`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${u1.token}` },
+    body: JSON.stringify({ kind: 'upvote' }),
+  });
+  assert.equal(authorVote.status, 200);
+
+  // Comp comments stay private on legacy guest URLs; only the explicit guest key is public.
+  const legacyGuestComments = await send(`/v1/comps/${createdComp.id}/comments`);
+  assert.equal(legacyGuestComments.status, 200);
+  assert.equal(legacyGuestComments.headers.get('Cache-Control'), 'private, no-store');
+  assert.equal(legacyGuestComments.headers.get('Vary'), 'Authorization');
+  const explicitGuestComments = await send(`/v1/comps/${createdComp.id}/comments?guest=1`);
+  assert.equal(explicitGuestComments.status, 200);
+  assert.equal(explicitGuestComments.headers.get('Cache-Control'), 'public, max-age=60, s-maxage=120, stale-while-revalidate=300');
+  assert.equal(explicitGuestComments.headers.get('Vary'), 'Authorization');
+  const explicitGuestItems = (await explicitGuestComments.json()).items;
+  const explicitGuestItem = explicitGuestItems.find(c => c.id === rootCommentId);
+  assert.equal(explicitGuestItem.isMine, false);
+  assert.equal(explicitGuestItem.viewerLiked, false);
+  const authenticatedGuestComments = await send(`/v1/comps/${createdComp.id}/comments?guest=1`, {
+    headers: { Authorization: `Bearer ${u1.token}` },
+  });
+  assert.equal(authenticatedGuestComments.status, 200);
+  assert.equal(authenticatedGuestComments.headers.get('Cache-Control'), 'private, no-store');
+  assert.equal(authenticatedGuestComments.headers.get('Vary'), 'Authorization');
+  const authenticatedGuestItem = (await authenticatedGuestComments.json()).items.find(c => c.id === rootCommentId);
+  assert.equal(authenticatedGuestItem.isMine, true);
+  assert.equal(authenticatedGuestItem.viewerLiked, true);
 
   // 5. 3-level flattened reply nickname update + profile no-op + rate limit + season cache invalidation on comment delete
   const reply1 = await (await send(`/v1/comps/${createdComp.id}/comments`, {
