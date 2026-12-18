@@ -1,0 +1,7 @@
+{
+  "width": 2400, "height": 1080, "left": 115, "right": 115,
+  "cutoutLeft": 80, "cutoutRight": 0, "cutoutMode": -1, "cutoutMarginPct": -1, "rotation": 1,
+  "uiScale": 93, "leftLocked": 1, "leftUiScale": 93, "detectedLeftUiScale": 0, "leftCal": [12, -9, 103],
+  "shopLocked": 0, "shopUiScale": 93, "detectedShopUiScale": 97, "shopLeft": 31, "shopRight": 67,
+  "shopCal": [-11, 4, 99]
+}

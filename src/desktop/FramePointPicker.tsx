@@ -1,6 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import { useEffect, useState } from 'react';
-import { fitFramePoints, frameBoxes, visibleCalibration, type FramePoint, type PickGrid } from './framePointFit';
+import { fitFramePoints, frameBoxes, frameDraftPatch, visibleCalibration, type FrameFits, type FramePoint, type PickGrid } from './framePointFit';
 import { DEFAULT_COMPANION_CALIBRATION, DEFAULT_SHOP_CALIBRATION, type CompanionCalibration } from './shopOverlayGeometry';
 import { getGameOverlayBridge, type CalibrationTarget, type GameOverlayPrefsPatch } from './shopTargetStore';
 import './framePicker.css';
@@ -20,12 +20,15 @@ export function FramePointPicker({
   // 人数、槽数与基准按本次取点冻结，下一轮的推送不能移动已核对的草稿。
   const [grids, setGrids] = useState({ left, shop });
   const [target, setTarget] = useState(initialTarget);
-  const [draft, setDraft] = useState(() => ({
+  const [initial] = useState(() => ({
     left: visibleCalibration(left, initialLeft), shop: visibleCalibration(shop, initialShop),
   }));
+  const [fits, setFits] = useState<FrameFits>({});
   const [first, setFirst] = useState<FramePoint | null>(null);
-  const [message, setMessage] = useState(() => draft.left !== initialLeft || draft.shop !== initialShop
+  const [message, setMessage] = useState(() => initial.left !== initialLeft || initial.shop !== initialShop
     ? '已拉回屏内，可直接两点重定' : '');
+  const draft = frameDraftPatch(target, initial, fits, first);
+  const error = fits.left === null ? '请重新点选左框' : fits.shop === null ? '请重新点选商店框' : '';
   const grid = grids[target];
   const isLeft = target === 'left';
   const prompt = isLeft ? (first ? '点最下头像中心' : '点最上头像中心')
@@ -39,12 +42,8 @@ export function FramePointPicker({
     } catch { setMessage('校准未完成，请重试'); }
   };
   useEffect(() => {
-    void send({
-      pickAction: 'draft', pickTarget: target, pickPartial: first !== null,
-      companionOffsetX: draft.left.offsetX, companionOffsetY: draft.left.offsetY, companionScale: draft.left.scale,
-      shopOffsetX: draft.shop.offsetX, shopOffsetY: draft.shop.offsetY, shopScale: draft.shop.scale,
-    });
-  }, [pickId, target, first, draft]);
+    void send(draft);
+  }, [pickId, target, first, fits]);
   useEffect(() => {
     if (!message) return;
     const timer = window.setTimeout(() => setMessage(''), 2500);
@@ -60,9 +59,13 @@ export function FramePointPicker({
     if (!first) { setFirst(point); setMessage(''); return; }
     const fit = fitFramePoints(grid, first, point);
     setFirst(null);
-    if (!fit) { setMessage('点位不符，请核对数量'); return; }
+    if (!fit) {
+      setFits({ ...fits, [target]: null });
+      setMessage('点位不符，请核对数量');
+      return;
+    }
     const safe = visibleCalibration(grid, fit);
-    setDraft({ ...draft, [target]: safe });
+    setFits({ ...fits, [target]: safe });
     setMessage(safe === fit ? '已套准，可重新点选' : '已拉回屏内，可直接两点重定');
   };
   return (
@@ -77,15 +80,16 @@ export function FramePointPicker({
             select();
             const count = grid.count === (isLeft ? 4 : 6) ? (isLeft ? 2 : 4) : grid.count + 1;
             setGrids({ ...grids, [target]: { ...grid, count } });
+            if (fits[target]) setFits({ ...fits, [target]: null });
           }}>{grid.count}{isLeft ? '人' : '槽'} ▸</button>
-          <button type="button" className="go-pick-save" disabled={!!first}
+          <button type="button" className="go-pick-save" disabled={draft.pickPartial}
             onClick={() => void send({ pickAction: 'finish', confirmStandard: true })}>完成锁定</button>
           <button type="button" onClick={() => void send({ pickAction: 'reset' })}>重置默认</button>
           <button type="button" onClick={() => void send({ pickTarget: null })}>取消</button>
         </div>
-        <span className="go-pick-status" role="status">{message || prompt}</span>
+        <span className="go-pick-status" role="status">{message || (first ? prompt : error || prompt)}</span>
       </div>
-      {(['left', 'shop'] as const).map(key => frameBoxes(grids[key], draft[key]).map((box, i) => (
+      {(['left', 'shop'] as const).map(key => frameBoxes(grids[key], fits[key] ?? initial[key]).map((box, i) => (
         <div key={key + i} className="go-pick-box" data-frame={key}
           style={{ left: box.x, top: box.y, width: box.width, height: box.height,
             color: key === 'left' ? 'var(--go-comp-sec)' : 'var(--go-key-accent)' }}>{i + 1}</div>

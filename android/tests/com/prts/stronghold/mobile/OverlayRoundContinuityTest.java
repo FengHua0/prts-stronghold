@@ -114,13 +114,13 @@ public final class OverlayRoundContinuityTest {
     private static void testOverlayGeometry() {
         int[][] screens = {
             // 宽、高、安全边距、左框 x/y、行距、第一张商店卡 x/y/宽/高
-            {1920,1080,0,150,207,126,180,774,233,295},
-            {2000,899,97,222,172,105,454,644,194,246},
-            {2400,1080,115,265,207,126,545,774,233,295},
-            {2520,1080,175,325,207,126,605,774,233,295},
+            {1920,1080,0,150,207,126,191,774,233,295},
+            {2000,899,97,222,172,105,464,644,194,246},
+            {2400,1080,115,265,207,126,556,774,233,295},
+            {2520,1080,175,325,207,126,616,774,233,295},
             // 平板 16:10 (excessY=160 -> +80) 与 4:3 (excessY=384 -> +192) 自动居中补偿
-            {2560,1600,0,200,356,168,240,1192,311,393},
-            {2048,1536,0,160,413,135,192,1209,249,315}
+            {2560,1600,0,200,356,168,255,1192,311,393},
+            {2048,1536,0,160,413,135,204,1209,249,315}
         };
         for (int[] row : screens) {
             AndroidOverlayGeometry.ScreenLayout layout = AndroidOverlayGeometry.computeScreenLayout(row[0], row[1], 0, 0, -1);
@@ -1454,6 +1454,16 @@ public final class OverlayRoundContinuityTest {
         check(cmOneSide.gameLeft == 108 && cmOneSide.gameW == 2400 - 108, "cutoutMode=1 honors left cutout only");
         AndroidOverlayGeometry.ScreenLayout cmSym = AndroidOverlayGeometry.computeScreenLayout(2400, 1080, 108, 0, -1, 3.0f, 0, 0, 2);
         check(cmSym.gameLeft == 115 && cmSym.gameW == 2400 - 230, "cutoutMode=2 forces symmetric inset");
+        for (int missing : new int[]{0, 1}) {
+            AndroidOverlayGeometry.ScreenLayout partial = AndroidOverlayGeometry.computeScreenLayout(
+                    2160, 1080, 120, 0, -1, 3f, missing == 0 ? -1 : 0, missing == 1 ? -1 : 0, -1);
+            check(partial.gameLeft == 120 && partial.gameW == 1920, "incomplete visual pair falls back symmetrically");
+        }
+        AndroidOverlayGeometry.ScreenLayout hd = AndroidOverlayGeometry.computeScreenLayout(1920, 1080, 0, 0, -1);
+        for (int i = 0; i < 6; i++) {
+            AndroidOverlayGeometry.RectInt r = AndroidOverlayGeometry.rawShopSlot(hd, i, AndroidOverlayGeometry.OverlayCalibration.DEFAULT);
+            check(r.x == 1406 - (5 - i) * 243, "100% PC slot anchor " + i);
+        }
 
         // 3. OverlayCalibration: 独立 UI 缩放 (90-100%)、左框 X/Y 与商店框 X/Y/缩放
         AndroidOverlayGeometry.ScreenLayout base2400 = AndroidOverlayGeometry.computeScreenLayout(2400, 1080, 0, 0, -1);
@@ -1585,7 +1595,7 @@ public final class OverlayRoundContinuityTest {
             }
             check(sameRect(slot(shown, 5), slot(pos.resolve(w, h, 80, 0, -1, 3, cal), 5)),
                     "closed, empty, covered and conflicting frames never reseat the stable shelf");
-            check(pos.lock(false), "confirmed position can be pinned");
+            check(pos.lock(false, shown), "confirmed position can be pinned");
             String saved = prefs.save();
             prefs = new OverlayCalibrationState();
             prefs.load(saved, cal, -1, false, null);
@@ -1614,16 +1624,18 @@ public final class OverlayRoundContinuityTest {
             check(pos.pin() == null && pos.fit() == wrong, "unlock learns a new shelf");
         }
         AndroidOverlayGeometry.ShopPosition manual = new AndroidOverlayGeometry.ShopPosition();
-        check(!manual.lock(false) && manual.lock(true), "standard geometry needs confirmation before locking");
+        AndroidOverlayGeometry.ShopLayout displayed = window.resolve(manual, -1, cal);
+        check(!manual.lock(false, displayed) && manual.lock(true, displayed), "standard geometry needs confirmation before locking");
         manual.hint(wrong);
         for (int i = 0; i < 4; i++) manual.observe(w, h, wrong, i * 240);
-        check(manual.fit() == null && manual.resolve(w, h, 80, 0, -1, 3, cal).layout.gameLeft == 115,
+        check(manual.fitScale() == 100 && manual.detectedScale() == 0 && manual.resolve(w, h, 80, 0, -1, 3, cal).layout.gameLeft == 115,
                 "lock before any sample blocks both board fallback and shelf learning");
         manual.unlock();
+        manual.resetAutomatic();
         manual.hint(new AndroidOverlayGeometry.HorizontalInsets(130, 75, 95, 15));
         check(manual.fit().shopLeft == 15 && manual.fit().rightInset == 75 && manual.fitScale() == 0,
                 "portrait hint positions the shelf provisionally");
-        check(!manual.lock(false) && !manual.locked(), "never pin a provisional shelf as a confirmed reading");
+        check(!manual.lock(false, window.resolve(manual, -1, cal)) && !manual.locked(), "never pin a provisional shelf as a confirmed reading");
     }
 
     private static void testShopVisibility() {
@@ -1653,6 +1665,7 @@ public final class OverlayRoundContinuityTest {
 
     private static void testShopBridge() {
         OverlayService.resetHudPrefsForTests();
+        OverlayService.selectCalibrationScreen(null, new OverlayCalibrationState.Screen(2400, 1080, 80, 0, 0, 0, 1, 3));
         check(!new JSONObject(OverlayService.getHudPrefsJson(null)).getBoolean("shopPositionLocked"), "default unlocked");
         OverlayService.setCutoutMarginPct(null, 6);
         OverlayService.setOverlayCalibrationFromBridge(null, "{\"shopPositionLocked\":true,\"confirmStandard\":true}");
@@ -1667,8 +1680,17 @@ public final class OverlayRoundContinuityTest {
         OverlayService.setOverlayCalibrationFromBridge(null, "{\"cutoutMode\":-1}");
         prefs = new JSONObject(OverlayService.getHudPrefsJson(null));
         check(prefs.getInt("cutoutMarginPct") == -1 && prefs.getInt("calCutoutMode") == -1
-                && OverlayService.currentFitGeneration() != before && prefs.getBoolean("shopPositionLocked"),
+                && OverlayService.currentFitGeneration() != before && !prefs.getBoolean("shopPositionLocked")
+                && prefs.getBoolean("canUndoShop") && prefs.getString("calibrationNotice").contains("解除"),
                 "explicit auto clears legacy margin even if cutout mode was already auto");
+        OverlayService.setOverlayCalibrationFromBridge(null, "{\"undoCalibration\":\"shop\"}");
+        prefs = new JSONObject(OverlayService.getHudPrefsJson(null));
+        check(prefs.getBoolean("shopPositionLocked") && prefs.getInt("autoInsetRight") == 144, "undo restores the 6% physical pin");
+        OverlayService.setCutoutMarginPct(null, 4);
+        prefs = new JSONObject(OverlayService.getHudPrefsJson(null));
+        check(!prefs.getBoolean("shopPositionLocked") && prefs.getBoolean("canUndoShop"), "legacy margin bridge also unlocks");
+        OverlayService.setCutoutMarginPct(null, -1);
+        OverlayService.setOverlayCalibrationFromBridge(null, "{\"undoCalibration\":\"shop\"}");
         long locked = OverlayService.currentFitGeneration();
         OverlayService.setOverlayCalibrationFromBridge(null, "{\"shopPositionLocked\":false}");
         AndroidOverlayGeometry.HorizontalInsets fit = new AndroidOverlayGeometry.HorizontalInsets(31, 67, 90, 31);
@@ -1690,9 +1712,14 @@ public final class OverlayRoundContinuityTest {
         current = OverlayService.currentFitGeneration();
         OverlayService.setOverlayCalibrationFromBridge(null, "{\"uiScalePct\":95}");
         prefs = new JSONObject(OverlayService.getHudPrefsJson(null));
-        check(prefs.getBoolean("shopPositionLocked") && !prefs.getBoolean("autoInsetLocked") && prefs.getInt("calUiScale") == 95
+        check(!prefs.getBoolean("shopPositionLocked") && prefs.getBoolean("canUndoShop")
+                && !prefs.getBoolean("autoInsetLocked") && prefs.getInt("calUiScale") == 95
                 && prefs.getInt("calShopX") == -11 && prefs.getInt("calLeftX") == 13 && current != OverlayService.currentFitGeneration(),
-                "UI scale rebases the lock without deleting manual offsets");
+                "UI scale releases the lock without deleting manual offsets");
+        OverlayService.setOverlayCalibrationFromBridge(null, "{\"undoCalibration\":\"shop\"}");
+        prefs = new JSONObject(OverlayService.getHudPrefsJson(null));
+        check(prefs.getBoolean("shopPositionLocked") && prefs.getInt("shopFitScale") == 90 && prefs.getInt("calUiScale") == 95,
+                "restored lock retains its own effective scale");
         OverlayService.resetHudPrefsForTests();
     }
 
@@ -1700,16 +1727,17 @@ public final class OverlayRoundContinuityTest {
         for (int yy = y; yy < y+h; yy++) for (int xx = x; xx < x+w; xx++) buf.putInt(yy*stride + xx*4, color);
     }
 
-    private static void testAmbiguousShop(int pct) {
+    private static void testAmbiguousShop(int pct, int price) {
         int w = 2000, h = 1125, stride = w*4 + 64;
         java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(stride*h);
         float base = h/1080f, k = base*pct/90f;
-        int x = Math.round(w - 459*k - 72*(k-base)), y = Math.round(h - 272*k - 36*(k-base));
+        float pitch = 220*k - 13*(k-base);
+        int x = Math.round(w - 459*k - 36*(k-base)), y = Math.round(h - 272*k - 36*(k-base));
         // Adjacent grids share the dark headers, card interiors and controls,
         // but only one lines up with the three unobstructed price tags.
         paint(buf, stride, x - Math.round(790*k), y + Math.round(72*k), Math.round(1000*k), Math.round(140*k), 0x737373ff);
         for (int i = 1; i <= 3; i++) {
-            paint(buf, stride, x + Math.round((102 - i*220)*k), y + Math.round(10*k), Math.round(7*k), Math.round(18*k), 0xeeb020ff);
+            paint(buf, stride, x + Math.round((price - 3)*k - i*pitch), y + Math.round(10*k), Math.round(7*k), Math.round(18*k), 0xeeb020ff);
         }
         int control = x + Math.round(228*k);
         paint(buf, stride, control + Math.round(20*k), h - Math.round(70*k), Math.round(85*k), Math.round(18*k), 0xeeeeeeff);
@@ -1718,7 +1746,7 @@ public final class OverlayRoundContinuityTest {
         AndroidOverlayGeometry.ShopProbe probe = AndroidOverlayGeometry.probeShop(buf, w, h, stride, 4, null, 0);
         AndroidOverlayGeometry.HorizontalInsets shop = probe.anchor;
         check(probe.alignedPrices && shop != null && shop.uiScale == pct && shop.rightInset == 0,
-                "Price grid " + pct + " got " + (shop == null ? "none" : shop.uiScale));
+                "Price grid " + price + "/" + pct + " got " + (shop == null ? "none" : shop.uiScale));
         AndroidOverlayGeometry.ShopPosition shelf = new AndroidOverlayGeometry.ShopPosition();
         AndroidOverlayGeometry.HorizontalInsets old = new AndroidOverlayGeometry.HorizontalInsets(0, 0, pct == 90 ? 100 : 90, 0);
         for (int i = 0; i < 3; i++) shelf.observe(w, h, old, i * 240);
@@ -1733,14 +1761,26 @@ public final class OverlayRoundContinuityTest {
         AndroidOverlayGeometry.HorizontalInsets leftOnly = new AndroidOverlayGeometry.HorizontalInsets(80, 0, pct, 80);
         for (int i = 22; i < 33; i++) shelf.observe(w, h, leftOnly, i * 240, true);
         check(shelf.fit() == shop, "left-only motion cannot reseat the shelf");
-        check(shelf.lock(false), "price-confirmed shelf lock");
+        check(shelf.lock(false, shelf.resolve(w, h, 0, 0, -1, 3f, AndroidOverlayGeometry.OverlayCalibration.DEFAULT)),
+                "price-confirmed shelf lock");
+        AndroidOverlayGeometry.HorizontalInsets pinned = shelf.pin();
         for (int i = 33; i < 44; i++) shelf.observe(w, h, old, i * 240, true);
-        check(shelf.fit() == shop, "explicit lock ignores even strong price evidence");
+        check(shelf.fit() == pinned && pinned.uiScale == pct, "explicit lock ignores even strong price evidence");
+        if (pct == 100 && price == 155) {
+            paint(buf, stride, 0, y, x + Math.round(210*k), Math.round(40*k), 0x000000ff);
+            for (int slot = 0; slot < 4; slot++) {
+                int center = slot % 2 == 0 ? 155 : 105;
+                paint(buf, stride, x + Math.round((center - 3)*k - slot*pitch), y + Math.round(10*k),
+                        Math.round(7*k), Math.round(18*k), 0xeeb020ff);
+            }
+            probe = AndroidOverlayGeometry.probeShop(buf, w, h, stride, 4, null, 0);
+            check(probe.anchor != null && !probe.alignedPrices, "two new and two old price tags never form a row");
+        }
         if (pct == 90) {
             // Gold on the edge of a badge must not pull a UI 90 grid to 91.
             // Resample the same pixels, including the source and capture row padding.
             for (int slot = 0; slot < 4; slot++) {
-                int cx = x + Math.round((105 - slot * 220) * k), cy = y + Math.round(19 * k);
+                int cx = x + Math.round(price * k - slot * pitch), cy = y + Math.round(19 * k);
                 for (int dy = -16; dy <= 16; dy++) for (int dx = -16; dx <= 16; dx++) {
                     int d2 = dx * dx + dy * dy;
                     if (d2 >= 14 * 14 && d2 <= 16 * 16) buf.putInt((cy + dy) * stride + (cx + dx) * 4, 0xeeb020ff);
@@ -1774,9 +1814,9 @@ public final class OverlayRoundContinuityTest {
                 buf, buf.limit(), w, h, stride, 4, 0, 0, true);
         check(board != null && board.uiScale == 94, "portrait-biased foldable avatar fit");
         float k = unit * 94 / 90f;
-        int x = Math.round(w - 459*k - 72*(k-unit)), y = Math.round(h - 272*k - 36*(k-unit));
+        int x = Math.round(w - 459*k - 36*(k-unit)), y = Math.round(h - 272*k - 36*(k-unit));
         for (int slot = 0; slot < 4; slot++) {
-            int left = x - Math.round(slot*220*k);
+            int left = x - Math.round(slot * (220*k - 13*(k-unit)));
             paint(buf, stride, left, y, Math.round(210*k), Math.round(248*k), 0x969696ff);
             paint(buf, stride, left + Math.round(20*k), y + Math.round(20*k), Math.round(44*k), Math.round(48*k), 0x141414ff);
             paint(buf, stride, left + Math.round(92*k), y, Math.round(26*k), Math.round(36*k), 0x121212ff);
@@ -1812,9 +1852,9 @@ public final class OverlayRoundContinuityTest {
             check(AndroidOverlayGeometry.detectShopAnchor(buf, w, h, stride, 4, null, 0) == null,
                     "Closed shop cannot change shelf scale");
             float k = pct / 90f;
-            int x = Math.round(w - 459*k - 72*(k-1)), y = Math.round(h - 272*k - 36*(k-1));
+            int x = Math.round(w - 459*k - 36*(k-1)), y = Math.round(h - 272*k - 36*(k-1));
             for (int i = 0; i < 4; i++) {
-                int xx = x - Math.round(i*220*k);
+                int xx = x - Math.round(i * (220*k - 13*(k-1)));
                 paint(buf, stride, xx, y, Math.round(210*k), Math.round(248*k), 0x969696ff);
                 paint(buf, stride, xx + Math.round(20*k), y + Math.round(20*k), Math.round(44*k), Math.round(48*k), 0x141414ff);
             }
@@ -1827,7 +1867,8 @@ public final class OverlayRoundContinuityTest {
             paint(buf, stride, 0, y, control - 2, h - y, 0x343434ff);
             AndroidOverlayGeometry.ShopProbe sold = AndroidOverlayGeometry.probeShop(buf, w, h, stride, 4, null, 0);
             check(sold.controls && sold.anchor == null, "sold cards leave visibility evidence but no new geometry");
-            testAmbiguousShop(pct);
+            testAmbiguousShop(pct, 155);
+            testAmbiguousShop(pct, 105);
         }
     }
 

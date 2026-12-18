@@ -372,9 +372,10 @@ public final class OverlayVisibilityRulesTest {
 
     static void paintShopShelf(ByteBuffer buf, int stride, int w, int h, int rightInset, float base,
                                        int uiScalePct, int liveCards, int emptySlots, boolean bgra) {
-        float sc = base * uiScalePct / 90f;
-        float x = (w - rightInset) - 459f * sc - 72f * (sc - base);
-        float y = h - 272f * sc - 36f * (sc - base);
+        float k = uiScalePct / 90f, sc = base * k, anchor = (k - 1f) * base;
+        float x = AndroidOverlayGeometry.lastShopX(w - rightInset, sc, anchor);
+        float pitch = AndroidOverlayGeometry.shopPitch(sc, anchor);
+        float y = h - 272f * sc - 36f * anchor;
         int ctrlX = Math.round(x + 228f * sc);
         // Wallet dark pill + gold coin
         fillRect(buf, stride, w, h, ctrlX, Math.round(y), ctrlX + Math.round(182 * sc), Math.round(y + 42 * sc), 12, 14, 18, bgra);
@@ -386,7 +387,7 @@ public final class OverlayVisibilityRulesTest {
             ctrlX + Math.round(98 * sc), h - Math.round(46 * sc), 228, 230, 232, bgra);
 
         for (int slot = 0; slot < Math.min(4, liveCards + emptySlots); slot++) {
-            int sx = Math.round(x - slot * 220f * sc);
+            int sx = Math.round(x - slot * pitch);
             if (slot < liveCards) {
                 fillRect(buf, stride, w, h, sx, Math.round(y), sx + Math.round(210 * sc), Math.round(y + 248 * sc), 130, 134, 142, bgra);
                 fillRect(buf, stride, w, h, sx + Math.round(18 * sc), Math.round(y + 18 * sc),
@@ -398,9 +399,33 @@ public final class OverlayVisibilityRulesTest {
         }
     }
 
+    private static void testFullScalePairs(OverlayVisibilityRules rules) {
+        int w = 1920, h = 1080, stride = w * 4;
+        ByteBuffer buf = ByteBuffer.allocate(stride * h);
+        paintCheckerTextures(buf, stride, w, h, 150, 136, 106, 26, false);
+        paintExitDoor(buf, stride, w, h, 0, 1, false);
+        paintShopShelf(buf, stride, w, h, 0, 1, 100, 3, 0, false);
+        // 独立的 1080p 实坐标，阶数亮字靠右，旧网格向左偏移后采不到。
+        for (int x : new int[]{920, 1163, 1406}) {
+            fillRect(buf, stride, w, h, x + 150, 774, x + 190, 809, 14, 16, 18, false);
+            fillRect(buf, stride, w, h, x + 168, 778, x + 177, 798, 235, 178, 36, false);
+            if (x != 920) fillRect(buf, stride, w, h, x + 45, 795, x + 51, 807, 236, 236, 236, false);
+        }
+        OverlayFrameVisibility.FrameVerdict partial = OverlayFrameVisibility.evaluateRgbaFrame(
+                buf, buf.limit(), w, h, stride, 4, 0, 0, 0, 0, false, false, 100, rules);
+        check(partial.shopControlsPresent && !partial.shopAllowed && !partial.shopAlignedPrices,
+                "three prices but only two paired tier glyphs");
+        fillRect(buf, stride, w, h, 965, 795, 971, 807, 236, 236, 236, false);
+        OverlayFrameVisibility.FrameVerdict full = OverlayFrameVisibility.evaluateRgbaFrame(
+                buf, buf.limit(), w, h, stride, 4, 0, 0, 0, 0, false, false, 100, rules);
+        check(full.shopAllowed && full.shopAlignedPrices && full.shopAnchor.uiScale == 100,
+                "three paired V3.1 badges identify the 100% grid");
+    }
+
     private static void testShopStructure() throws Exception {
         for (OverlayVisibilityRules rules : new OverlayVisibilityRules[]{OverlayVisibilityRules.defaults(),
                 OverlayVisibilityRules.loadFromFile(new File("public/" + OverlayVisibilityRules.ASSET_PATH))}) {
+            testFullScalePairs(rules);
             for (int[] layout : new int[][]{{1920,1080,0,0}, {1920,1280,0,0}, {2400,1080,120,120}, {2400,1080,120,0}}) {
                 int w = layout[0], h = layout[1], stride = w * 4, inset = layout[2], right = layout[3];
                 ByteBuffer buf = ByteBuffer.allocate(stride * h);

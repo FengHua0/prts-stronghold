@@ -1,5 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { register } from 'node:module';
 import test from 'node:test';
 import { createElement } from 'react';
@@ -1152,7 +1153,7 @@ test('安卓 HUD 增量保留两框微调，识别比例、已锁标准和撤销
   assert.equal(calibrationFrame(waiting, 'left', false).status, '打开悬浮窗');
 });
 
-test('安卓框位状态：手动 UI 优先于识别，锁定显示有效基准，不混入单框微调', () => {
+test('安卓框位状态：未锁时手动 UI 优先，撤销恢复的锁使用独立物理基准', () => {
   const manual = parseHudPrefsJson({ ...hudSnapshot, calUiScale: 93, leftFitScale: 90, shopFitScale: 95 });
   const auto = parseHudPrefsJson({ calUiScale: 100 }, manual.theme, manual);
   const locks = { leftPositionLocked: true, shopPositionLocked: true };
@@ -1161,7 +1162,7 @@ test('安卓框位状态：手动 UI 优先于识别，锁定显示有效基准�
   for (const [target, fit] of [['left', 90], ['shop', 95]] as const) {
     assert.equal(calibrationFrame(manual, target, true).status, '手动缩放 · 93%');
     assert.equal(calibrationFrame(manual, target, true).fit, fit);
-    assert.equal(calibrationFrame(manualLocked, target, true).status, '已锁定 · 93%');
+    assert.equal(calibrationFrame(manualLocked, target, true).status, `已锁定 · ${fit}%`);
     assert.equal(calibrationFrame(auto, target, true).status, `自动对齐 · ${fit}%`);
     assert.equal(calibrationFrame(autoLocked, target, true).status, `已锁定 · ${fit}%`);
   }
@@ -1354,9 +1355,32 @@ test('安卓两版描框库与实时页只有单个校准入口，主应用保�
     assert.match(main, /重置默认/);
     assert.match(main, /<details[^>]*><summary[^>]*>屏距微调/);
     assert.doesNotMatch(main, /确认全部重置|试框|授权画面/);
-    const locked = render({ ...hudSnapshot, leftPositionLocked: true, leftFitScale: 0, calibrationReady: false }, true);
-    assert.match(locked, />已锁<\/em>/);
+    assert.match(main, />撤销左框调整<\/button>/);
+    assert.doesNotMatch(main, />撤销商店调整<\/button>/);
+    for (const [leftPositionLocked, shopPositionLocked, label] of [
+      [false, false, '自动'], [true, false, '仅左锁'], [false, true, '仅店锁'], [true, true, '已锁'],
+    ] as const) {
+      const raw = { ...hudSnapshot, leftPositionLocked, shopPositionLocked, leftFitScale: 0, calibrationReady: false };
+      const entry = renderToStaticMarkup(createElement(OverlayCutoutControls, {
+        ...parseHudPrefsJson(raw), onUpdateCalibration() {},
+      }));
+      for (const html of [render(raw, true), entry]) assert.ok(html.includes(`>${label}</em>`), label);
+    }
   }
+});
+
+test('原生 Android 校准诊断与导出白名单共用样例，不把标准锁当成视觉识别', async () => {
+  const { diagnosticDocument } = await import('../shared/OverlayDiagnosticButton');
+  const raw = JSON.parse(readFileSync(new URL('../../android/tests/com/prts/stronghold/mobile/overlay-diagnostic.json', import.meta.url), 'utf8'));
+  const html = diagnosticDocument({ ...raw, path: 'private-path', playerName: 'private-name' }, true);
+  for (const text of ['画面 2400 × 1080', '左右边距 115 / 115 px', '挖孔左右边距 80 / 0 px', '挖孔模式 -1',
+    '手动边距 自动', '旋转 1', '全局缩放 93%', '左框锁定 是', '左框基准 93%', '左框微调 X 12 / Y -9 / 103%',
+    '商店锁定 否', '商店基准 93%', '商店检测 97%', '商店左右边距 31 / 67 px', '商店微调 X -11 / Y 4 / 99%']) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.doesNotMatch(html, /左框检测|private-/);
+  const invalid = diagnosticDocument({ ...raw, rotation: 4, leftLocked: true, shopCal: [0, -121, 100] }, true);
+  assert.doesNotMatch(invalid, /旋转|左框锁定|商店微调/);
 });
 
 test('两版安卓校准不单列授权入口，渲染不触发系统授权', async () => {

@@ -79,16 +79,51 @@ public final class DeviceScreenMatrixTest {
 
     public static void main(String[] args) throws Exception {
         rules = OverlayVisibilityRules.loadFromFile(new File("public/" + OverlayVisibilityRules.ASSET_PATH));
+        standardShopGrid();
         int capacity = 0;
         for (Device d : DEVICES) capacity = Math.max(capacity, (d.w * 4 + 32) * d.h);
         ByteBuffer frame = ByteBuffer.allocate(capacity);
         for (Device d : DEVICES) for (int rotation : new int[]{Surface.ROTATION_90, Surface.ROTATION_270}) {
+            withoutCapture(d, rotation);
             for (int mode = 0; mode < 4; mode++) scene(d, rotation, mode, frame);
         }
         check(resolveVisualRight(500, 0, 0, 280, 0, 88, 24) == 280, "maximum inset");
         check(resolveVisualRight(86, 0, 0, 280, 88, 0, 24) == 0, "cutout-only exception");
         System.out.println("DeviceScreenMatrix: " + DEVICES.length + " profiles, " + scenes + " scenes, "
                 + grids + " grids, " + picks + " round trips, " + checks + " checks passed");
+    }
+
+    private static void standardShopGrid() {
+        scenario = "1920x1080 standard shop";
+        ScreenLayout layout = computeScreenLayout(1920, 1080, 0, 0, -1);
+        int[] full = {191, 434, 677, 920, 1163, 1406};
+        int[] small = {361, 581, 801, 1021, 1241, 1461};
+        OverlayCalibration ui90 = OverlayCalibration.DEFAULT.withDetectedScale(90);
+        for (int i = 0; i < 6; i++) {
+            RectInt a = computeShopSlotRect(layout, i), b = computeShopSlotRect(layout, i, ui90);
+            check(a.x == full[i] && a.y == 774 && a.width == 233 && a.height == 295, "100% slot " + i);
+            check(b.x == small[i] && b.y == 808 && b.width == 210 && b.height == 262, "90% slot " + i);
+        }
+    }
+
+    private static void withoutCapture(Device d, int rotation) {
+        scenario = d.name + " rotation=" + rotation + " no capture";
+        int l = rotation == Surface.ROTATION_90 ? d.cut : 0, r = d.cut - l;
+        int inset = resolveHorizontalInset(d.w, d.h, l, r, -1);
+        ScreenLayout auto = computeScreenLayout(d.w, d.h, l, r, -1, 3f, -1, -1, -1);
+        ScreenLayout flipped = computeScreenLayout(d.w, d.h, r, l, -1, 3f, -1, -1, -1);
+        check(auto.gameLeft == inset && auto.gameW == d.w - 2 * inset, "automatic symmetric fallback");
+        for (int slot = 0; slot < 6; slot++) {
+            RectInt a = computeShopSlotRect(auto, slot), b = computeShopSlotRect(flipped, slot);
+            check(a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height, "rotation drift");
+        }
+        ScreenLayout one = computeScreenLayout(d.w, d.h, l, r, -1, 3f, 31, 53, 1);
+        check(one.gameLeft == l && one.gameW == d.w - d.cut, "explicit cutout side");
+        ScreenLayout both = computeScreenLayout(d.w, d.h, l, r, -1, 3f, 31, 53, 2);
+        check(both.gameLeft == inset && both.gameW == auto.gameW, "forced symmetry ignores visual fit");
+        ScreenLayout edge = computeScreenLayout(d.w, d.h, l, r, -1, 3f, 31, 53, 0);
+        check(edge.gameLeft == 0 && edge.gameW == d.w, "edge to edge");
+        for (ScreenLayout layout : new ScreenLayout[]{auto, one, both, edge}) grid(layout, 4, 6, OverlayCalibration.DEFAULT);
     }
 
     private static void scene(Device d, int rotation, int mode, ByteBuffer buf) {
@@ -183,7 +218,7 @@ public final class DeviceScreenMatrixTest {
 
     private static void roundTrip(ScreenLayout l, int count, boolean left) {
         OverlayCalibration target = OverlayCalibration.DEFAULT.withGroup(left, 16, -12, left ? 105 : 96);
-        OverlayPointPick pick = new OverlayPointPick(left, count, new ShopLayout(l, OverlayCalibration.DEFAULT), Position.STANDARD, 0);
+        OverlayPointPick pick = new OverlayPointPick(left, count, new ShopLayout(l, OverlayCalibration.DEFAULT), 0);
         RectInt a = left ? leftCompanionAvatarRect(l, 0, count, target) : computeShopSlotRect(l, 6 - count, target);
         RectInt b = left ? leftCompanionAvatarRect(l, count - 1, count, target) : computeShopSlotRect(l, 5, target);
         pick.tap(a.x + (left ? a.width / 2f : 0), a.y + (left ? a.height / 2f : 0));

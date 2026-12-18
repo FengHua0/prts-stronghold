@@ -853,9 +853,9 @@ final class OverlayFrameVisibility {
             variance = squares / n - mean * mean;
         }
 
-        boolean level(float x, float y, float sc, float height, int left, int contrast) {
+        boolean level(float x, float y, float sc, float pitch, float height, int left, int contrast) {
             for (int slots = 4; slots <= 6; slots++) {
-                float start = Math.max(left + 6, x - ((slots - 1) * 220 + 160) * sc) + 24 * sc;
+                float start = Math.max(left + 6, x - (slots - 1) * pitch - 160 * sc) + 24 * sc;
                 sample(start, y + .22f * height, 102 * sc, .42f * height, 12, 10);
                 if (bright < 27 || saturation > 34 || min > 80 || max < 160 || variance < 400) continue;
                 float upper = mean;
@@ -884,9 +884,10 @@ final class OverlayFrameVisibility {
             float base = Math.min(Math.max(1, w - left - right) / 1920f, h / 1080f);
             if (base <= 0f) continue;
             for (int pct = 100; pct >= 90; pct--) {
-                float sc = base * pct / 90f;
-                float x = (w - right) - 459f * sc - 72f * (sc - base);
-                float y = h - 272f * sc - 36f * (sc - base);
+                float k = pct / 90f, sc = base * k, anchor = (k - 1f) * base;
+                float x = AndroidOverlayGeometry.lastShopX(w - right, sc, anchor);
+                float pitch = AndroidOverlayGeometry.shopPitch(sc, anchor);
+                float y = h - 272f * sc - 36f * anchor;
                 int gold = 0, dark = 0, bright = 0, grey = 0;
                 for (int iy = 0; iy < 8; iy++) {
                     for (int ix = 0; ix < 18; ix++) {
@@ -926,10 +927,10 @@ final class OverlayFrameVisibility {
                 boolean illustrated = grey < cfg.collapseGreyMin;
                 if (illustrated && (grey * 4 < cfg.collapseGreyMin * 3 || gold < cfg.walletGoldMin * 4)) continue;
 
-                boolean level = region.level(x, y, sc, 262 * sc + 36 * (sc - base), left, cfg.levelContrastMin);
+                boolean level = region.level(x, y, sc, pitch, 262 * sc + 36 * anchor, left, cfg.levelContrastMin);
                 int visSlots = 0, keyed = 0, prices = 0, free = 0, strongSlots = 0;
                 for (int slot = 0; slot < 4; slot++) {
-                    float cx = x - slot * 220 * sc;
+                    float cx = x - slot * pitch;
                     // V3.1 双角配对；免费青色 0 缺左上阶数时须另有卡头或升级按钮。
                     region.sample(cx + (cfg.priceOffsetV31 - 12) * sc, y, 24 * sc, 24 * sc, 8, 8);
                     boolean badge = (region.gold >= 4 && region.dark >= 13)

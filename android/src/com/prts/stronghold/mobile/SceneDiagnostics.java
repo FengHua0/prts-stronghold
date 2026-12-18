@@ -7,6 +7,7 @@ import java.util.ArrayDeque;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /** Local-only, fixed-size telemetry. Never retain MediaProjection buffers or text. */
@@ -95,30 +96,27 @@ final class SceneDiagnostics {
         sampledAt = now;
     }
 
-    static String export(Context context) {
+    // 原生分享和 WebView 共用白名单；窗口身份、左栏变更只留在本地诊断环。
+    static JSONObject export(Context context) throws JSONException {
         int w = OverlayService.getFullScreenWidth(), h = OverlayService.getFullScreenHeight();
         long session = OverlayService.currentFitGeneration();
         boolean active = CovenantScanService.hasActiveProjection();
-        try {
-            JSONObject out = new JSONObject().put("width", w).put("height", h)
-                    .put("windows", recentWindows())
-                    .put("leftChanges", recentLeft())
-                    .put("captureHealth", CovenantScanService.captureHealth())
-                    .put("density", context.getResources().getDisplayMetrics().densityDpi)
-                    .put("left", OverlayService.captureCutout(w, false)).put("right", OverlayService.captureCutout(w, true));
-            synchronized (SceneDiagnostics.class) {
-                if (active && generation == session) {
-                    JSONArray rows = new JSONArray();
-                    for (int n : events) {
-                        JSONArray row = new JSONArray();
-                        for (int i=5; i>=0; i--) row.put((n >> i) & 1);
-                        rows.put(row);
-                    }
-                    out.put("events", rows);
-                    if (SystemClock.elapsedRealtime() - sampledAt < 1800) out.put("lightMap", lightMap);
+        JSONObject out = new JSONObject().put("width", w).put("height", h)
+                .put("captureHealth", CovenantScanService.captureHealth())
+                .put("density", context.getResources().getDisplayMetrics().densityDpi)
+                .put("left", OverlayService.captureCutout(w, false)).put("right", OverlayService.captureCutout(w, true));
+        synchronized (SceneDiagnostics.class) {
+            if (active && generation == session) {
+                JSONArray rows = new JSONArray();
+                for (int n : events) {
+                    JSONArray row = new JSONArray();
+                    for (int i=5; i>=0; i--) row.put((n >> i) & 1);
+                    rows.put(row);
                 }
+                out.put("events", rows);
+                if (SystemClock.elapsedRealtime() - sampledAt < 1800) out.put("lightMap", lightMap);
             }
-            return out.toString();
-        } catch (Exception ignored) { return "{}"; }
+        }
+        return out;
     }
 }

@@ -1,5 +1,6 @@
 package com.prts.stronghold.mobile;
 
+import com.prts.stronghold.mobile.AndroidOverlayGeometry.StandardPin;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.Iterator;
@@ -10,6 +11,7 @@ final class OverlayCalibrationState {
     private static final String UNBOUND = "unbound";
     private JSONObject profiles = new JSONObject();
     private String screen = UNBOUND;
+    Screen display;
     private Group undoLeft, undoShop;
     final AndroidOverlayGeometry.Position left = new AndroidOverlayGeometry.Position();
     final AndroidOverlayGeometry.ShopPosition shop = new AndroidOverlayGeometry.ShopPosition();
@@ -33,6 +35,10 @@ final class OverlayCalibrationState {
         boolean sameLayout(Screen other) {
             return other != null && w == other.w && h == other.h && left == other.left && right == other.right
                     && top == other.top && bottom == other.bottom && rotation == other.rotation && density == other.density;
+        }
+        AndroidOverlayGeometry.ShopLayout resolve(AndroidOverlayGeometry.Position position, int margin,
+                AndroidOverlayGeometry.OverlayCalibration cal) {
+            return position.resolve(w, h, left, right, margin, density, cal);
         }
     }
 
@@ -77,8 +83,7 @@ final class OverlayCalibrationState {
         if (best != null) profiles.put(key, new JSONObject(best.toString()));
     }
 
-    // A group and its single undo slot never include global settings, the other
-    // group, provisional visual readings, player counts or shop contents.
+    // 旧标准锁的基准只用于解算该组，不回写全局偏好。
     private static final class Group {
         final int x, y, scale;
         final AndroidOverlayGeometry.HorizontalInsets pin;
@@ -88,12 +93,18 @@ final class OverlayCalibrationState {
         JSONObject json() throws JSONException {
             JSONObject value = new JSONObject().put("x", x).put("y", y).put("scale", scale);
             if (pin != null) value.put("fit", pin.uiScale).put("l", pin.leftInset).put("r", pin.rightInset);
+            if (pin instanceof StandardPin) {
+                StandardPin base = (StandardPin) pin;
+                value.put("baseMargin", base.margin).put("baseMode", base.mode).put("baseUi", base.ui);
+            }
             return value;
         }
-        static Group read(JSONObject obj, int width) {
+        static Group read(JSONObject obj, int width, StandardPin original) {
             if (obj == null) return null;
             int fit = obj.optInt("fit", -1);
-            AndroidOverlayGeometry.HorizontalInsets pin = fit == 0 ? AndroidOverlayGeometry.Position.STANDARD
+            AndroidOverlayGeometry.HorizontalInsets pin = fit == 0
+                    ? new StandardPin(obj.optInt("baseMargin", original.margin), obj.optInt("baseMode", original.mode),
+                            obj.optInt("baseUi", original.ui))
                     : checkedPin(width, obj.optInt("l", -1), obj.optInt("r", -1), fit);
             return new Group(obj.optInt("x"), obj.optInt("y"), obj.optInt("scale", 100), pin);
         }
@@ -134,7 +145,7 @@ final class OverlayCalibrationState {
         } catch (JSONException ignored) { /* Still have the original, untouched preferences. */ }
         cal = old;
         margin = oldMargin;
-        if (shopLocked && oldBase == null) shop.restore(AndroidOverlayGeometry.Position.STANDARD);
+        if (shopLocked && oldBase == null) shop.restore(standardPin());
         if (shopLocked && oldBase != null) {
             // R4: w/h/cutL/cutR/margin/mode/ui:left:right:pct. Never import
             // those pixels on a different screen just because it opened first.
@@ -170,10 +181,11 @@ final class OverlayCalibrationState {
         if (!prefix.isEmpty()) try { width = Integer.parseInt(prefix.split("[x/]")[0]); } catch (NumberFormatException ignored) {}
         cal = new AndroidOverlayGeometry.OverlayCalibration(value.optInt("ui", 100), 0, 0, 0, 0, 100, value.optInt("cutout", -1));
         margin = Math.max(-1, Math.min(12, value.optInt("margin", -1)));
-        restore(true, Group.read(value.optJSONObject("left"), width));
-        restore(false, Group.read(value.optJSONObject("shop"), width));
-        undoLeft = Group.read(value.optJSONObject("undoLeft"), width);
-        undoShop = Group.read(value.optJSONObject("undoShop"), width);
+        StandardPin original = standardPin();
+        restore(true, Group.read(value.optJSONObject("left"), width, original));
+        restore(false, Group.read(value.optJSONObject("shop"), width, original));
+        undoLeft = Group.read(value.optJSONObject("undoLeft"), width, original);
+        undoShop = Group.read(value.optJSONObject("undoShop"), width, original);
         notice = "";
         revision++;
     }
@@ -181,7 +193,9 @@ final class OverlayCalibrationState {
     boolean select(Screen next) throws JSONException {
         // A phone's portrait app edits the last usable screen (or the unbound
         // first-run settings). Never invent an environment from fallback sizes.
-        if (!next.usable() || screen.equals(next.key())) return false;
+        if (!next.usable()) return false;
+        display = next;
+        if (screen.equals(next.key())) return materializeLegacyPins();
         migrate(next.key());
         store();
         if (!profiles.has(next.key()) && profiles.has(UNBOUND)
@@ -190,6 +204,36 @@ final class OverlayCalibrationState {
             profiles.remove("legacyFor");
         }
         open(next.key());
+        materializeLegacyPins();
+        return true;
+    }
+
+    private StandardPin standardPin() {
+        return margin == -1 && cal.cutoutMode == -1 && cal.uiScalePct == 100
+                ? AndroidOverlayGeometry.Position.STANDARD : new StandardPin(margin, cal.cutoutMode, cal.uiScalePct);
+    }
+
+    private AndroidOverlayGeometry.HorizontalInsets materialize(AndroidOverlayGeometry.HorizontalInsets pin) {
+        StandardPin base = (StandardPin) pin;
+        AndroidOverlayGeometry.OverlayCalibration original =
+                new AndroidOverlayGeometry.OverlayCalibration(base.ui, 0, 0, 0, 0, 100, base.mode);
+        return display.resolve(new AndroidOverlayGeometry.Position(), base.margin, original).physicalBase();
+    }
+
+    private boolean materializeLegacyPins() {
+        boolean changed = false;
+        if (left.pin() instanceof StandardPin) { left.restore(materialize(left.pin())); changed = true; }
+        if (shop.pin() instanceof StandardPin) { shop.restore(materialize(shop.pin())); changed = true; }
+        if (undoLeft != null && undoLeft.pin instanceof StandardPin) {
+            undoLeft = new Group(undoLeft.x, undoLeft.y, undoLeft.scale, materialize(undoLeft.pin));
+            changed = true;
+        }
+        if (undoShop != null && undoShop.pin instanceof StandardPin) {
+            undoShop = new Group(undoShop.x, undoShop.y, undoShop.scale, materialize(undoShop.pin));
+            changed = true;
+        }
+        if (!changed) return false;
+        revision++;
         return true;
     }
 
@@ -200,13 +244,19 @@ final class OverlayCalibrationState {
         revision++;
     }
 
-    private void patchGroup(boolean isLeft, JSONObject obj) {
+    private void patchGroup(boolean isLeft, JSONObject obj, boolean baseChanged) {
         String prefix = isLeft ? "left" : "shop", lock = prefix + "PositionLocked";
         Group before = group(isLeft);
         AndroidOverlayGeometry.Position pos = isLeft ? left : shop;
-        if (obj.optBoolean(lock, pos.locked()) != pos.locked()) {
+        if (baseChanged && pos.locked()) {
+            pos.restore(null);
+            notice = "屏距或缩放已改变，位置锁已解除，可撤销";
+        } else if (obj.optBoolean(lock, pos.locked()) != pos.locked()) {
             if (pos.locked()) pos.unlock();
-            else if (!pos.lock(Boolean.TRUE.equals(obj.opt("confirmStandard")))) {
+            else if (display == null) {
+                notice = "请在可见的游戏画面中锁定";
+                return;
+            } else if (!pos.lock(Boolean.TRUE.equals(obj.opt("confirmStandard")), display.resolve(pos, margin, cal))) {
                 notice = (isLeft ? "左框" : "商店") + (pos.fitScale() > 0 ? "识别已更新，请重新确认" : "尚未识别，请先确认标准位置");
                 return;
             }
@@ -257,26 +307,31 @@ final class OverlayCalibrationState {
             cal = new AndroidOverlayGeometry.OverlayCalibration(obj.optInt("uiScalePct", prev.uiScalePct), prev.leftOffsetXRef,
                     prev.leftOffsetYRef, prev.leftScalePct, prev.shopOffsetXRef, prev.shopOffsetYRef,
                     prev.shopScalePct, obj.optInt("cutoutMode", prev.cutoutMode));
-            if (prev.uiScalePct != cal.uiScalePct || prev.cutoutMode != cal.cutoutMode || prevMargin != margin) {
+            boolean baseChanged = prev.uiScalePct != cal.uiScalePct || prev.cutoutMode != cal.cutoutMode || prevMargin != margin;
+            if (baseChanged) {
                 resetAutomatic();
                 revision++;
             }
-            patchGroup(true, obj);
-            patchGroup(false, obj);
+            patchGroup(true, obj, baseChanged);
+            patchGroup(false, obj, baseChanged);
         }
         return before != revision;
     }
 
-    boolean confirmSession(OverlayPointPick board, OverlayPointPick shelf, boolean reset) {
+    boolean confirmSession(OverlayPointPick board, OverlayPointPick shelf, boolean selectedLeft, boolean reset) {
         if (!board.left || shelf.left || board.revision != revision || shelf.revision != revision
-                || board.hasFirst() || shelf.hasFirst()) return false;
+                || !board.ready() || !shelf.ready()) return false;
         if (reset) {
             margin = -1;
             cal = new AndroidOverlayGeometry.OverlayCalibration(100, cal.leftOffsetXRef, cal.leftOffsetYRef,
                     cal.leftScalePct, cal.shopOffsetXRef, cal.shopOffsetYRef, cal.shopScalePct, -1);
         }
-        applyPick(board);
-        applyPick(shelf);
+        if (!reset && !board.edited() && !shelf.edited()) {
+            applyPick(selectedLeft ? board : shelf);
+        } else {
+            if (reset || board.edited()) applyPick(board);
+            if (reset || shelf.edited()) applyPick(shelf);
+        }
         notice = "";
         return true;
     }

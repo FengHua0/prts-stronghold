@@ -3160,7 +3160,9 @@ test('设置窗和 HUD 跟随原生锁定回执，取点未完成时仍可重置
       state, compact, onState: () => assert.fail('mount must not edit calibration'),
     }));
     assert.match(render(base), />自动</);
-    assert.match(render({ ...base, shopPositionLocked: true }), />已锁</);
+    assert.match(render({ ...base, shopPositionLocked: true }), />仅店锁</);
+    assert.match(render({ ...base, companionPositionLocked: true }), />仅左锁</);
+    assert.match(render({ ...base, companionPositionLocked: true, shopPositionLocked: true }), />已锁</);
     const active = { ...base, pickTarget: 'shop' as const, pickId: 1, pickDraft: {
       companionOffsetX: 0, companionOffsetY: 0, companionScale: 100, shopOffsetX: 2, shopOffsetY: -6, shopScale: 98,
     } };
@@ -3267,6 +3269,40 @@ test('两点校准反解与最终绘制同源，含 2–4 人、4–6 槽、中�
         }
       }
     }
+  }
+});
+
+test('点选草稿只标记成功拟合的组；第二点失败后不能跨组提交上一次的补偿倍率', async () => {
+  const { fitFramePoints, frameBoxes, frameDraftPatch } = await import('./framePointFit');
+  const initial = { left: { offsetX: 12, offsetY: -5, scale: 98 }, shop: { offsetX: 0, offsetY: 0, scale: 100 } };
+  const insets = { locked: true, left: 0, right: 0, physicalLeft: 0, physicalRight: 0, uiScale: 90 };
+  const grid = { width: 1920, height: 1080, count: 6, uiScale: 90, target: 'shop' as const, theme: 'closure' as const, insets };
+  const boxes = frameBoxes(grid, { ...initial.shop, scale: 111 });
+  const a = boxes[0], last = boxes[5];
+  const b = { x: last.x + last.width, y: last.y + last.height };
+  assert.deepEqual(frameDraftPatch('shop', initial, {}, null).pickTargets, []);
+  assert.equal(frameDraftPatch('shop', initial, {}, a).pickPartial, true);
+  const shop = fitFramePoints(grid, a, b);
+  assert.ok(shop);
+  const valid = frameDraftPatch('shop', initial, { shop }, null);
+  assert.deepEqual(valid.pickTargets, ['shop']);
+  assert.equal(valid.pickPartial, false);
+  assert.equal(valid.shopScale, 111);
+  const failed = fitFramePoints(grid, a, { ...b, y: a.y });
+  for (const target of ['shop', 'left'] as const) {
+    const patch = frameDraftPatch(target, initial, { shop: failed, left: initial.left }, null);
+    assert.equal(patch.pickPartial, true);
+    assert.deepEqual(patch.pickTargets, ['left']);
+    assert.equal(patch.shopScale, 100);
+  }
+  assert.deepEqual(frameDraftPatch('left', initial, { shop, left: initial.left }, null).pickTargets, ['left', 'shop']);
+  for (const [configured, effective] of [[90, 90], [96, 96], [100, 90]]) {
+    const scale = resolveOverlayEnvelopeUiScale({ prefs: { ...DEFAULT_SHOP_OVERLAY_PREFS, uiScale: configured },
+      payload: buildDemoOverlayPayload(100) });
+    assert.ok(scale);
+    const uiScale = resolveOverlayUiScale(scale, insets);
+    assert.equal(uiScale, effective);
+    if (configured === 100) assert.deepEqual(frameBoxes({ ...grid, uiScale }, shop), boxes);
   }
 });
 
@@ -3507,4 +3543,39 @@ test('脱敏诊断只保留边界内的数值、亮度块与最近 16 条状态'
   assert.doesNotMatch(doc, /private-id|-1 /);
   const invalid = diagnosticDocument({ width: 999999, events: [[1, 1, 1, 1, 1, attack]], lightMap: attack }, false);
   assert.doesNotMatch(invalid, /private-id|999999|<i style/);
+  assert.doesNotMatch(doc + invalid, /框位与校准|商店锁定|黑边裁切|挖孔模式/);
+});
+
+test('诊断按平台校验裁切、锁基准、检测、微调与挖孔枚举，缺字段和非法类型直接省略', async () => {
+  const { diagnosticDocument } = await import('../shared/OverlayDiagnosticButton');
+  const geometry = {
+    rawWidth: 1920, rawHeight: 1200, trimActive: 1, dipWidth: 960, dipHeight: 540,
+    uiScale: 100, leftLocked: 0, shopLocked: 1, leftUiScale: 97, shopUiScale: 90, shopLeft: 60, shopRight: 60,
+    detectedLeftUiScale: 97, detectedShopUiScale: 100, leftCal: [-120, 4, 85], shopCal: [8, 120, 115],
+    cutoutLeft: 102, cutoutRight: 0, cutoutMode: -1, cutoutMarginPct: 12, rotation: 3,
+  };
+  const pc = diagnosticDocument(geometry, false);
+  for (const text of ['原始画面 1920 × 1200 px', '绘制尺寸 960 × 540 DIP', '黑边裁切 是', '全局缩放 100%',
+    '左框锁定 否', '左框基准 97%', '左框检测 97%', '左框微调 X -120 / Y 4 / 85%',
+    '商店锁定 是', '商店基准 90%', '商店检测 100%', '商店左右边距 60 / 60 px', '商店微调 X 8 / Y 120 / 115%']) {
+    assert.ok(pc.includes(text), text);
+  }
+  assert.doesNotMatch(pc, /挖孔|旋转/);
+  const mobile = diagnosticDocument(geometry, true);
+  assert.match(mobile, /挖孔左右边距 102 \/ 0 px.*挖孔模式 -1.*手动边距 12%.*旋转 3/);
+  assert.doesNotMatch(mobile, /黑边裁切|原始画面/);
+  const attack = '<script>private-id</script>';
+  const invalid = {
+    rawWidth: 0, rawHeight: 1080, dipWidth: 65536, dipHeight: 500, trimActive: 2, uiScale: 89,
+    leftLocked: '1', shopLocked: -1, leftUiScale: 100.1, shopUiScale: 101,
+    shopLeft: attack, shopRight: 0, detectedLeftUiScale: '90', detectedShopUiScale: 0,
+    leftCal: [-121, 1, 100], shopCal: [0, attack, 115], cutoutLeft: -1, cutoutRight: 1,
+    cutoutMode: 3, cutoutMarginPct: 13, rotation: 4, title: attack, path: attack,
+  };
+  for (const platform of [true, false]) {
+    assert.doesNotMatch(diagnosticDocument(invalid, platform), /private-id|框位与校准/);
+    for (const leftCal of [[1, 2, 116], [0, 0, 84], [0, 0, 100, attack], [1, 2], [1.2, 0, 100], attack]) {
+      assert.doesNotMatch(diagnosticDocument({ leftCal }, platform), /private-id|框位与校准/);
+    }
+  }
 });

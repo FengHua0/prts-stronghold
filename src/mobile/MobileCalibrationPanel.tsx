@@ -45,13 +45,15 @@ function CutoutControls({
 function CalibrationEntry({ sheet, onClick, calibration, diagnostics, expanded }: MobileCalibrationProps & {
   sheet?: boolean; onClick: () => void; expanded?: boolean;
 }) {
-  const locked = calibration?.leftPositionLocked || calibration?.shopPositionLocked;
+  const left = calibration?.leftPositionLocked;
+  const shop = calibration?.shopPositionLocked;
+  const label = left ? (shop ? '已锁' : '仅左锁') : (shop ? '仅店锁' : '自动');
   return (
     <>
       <button type="button" className={sheet ? 'm-shop-cutout-btn is-adjust' : 'm-ov-shop-lib-btn'}
         aria-expanded={expanded} disabled={!!diagnostics?.calibrationPick}
         data-testid={sheet ? 'mobile-shop-cal-toggle' : 'mobile-hud-calibration'} onClick={onClick}>校准框位</button>
-      <em className={`m-ov-cal-state-pill${locked ? ' is-locked' : ''}`}>{locked ? '已锁' : '自动'}</em>
+      <em className={`m-ov-cal-state-pill${left || shop ? ' is-locked' : ''}`}>{label}</em>
     </>
   );
 }
@@ -107,6 +109,10 @@ export function MobileCalibrationPanel(props: MobileCalibrationProps & {
             <summary className="m-shop-cal-adv-summary">屏距微调</summary>
             <div className="m-shop-cal-adv-body">
               <CutoutControls {...props} />
+              {diagnostics?.canUndoLeft && <button type="button" className="m-shop-cutout-btn"
+                onClick={() => update({ undoCalibration: 'left' })}>撤销左框调整</button>}
+              {diagnostics?.canUndoShop && <button type="button" className="m-shop-cutout-btn"
+                onClick={() => update({ undoCalibration: 'shop' })}>撤销商店调整</button>}
               <OverlayDiagnosticButton className="m-shop-cutout-btn" />
             </div>
           </details>

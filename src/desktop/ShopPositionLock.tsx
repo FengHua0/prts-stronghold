@@ -26,6 +26,9 @@ export function FrameSessionControls({ state, compact, onState }: {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const active = !!state?.pickTarget;
+  const lockLabel = state?.companionPositionLocked
+    ? state.shopPositionLocked ? '已锁' : '仅左锁'
+    : state?.shopPositionLocked ? '仅店锁' : '自动';
   const failed = state?.blockingReason === 'watcher-failed';
   const label = state?.blockingReason === 'minimized' ? '游戏已最小化'
     : state?.clientSource === 'none' ? '等待游戏窗口'
@@ -61,7 +64,7 @@ export function FrameSessionControls({ state, compact, onState }: {
           {failed ? '重试探测' : '校准框位'}
         </button>
       )}
-      <span role="status">{error || (active ? label : state?.companionPositionLocked || state?.shopPositionLocked ? '已锁' : '自动')}</span>
+      <span role="status">{error || (active ? label : lockLabel)}</span>
     </div>
   );
 }

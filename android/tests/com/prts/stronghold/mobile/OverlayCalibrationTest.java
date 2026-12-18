@@ -1,8 +1,12 @@
 package com.prts.stronghold.mobile;
 
-import com.prts.stronghold.mobile.AndroidOverlayGeometry.HorizontalInsets;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
+import android.content.res.Resources;
+import android.util.DisplayMetrics;
 import android.view.MotionEvent;
 import android.view.WindowManager;
+import com.prts.stronghold.mobile.AndroidOverlayGeometry.HorizontalInsets;
 import com.prts.stronghold.mobile.AndroidOverlayGeometry.OverlayCalibration;
 import com.prts.stronghold.mobile.AndroidOverlayGeometry.Position;
 import com.prts.stronghold.mobile.AndroidOverlayGeometry.RectInt;
@@ -13,6 +17,9 @@ import com.prts.stronghold.mobile.BattleCaptureState.SeatLeakRow;
 import com.prts.stronghold.mobile.BattleCaptureState.ShopGoodSnapshot;
 import com.prts.stronghold.mobile.BattleCaptureState.TelemetrySnapshot;
 import com.prts.stronghold.mobile.OverlayCalibrationState.Screen;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
 import org.json.JSONObject;
@@ -31,8 +38,11 @@ public final class OverlayCalibrationTest {
         bridge();
         migration();
         canonicalProfiles();
+        portraitLegacyUndo();
         firstFrameConfirmation();
         independentLocks();
+        physicalPins();
+        diagnostics();
         for (Screen screen : Arrays.asList(PHONE, FOLD, new Screen(2670, 1200, 0, 0, 0, 0, 1, 3),
                 new Screen(2750, 1260, 126, 0, 0, 0, 1, 3), new Screen(2000, 1125, 0, 0, 0, 0, 3, 2))) {
             for (int n = 2; n <= 4; n++) {
@@ -69,7 +79,10 @@ public final class OverlayCalibrationTest {
         check(!p.getBoolean("leftPositionLocked") && !p.getBoolean("shopPositionLocked")
                 && !p.getString("calibrationNotice").isEmpty(), "neither group silently pins fallback");
         p = patch("{\"leftPositionLocked\":true,\"confirmStandard\":true}");
-        check(p.getBoolean("leftPositionLocked") && p.getInt("leftFitScale") == 0 && !p.getBoolean("shopPositionLocked"), "explicit standard");
+        check(!p.getBoolean("leftPositionLocked"), "no empty lock without a measured screen");
+        OverlayService.selectCalibrationScreen(null, PHONE);
+        p = patch("{\"leftPositionLocked\":true,\"confirmStandard\":true}");
+        check(p.getBoolean("leftPositionLocked") && p.getInt("leftFitScale") == 100 && !p.getBoolean("shopPositionLocked"), "explicit standard");
         p = patch("{\"resetCalibration\":\"left\"}");
         check(!p.getBoolean("leftPositionLocked") && p.getInt("calLeftScale") == 100 && p.getInt("calLeftX") == 0
                 && p.getInt("calShopScale") == 85, "single-group reset");
@@ -120,8 +133,8 @@ public final class OverlayCalibrationTest {
         state.load(null, old, 6, true, null);
         state = restart(state);
         state.select(PHONE);
-        check(state.margin == 6 && state.shop.locked() && state.shop.fitScale() == 0 && state.cal.leftOffsetXRef == 13,
-                "legacy manual position without visual sample");
+        check(state.margin == 6 && state.shop.locked() && state.shop.fitScale() == 100 && state.cal.leftOffsetXRef == 13
+                && state.shop.pin().leftInset == 144 && state.shop.pin().rightInset == 144, "legacy standard materialized on first display");
         check(AndroidOverlayGeometry.matchesDisplay(1599, 1920, FOLD.w, FOLD.h)
                 && AndroidOverlayGeometry.scaleDetectedInsetsToScreen(1599, 1920, FOLD.w, FOLD.h,
                     new HorizontalInsets(40, 0, 93, 0)).leftInset == 45, "safe portrait-biased downsample");
@@ -147,6 +160,9 @@ public final class OverlayCalibrationTest {
         check(state.left.fitScale() == 96 && state.left.fit().rightInset == 24 && state.shop.locked()
                 && state.cal.leftOffsetXRef == 8 && state.cal.shopOffsetYRef == -5 && state.margin == 3,
                 "empty last rotation does not shadow the calibrated one");
+        check(state.select(PHONE) && state.shop.pin().uiScale == 100 && state.shop.pin().leftInset == 72
+                && state.shop.pin().rightInset == 72 && state.cal.shopOffsetYRef == -5, "legacy fit=0 uses saved margin once");
+        check(!state.select(PHONE) && restart(state).shop.fitScale() == 100, "materialized pin survives restart");
         check(state.select(FOLD) && "2176x1812".equals(FOLD.key()) && state.cal.shopOffsetXRef == -9
                 && !state.left.locked(), "migrate inactive inner canvas on selection");
         check(!state.select(new Screen(2176, 1812, 0, 32, 0, 0, 3, 3)), "inner canvas rotates without losing profile");
@@ -162,6 +178,42 @@ public final class OverlayCalibrationTest {
         state = new OverlayCalibrationState();
         state.load(saved.toString(), OverlayCalibration.DEFAULT, -1, false, null);
         check(state.cal.shopOffsetYRef == 6, "last wins between equally calibrated rotations");
+    }
+
+    private static void portraitLegacyUndo() throws Exception {
+        Screen portrait = new Screen(1080, 2400, 0, 0, 80, 0, 0, 3);
+        JSONObject profile = new JSONObject().put("margin", 3)
+                .put("left", new JSONObject().put("fit", 0).put("x", 9))
+                .put("shop", new JSONObject().put("fit", 0).put("y", -5));
+        JSONObject saved = new JSONObject().put("last", PHONE.key()).put(PHONE.key(), profile);
+        OverlayCalibrationState state = new OverlayCalibrationState();
+        state.load(saved.toString(), OverlayCalibration.DEFAULT, -1, false, null);
+        check(!state.select(portrait) && state.display == null, "portrait cannot materialize legacy pins");
+        check(state.patch(new JSONObject().put("cutoutMarginPct", 6)) && !state.left.locked() && !state.shop.locked(),
+                "changing 3% to 6% in portrait releases both legacy locks");
+        state = restart(state);
+        state.select(PHONE);
+        check(state.patch(new JSONObject().put("undoCalibration", "left"))
+                && PHONE.resolve(state.left, state.margin, state.cal).layout.gameLeft == 72
+                && PHONE.resolve(state.shop, state.margin, state.cal).layout.gameLeft == 144,
+                "undo left restores 3% without changing the unlocked shop's 6%");
+        check(state.patch(new JSONObject().put("undoCalibration", "shop")) && state.margin == 6
+                && state.shop.pin().rightInset == 72 && state.left.pin().leftInset == 72
+                && state.cal.leftOffsetXRef == 9 && state.cal.shopOffsetYRef == -5,
+                "both 2400x1080 legacy locks restore 72px, not 144px");
+
+        profile.put("margin", -1).put("cutout", 1).put("ui", 93);
+        state = new OverlayCalibrationState();
+        state.load(saved.toString(), OverlayCalibration.DEFAULT, -1, false, null);
+        state.patch(new JSONObject().put("cutoutMode", 0).put("uiScalePct", 98));
+        state.patch(new JSONObject().put("undoCalibration", "shop"));
+        state = restart(state);
+        state.select(PHONE);
+        state.patch(new JSONObject().put("undoCalibration", "left"));
+        for (Position pos : new Position[]{state.left, state.shop}) {
+            check(pos.fitScale() == 93 && pos.pin().leftInset == 80 && pos.pin().rightInset == 0,
+                    "undo before or after selection uses the original asymmetric layout and scale");
+        }
     }
 
     private static void firstFrameConfirmation() throws Exception {
@@ -202,17 +254,23 @@ public final class OverlayCalibrationTest {
         check(!state.patch(new JSONObject().put("leftPositionLocked", true).put("leftScalePct", 110))
                 && state.cal.leftScalePct == 100, "rejected lock never applies bundled tweaks");
         state.left.acceptBoard(new HorizontalInsets(120, 10));
-        check(!state.left.lock(false), "exit-only hint is not a scale");
+        check(!state.patch(new JSONObject().put("leftPositionLocked", true)), "exit-only hint is not a scale");
         state.left.acceptBoard(new HorizontalInsets(120, 10, 92, 0));
-        check(!state.left.lock(true), "late standard confirmation cannot lock a different fit");
+        check(!state.patch(new JSONObject().put("leftPositionLocked", true).put("confirmStandard", true)),
+                "late standard confirmation cannot lock a different fit");
         state.patch(new JSONObject().put("leftPositionLocked", true).put("leftScalePct", 108));
         state.left.acceptBoard(new HorizontalInsets(12, 90, 100, 0));
         check(state.left.fitScale() == 92 && state.left.fit().leftInset == 120 && !state.shop.locked(), "independent left pin");
         for (int i = 0; i < 3; i++) state.shop.observe(2400, 1080, new HorizontalInsets(0, 32, 97, 0), i * 240);
         state.patch(new JSONObject().put("shopPositionLocked", true).put("shopOffsetXRef", 12));
         state.patch(new JSONObject().put("uiScalePct", 94));
+        check(!state.left.locked() && !state.shop.locked() && state.notice.contains("解除"), "scale change releases both pins");
         state = restart(state);
-        state.patch(new JSONObject().put("uiScalePct", 100));
+        state.select(PHONE);
+        state.patch(new JSONObject().put("undoCalibration", "left"));
+        check(state.left.locked() && !state.shop.locked() && PHONE.resolve(state.left, state.margin, state.cal).cal.uiScalePct == 92
+                && PHONE.resolve(state.shop, state.margin, state.cal).cal.uiScalePct == 94, "undo overrides global scale only for left");
+        state.patch(new JSONObject().put("undoCalibration", "shop"));
         check(state.left.fitScale() == 92 && state.shop.fitScale() == 97 && state.cal.leftScalePct == 108
                 && state.left.fit().leftInset == 120 && state.shop.fit().rightInset == 32, "scale round trip with restart");
         state.patch(new JSONObject().put("resetCalibration", "shop"));
@@ -227,6 +285,114 @@ public final class OverlayCalibrationTest {
         check(receipt.getInt("leftHintScale") == 92 && receipt.getInt("leftFitScale") == 0, "temporary scale after unlock is not a measurement");
         state.left.acceptBoard(new HorizontalInsets(51, 45, 99, 3));
         check(state.left.fitScale() == 99 && state.shop.fitScale() == 97, "unlock resumes one group");
+    }
+
+    private static void physicalPins() throws Exception {
+        Screen phone = new Screen(2160, 1080, 120, 0, 0, 0, 1, 3);
+        Screen flipped = new Screen(2160, 1080, 0, 120, 1, 0, 3, 3);
+        for (boolean left : new boolean[]{false, true}) {
+            OverlayCalibrationState state = new OverlayCalibrationState();
+            state.select(phone);
+            state.patch(new JSONObject().put("cutoutMode", 1).put("uiScalePct", 93));
+            ShopLayout live = phone.resolve(state.shop, state.margin, state.cal);
+            OverlayPointPick board = new OverlayPointPick(true, 4, phone.resolve(state.left, state.margin, state.cal), state.revision);
+            OverlayPointPick shelf = new OverlayPointPick(false, 5, live, state.revision);
+            check(state.confirmSession(board, shelf, left, false) && state.left.locked() == left && state.shop.locked() != left,
+                    "no taps lock only the selected group");
+            state = restart(state);
+            state.select(flipped);
+            Position pos = left ? state.left : state.shop;
+            HorizontalInsets pin = pos.pin();
+            check(pin.leftInset == 120 && pin.rightInset == 0 && pin.uiScale == 93, "no visual sample: store the effective asymmetric pin");
+            ShopLayout after = flipped.resolve(pos, state.margin, state.cal);
+            check(after.layout.gameLeft == 120 && after.layout.gameW == 2040 && after.cal.uiScalePct == 93,
+                    "rotation cannot reapply single-side mode over the pin");
+            check(!state.patch(new JSONObject().put("cutoutMode", 1).put("uiScalePct", 93)) && pos.locked(),
+                    "unchanged settings preserve the lock");
+            String target = left ? "left" : "shop";
+            for (JSONObject change : Arrays.asList(new JSONObject().put("cutoutMode", 0),
+                    new JSONObject().put("cutoutMarginPct", 6), new JSONObject().put("uiScalePct", 98))) {
+                check(state.patch(change) && !pos.locked() && state.notice.contains("解除"), "base change invalidates " + target);
+                check(state.patch(new JSONObject().put("undoCalibration", target)) && pos.locked(), "undo restores " + target);
+                HorizontalInsets restored = flipped.resolve(pos, state.margin, state.cal).physicalBase();
+                check(restored.leftInset == 120 && restored.rightInset == 0 && restored.uiScale == 93, "undo beats new global settings");
+            }
+        }
+        OverlayCalibrationState state = new OverlayCalibrationState();
+        state.select(phone);
+        state.patch(new JSONObject().put("cutoutMarginPct", 6).put("uiScalePct", 94));
+        state.patch(new JSONObject().put("shopPositionLocked", true).put("confirmStandard", true));
+        JSONObject saved = new JSONObject(state.save()).getJSONObject(phone.key()).getJSONObject("shop");
+        check(saved.getInt("fit") == 94 && saved.getInt("l") == 130 && saved.getInt("r") == 130,
+                "explicit standard lock stores manual margin and scale instead of fit=0");
+    }
+
+    private static final class DiagnosticResources extends Resources {
+        DisplayMetrics metrics;
+        DiagnosticResources() { super(null, null, null); }
+        @Override public DisplayMetrics getDisplayMetrics() { return metrics; }
+    }
+
+    private static final class DiagnosticContext extends ContextWrapper {
+        DiagnosticResources resources;
+        DiagnosticContext() { super(null); }
+        @Override public Resources getResources() { return resources; }
+        @Override public Object getSystemService(String name) { return null; }
+        @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+            return (SharedPreferences) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[]{SharedPreferences.class}, (proxy, method, args) -> args[1]);
+        }
+    }
+
+    private static DiagnosticContext diagnosticContext() throws Exception {
+        // SDK 的 android.jar 构造器均抛 Stub!，只在 JVM 夹具中跳过构造器。
+        Class<?> type = Class.forName("sun.misc.Unsafe");
+        java.lang.reflect.Field field = type.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        Object allocator = field.get(null);
+        java.lang.reflect.Method allocate = type.getMethod("allocateInstance", Class.class);
+        DiagnosticContext context = (DiagnosticContext) allocate.invoke(allocator, DiagnosticContext.class);
+        context.resources = (DiagnosticResources) allocate.invoke(allocator, DiagnosticResources.class);
+        context.resources.metrics = (DisplayMetrics) allocate.invoke(allocator, DisplayMetrics.class);
+        context.resources.metrics.densityDpi = 480;
+        return context;
+    }
+
+    private static void diagnostics() throws Exception {
+        OverlayService.resetHudPrefsForTests();
+        DiagnosticContext context = diagnosticContext();
+        OverlayService.getHudPrefsJson(context);
+        OverlayService.selectCalibrationScreen(null, PHONE);
+        patch("{\"uiScalePct\":93,\"leftOffsetXRef\":12,\"leftOffsetYRef\":-9,\"leftScalePct\":103,"
+                + "\"shopOffsetXRef\":-11,\"shopOffsetYRef\":4,\"shopScalePct\":99}");
+        patch("{\"leftPositionLocked\":true,\"confirmStandard\":true}");
+        AndroidOverlayGeometry.ShopProbe probe = new AndroidOverlayGeometry.ShopProbe();
+        probe.controls = true;
+        probe.anchor = new HorizontalInsets(31, 67, 97, 31);
+        for (int i = 0; i < 3; i++) OverlayService.recordShopProbe(OverlayService.currentFitGeneration(), PHONE.w, PHONE.h,
+                probe.anchor, true, false, probe, i * 240);
+        SceneDiagnostics.window("com.private.example", "PrivateActivity", true, OverlayOcclusion.OTHER);
+        SceneDiagnostics.leftWindow(100, OverlayService.LeftDecision.WINDOW_ERROR, "private-phase", 1, 4,
+                false, false, 1f, null);
+        check(SceneDiagnostics.recentWindows().toString().contains("com.private.example")
+                && SceneDiagnostics.recentLeft().toString().contains("private-phase"), "internal diagnostic rings populated");
+        String shared = OverlayService.diagnostic(context);
+        JSONObject geometry = new JSONObject(shared);
+        check(!geometry.has("windows") && !geometry.has("leftChanges") && !shared.contains("com.private.example")
+                && !shared.contains("PrivateActivity") && !shared.contains("private-phase"), "native share excludes private records");
+        JSONObject expected = new JSONObject(new String(Files.readAllBytes(Paths.get(
+                "android/tests/com/prts/stronghold/mobile/overlay-diagnostic.json")), StandardCharsets.UTF_8));
+        expected.put("density", 480).put("captureHealth", "inactive");
+        check(expected.similar(geometry), "native geometry matches the mobile export fixture: " + geometry);
+        patch("{\"shopPositionLocked\":true}");
+        geometry = new JSONObject(OverlayService.diagnostic(context));
+        check(geometry.getInt("shopLocked") == 1 && geometry.getInt("shopUiScale") == 93
+                && geometry.getInt("detectedShopUiScale") == 97, "lock the displayed manual scale, not the unmodified detection");
+        OverlayService.resetVisualFits();
+        geometry = new JSONObject(OverlayService.diagnostic(context));
+        check(geometry.getInt("detectedShopUiScale") == 0 && geometry.getInt("shopUiScale") == 93
+                && geometry.getInt("shopRight") == 67, "visual reset removes detection but keeps pin");
+        OverlayService.resetHudPrefsForTests();
     }
 
     private static void center(OverlayPointPick pick, RectInt r) { pick.tap(r.x + r.width / 2f, r.y + r.height / 2f); }
@@ -245,29 +411,30 @@ public final class OverlayCalibrationTest {
                 : AndroidOverlayGeometry.computeShopSlotRect(l, 6 - n, expected);
         RectInt bottom = left ? AndroidOverlayGeometry.leftCompanionAvatarRect(l, n - 1, n, expected)
                 : AndroidOverlayGeometry.computeShopSlotRect(l, 5, expected);
-        OverlayPointPick pick = new OverlayPointPick(left, n, base, fit, state.revision);
+        OverlayPointPick pick = new OverlayPointPick(left, n, base, state.revision);
         ShopLayout other = (left ? state.shop : state.left).resolve(s.w, s.h, s.left, s.right, -1, s.density, state.cal);
-        OverlayPointPick board = left ? pick : new OverlayPointPick(true, 4, other, Position.STANDARD, state.revision);
-        OverlayPointPick shelf = left ? new OverlayPointPick(false, 5, other, Position.STANDARD, state.revision) : pick;
+        OverlayPointPick board = left ? pick : new OverlayPointPick(true, 4, other, state.revision);
+        OverlayPointPick shelf = left ? new OverlayPointPick(false, 5, other, state.revision) : pick;
         String before = state.save();
         check(!pick.hasFirst() && pick.prompt().contains("1/2"), "clear first step");
         if (left) center(pick, top);
         else pick.tap(top.x, top.y);
-        check(pick.hasFirst() && pick.prompt().contains("2/2") && pick.preview() == null && !state.confirmSession(board, shelf, false),
+        check(pick.hasFirst() && pick.prompt().contains("2/2") && pick.preview() == null && !state.confirmSession(board, shelf, left, false),
                 "first point updates the prompt without saving");
         if (left) center(pick, bottom);
         else pick.tap(bottom.x + bottom.width, bottom.y + bottom.height);
         check(pick.preview() != null && pick.prompt().contains("已套准"), "preview remains editable: " + pick.prompt());
         check(before.equals(state.save()), "a preview is not a write");
-        check(state.confirmSession(board, shelf, false) && !state.confirmSession(board, shelf, false), "single-use commit after preview");
+        check(state.confirmSession(board, shelf, !left, false) && !state.confirmSession(board, shelf, left, false),
+                "single-use commit after switching tabs");
         check((left ? state.left : state.shop).fitScale() == 93, "pin uses original unadjusted fit");
         OverlayCalibration actual = pos.resolve(s.w, s.h, s.left, s.right, -1, s.density, state.cal).cal;
         RectInt drawn = left ? AndroidOverlayGeometry.leftCompanionAvatarRect(l, n - 1, n, actual)
                 : AndroidOverlayGeometry.computeShopSlotRect(l, 5, actual);
         check(Math.abs(drawn.x - bottom.x) <= 2 && Math.abs(drawn.y - bottom.y) <= 2 && Math.abs(drawn.width - bottom.width) <= 2,
                 "preview/live agree " + s.key() + " " + n);
-        check(state.left.locked() && state.shop.locked() && (left ? state.cal.shopOffsetYRef == 9 : state.cal.leftOffsetXRef == 11),
-                "other group locked with original adjustments");
+        check(state.left.locked() == left && state.shop.locked() != left && (left ? state.cal.shopOffsetYRef == 9 : state.cal.leftOffsetXRef == 11),
+                "untouched group keeps original adjustments and remains unlocked");
         state.patch(new JSONObject().put("undoCalibration", left ? "left" : "shop"));
         check(state.cal.leftOffsetXRef == 11 && state.cal.shopOffsetYRef == 9 && pos.locked(), "undo pick");
     }
@@ -276,8 +443,8 @@ public final class OverlayCalibrationTest {
         OverlayCalibrationState state = new OverlayCalibrationState();
         state.select(PHONE);
         ShopLayout base = state.left.resolve(2400, 1080, 80, 0, -1, 3, state.cal);
-        OverlayPointPick pick = new OverlayPointPick(true, 4, base, Position.STANDARD, state.revision);
-        OverlayPointPick shelf = new OverlayPointPick(false, 5, base, Position.STANDARD, state.revision);
+        OverlayPointPick pick = new OverlayPointPick(true, 4, base, state.revision);
+        OverlayPointPick shelf = new OverlayPointPick(false, 5, base, state.revision);
         String before = state.save();
         for (float[] pair : new float[][]{{170, 264, 170, 545}, {170, 264, 225, 642}, {170, 264, 170, 100}}) {
             pick.tap(pair[0], pair[1]); pick.tap(pair[2], pair[3]);
@@ -292,7 +459,7 @@ public final class OverlayCalibrationTest {
         center(pick, AndroidOverlayGeometry.leftCompanionAvatarRect(base.layout, 1, 2, base.cal));
         check(pick.preview() != null, "retry works after errors");
         state.select(FOLD);
-        check(!state.confirmSession(pick, shelf, false) && !state.left.locked() && !state.shop.locked(), "screen change invalidates stale draft");
+        check(!state.confirmSession(pick, shelf, true, false) && !state.left.locked() && !state.shop.locked(), "screen change invalidates stale draft");
     }
 
     private static void shopCornersAndGestures() throws Exception {
@@ -324,8 +491,8 @@ public final class OverlayCalibrationTest {
             OverlayCalibrationState state = new OverlayCalibrationState();
             state.select(PHONE);
             ShopLayout base = state.shop.resolve(2400, 1080, 80, 0, -1, 3, state.cal);
-            OverlayPointPick pick = new OverlayPointPick(false, 5, base, Position.STANDARD, state.revision);
-            OverlayPointPick board = new OverlayPointPick(true, 4, base, Position.STANDARD, state.revision);
+            OverlayPointPick pick = new OverlayPointPick(false, 5, base, state.revision);
+            OverlayPointPick board = new OverlayPointPick(true, 4, base, state.revision);
             String before = state.save();
             check(pick.prompt().contains("卡槽1左上角"), "shop asks for outer corner");
             pick.tap(20, 20);
@@ -356,9 +523,17 @@ public final class OverlayCalibrationTest {
             pick.tap(b.x + b.width, b.y + b.height);
             check(pick.preview() != null && !state.shop.locked(), "valid corners create an unsaved preview");
             pick.tap(0, 0);
-            check(pick.hasFirst() && !state.confirmSession(board, pick, false), "third tap starts a new pair; no partial write");
+            check(pick.hasFirst() && !state.confirmSession(board, pick, false, false), "third tap starts a new pair; no partial write");
+            pick.tap(4, 4);
             pick.retry();
-            check(state.confirmSession(board, pick, false) && !state.confirmSession(board, pick, false), "only one write");
+            check(pick.failed() && !pick.edited() && pick.preview() == null && !state.confirmSession(board, pick, true, false)
+                    && before.equals(state.save()), "failed second tap clears the previous draft even after switching tabs");
+            pick.tap(a.x, a.y);
+            pick.tap(b.x + b.width, b.y + b.height);
+            check(pick.ready() && state.confirmSession(board, pick, false, false) && !state.confirmSession(board, pick, false, false),
+                    "only one write after successful retry");
+            check(!state.left.locked() && state.shop.pin().leftInset == 115 && state.shop.pin().rightInset == 115
+                    && state.shop.pin().uiScale == 100, "manual shop pick pins only visible shop geometry");
             for (int slot = 1; slot <= 5; slot++) {
                 RectInt expected = AndroidOverlayGeometry.computeShopSlotRect(base.layout, slot, target);
                 RectInt actual = AndroidOverlayGeometry.computeShopSlotRect(base.layout, slot, state.cal);
@@ -367,11 +542,11 @@ public final class OverlayCalibrationTest {
             }
             state.patch(new JSONObject().put("undoCalibration", "shop"));
             check(!state.shop.locked() && state.cal.isDefault(), "undo restores both geometry and lock");
-            OverlayPointPick stale = new OverlayPointPick(false, 5, base, Position.STANDARD, state.revision);
-            board = new OverlayPointPick(true, 4, base, Position.STANDARD, state.revision);
+            OverlayPointPick stale = new OverlayPointPick(false, 5, base, state.revision);
+            board = new OverlayPointPick(true, 4, base, state.revision);
             stale.tap(a.x, a.y); stale.tap(b.x + b.width, b.y + b.height);
             state.patch(new JSONObject().put("shopOffsetXRef", 7));
-            check(!state.confirmSession(board, stale, false) && state.cal.shopOffsetXRef == 7, "late save cannot overwrite a newer edit");
+            check(!state.confirmSession(board, stale, false, false) && state.cal.shopOffsetXRef == 7, "late save cannot overwrite a newer edit");
         }
     }
 
@@ -384,30 +559,33 @@ public final class OverlayCalibrationTest {
         String before = state.save();
         ShopLayout left = state.left.resolve(2400, 1080, 80, 0, -1, 3, state.cal);
         ShopLayout right = state.shop.resolve(2400, 1080, 80, 0, -1, 3, state.cal);
-        OverlayPointPick board = new OverlayPointPick(true, 4, left, fit, state.revision);
-        OverlayPointPick shelf = new OverlayPointPick(false, 5, right, Position.STANDARD, state.revision);
+        OverlayPointPick board = new OverlayPointPick(true, 4, left, state.revision);
+        OverlayPointPick shelf = new OverlayPointPick(false, 5, right, state.revision);
         check(shelf.pulledBack && !board.pulledBack, "check raw groups before clamping");
         OverlayCalibration a = left.cal.withGroup(true, 15, 10, 100);
         center(board, AndroidOverlayGeometry.leftCompanionAvatarRect(left.layout, 0, 4, a));
         center(board, AndroidOverlayGeometry.leftCompanionAvatarRect(left.layout, 3, 4, a));
         board.cycleCount();
-        check(board.current().leftOffsetXRef == 15 && board.count() == 2, "size toggle retains draft");
+        check(board.failed() && !board.edited() && board.count() == 2, "size toggle invalidates draft");
         OverlayCalibration b = right.cal.withGroup(false, 20, -10, 100);
         RectInt first = AndroidOverlayGeometry.computeShopSlotRect(right.layout, 1, b);
         RectInt last = AndroidOverlayGeometry.computeShopSlotRect(right.layout, 5, b);
         shelf.tap(first.x, first.y);
-        check(!state.confirmSession(board, shelf, false) && before.equals(state.save()), "no partial commits");
+        check(!state.confirmSession(board, shelf, false, false) && before.equals(state.save()), "no partial commits");
         shelf.tap(last.x + last.width, last.y + last.height);
+        check(!state.confirmSession(board, shelf, false, false), "valid shop cannot bypass a failed board");
+        center(board, AndroidOverlayGeometry.leftCompanionAvatarRect(left.layout, 0, 2, a));
+        center(board, AndroidOverlayGeometry.leftCompanionAvatarRect(left.layout, 1, 2, a));
         check(before.equals(state.save()), "cancel before commit leaves both groups untouched");
-        check(state.confirmSession(board, shelf, false) && !state.confirmSession(board, shelf, false), "atomic revision guard");
+        check(state.confirmSession(board, shelf, true, false) && !state.confirmSession(board, shelf, true, false), "atomic revision guard");
         state = restart(state);
         check(state.cal.leftOffsetXRef == 15 && state.cal.shopOffsetXRef == 20 && state.left.fitScale() == 94
-                && state.shop.locked() && state.shop.fitScale() == 0, "independent pins and drafts persisted");
+                && state.shop.locked() && state.shop.fitScale() == 100, "independent pins and drafts persisted");
         ShopLayout standard = new Position().resolve(2400, 1080, 80, 0, -1, 3, OverlayCalibration.DEFAULT);
-        board = new OverlayPointPick(true, 4, standard, Position.STANDARD, state.revision);
-        shelf = new OverlayPointPick(false, 5, standard, Position.STANDARD, state.revision);
-        check(state.confirmSession(board, shelf, true) && state.cal.isDefault() && state.left.fitScale() == 0
-                && state.shop.fitScale() == 0, "explicit finish after reset locks displayed defaults");
+        board = new OverlayPointPick(true, 4, standard, state.revision);
+        shelf = new OverlayPointPick(false, 5, standard, state.revision);
+        check(state.confirmSession(board, shelf, false, true) && state.cal.isDefault() && state.left.fitScale() == 100
+                && state.shop.fitScale() == 100, "explicit finish after reset locks displayed defaults");
     }
 
     private static TelemetrySnapshot snapshot(long version, boolean running, int round, int level, String mode, ShopGoodSnapshot... goods) {

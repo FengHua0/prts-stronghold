@@ -1947,6 +1947,22 @@ public static class PrtsGameViewportWatcher {
     return aspect > BLACK_BAR_WIDE_ASPECT_MIN || aspect < BLACK_BAR_TALL_ASPECT_MAX;
   }
 
+  public sealed class TrimGate {
+    public bool Active { get; private set; }
+    int trimConfirmStreak, trimExitStreak;
+    public void Freeze() { trimConfirmStreak = trimExitStreak = 0; }
+    public void Reset() { Active = false; Freeze(); }
+    public void Observe(bool detected) {
+      if (detected) {
+        trimExitStreak = 0;
+        if (!Active && ++trimConfirmStreak >= 2) Active = true;
+      } else {
+        trimConfirmStreak = 0;
+        if (Active && ++trimExitStreak >= 3) Active = false;
+      }
+    }
+  }
+
   static bool IsViewportCenterAllBlack(RECT rawCr, int innerW, int innerH, ShopStripCapture barCapture) {
     int rawW = rawCr.Right - rawCr.Left;
     int rawH = rawCr.Bottom - rawCr.Top;
@@ -2110,6 +2126,10 @@ public static class PrtsGameViewportWatcher {
   // scale-specific. Probe a few pixels on the existing capture, not eleven
   // full sets of ROIs. This is a refinement gate, never a visibility vote.
   static int PriceOffsetV31 = 155;
+  static bool GoldPrice(byte[] pixels, int w, int h, double cx, double y, double scale) {
+    RoiStats price = SampleRoi(pixels, w, h, cx - 12*scale, y + 7*scale, cx + 12*scale, y + 31*scale, 8, 8);
+    return price.GoldPct >= 4.0/64.0 && price.DarkPct >= 0.5;
+  }
   // 余额不足时价格变灰，已购槽甚至没有价格。两个同间距圆环须共享动画偏移。
   static readonly double[] RingDirections = { 1, .707, 0, -.707, -1, -.707, 0, .707 };
   static bool GreyPriceGrid(byte[] pixels, int w, int h, double x, double y, double scale, double pitch) {
@@ -2139,19 +2159,24 @@ public static class PrtsGameViewportWatcher {
   }
 
   static bool HasFineShopGrid(byte[] pixels, int w, int h, double x, double y, double scale, double pitch) {
-    int prices = 0, gaps = 0;
+    int prices = 0, legacyPrices = 0, gaps = 0;
     for (int i = 0; i < 4; i++) {
       double start = x - i * pitch;
-      bool found = false;
-      for (int variant = 0; variant < 2 && !found; variant++) {
-        int cx = (int)Math.Round(start + (variant == 0 ? 105 : PriceOffsetV31) * scale);
+      for (int variant = 0; variant < 2; variant++) {
+        double center = start + (variant == 0 ? PriceOffsetV31 : 105) * scale;
+        int cx = (int)Math.Round(center);
         if (cx < 0 || cx >= w) continue;
         for (int dy = 13; dy <= 25; dy += 4) {
           int py = (int)Math.Round(y + dy * scale);
           if (py < 0 || py >= h) continue;
           int p = (py * w + cx) * 4;
           int r = pixels[p+2], g = pixels[p+1], b = pixels[p];
-          if (r > 155 && g >= 85 && g <= 235 && b < 110 && r - b > 75) { prices++; found = true; break; }
+          if (r > 155 && g >= 85 && g <= 235 && b < 110 && r - b > 75) {
+            if (GoldPrice(pixels, w, h, center, y, scale)) {
+              if (variant == 0) prices++; else legacyPrices++;
+            }
+            break;
+          }
         }
       }
       if (i == 3) continue;
@@ -2162,7 +2187,7 @@ public static class PrtsGameViewportWatcher {
       int gap = (row * w + mid) * 4 + 1;
       if (pixels[gap] + 35 < Math.Min(pixels[gap - 4 * side], pixels[gap + 4 * side])) gaps++;
     }
-    if (prices >= 3 || gaps >= 3) return true;
+    if (prices >= 3 || legacyPrices >= 3 || gaps >= 3) return true;
     // During the opening slide all four edges move together, unlike a scale change.
     int delta = Math.Max(1,(int)Math.Round(2*scale));
     for (int shift=0; shift<=8; shift+=2) {
@@ -2312,7 +2337,7 @@ public static class PrtsGameViewportWatcher {
       }
 
       // Anchor 4: Shop cards (slots 2, 3, 4, 5)
-      int cardHits = 0, priceHits = 0, keyedHits = 0;
+      int cardHits = 0, priceHits = 0, legacyPriceHits = 0, keyedHits = 0;
       for (int slot = 2; slot <= 5; slot++) {
         double cx = s5x - (5-slot)*pitch;
         double cy = s5y;
@@ -2328,9 +2353,9 @@ public static class PrtsGameViewportWatcher {
         bool keyed = priceVisible && corner.DarkPct >= 0.15 && corner.MaxLum >= 150;
         if (keyed) keyedHits++;
         if (coinOk) {
-          RoiStats price = SampleRoi(bgra, stripW, stripH, cx + 93 * scale, cy + 7 * scale,
-              cx + 117 * scale, cy + 31 * scale, 8, 8);
-          if (price.GoldPct >= 4.0 / 64.0 && price.DarkPct >= 0.5) priceHits++;
+          // 新旧价格行各自成排，不能把两个位置的零散金色拼成一行。
+          if (GoldPrice(bgra, stripW, stripH, cx + PriceOffsetV31*scale, cy, scale)) priceHits++;
+          if (GoldPrice(bgra, stripW, stripH, cx + 105*scale, cy, scale)) legacyPriceHits++;
         }
         RoiStats tierBox = SampleRoi(bgra, stripW, stripH, cx + 0.11 * cw, cy + 0.09 * ch, cx + 0.29 * cw, cy + 0.25 * ch, 8, 8);
         RoiStats midBox = SampleRoi(bgra, stripW, stripH, cx + 0.16 * cw, cy + 0.28 * ch, cx + 0.84 * cw, cy + 0.72 * ch, 12, 8);
@@ -2356,7 +2381,8 @@ public static class PrtsGameViewportWatcher {
       if (keyedHits >= 3) { levelOk |= keyedLevel; collapseOk |= keyedCollapse; }
       bool greyPrices = !fine && !rightCornerBlockedByPrts && levelOk && keyedHits<3
         && GreyPriceGrid(bgra, stripW, stripH, s5x, s5y, scale, pitch);
-      bool alignedPrices = priceHits >= 3 || keyedHits >= 3 || greyPrices;
+      bool goldRow = priceHits >= 3 || legacyPriceHits >= 3;
+      bool alignedPrices = goldRow || keyedHits >= 3 || greyPrices;
       if (alignedPrices && tintedCollapse) collapseOk = true;
 
       int score = (coinOk ? 1 : 0) + (collapseOk ? 1 : 0) + (levelOk ? 1 : 0) + (cardsOk ? 1 : 0);
@@ -2366,8 +2392,10 @@ public static class PrtsGameViewportWatcher {
       int quality = 1000 * score + (alignedPrices ? 200 : 0) + 100 * cardHits + (int)Math.Round(16.0 * fit);
       bool exact = fine || greyPrices || (!rightCornerBlockedByPrts && HasFineShopGrid(bgra, stripW, stripH, s5x, s5y, scale, pitch));
       // 雪地砖缝也会命中置灰角标。缺少 LEVEL 时必须另有独立价格或精细网格。
-      if (!levelOk && !exact && priceHits<3) continue;
+      if (!levelOk && !exact && !goldRow) continue;
       if (exact) quality += 300;
+      // fit 最多 80 分；同等锚点下，亮度波动和单格差异不推翻精确的配置网格。
+      if (exact && pct == cfgScale) quality += 185;
       if (quality > best) { best = quality; matchedScale = pct; hasPrices = alignedPrices; precise = exact; }
     }
     return best;
@@ -2390,11 +2418,13 @@ public static class PrtsGameViewportWatcher {
       int[] candidates = new int[] { natural, 0, leftHint };
       for (int i = 0; i < candidates.Length; i++) {
         int n = candidates[i];
-        if (n < 0 || (i > 0 && Math.Abs(n-natural) <= 4) || (i == 2 && (n <= 4 || blocked))) continue;
+        if (n < 0 || (i > 0 && Math.Abs(n-natural) <= 4) || (i == 2 && (natural == 0 || n <= 4 || blocked))) continue;
         int matched;
         bool prices, exact;
         int quality = ScoreShopUi(pixels, w, stripH, w, h, top, configured, slots, required,
             n, n, blocked, out matched, out prices, out exact);
+        if (n != natural && !(prices && exact)) continue;
+        if (n == natural && exact) quality += 185;
         if (quality > best) { best = quality; inset = n; scale = matched; confirmedPrices = prices; precise = exact; }
       }
       // Absence is evidence about visibility, never a new coordinate system.
@@ -2403,13 +2433,15 @@ public static class PrtsGameViewportWatcher {
         Freeze();
         return false;
       }
-      if (freezeFit || blocked || (Ready && (detailOnly || (!confirmedPrices && !precise)
+      bool baseline = scale == configured && inset == natural;
+      // 自然边距冷启动可凭独立价格行累计四票；已就绪后的非基准改位仍需精细网格。
+      if (freezeFit || blocked || (Ready && (detailOnly || (!precise && (!baseline || !confirmedPrices))
         || (scale == Ui && Math.Abs(inset - Inset) <= 4)))) {
         Freeze();
         // 旧坐标只能维持已显示的货架，不能让展开动画提前亮框。
         return confirmedPrices || precise || blocked || (previousVisible && Ready && scale == Ui);
       }
-      int requiredHits = Ready ? 5 : 2;
+      int requiredHits = Ready ? 5 : baseline ? 2 : 4;
       if (hits == 0 || scale != nextUi || Math.Abs(inset - nextInset) > 4) {
         nextInset = inset; nextUi = scale; hits = 1;
       } else hits++;
@@ -2442,8 +2474,7 @@ public static class PrtsGameViewportWatcher {
     IntPtr lastTrimHwnd = IntPtr.Zero;
     RECT lastTrimRawRect = new RECT();
     RECT lastTrimmedRect = new RECT();
-    bool lastTrimActive = false;
-    int trimConfirmStreak = 0;
+    TrimGate trim = new TrimGate();
     long lastTrimCheckMs = -10000;
     bool prevExitCovered = false;
     bool prevForegroundClear = false;
@@ -2471,7 +2502,7 @@ public static class PrtsGameViewportWatcher {
 
     bool hasEmitted = false;
     string lastClient = "";
-    int lastX = 0, lastY = 0, lastW = 0, lastH = 0;
+    int lastX = 0, lastY = 0, lastW = 0, lastH = 0, lastRawW = 0, lastRawH = 0;
     bool lastFg = false, lastPrtsFg = false, lastOcc = false, lastPrtsOcc = false, lastDrag = false;
     bool lastShopUiVisible = false, lastShopColdPause = false;
     bool lastCompanionUiVisible = true;
@@ -2534,7 +2565,7 @@ public static class PrtsGameViewportWatcher {
         }
 
         string client = "none";
-        int x = 0, y = 0, width = 0, height = 0;
+        int x = 0, y = 0, width = 0, height = 0, rawW = 0, rawH = 0;
         bool foreground = false;
         bool prtsFocused = false;
         bool occluded = false;
@@ -2555,12 +2586,13 @@ public static class PrtsGameViewportWatcher {
             || (cr.Bottom - cr.Top) < 180) {
             current = null;
             lastDiscoveryMs = -10000;
-            lastTrimActive = false;
-            trimConfirmStreak = 0;
+            trim.Reset();
             lastTrimHwnd = IntPtr.Zero;
             prevForegroundClear = false;
           } else {
             client = current.Client;
+            rawW = cr.Right - cr.Left;
+            rawH = cr.Bottom - cr.Top;
             if (current.RenderHwnd != lastTargetRenderHwnd) {
               lastTargetRenderHwnd = current.RenderHwnd;
               shopUiVisible = false;
@@ -2598,15 +2630,13 @@ public static class PrtsGameViewportWatcher {
               if (current.RenderHwnd != lastTrimHwnd || !RectEquals(cr, lastTrimRawRect)) {
                 lastTrimHwnd = current.RenderHwnd;
                 lastTrimRawRect = cr;
-                lastTrimActive = false;
-                trimConfirmStreak = 0;
+                trim.Reset();
                 lastTrimCheckMs = -10000;
-              } else if (lastTrimActive) {
+              } else if (trim.Active) {
                 occRect = lastTrimmedRect;
               }
             } else {
-              lastTrimActive = false;
-              trimConfirmStreak = 0;
+              trim.Reset();
               lastTrimHwnd = IntPtr.Zero;
             }
 
@@ -2618,36 +2648,23 @@ public static class PrtsGameViewportWatcher {
               // never flash companionUiVisible false or trigger false black-bar trimming.
               focusSettleUntilMs = nowMs + FOCUS_SETTLE_GRACE_MS;
               companionGate.Reset();
-              trimConfirmStreak = 0;
+              trim.Freeze();
             }
             prevForegroundClear = foregroundClear;
             bool inFocusSettle = foregroundClear && (nowMs < focusSettleUntilMs);
 
             if (string.Equals(client, "pc", StringComparison.Ordinal)) {
-              int rawW = cr.Right - cr.Left;
-              int rawH = cr.Bottom - cr.Top;
               if (ShouldCheckPcBlackBars(rawW, rawH)) {
                 if (foregroundClear && !inFocusSettle && !shelfInMotion && (nowMs - lastTrimCheckMs >= BLACK_BAR_CHECK_INTERVAL_MS)) {
                   RECT trimmed;
                   bool detectedTrim = TryTrimPcBlackBars(cr, barCapture, out trimmed);
-                  if (detectedTrim) {
-                    trimConfirmStreak++;
-                    if (lastTrimActive || trimConfirmStreak >= 2) {
-                      lastTrimActive = true;
-                      lastTrimmedRect = trimmed;
-                    }
-                  } else {
-                    trimConfirmStreak = 0;
-                    lastTrimActive = false;
-                  }
+                  trim.Observe(detectedTrim);
+                  if (detectedTrim && trim.Active) lastTrimmedRect = trimmed;
                   lastTrimCheckMs = nowMs;
                 }
-                if (lastTrimActive) {
-                  cr = lastTrimmedRect;
-                }
+                if (trim.Active) cr = lastTrimmedRect;
               } else {
-                lastTrimActive = false;
-                trimConfirmStreak = 0;
+                trim.Reset();
               }
             }
 
@@ -2788,7 +2805,7 @@ public static class PrtsGameViewportWatcher {
                     gdiFailStreak = 0;
                     bool prevShopVisible = shopUiVisible;
                     bool rawVisible = shelf.Observe(stripBuf, width, stripH, height, stripTopOffset, uiScale,
-                      totalSlots, minAnchorsRequired, board.Left, rightCornerBlocked, freezeShelfFit || shelfInMotion,
+                      totalSlots, minAnchorsRequired, board.Ui > 0 ? board.Left : -1, rightCornerBlocked, freezeShelfFit || shelfInMotion,
                       sceneGate.Obstruction == Cover.Detail, prevShopVisible);
                     // On a cold start do not paint one frame at the configured
                     // scale while the first detected grid is still unconfirmed.
@@ -2828,8 +2845,7 @@ public static class PrtsGameViewportWatcher {
           }
         } else {
           lastTargetRenderHwnd = IntPtr.Zero;
-          lastTrimActive = false;
-          trimConfirmStreak = 0;
+          trim.Reset();
           lastTrimHwnd = IntPtr.Zero;
           prevForegroundClear = false;
           focusSettleUntilMs = -10000;
@@ -2868,6 +2884,7 @@ public static class PrtsGameViewportWatcher {
           || Math.Abs(y - lastY) >= 1
           || Math.Abs(width - lastW) >= 1
           || Math.Abs(height - lastH) >= 1
+          || rawW != lastRawW || rawH != lastRawH
           || foreground != lastFg
           || prtsFocused != lastPrtsFg
           || occluded != lastOcc
@@ -2890,6 +2907,8 @@ public static class PrtsGameViewportWatcher {
           lastY = y;
           lastW = width;
           lastH = height;
+          lastRawW = rawW;
+          lastRawH = rawH;
           lastFg = foreground;
           lastPrtsFg = prtsFocused;
           lastOcc = occluded;
@@ -2908,7 +2927,7 @@ public static class PrtsGameViewportWatcher {
           try {
             Console.Out.WriteLine(string.Format(
               CultureInfo.InvariantCulture,
-              "{{\"client\":\"{0}\",\"x\":{1},\"y\":{2},\"width\":{3},\"height\":{4},\"foreground\":{5},\"prtsFocused\":{6},\"occluded\":{7},\"prtsOccluded\":{8},\"dragging\":{9},\"shopUiVisible\":{10},\"companionUiVisible\":{11},\"shopCheckSeq\":{12},\"hwnd\":{13},\"minimized\":{14},\"autoInsetLeft\":{15},\"autoInsetRight\":{16},\"autoAnchorLocked\":{17},\"boardUiScale\":{18},\"shopUiScale\":{19},\"shopInset\":{20},\"shopCaptureFailed\":{21},\"shopColdPause\":{22},\"sceneGuard\":true,\"scenePaused\":{24},\"exitCovered\":{25},\"lightMap\":\"{23}\"}}",
+              "{{\"client\":\"{0}\",\"x\":{1},\"y\":{2},\"width\":{3},\"height\":{4},\"foreground\":{5},\"prtsFocused\":{6},\"occluded\":{7},\"prtsOccluded\":{8},\"dragging\":{9},\"shopUiVisible\":{10},\"companionUiVisible\":{11},\"shopCheckSeq\":{12},\"hwnd\":{13},\"minimized\":{14},\"autoInsetLeft\":{15},\"autoInsetRight\":{16},\"autoAnchorLocked\":{17},\"boardUiScale\":{18},\"shopUiScale\":{19},\"shopInset\":{20},\"shopCaptureFailed\":{21},\"shopColdPause\":{22},\"sceneGuard\":true,\"scenePaused\":{24},\"exitCovered\":{25},\"lightMap\":\"{23}\",\"rawWidth\":{26},\"rawHeight\":{27},\"trimActive\":{28}}}",
               client, x, y, width, height,
               foreground ? "true" : "false",
               prtsFocused ? "true" : "false",
@@ -2922,7 +2941,8 @@ public static class PrtsGameViewportWatcher {
               minimized ? "true" : "false",
               board.Left, board.Right, board.Locked ? "true" : "false",
               board.Ui, shelf.Ui, shelf.Inset, lastShopCaptureFailed ? "true" : "false",
-              shopColdPause ? "true" : "false", sceneMask != 0 ? lightMap : "", SceneConfirm == 0 ? "true" : "false", exitCovered ? "true" : "false"
+              shopColdPause ? "true" : "false", sceneMask != 0 ? lightMap : "", SceneConfirm == 0 ? "true" : "false", exitCovered ? "true" : "false",
+              rawW, rawH, trim.Active ? "true" : "false"
             ));
             Console.Out.Flush();
           } catch {
@@ -2994,7 +3014,6 @@ const CALIBRATION_FIELDS = {
 };
 const LOCK_FIELD = { left: 'companionPositionLocked', shop: 'shopPositionLocked' };
 const CALIBRATION_TARGETS = Object.keys(CALIBRATION_FIELDS);
-const STANDARD_PIN = 'standard'; // different from a detected zero-inset grid
 
 function calibrationEnv(client, { width, height }) {
   if (normalizeClientSource(client) === 'none'
@@ -3017,6 +3036,22 @@ function physicalPin(width, left, right, uiScale) {
   return { left, right, ...(validScale(uiScale) ? { uiScale } : {}) };
 }
 
+// Match resolveUltraWideHorizontalInset in the renderer, before DIP conversion.
+function standardPin({ width, height }, uiScale) {
+  const inset = width / height > 2.10
+    ? Math.min(Math.round(width * 0.12), Math.round((width - height * 2.01) * 0.5)) : 0;
+  return { left: inset, right: inset, uiScale };
+}
+
+function visiblePin(view, target, configured) {
+  const anchor = target === 'left' ? view.autoInsets : view.shopInsets;
+  if (!anchor) return standardPin(view.physicalRect, configured);
+  return {
+    left: anchor.physicalLeft, right: anchor.physicalRight,
+    uiScale: configured === 100 ? anchor.uiScale ?? 100 : configured,
+  };
+}
+
 // Match the renderer's reference-pixel offsets and independent multipliers.
 function calibrationValues(target, source, base) {
   const [x, y, scale] = CALIBRATION_FIELDS[target];
@@ -3029,28 +3064,30 @@ function completeCalibration(target, source) {
   return CALIBRATION_FIELDS[target].every(key => Number.isFinite(source?.[key]));
 }
 
-function readCalibrationGroup(target, source, width) {
+function readCalibrationGroup(target, source, env, uiScale) {
   let pin = source?.pin;
-  if (pin !== STANDARD_PIN) {
+  if (pin === 'standard') {
+    pin = standardPin(env, uiScale);
+  } else {
     pin = pin && (target === 'left' || pin.left === pin.right)
       && (pin.uiScale === undefined || validScale(pin.uiScale))
-      ? physicalPin(width, pin.left, pin.right, pin.uiScale) : null;
+      ? physicalPin(env.width, pin.left, pin.right, pin.uiScale ?? uiScale) : null;
   }
   return { ...calibrationValues(target, source), pin };
 }
 
-function calibrationProfile(env, source) {
+function calibrationProfile(env, source, uiScale = 100) {
   const profile = { ...env, undo: {} };
   for (const target of CALIBRATION_TARGETS) {
-    profile[target] = readCalibrationGroup(target, source?.[target], env.width);
+    profile[target] = readCalibrationGroup(target, source?.[target], env, uiScale);
     if (completeCalibration(target, source?.undo?.[target])) {
-      profile.undo[target] = readCalibrationGroup(target, source.undo[target], env.width);
+      profile.undo[target] = readCalibrationGroup(target, source.undo[target], env, uiScale);
     }
   }
   return profile;
 }
 
-function readCalibrationProfiles(src) {
+function readCalibrationProfiles(src, uiScale) {
   const profiles = [];
   // R4 had one global switch and up to four physical shelf pins. Migrate
   // existing pins, never the implicit permission to lock a future viewport.
@@ -3061,10 +3098,10 @@ function readCalibrationProfiles(src) {
     if (!row) continue;
     const env = calibrationEnv(row.client, row);
     if (!env || profiles.some(p => sameEnv(p, env))) continue;
-    const profile = calibrationProfile(env, legacy ? null : row);
+    const profile = calibrationProfile(env, legacy ? null : row, uiScale);
     if (legacy) {
       if (!validScale(row.uiScale)) continue;
-      profile.shop.pin = row.inset === -1 ? STANDARD_PIN : physicalPin(env.width, row.inset, row.inset, row.uiScale);
+      profile.shop.pin = row.inset === -1 ? standardPin(env, row.uiScale) : physicalPin(env.width, row.inset, row.inset, row.uiScale);
       if (!profile.shop.pin) continue;
     }
     profiles.push(profile);
@@ -3110,7 +3147,7 @@ function normalizeOverlaySwitches(raw, fallback = DEFAULT_GAME_OVERLAY_PREFS) {
 
 function normalizeGameOverlayPrefs(raw, fallback = DEFAULT_GAME_OVERLAY_PREFS) {
   const result = normalizeOverlaySwitches(raw, fallback);
-  const profiles = readCalibrationProfiles(raw || {});
+  const profiles = readCalibrationProfiles(raw || {}, result.uiScale);
   if (profiles.length) result.calibrationProfiles = profiles;
   if (raw?.calibrationInitialized === true) result.calibrationInitialized = true;
   return result;
@@ -3925,6 +3962,7 @@ function installGameOverlay({
         pickDraft: pick.draft ? { ...pick.draft } : null,
         pickPartial: pick.partial,
         pickReset: pick.reset,
+        pickStandardInsets: env && toDipInsets(currentViewport, standardPin(env, pick.reset ? 100 : prefs.uiScale)),
       } : {}),
     };
   }
@@ -4581,21 +4619,19 @@ function installGameOverlay({
         continue;
       }
       if (patch.resetCalibration === target) {
-        after = readCalibrationGroup(target, null, env.width);
+        after = { ...calibrationValues(target), pin: null };
       } else {
         if (!adjusting && typeof locking !== 'boolean') continue;
         let pin = before.pin;
         if (locking === false) pin = null;
-        if (locking === true && pick?.reset) {
-          pin = STANDARD_PIN;
-        } else if (locking === true && !pin) {
+        if (locking === true && (pick || !pin)) {
           const detected = currentViewport.detected[target];
           // A title-only inset has no measured scale. A late standard confirmation
           // may not pin a different grid that arrived between the two clicks.
           if (!pick && !validScale(detected?.uiScale) !== (patch.confirmStandard === true)) continue;
           // Capture the scale visible when locking. Later global overrides are
           // temporary and cannot mutate this pin or its undo snapshot.
-          pin = detected ? { ...detected, ...(prefs.uiScale !== 100 ? { uiScale: prefs.uiScale } : {}) } : STANDARD_PIN;
+          pin = pick?.reset ? standardPin(env, 100) : visiblePin(currentViewport, target, prefs.uiScale);
         }
         after = { ...calibrationValues(target, patch, before), pin };
       }
@@ -4603,7 +4639,8 @@ function installGameOverlay({
         calibrationInitialized = true;
         changed = true;
       }
-      if (after.pin === before.pin && CALIBRATION_FIELDS[target].every(key => after[key] === before[key])) continue;
+      if (after.pin?.left === before.pin?.left && after.pin?.right === before.pin?.right
+        && after.pin?.uiScale === before.pin?.uiScale && CALIBRATION_FIELDS[target].every(key => after[key] === before[key])) continue;
       profile.undo[target] = before;
       profile[target] = after;
       changed = true;
@@ -4806,9 +4843,12 @@ function installGameOverlay({
     if (!currentViewport?.env || currentViewport.dragging || !pick.frame
         || !sameEnv(pick.frame.env, currentViewport.env) || pick.frame.hwnd !== currentViewport.hwnd) return getState();
     if (patch.pickAction === 'draft') {
+      const targets = patch.pickTargets ?? [];
       if (pick.phase === 'waiting' || !overlayVisible || !rendererLoaded || !CALIBRATION_TARGETS.includes(patch.pickTarget)
+          || !Array.isArray(targets) || targets.length > 2 || !targets.every(t => CALIBRATION_TARGETS.includes(t))
           || !CALIBRATION_TARGETS.every(target => completeCalibration(target, patch))) return getState();
       pick.draft = { ...calibrationValues('left', patch), ...calibrationValues('shop', patch) };
+      pick.targets = targets;
       pick.partial = patch.pickPartial === true;
       pick.target = patch.pickTarget;
       return refreshCalibration();
@@ -4816,7 +4856,14 @@ function installGameOverlay({
     if (patch.pickAction !== 'finish' || !pick.draft || pick.partial || patch.confirmStandard !== true) return getState();
     const scaleChanged = pick.reset && prefs.uiScale !== 100;
     if (scaleChanged) prefs.uiScale = 100;
-    const changed = editCalibration({ ...pick.draft, companionPositionLocked: true, shopPositionLocked: true });
+    // 双框草稿只是预览。未取点时仅确认当前组，明确重置才同时确认两组。
+    const targets = pick.reset ? CALIBRATION_TARGETS : pick.targets.length ? pick.targets : [pick.target];
+    const edits = {};
+    for (const target of targets) {
+      Object.assign(edits, calibrationValues(target, pick.draft));
+      edits[LOCK_FIELD[target]] = true;
+    }
+    const changed = editCalibration(edits);
     endCalibration();
     resolvePositions(currentViewport);
     if (changed || scaleChanged) schedulePersistPrefs();
@@ -4848,7 +4895,7 @@ function installGameOverlay({
   }
 
   function toDipInsets(viewport, pin) {
-    if (!pin || pin === STANDARD_PIN) return null;
+    if (!pin) return null;
     const factor = viewport.dipRect.width / viewport.physicalRect.width;
     return {
       locked: true,
@@ -4919,6 +4966,9 @@ function installGameOverlay({
           client,
           physicalRect,
           dipRect,
+          rawWidth: Number.isInteger(raw.rawWidth) && raw.rawWidth >= physicalRect.width && raw.rawWidth <= 65535 ? raw.rawWidth : undefined,
+          rawHeight: Number.isInteger(raw.rawHeight) && raw.rawHeight >= physicalRect.height && raw.rawHeight <= 65535 ? raw.rawHeight : undefined,
+          trimActive: typeof raw.trimActive === 'boolean' ? +raw.trimActive : undefined,
           env,
           detected,
           foreground: Boolean(raw.foreground),
@@ -5077,9 +5127,27 @@ function installGameOverlay({
   const ipcHandlers = {
     'game-overlay-diagnostic': () => {
       const view = currentViewport;
+      const state = getState();
+      const left = view && visiblePin(view, 'left', prefs.uiScale);
+      const shop = view && visiblePin(view, 'shop', prefs.uiScale);
+      const cal = (target, legacy) => {
+        const [x, y, scale] = CALIBRATION_FIELDS[target];
+        const values = state.activeCalibration ?? calibrationValues(target, {
+          [x]: legacy?.offsetX, [y]: legacy?.offsetY, [scale]: legacy?.scale,
+        });
+        return [values[x], values[y], values[scale]];
+      };
       return {
         width: view?.physicalRect.width, height: view?.physicalRect.height,
-        density: getState().dpiScalePct, left: view?.autoInsets?.physicalLeft, right: view?.autoInsets?.physicalRight,
+        density: state.dpiScalePct, left: left?.left, right: left?.right,
+        rawWidth: view?.rawWidth, rawHeight: view?.rawHeight, trimActive: view?.trimActive,
+        dipWidth: view?.dipRect.width, dipHeight: view?.dipRect.height, uiScale: prefs.uiScale,
+        leftLocked: +state.companionPositionLocked, shopLocked: +state.shopPositionLocked,
+        leftUiScale: left?.uiScale, shopUiScale: shop?.uiScale,
+        shopLeft: shop?.left, shopRight: shop?.right,
+        detectedLeftUiScale: view?.detected.left?.uiScale, detectedShopUiScale: view?.detected.shop?.uiScale,
+        leftCal: cal('left', latestCompanions?.calibration ?? latestPayload?.companionCalibration),
+        shopCal: cal('shop', latestPayload?.shopCalibration),
         lightMap: view && Date.now() - lastMapAt < 1800 ? lastMap : '',
         events: recentScenes.slice(),
       };

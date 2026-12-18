@@ -502,7 +502,7 @@ final class GuideWebView {
         @JavascriptInterface public void setShowShopWhenCollapsed(boolean enabled) { OverlayService.setShowShopWhenCollapsed(appContext, enabled); refreshMainPrefs(); }
         @JavascriptInterface public void setCutoutMarginPct(int pct) { OverlayService.setCutoutMarginPct(appContext, pct); refreshMainPrefs(); }
         @JavascriptInterface public void setOverlayCalibration(String json) { OverlayService.setOverlayCalibrationFromBridge(appContext, json, overlay); refreshMainPrefs(); }
-        @JavascriptInterface public String diagnostic() { return SceneDiagnostics.export(appContext); }
+        @JavascriptInterface public String diagnostic() { return OverlayService.diagnostic(appContext); }
         @JavascriptInterface public int getCurrentRound() { return OverlayService.getCurrentRound(); }
         @JavascriptInterface public void updateStrip(int round, String headline, String detail) {
             OverlayService.updateStripFromBridge(round, 0, headline, "", detail);

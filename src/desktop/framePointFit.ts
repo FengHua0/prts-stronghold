@@ -3,7 +3,7 @@ import {
   computeCompanionSlotGeometry, computeShopSlotRect, resolveEffectiveHorizontalInsets,
   type CompanionCalibration, type OverlayAutoInsets, type OverlayRect, type OverlayThemeKey,
 } from './shopOverlayGeometry';
-import type { CalibrationTarget } from './shopTargetStore';
+import type { CalibrationTarget, GameOverlayPrefsPatch } from './shopTargetStore';
 
 export interface PickGrid {
   target: CalibrationTarget;
@@ -15,6 +15,21 @@ export interface PickGrid {
   insets?: OverlayAutoInsets | null;
 }
 export interface FramePoint { x: number; y: number }
+
+// 未取点用原预览；null 表示本轮拟合失败，不能复用上一次成功的草稿。
+export type FrameFits = Partial<Record<CalibrationTarget, CompanionCalibration | null>>;
+
+export function frameDraftPatch(target: CalibrationTarget, initial: Record<CalibrationTarget, CompanionCalibration>,
+  fits: FrameFits, first: FramePoint | null) {
+  const left = fits.left ?? initial.left, shop = fits.shop ?? initial.shop;
+  return {
+    pickAction: 'draft', pickTarget: target,
+    pickTargets: (['left', 'shop'] as const).filter(key => fits[key]),
+    pickPartial: first !== null || fits.left === null || fits.shop === null,
+    companionOffsetX: left.offsetX, companionOffsetY: left.offsetY, companionScale: left.scale,
+    shopOffsetX: shop.offsetX, shopOffsetY: shop.offsetY, shopScale: shop.scale,
+  } satisfies GameOverlayPrefsPatch;
+}
 
 export function frameBoxes(grid: PickGrid, cal: CompanionCalibration) {
   const { count, width, height, uiScale, theme, insets } = grid;

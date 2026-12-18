@@ -16,6 +16,7 @@
 - **历史踩坑**：`OverlayCalibrationState.Screen.key()` 使用 `w/h/left/right/top/bottom/rotation`，导致玩家左右翻转横屏（`rotation=1↔3`）或系统栏/小白条波动 1px 即命中空档案，表现为「每一把都要重新校准、没有记忆」。
 - **涉事文件** `android/.../OverlayCalibrationState.java`、`android/.../OverlayService.java`。
 - **正确模式** 同一块屏按 `max(w,h)x min(w,h)` 复用档案，折叠屏内外屏按各自画布分档。迁移时优先保留已锁定或手动调整过的旧档案，同等条件下取 `last`，防止最后一次翻转生成的空档覆盖校准。`measureScreen()` 用 `Screen.sameLayout()` 单独判断旋转、挖孔和系统栏变化，避免同一档案下漏掉重排和取点中断。
+- **默认对称挖孔与实值物理锁**：Android 无视觉实测时默认 `cutoutMode=-1` 必须保持**双侧对称** `max(cutoutLeft, cutoutRight, uw)`（匹配游戏异形屏适配且保证 180° 翻转零漂移，`cutoutMode=1` 保留为单侧选项）；锁定必须固化当时真实可见的物理 `{leftInset, rightInset, uiScale}`，严禁写空 `STANDARD/fit=0` 伪锁（旧档 `fit=0` 保留原始 `baseMargin/baseMode/baseUi` 延迟物化防竖屏改屏距撤销失真）；改屏距/模式/缩放同步解锁并记入分组撤销；点选校准只锁实际确认组、失败禁交旧草稿；商店绘制/探针/`OverlayFrameVisibility.evaluateShopAnchors` 必须单源共用 `lastShopX`/`shopPitch` 与 V3.1 价格位 `155`；公开诊断与原生 `ACTION_SEND` 分享统一从 `SceneDiagnostics` 白名单 `JSONObject` 直接输出，严禁夹带 `windows`/`leftChanges` 包名类名。
 
 ### 1.3 悬浮抽屉 WebView 严禁收起即 `removeView` 且漏配硬件加速与崩进程兜底
 - **历史踩坑**：红魔 9 Pro+ 等机型上，未显式加 `FLAG_HARDWARE_ACCELERATED`，收起抽屉频繁 `removeView(panel)` 撕毁 Chromium `AwDrawFn` 且未对称 `onPause()/onResume()`，叠加悬浮窗 CSS `100dvh`，导致重展开常驻半透明空白，必须手动拖动/滑动才刷出画面；高压内存杀后台后若无 `onRenderProcessGone` 也会永久死白。
@@ -64,8 +65,9 @@
 - **根因与边界**：UU 本地转发和外网连接可同时属于游戏进程。只监听非回环地址会漏掉对局；无专用回环设备时也不能持续高频重开并拖累可用的 TUN。
 - **正确模式**：仍按游戏进程所属连接匹配，普通接口优先打开，已枚举的 Npcap 回环设备允许无绑定地址。仅在有可用非回环接收器时对打开失败的回环地址退避 15 秒；只剩回环时立即重试。合成帧验证不能代替 UU / Clash 实机。
 
-### 2.5 官服 90% 商店和详情必须分开验
-- V3_1 卡面阶数和价格分处左上与右上，置灰、快捷键及已购槽会改变亮度。锁定坐标仍须验证商店存在；详情背后有货架时要检查最终遮挡掩码。详情蓝条的右端不能只按 100% 取样。
+### 2.5 官服 90% 商店、自动缩放门槛、实值锁与黑边退出防抖
+- V3_1 卡面阶数和价格分处左上与右上（`PriceOffsetV31 = 155`），置灰、快捷键及已购槽会改变亮度。新旧价格行须各自成排校验，严禁拿 V3.0 旧位 `93..117` 单判或混拼；`ShopAnchor` 命中配置基准允许 2 帧快启，偏离配置缩放/自然边距须连续 4 帧（已就绪改位 5 帧），但自然边距非详情冷启动下拥有独立成排价格证据的真实 `90%` 商店不得被 `!precise` 卡死。锁定坐标仍须验证商店存在；详情背后有货架时要检查最终遮挡掩码；详情蓝条右端不能只按 100% 取样。
+- **锁定实值基准与黑边防抖**：PC 锁定必须固化真实可见物理 `{left, right, uiScale}`（兼读旧 `'standard'`），重校准覆盖旧 `pin`，仅锁定实际确认组，入口显式区分 `已锁 / 仅左锁 / 仅店锁 / 自动`；`TryTrimPcBlackBars` 用 `TrimGate` 保持 2 帧进、3 帧出防抖防 16:10/21:9 隐形切档；`game-overlay-diagnostic` 输出与渲染同口径的有效缩放。
 
 ### 2.6 自动禁选 OCR 的整屏复核也不能枚举窗口
 - `electron/covenant-ocr.cjs`：即使 `captureForAutoPoll` 只抓屏，`pollOnce` 的整屏 OCR 未通过门控时再抓窗，也会触发 Windows 全窗枚举并阻塞手动请求。生产注入 `getGameWindowState` 时两阶段都禁自动抓窗；手动保留窗口兜底。回归必须带生产探针，走到第二阶段 OCR 未命中。

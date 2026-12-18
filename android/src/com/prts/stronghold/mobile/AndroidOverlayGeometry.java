@@ -3,7 +3,7 @@ package com.prts.stronghold.mobile;
 import java.nio.ByteBuffer;
 
 final class AndroidOverlayGeometry {
-    static final class HorizontalInsets {
+    static class HorizontalInsets {
         final int leftInset, rightInset, uiScale, shopLeft;
         HorizontalInsets(int leftInset, int rightInset) {
             this(leftInset, rightInset, 0, leftInset);
@@ -25,7 +25,7 @@ final class AndroidOverlayGeometry {
         final int shopOffsetYRef;   // -120..120
         final int leftScalePct;     // 85..115
         final int shopScalePct;     // 85..115
-        /** -1=auto(detected/asymmetric), 0=edge-to-edge(0%), 1=cutout-side-only, 2=symmetric */
+        /** -1=auto(detected/symmetric), 0=edge-to-edge(0%), 1=cutout-side-only, 2=symmetric */
         final int cutoutMode;
 
         OverlayCalibration(int uiScalePct, int leftOffsetXRef, int leftOffsetYRef,
@@ -46,7 +46,11 @@ final class AndroidOverlayGeometry {
         }
 
         OverlayCalibration withDetectedScale(int pct) {
-            if (uiScalePct != 100 || pct < 90 || pct >= 100) return this;
+            return uiScalePct == 100 && pct >= 90 && pct < 100 ? withUiScale(pct) : this;
+        }
+
+        private OverlayCalibration withUiScale(int pct) {
+            if (uiScalePct == pct) return this;
             return new OverlayCalibration(pct, leftOffsetXRef, leftOffsetYRef, leftScalePct,
                     shopOffsetXRef, shopOffsetYRef, shopScalePct, cutoutMode);
         }
@@ -156,32 +160,40 @@ final class AndroidOverlayGeometry {
     static final long SHOP_SAMPLE_GAP_MS = 750L;
     static final long DETAIL_SAMPLE_STALE_MS = 2800L;
 
-    // Pins contain only the unadjusted physical anchor. A zero-scale pin is an
-    // explicitly confirmed system layout, not a fabricated successful reading.
+    // fit=0 尚无物理坐标；竖屏编辑和撤销期间保留锁定时的基准。
+    static final class StandardPin extends HorizontalInsets {
+        final int margin, mode, ui;
+        StandardPin(int margin, int mode, int ui) {
+            super(0, 0);
+            this.margin = margin; this.mode = mode; this.ui = ui;
+        }
+    }
+
     static class Position {
-        static final HorizontalInsets STANDARD = new HorizontalInsets(0, 0);
+        static final StandardPin STANDARD = new StandardPin(-1, -1, 100);
         private HorizontalInsets pinned;
         HorizontalInsets anchor;
         boolean confirmed;
 
         boolean locked() { return pinned != null; }
         HorizontalInsets pin() { return pinned; }
-        HorizontalInsets fit() { return locked() ? (pinned == STANDARD ? null : pinned) : anchor; }
+        HorizontalInsets fit() { return locked() ? (pinned instanceof StandardPin ? null : pinned) : anchor; }
         int fitScale() {
             HorizontalInsets fit = fit();
             return (locked() || confirmed) && fit != null ? fit.uiScale : 0;
         }
+        int detectedScale() { return confirmed ? anchor.uiScale : 0; }
 
         boolean hasAutomatic() { return anchor != null; }
         void resetAutomatic() { anchor = null; confirmed = false; }
         void restore(HorizontalInsets pin) { resetAutomatic(); pinned = pin; }
 
-        boolean lock(boolean confirmStandard) {
+        boolean lock(boolean confirmStandard, ShopLayout displayed) {
             if (locked()) return true;
             // A delayed confirm for the standard grid cannot silently pin a
             // newly accepted fit (or vice versa).
             if ((fitScale() == 0) != confirmStandard) return false;
-            restore(confirmStandard ? STANDARD : anchor);
+            pinned = displayed.physicalBase();
             return true;
         }
 
@@ -202,6 +214,11 @@ final class AndroidOverlayGeometry {
 
         ShopLayout resolve(int w, int h, int cutL, int cutR, int margin, float density, OverlayCalibration cal) {
             HorizontalInsets fit = fit();
+            // 撤销只恢复本组；另一组仍使用新的全局设置。
+            if (locked() && fit != null) {
+                return new ShopLayout(computeScreenLayout(w, h, cutL, cutR, -1, density, fit.leftInset, fit.rightInset),
+                        cal.withUiScale(fit.uiScale));
+            }
             ScreenLayout layout = computeScreenLayout(w, h, cutL, cutR, margin, density,
                     fit == null ? -1 : fit.leftInset, fit == null ? -1 : fit.rightInset, cal.cutoutMode);
             return new ShopLayout(layout, fit == null ? cal : cal.withDetectedScale(fit.uiScale));
@@ -248,6 +265,11 @@ final class AndroidOverlayGeometry {
         final ScreenLayout layout;
         final OverlayCalibration cal;
         ShopLayout(ScreenLayout layout, OverlayCalibration cal) { this.layout = layout; this.cal = cal; }
+
+        HorizontalInsets physicalBase() {
+            return new HorizontalInsets(layout.gameLeft, layout.fullW - layout.gameLeft - layout.gameW,
+                    cal.uiScalePct, layout.gameLeft);
+        }
     }
 
     // A missing grid alone says nothing: cards may be sold, covered or in flight.
@@ -381,7 +403,8 @@ final class AndroidOverlayGeometry {
         int cutoutMode
     ) {
         boolean landscape = isWideHudCanvas(fullW, fullH, density);
-        if (!landscape || manualMarginPct >= 0) {
+        // 自动模式只有拿到成对实测值才允许不对称；否则正反横屏共用同一安全区。
+        if (!landscape || manualMarginPct >= 0 || cutoutMode == -1) {
             return computeScreenLayout(fullW, fullH, cutoutLeft, cutoutRight, manualMarginPct, density, autoLeftInset, autoRightInset);
         }
         if (cutoutMode == 2) {
@@ -391,23 +414,9 @@ final class AndroidOverlayGeometry {
             int gameW = Math.max(1, fullW), gameH = Math.max(1, fullH);
             return new ScreenLayout(fullW, fullH, 0, gameW, gameH, Math.min(gameW / 1920f, gameH / 1080f), true);
         }
-        if (cutoutMode == 1) {
-            int maxInset = Math.round(fullW * 0.12f);
-            int leftInset = Math.max(0, Math.min(maxInset, cutoutLeft));
-            int rightInset = Math.max(0, Math.min(maxInset, cutoutRight));
-            int gameW = Math.max(1, fullW - leftInset - rightInset), gameH = Math.max(1, fullH);
-            return new ScreenLayout(fullW, fullH, leftInset, gameW, gameH, Math.min(gameW / 1920f, gameH / 1080f), true);
-        }
-        // cutoutMode == -1 (auto): prefer auto-detected visual insets, else asymmetric cutout or ultrawide safe-area
-        if (autoLeftInset >= 0 && autoRightInset >= 0) {
-            return computeScreenLayout(fullW, fullH, cutoutLeft, cutoutRight, -1, density, autoLeftInset, autoRightInset);
-        }
         int maxInset = Math.round(fullW * 0.12f);
-        int uw = (fullH > 0 && (float) fullW / fullH > 2.10f)
-            ? Math.min(maxInset, Math.max(0, Math.round((fullW - fullH * 2.01f) * 0.5f)))
-            : 0;
-        int leftInset = Math.max(uw, Math.max(0, Math.min(maxInset, cutoutLeft)));
-        int rightInset = Math.max(uw, Math.max(0, Math.min(maxInset, cutoutRight)));
+        int leftInset = Math.max(0, Math.min(maxInset, cutoutLeft));
+        int rightInset = Math.max(0, Math.min(maxInset, cutoutRight));
         int gameW = Math.max(1, fullW - leftInset - rightInset), gameH = Math.max(1, fullH);
         return new ScreenLayout(fullW, fullH, leftInset, gameW, gameH, Math.min(gameW / 1920f, gameH / 1080f), true);
     }
@@ -648,15 +657,16 @@ final class AndroidOverlayGeometry {
         return r > 155 && g >= 85 && g <= 235 && b < 110 && r - b > 75;
     }
 
-    // Match the dark-backed price digit at the top centre, not just the broad
-    // header/interior regions that can match two neighbouring grids.
+    static float shopPitch(float sc, float anchor) { return 220f * sc - 13f * anchor; }
+    static float lastShopX(int right, float sc, float anchor) { return right - 459f * sc - 36f * anchor; }
+
     private static int shopPriceScore(ByteBuffer buf, int w, int h, int stride, int pixelStride,
-            float x, float y, float sc) {
+            float x, float y, float sc, int center) {
         // Keep the 8x8 samples inside the price badge. The gold rim at the
         // sides/top otherwise votes as a centred digit on the adjacent 1% grid.
         int gold = 0, dark = 0, moment = 0;
         for (int iy = 0; iy < 8; iy++) for (int ix = 0; ix < 8; ix++) {
-            int px = Math.round(x + (97 + (ix + 0.5f) * 2) * sc);
+            int px = Math.round(x + (center - 7 + ix * 2) * sc);
             int py = Math.round(y + (11 + (iy + 0.5f) * 2) * sc);
             if (px < 0 || px >= w || py < 0 || py >= h) return 0;
             int at = py * stride + px * pixelStride;
@@ -665,6 +675,16 @@ final class AndroidOverlayGeometry {
             if (r + g + b < 150) dark++;
         }
         return gold >= 4 && dark >= 32 ? 8 - Math.abs(moment) / gold : 0;
+    }
+
+    private static int priceRowScore(ByteBuffer buf, int w, int h, int stride, int pixelStride,
+            float x, float y, float sc, float pitch, int center) {
+        int prices = 0, alignment = 0;
+        for (int slot = 0; slot < 4; slot++) {
+            int score = shopPriceScore(buf, w, h, stride, pixelStride, x - slot * pitch, y, sc, center);
+            if (score > 0) { prices++; alignment += score; }
+        }
+        return prices >= 3 ? alignment : 0;
     }
 
     static final class ShopProbe {
@@ -697,9 +717,9 @@ final class AndroidOverlayGeometry {
             if (duplicate) continue;
             float base = Math.min((w - left - right) / 1920f, h / 1080f);
             for (int pct = 100; pct >= 90; pct--) {
-                float sc = base * pct / 90f;
-                float x = (w - right) - 459f * sc - 72f * (sc - base);
-                float y = h - 272f * sc - 36f * (sc - base);
+                float k = pct / 90f, sc = base * k, anchor = (k - 1f) * base;
+                float x = lastShopX(w - right, sc, anchor), pitch = shopPitch(sc, anchor);
+                float y = h - 272f * sc - 36f * anchor;
                 int gold = 0, dark = 0, bright = 0, grey = 0;
                 for (int iy = 0; iy < 8; iy++) for (int ix = 0; ix < 18; ix++) {
                     int px = Math.round(x + (228f + (ix + 0.5f) * 10f) * sc);
@@ -723,13 +743,14 @@ final class AndroidOverlayGeometry {
                 int cards = 0, headers = 0;
                 for (int slot = 0; slot < 4; slot++) {
                     int tier = 0, mid = 0;
+                    float slotX = x - slot * pitch;
                     for (int iy = 0; iy < 6; iy++) for (int ix = 0; ix < 6; ix++) {
-                        int px = Math.round(x + (26 + ix * 6 - slot * 220) * sc);
+                        int px = Math.round(slotX + (26 + ix * 6) * sc);
                         int py = Math.round(y + (26 + iy * 7) * sc);
                         if (px < 0 || px >= w || py < 0 || py >= h) continue;
                         int at = py * stride + px * pixelStride;
                         if ((buf.get(at) & 255) + (buf.get(at+1) & 255) + (buf.get(at+2) & 255) < 150) tier++;
-                        px = Math.round(x + (42 + ix * 24 - slot * 220) * sc);
+                        px = Math.round(slotX + (42 + ix * 24) * sc);
                         py = Math.round(y + (86 + iy * 18) * sc);
                         if (px < 0 || px >= w || py < 0 || py >= h) continue;
                         at = py * stride + px * pixelStride;
@@ -739,17 +760,16 @@ final class AndroidOverlayGeometry {
                     if (tier >= 9 && mid >= 14) { cards++; headers += tier; }
                 }
                 if (cards < 3) continue;
-                int prices = 0, alignment = 0;
-                for (int slot = 0; slot < 4; slot++) {
-                    int score = shopPriceScore(buf, w, h, stride, pixelStride, x - slot * 220 * sc, y, sc);
-                    if (score > 0) { prices++; alignment += score; }
-                }
+                // 新旧价格位必须各自成排，不能跨版本拼出三张卡。
+                int alignment = Math.max(
+                        priceRowScore(buf, w, h, stride, pixelStride, x, y, sc, pitch, OverlayVisibilityRules.defaults().priceOffsetV31),
+                        priceRowScore(buf, w, h, stride, pixelStride, x, y, sc, pitch, 105));
                 // Rank valid shelves by centred price digits, then by header coverage.
-                int score = (prices >= 3 ? 2000 + alignment * 20 : 0) + cards * 300 + headers
+                int score = (alignment > 0 ? 2000 + alignment * 20 : 0) + cards * 300 + headers
                         + Math.min(gold, 24) + Math.min(bright, 24) + (pct % 5 == 0 ? 1 : 0);
                 if (score > best) {
                     best = score;
-                    probe.alignedPrices = prices >= 3;
+                    probe.alignedPrices = alignment > 0;
                     probe.anchor = new HorizontalInsets(left, right, pct, left);
                 }
             }
@@ -1016,7 +1036,7 @@ final class AndroidOverlayGeometry {
         float anchor = (k - 1f) * layout.scale * shopMul;
         int right = layout.gameLeft + layout.gameW;
         return new RectInt(
-            Math.round(right - 960f * sc + (-599f + slot * 220f) * sc - 72f * anchor + c.shopOffsetXRef * layout.scale),
+            Math.round(lastShopX(right, sc, anchor) - (5 - slot) * shopPitch(sc, anchor) + c.shopOffsetXRef * layout.scale),
             Math.round(layout.fullH - 272f * sc - 36f * anchor + c.shopOffsetYRef * layout.scale),
             Math.max(1, Math.round(210f * sc)),
             Math.max(1, Math.round(262f * sc + 36f * anchor))

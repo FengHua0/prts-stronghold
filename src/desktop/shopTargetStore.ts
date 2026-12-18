@@ -191,6 +191,7 @@ export interface CalibrationState {
   pickDraft?: FrameAdjustments | null;
   pickPartial?: boolean;
   pickReset?: boolean;
+  pickStandardInsets?: OverlayAutoInsets | null;
 }
 
 export type GameOverlayPrefsPatch = Partial<ShopOverlayPrefs> & Pick<CalibrationState,
@@ -198,6 +199,7 @@ export type GameOverlayPrefsPatch = Partial<ShopOverlayPrefs> & Pick<Calibration
     confirmStandard?: boolean;
     pickAction?: 'start' | 'draft' | 'reset' | 'finish';
     pickPartial?: boolean;
+    pickTargets?: CalibrationTarget[];
     resetCalibration?: CalibrationTarget;
     undoCalibration?: CalibrationTarget;
     seedCalibration?: FrameAdjustments;

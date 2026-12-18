@@ -45,6 +45,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -975,7 +976,7 @@ public class OverlayService extends Service {
     static int currentExpectedUiScalePct() {
         synchronized (HUD_PREFS_LOCK) {
             int fit = calibration.left.fitScale();
-            if (fit >= 90 && fit <= 100 && calibration.cal.uiScalePct == 100) return fit;
+            if (fit > 0 && (calibration.left.locked() || calibration.cal.uiScalePct == 100)) return fit;
             return calibration.cal.uiScalePct;
         }
     }
@@ -984,6 +985,37 @@ public class OverlayService extends Service {
         OverlayService s = active;
         return s == null || s.fullScreenWidth <= 0 ? 0 : Math.round((right ? s.cutoutInsetRight : s.cutoutInsetLeft)
                 * (w / (float) s.fullScreenWidth));
+    }
+
+    private static void writeDiagnosticGeometry(JSONObject out) throws org.json.JSONException {
+        synchronized (HUD_PREFS_LOCK) {
+            OverlayCalibrationState.Screen screen = calibration.display;
+            AndroidOverlayGeometry.OverlayCalibration cal = calibration.cal;
+            out.put("cutoutMode", cal.cutoutMode).put("cutoutMarginPct", calibration.margin)
+                    .put("uiScale", cal.uiScalePct)
+                    .put("leftLocked", calibration.left.locked() ? 1 : 0)
+                    .put("detectedLeftUiScale", calibration.left.detectedScale())
+                    .put("leftCal", new JSONArray().put(cal.leftOffsetXRef).put(cal.leftOffsetYRef).put(cal.leftScalePct))
+                    .put("shopLocked", calibration.shop.locked() ? 1 : 0)
+                    .put("detectedShopUiScale", calibration.shop.detectedScale())
+                    .put("shopCal", new JSONArray().put(cal.shopOffsetXRef).put(cal.shopOffsetYRef).put(cal.shopScalePct));
+            if (screen == null) return;
+            AndroidOverlayGeometry.HorizontalInsets board = screen.resolve(calibration.left, calibration.margin, cal).physicalBase();
+            AndroidOverlayGeometry.HorizontalInsets shelf = screen.resolve(calibration.shop, calibration.margin, cal).physicalBase();
+            out.put("width", screen.w).put("height", screen.h).put("rotation", screen.rotation)
+                    .put("cutoutLeft", screen.left).put("cutoutRight", screen.right)
+                    .put("left", board.leftInset).put("right", board.rightInset).put("leftUiScale", board.uiScale)
+                    .put("shopLeft", shelf.leftInset).put("shopRight", shelf.rightInset).put("shopUiScale", shelf.uiScale);
+        }
+    }
+
+    static String diagnostic(Context context) {
+        prepareCalibration(context);
+        try {
+            JSONObject out = SceneDiagnostics.export(context);
+            writeDiagnosticGeometry(out);
+            return out.toString();
+        } catch (org.json.JSONException invalid) { return "{}"; }
     }
 
     static boolean shouldProbeShelf() {
@@ -1582,7 +1614,7 @@ public class OverlayService extends Service {
         if (firstFrame.acceptLocks(calibration)) savePrefBool(context, PREF_FIRST_FRAME, true);
     }
 
-    private static void selectCalibrationScreen(Context context, OverlayCalibrationState.Screen screen) {
+    static void selectCalibrationScreen(Context context, OverlayCalibrationState.Screen screen) {
         synchronized (HUD_PREFS_LOCK) {
             try { if (calibration.select(screen)) saveCalibration(context); }
             catch (org.json.JSONException ignored) { calibration.notice = "无法切换校准环境"; }
@@ -3599,17 +3631,7 @@ public class OverlayService extends Service {
 
     static void setCutoutMarginPct(Context context, int pct) {
         prepareCalibration(context);
-        synchronized (HUD_PREFS_LOCK) {
-            int next = normalizeCutoutMarginPct(pct);
-            if (next == calibration.margin) return;
-            calibration.margin = next;
-            calibration.notice = "";
-            calibration.revision++;
-            calibration.resetAutomatic();
-            interruptVisualSampling();
-            saveCalibration(context);
-        }
-        refreshCalibration(true);
+        applyCalibrationPatch(context, new JSONObject(Collections.singletonMap("cutoutMarginPct", pct)));
     }
 
     private static void refreshCalibration(boolean edited) {
@@ -3723,22 +3745,26 @@ public class OverlayService extends Service {
                 } else synchronized (HUD_PREFS_LOCK) { calibration.notice = "请在游戏悬浮窗内点「校准框位」"; }
                 return;
             }
-            boolean edited;
-            synchronized (HUD_PREFS_LOCK) {
-                OverlayService service = active;
-                boolean newLock = (obj.optBoolean("leftPositionLocked") && !calibration.left.locked())
-                        || (obj.optBoolean(PREF_SHOP_LOCKED) && !calibration.shop.locked());
-                if (context != null && newLock && (service == null || !service.calibrationReady())) {
-                    calibration.notice = "请在可见的游戏画面中锁定";
-                    edited = false;
-                } else edited = calibration.patch(obj);
-                if (edited) {
-                    interruptVisualSampling();
-                    saveCalibration(context);
-                }
-            }
-            refreshCalibration(edited);
+            applyCalibrationPatch(context, obj);
         } catch (org.json.JSONException ignored) {}
+    }
+
+    private static void applyCalibrationPatch(Context context, JSONObject obj) {
+        boolean edited;
+        synchronized (HUD_PREFS_LOCK) {
+            OverlayService service = active;
+            boolean newLock = (obj.optBoolean("leftPositionLocked") && !calibration.left.locked())
+                    || (obj.optBoolean(PREF_SHOP_LOCKED) && !calibration.shop.locked());
+            if (context != null && newLock && (service == null || !service.calibrationReady())) {
+                calibration.notice = "请在可见的游戏画面中锁定";
+                edited = false;
+            } else edited = calibration.patch(obj);
+            if (edited) {
+                interruptVisualSampling();
+                saveCalibration(context);
+            }
+        }
+        refreshCalibration(edited);
     }
 
     static Map<Integer, String> computeShopHighlights(BattleCaptureState.TelemetrySnapshot snap,
@@ -4027,14 +4053,10 @@ public class OverlayService extends Service {
 
     private OverlayPointPick makeDraft(boolean left, int count, boolean reset) {
         AndroidOverlayGeometry.Position position = left ? calibration.left : calibration.shop;
-        // 未确认的临时识别值不能变成永久锁。
-        AndroidOverlayGeometry.Position source = !reset && position.fitScale() > 0
-                ? position : new AndroidOverlayGeometry.Position();
-        AndroidOverlayGeometry.ShopLayout layout = source.resolve(fullScreenWidth, fullScreenHeight,
-                cutoutInsetLeft, cutoutInsetRight, reset ? -1 : calibration.margin, measuredScreen.density,
-                reset ? AndroidOverlayGeometry.OverlayCalibration.DEFAULT : calibration.cal);
-        return new OverlayPointPick(left, count, layout,
-                source.fit() != null ? source.fit() : AndroidOverlayGeometry.Position.STANDARD, calibration.revision);
+        AndroidOverlayGeometry.ShopLayout layout = reset
+                ? measuredScreen.resolve(new AndroidOverlayGeometry.Position(), -1, AndroidOverlayGeometry.OverlayCalibration.DEFAULT)
+                : measuredScreen.resolve(position, calibration.margin, calibration.cal);
+        return new OverlayPointPick(left, count, layout, calibration.revision);
     }
 
     private void beginPointPick(boolean left, boolean fromConfirmation) {
@@ -4195,9 +4217,11 @@ public class OverlayService extends Service {
         }
 
         private void updatePrompt() {
-            prompt.setText(draft.prompt());
+            OverlayPointPick other = draft.left ? shelf : board;
+            prompt.setText(other.failed() && !draft.hasFirst() && !draft.failed()
+                    ? (other.left ? "左框" : "商店框") + "需重新点选" : draft.prompt());
             count.setText(draft.count() + (draft.left ? "人 ▸" : "槽 ▸"));
-            boolean ready = !draft.hasFirst();
+            boolean ready = board.ready() && shelf.ready();
             HudThemePalette pal = currentPalette();
             shopTab.setBackground(background(draft.left ? pal.cardBg : pal.trackBg, 2, draft.left ? pal.border : pal.accent));
             leftTab.setBackground(background(draft.left ? pal.trackBg : pal.cardBg, 2, draft.left ? pal.sec : pal.border));
@@ -4348,12 +4372,12 @@ public class OverlayService extends Service {
         }
 
         private void applyDraft() {
-            if (pickLayer != this || !drawn || !hasWindowFocus() || draft.hasFirst() || measureScreen()) return;
+            if (pickLayer != this || !drawn || !hasWindowFocus() || !board.ready() || !shelf.ready() || measureScreen()) return;
             if (!healthy(SystemClock.elapsedRealtime()) || !Settings.canDrawOverlays(OverlayService.this)) {
                 endCalibration("选点已中断，未保存"); return;
             }
             synchronized (HUD_PREFS_LOCK) {
-                if (calibration.confirmSession(board, shelf, reset)) {
+                if (calibration.confirmSession(board, shelf, draft.left, reset)) {
                     // Keep the chosen count in this drawer only. The live shop always uses telemetry.
                     guideRows = board.count();
                     guideSlots = shelf.count();
@@ -4957,7 +4981,7 @@ public class OverlayService extends Service {
             toolbarChip(actions, "分享诊断", "分享脱敏诊断", palette.accent, v -> {
                 try {
                     Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
-                        .putExtra(Intent.EXTRA_TEXT, SceneDiagnostics.export(this));
+                        .putExtra(Intent.EXTRA_TEXT, diagnostic(this));
                     startActivity(Intent.createChooser(send, "分享脱敏诊断").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 } catch (RuntimeException error) {
                     Toast.makeText(this, "暂时无法打开分享面板", Toast.LENGTH_SHORT).show();

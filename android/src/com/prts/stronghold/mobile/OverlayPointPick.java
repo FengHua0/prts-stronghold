@@ -13,23 +13,25 @@ final class OverlayPointPick {
     final boolean pulledBack;
     private int count;
     private float x1, y1;
-    private boolean first;
+    private boolean first, failed;
     private String error = "";
     private AndroidOverlayGeometry.OverlayCalibration preview;
 
-    OverlayPointPick(boolean left, int count, AndroidOverlayGeometry.ShopLayout resolved,
-            AndroidOverlayGeometry.HorizontalInsets base, long revision) {
+    OverlayPointPick(boolean left, int count, AndroidOverlayGeometry.ShopLayout resolved, long revision) {
         this.left = left;
         this.count = count;
         this.layout = resolved.layout;
         this.original = AndroidOverlayGeometry.clampCalibrationToScreen(layout, resolved.cal, left);
         this.pulledBack = original != resolved.cal;
-        this.base = base;
+        this.base = resolved.physicalBase();
         this.revision = revision;
     }
 
     int count() { return count; }
     boolean hasFirst() { return first; }
+    boolean edited() { return preview != null; }
+    boolean failed() { return failed; }
+    boolean ready() { return !first && !failed; }
     float firstX() { return x1; }
     float firstY() { return y1; }
     AndroidOverlayGeometry.OverlayCalibration preview() { return preview; }
@@ -40,10 +42,11 @@ final class OverlayPointPick {
         return left ? (first ? "2/2 · 点最下方头像中心" : "1/2 · 点最上方头像中心")
                 : (first ? "2/2 · 点卡槽" + count + "右下角" : "1/2 · 点卡槽1左上角");
     }
-    void retry() { first = false; error = ""; }
+    void retry() { first = false; }
     void cycleCount() {
         count = count == (left ? 4 : 6) ? (left ? 2 : 4) : count + 1;
-        retry();
+        if (edited()) reject("数量已变");
+        else retry();
     }
 
     private AndroidOverlayGeometry.RectInt rect(boolean last, AndroidOverlayGeometry.OverlayCalibration cal) {
@@ -55,7 +58,12 @@ final class OverlayPointPick {
     float hintX() { return anchorX(rect(first, current()), first); }
     float hintY() { return anchorY(rect(first, current()), first); }
 
-    private void reject(String reason) { retry(); error = reason + "，请重来"; }
+    private void reject(String reason) {
+        first = false;
+        preview = null;
+        failed = true;
+        error = reason + "，请重来";
+    }
 
     void tap(float x, float y) {
         if (!(x >= 0 && y >= 0 && x < layout.fullW && y < layout.fullH)) {
@@ -89,6 +97,7 @@ final class OverlayPointPick {
             reject(left ? "超出可调范围" : "卡槽高度不符"); return;
         }
         first = false;
+        failed = false;
         preview = draft;
     }
 

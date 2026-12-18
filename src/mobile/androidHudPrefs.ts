@@ -221,11 +221,11 @@ export function calibrationFrame(state: CalibrationState, target: CalibrationTar
   // 旧桥没有逐框识别结果，也不能拿共享挖孔锚点冒充商店识别比例。
   const ready = dual ? diagnostics.calibrationReady === true
     : Boolean(diagnostics.screenWidth && diagnostics.screenHeight && diagnostics.autoInsetLocked);
-  // 与原生 withDetectedScale 一致：手动 UI 缩放优先。单框微调不计入基准，锁定确认仍看原始 fit。
+  // 撤销可恢复独立于当前全局设置的物理锁；未锁时手动 UI 缩放优先。
   const manual = calibration.uiScalePct !== 100;
   const hint = (left ? diagnostics.leftHintScale : diagnostics.shopHintScale) ?? 0;
   const detected = fit > 0;
-  const baseScale = !manual && detected ? fit : calibration.uiScalePct;
+  const baseScale = (locked || !manual) && detected ? fit : calibration.uiScalePct;
   const status = locked ? `已锁定 · ${baseScale}%`
     : !ready ? (overlay ? '等待游戏' : '打开悬浮窗')
     : manual ? `手动缩放 · ${baseScale}%`
