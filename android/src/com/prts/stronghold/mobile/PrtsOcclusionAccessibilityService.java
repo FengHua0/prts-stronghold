@@ -76,7 +76,8 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
             }
         } finally { node.discardDisplayList(); }
     }
-    private final OverlayOcclusion gate = new OverlayOcclusion(Build.VERSION.SDK_INT);
+    private final OverlayOcclusion gate = new OverlayOcclusion(Build.VERSION.SDK_INT,
+            () -> OverlayService.currentRules(this).occlusion);
     private volatile long epoch;
     private final Runnable probe = this::capture;
     private final Runnable expiry = () -> {
@@ -169,14 +170,19 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
         String pkg = event.getPackageName() == null ? "" : event.getPackageName().toString();
         String name = event.getClassName() == null ? "" : event.getClassName().toString();
         boolean full = event.isFullScreen();
-        int next = OverlayOcclusion.classifyWindowEvent(pkg, name, full, getPackageName(), inputPackage());
+        int next = gate.classifyWindowEvent(pkg, name, full, getPackageName(), inputPackage());
         if (OverlayService.isHudRunning() || MainActivity.isVisible()) SceneDiagnostics.window(pkg, name, full, next);
         boolean wasAway = gate.away();
         boolean wasCapture = gate.canCapture();
-        if (!gate.switchWindow(next)) return;
-        if (!gate.canCapture()) reset();
+        if (!applyWindowChange(gate, next, PrtsOcclusionAccessibilityService::reset)) return;
         if (wasAway != gate.away()) OverlayService.onOcclusionServiceChanged(true);
         else if (wasCapture != gate.canCapture()) OverlayService.refreshOcclusion();
+    }
+
+    static boolean applyWindowChange(OverlayOcclusion gate, int next, Runnable revoke) {
+        if (!gate.switchWindow(next)) return false;
+        if (!gate.canCapture()) revoke.run();
+        return true;
     }
 
     static void reset() {

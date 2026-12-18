@@ -3,8 +3,11 @@ package com.prts.stronghold.mobile;
 
 import android.content.Context;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
-import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -17,7 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** 卫戍协议离线敌人词表与 26 项盟约 ID 映射（从打包的 assets/enemy_power.json 等加载）。 */
+/** 卫戍协议词表。已激活的签名槽按文件覆盖 APK 根目录内置资源。 */
 final class StrongholdEnemyCatalog {
     static volatile List<String> CORE_COVENANTS = Collections.unmodifiableList(Arrays.asList(
         "炎", "萨尔贡", "阿戈尔", "叙拉古", "卡西米尔",
@@ -36,14 +39,14 @@ final class StrongholdEnemyCatalog {
     private static final Map<Integer, String> CHESS_IDENT_TO_CHESS_ID = new HashMap<>();
     private static final Map<Integer, String> CHESS_IDENT_TO_CHAR_ID = new HashMap<>();
     private static final Map<Integer, String> CHESS_IDENT_TO_NAME = new HashMap<>();
+    private static final Map<String, String> OPERATOR_NAMES = new HashMap<>();
+    private static final Map<String, String> UNIQUE_OPERATOR_IDS = new HashMap<>();
+    private static final Map<String, String> STRATEGIST_NAMES = new HashMap<>();
     private static final Map<String, Integer> UPGRADE_BY_NAME = new HashMap<>();
     private static final Map<String, List<String>> OPERATOR_NAME_TO_COVENANTS = new HashMap<>();
     private static final Map<Integer, String> TRAP_IDENT_TO_BOND = new HashMap<>();
     private static final Map<Integer, String> TRAP_IDENT_TO_TRAP_ID = new HashMap<>();
     private static final Map<Integer, String> TRAP_IDENT_TO_ITEM_TYPE = new HashMap<>();
-    private static volatile boolean loaded = false;
-    private static volatile boolean catalogLoaded = false;
-    private static volatile boolean operatorRefLoaded = false;
 
     static {
         // 核心盟约（10）
@@ -95,7 +98,8 @@ final class StrongholdEnemyCatalog {
     private static final Map<String, Integer> BUILTIN_THRESHOLDS = new HashMap<>(COVENANT_THRESHOLDS);
     private static final List<String> BUILTIN_CORE = CORE_COVENANTS;
     private static final Set<String> BUILTIN_BENCH = BENCH_ACTIVATABLE_COVENANTS;
-    private static java.io.File catalogSlot;
+    private static File catalogSlot;
+    private static volatile long generation;
 
     private StrongholdEnemyCatalog() {}
 
@@ -131,64 +135,65 @@ final class StrongholdEnemyCatalog {
         return true;
     }
 
-    private static InputStream openCatalog(Context context, HotUpdateManager manager) throws java.io.IOException {
-        try { return manager.openUiAsset(context, "catalog/stronghold_catalog.json"); }
-        catch (java.io.IOException missing) { return context.getAssets().open("stronghold_catalog.json"); }
-    }
+    static long generation() { return generation; }
 
-    static synchronized void ensureLoaded(Context context) {
+    static void ensureLoaded(Context context) {
         if (context == null) return;
-        if (!loaded) {
-            try {
-                loadFromJson(readEnemyAsset(context, "enemy_power.json"));
-                loadFlyingEnemiesJson(readEnemyAsset(context, "flying_enemies.json"));
-            } catch (Exception ignored) {
-                // 词表缺失时保留原始 enemyId，不根据显示名猜测飞行单位。
-            }
-        }
-        HotUpdateManager manager = HotUpdateManager.getInstance(context);
-        java.io.File slot = manager.currentSlot();
-        if (!catalogLoaded || !java.util.Objects.equals(catalogSlot, slot)) {
-            catalogLoaded = false;
-            catalogSlot = slot;
-            BOND_TO_COVENANT.clear(); BOND_TO_COVENANT.putAll(BUILTIN_NAMES);
-            COVENANT_THRESHOLDS.clear(); COVENANT_THRESHOLDS.putAll(BUILTIN_THRESHOLDS);
-            CORE_COVENANTS = BUILTIN_CORE;
-            BENCH_ACTIVATABLE_COVENANTS = BUILTIN_BENCH;
-            StrongholdWireDecoder.setBondIds(null);
-            CHESS_IDENT_TO_CHESS_ID.clear(); CHESS_IDENT_TO_CHAR_ID.clear(); CHESS_IDENT_TO_NAME.clear();
-            UPGRADE_BY_NAME.clear();
-            TRAP_IDENT_TO_BOND.clear(); TRAP_IDENT_TO_TRAP_ID.clear(); TRAP_IDENT_TO_ITEM_TYPE.clear();
-            try (InputStream in = openCatalog(context, manager)) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                loadStrongholdCatalogJson(new String(out.toByteArray(), StandardCharsets.UTF_8));
-            } catch (Exception ignored) {
-                // 无资产时安全降级
-            }
-        }
-        if (!operatorRefLoaded) {
-            try (InputStream in = context.getAssets().open("operator_reference.json")) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                loadOperatorReferenceJson(new String(out.toByteArray(), StandardCharsets.UTF_8));
-            } catch (Exception ignored) {
-                // 无资产时安全降级
-            }
-        }
+        reloadActive(HotUpdateManager.getInstance(context), context.getAssets()::open);
     }
 
-    private static String readEnemyAsset(Context context, String path) throws java.io.IOException {
-        try (InputStream in = context.getAssets().open(path)) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    static void reloadActive(HotUpdateManager manager, HotUpdateManager.Assets builtin) {
+        // 与 VPN 启动串行，在执行时取最新槽，避免排队期间已回滚的目录重新生效。
+        synchronized (StrongholdEnemyCatalog.class) {
+            long before = generation;
+            ensureLoaded(manager.currentSlot(), builtin);
+            if (generation == before) return;
+        }
+        // 快照读取持抓包锁再查词表，反向通知必须在词表锁外。
+        BattleCaptureState.onCatalogReloaded();
+    }
+
+    static synchronized void ensureLoaded(File slot, HotUpdateManager.Assets builtin) {
+        // 签名槽内容不可变。命中时不查文件属性，也不解析规范路径。
+        if (generation != 0 && java.util.Objects.equals(catalogSlot, slot)) return;
+        loadTable(slot, builtin, "stronghold_catalog.json", StrongholdEnemyCatalog::resetCatalog,
+            StrongholdEnemyCatalog::loadStrongholdCatalogJson);
+        loadTable(slot, builtin, "enemy_power.json", () -> {
+            ENEMY_NAMES.clear(); ENEMY_POWERS.clear(); TOKEN_ENEMY_IDS.clear();
+        }, StrongholdEnemyCatalog::loadFromJson);
+        loadTable(slot, builtin, "flying_enemies.json", () -> flyingEnemies = Collections.emptySet(),
+            StrongholdEnemyCatalog::loadFlyingEnemiesJson);
+        loadTable(slot, builtin, "operator_reference.json", OPERATOR_NAME_TO_COVENANTS::clear,
+            StrongholdEnemyCatalog::loadOperatorReferenceJson);
+        catalogSlot = slot;
+        generation++;
+    }
+
+    private static void resetCatalog() {
+        BOND_TO_COVENANT.clear(); BOND_TO_COVENANT.putAll(BUILTIN_NAMES);
+        COVENANT_THRESHOLDS.clear(); COVENANT_THRESHOLDS.putAll(BUILTIN_THRESHOLDS);
+        CORE_COVENANTS = BUILTIN_CORE;
+        BENCH_ACTIVATABLE_COVENANTS = BUILTIN_BENCH;
+        StrongholdWireDecoder.setBondIds(null);
+        CHESS_IDENT_TO_CHESS_ID.clear(); CHESS_IDENT_TO_CHAR_ID.clear(); CHESS_IDENT_TO_NAME.clear();
+        OPERATOR_NAMES.clear(); UNIQUE_OPERATOR_IDS.clear(); STRATEGIST_NAMES.clear();
+        UPGRADE_BY_NAME.clear();
+        TRAP_IDENT_TO_BOND.clear(); TRAP_IDENT_TO_TRAP_ID.clear(); TRAP_IDENT_TO_ITEM_TYPE.clear();
+    }
+
+    private interface TableLoader { void load(String json) throws JSONException; }
+
+    private static void loadTable(File slot, HotUpdateManager.Assets builtin, String name, Runnable clear, TableLoader loader) {
+        clear.run();
+        for (boolean hot = slot != null; ; hot = false) {
+            try (InputStream in = hot ? new FileInputStream(HotUpdateFiles.child(slot, "catalog/" + name)) : builtin.open(name)) {
+                loader.load(new String(HotUpdateManager.readLimited(in, 8 * 1024 * 1024), StandardCharsets.UTF_8));
+                return;
+            } catch (IOException | JSONException | NumberFormatException invalid) {
+                // 解析可能在某一行中断，只回滚该表；内置表也损坏时保留默认值及原始 ID。
+                clear.run();
+                if (!hot) return;
+            }
         }
     }
 
@@ -199,7 +204,7 @@ final class StrongholdEnemyCatalog {
         flyingEnemies = Collections.unmodifiableSet(known);
     }
 
-    static boolean isFlying(String enemyId) { return flyingEnemies.contains(enemyId); }
+    static synchronized boolean isFlying(String enemyId) { return flyingEnemies.contains(enemyId); }
 
     static String normalizeOperatorName(String name) {
         if (name == null) return "";
@@ -227,94 +232,90 @@ final class StrongholdEnemyCatalog {
         return sb.toString();
     }
 
-    static synchronized void loadStrongholdCatalogJson(String rawJson) {
-        if (rawJson == null || rawJson.isEmpty()) return;
-        try {
-            JSONObject root = new JSONObject(rawJson);
-            installBonds(root.optJSONObject("bonds"));
-            JSONObject chessMap = root.optJSONObject("chess_by_id");
-            if (chessMap != null) {
-                Iterator<String> keys = chessMap.keys();
-                while (keys.hasNext()) {
-                    String k = keys.next();
-                    try {
-                        int ident = Integer.parseInt(k);
-                        JSONObject item = chessMap.optJSONObject(k);
-                        if (item != null) {
-                            String chessId = item.optString("chess_id", "").trim();
-                            String charId = item.optString("char_id", "").trim();
-                            String opName = item.optString("name", "").trim();
-                            int upgrade = item.optInt("upgrade_num", 0);
-                            if (!opName.isEmpty() && chessId.endsWith("_a") && upgrade > 0) {
-                                UPGRADE_BY_NAME.put(normalizeOperatorName(opName), upgrade);
-                            }
-                            if (!chessId.isEmpty()) CHESS_IDENT_TO_CHESS_ID.put(ident, chessId);
-                            if (!charId.isEmpty()) CHESS_IDENT_TO_CHAR_ID.put(ident, charId);
-                            if (!opName.isEmpty()) CHESS_IDENT_TO_NAME.put(ident, opName);
-                        }
-                    } catch (NumberFormatException ignored) {}
-                }
-            }
-            JSONObject trapMap = root.optJSONObject("trap_by_id");
-            if (trapMap != null) {
-                Iterator<String> keys = trapMap.keys();
-                while (keys.hasNext()) {
-                    String k = keys.next();
-                    try {
-                        int ident = Integer.parseInt(k);
-                        JSONObject item = trapMap.optJSONObject(k);
-                        if (item != null) {
-                            String chessId = item.optString("chess_id", "").trim();
-                            String trapId = item.optString("trap_id", "").trim();
-                            String trapName = item.optString("name", "").trim();
-                            String itemType = item.optString("item_type", "").trim();
-                            String bondId = item.optString("give_bond_id", "").trim();
-                            if (!chessId.isEmpty() && !CHESS_IDENT_TO_CHESS_ID.containsKey(ident)) {
-                                CHESS_IDENT_TO_CHESS_ID.put(ident, chessId);
-                            }
-                            if (!trapName.isEmpty() && !CHESS_IDENT_TO_NAME.containsKey(ident)) {
-                                CHESS_IDENT_TO_NAME.put(ident, trapName);
-                            }
-                            if (!trapId.isEmpty()) TRAP_IDENT_TO_TRAP_ID.put(ident, trapId);
-                            if (!itemType.isEmpty()) TRAP_IDENT_TO_ITEM_TYPE.put(ident, itemType);
-                            if (!bondId.isEmpty()) TRAP_IDENT_TO_BOND.put(ident, bondId);
-                        }
-                    } catch (NumberFormatException ignored) {}
-                }
-            }
-            catalogLoaded = true;
-        } catch (Exception ignored) {}
+    private static void readNames(JSONObject names, Map<String, String> target) throws JSONException {
+        Iterator<String> keys = names.keys();
+        while (keys.hasNext()) {
+            String id = keys.next();
+            Object value = names.get(id);
+            if (!(value instanceof String) || ((String) value).trim().isEmpty()) throw new JSONException("Invalid name: " + id);
+            target.put(id, ((String) value).trim());
+        }
     }
 
-    static synchronized void loadOperatorReferenceJson(String rawJson) {
-        if (rawJson == null || rawJson.isEmpty()) return;
-        try {
-            JSONObject root = new JSONObject(rawJson);
-            JSONObject mode = root.optJSONObject("mode");
-            if (mode != null) {
-                Iterator<String> keys = mode.keys();
-                while (keys.hasNext()) {
-                    String rawName = keys.next();
-                    String norm = normalizeOperatorName(rawName);
-                    if (norm.isEmpty()) continue;
-                    JSONObject entry = mode.optJSONObject(rawName);
-                    if (entry == null) continue;
-                    JSONArray covArr = entry.optJSONArray("covenants");
-                    if (covArr == null || covArr.length() == 0) continue;
-                    List<String> covs = new ArrayList<>(covArr.length());
-                    for (int i = 0; i < covArr.length(); i++) {
-                        String c = covArr.optString(i, "").trim();
-                        if (!c.isEmpty() && !covs.contains(c)) {
-                            covs.add(c);
-                        }
-                    }
-                    if (!covs.isEmpty()) {
-                        OPERATOR_NAME_TO_COVENANTS.put(norm, Collections.unmodifiableList(covs));
-                    }
+    static synchronized void loadStrongholdCatalogJson(String rawJson) throws JSONException {
+        JSONObject root = new JSONObject(rawJson);
+        JSONObject chessMap = root.getJSONObject("chess_by_id");
+        if (chessMap.length() == 0) throw new JSONException("Empty chess_by_id");
+        if (root.has("strategists")) readNames(root.getJSONObject("strategists"), STRATEGIST_NAMES);
+        if (root.has("operators")) {
+            readNames(root.getJSONObject("operators"), OPERATOR_NAMES);
+            for (String id : OPERATOR_NAMES.keySet()) {
+                String[] parts = id.split("_", 3);
+                if (parts.length == 3 && ("char".equals(parts[0]) || "token".equals(parts[0]))) {
+                    UNIQUE_OPERATOR_IDS.merge(parts[1], id, (a, b) -> a.equals(b) ? a : "");
                 }
             }
-            operatorRefLoaded = true;
-        } catch (Exception ignored) {}
+        }
+        Iterator<String> keys = chessMap.keys();
+        while (keys.hasNext()) {
+            String k = keys.next();
+            int ident = Integer.parseInt(k);
+            JSONObject item = chessMap.getJSONObject(k);
+            String chessId = item.getString("chess_id").trim();
+            String charId = item.optString("char_id", "").trim();
+            String opName = item.optString("name", "").trim();
+            int upgrade = item.optInt("upgrade_num", 0);
+            if (!opName.isEmpty() && chessId.endsWith("_a") && upgrade > 0) {
+                UPGRADE_BY_NAME.put(normalizeOperatorName(opName), upgrade);
+            }
+            CHESS_IDENT_TO_CHESS_ID.put(ident, chessId);
+            if (!charId.isEmpty()) CHESS_IDENT_TO_CHAR_ID.put(ident, charId);
+            if (!opName.isEmpty()) CHESS_IDENT_TO_NAME.put(ident, opName);
+        }
+        if (root.has("trap_by_id")) {
+            JSONObject traps = root.getJSONObject("trap_by_id");
+            keys = traps.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                int ident = Integer.parseInt(k);
+                JSONObject item = traps.getJSONObject(k);
+                String chessId = item.optString("chess_id", "").trim();
+                String trapId = item.optString("trap_id", "").trim();
+                if (trapId.isEmpty()) trapId = chessId;
+                String trapName = item.optString("name", "").trim();
+                String itemType = item.optString("item_type", "").trim();
+                String bondId = item.optString("give_bond_id", "").trim();
+                if (!chessId.isEmpty()) CHESS_IDENT_TO_CHESS_ID.putIfAbsent(ident, chessId);
+                if (!trapName.isEmpty()) CHESS_IDENT_TO_NAME.putIfAbsent(ident, trapName);
+                if (!trapId.isEmpty()) TRAP_IDENT_TO_TRAP_ID.put(ident, trapId);
+                if (!itemType.isEmpty()) TRAP_IDENT_TO_ITEM_TYPE.put(ident, itemType);
+                if (!bondId.isEmpty()) TRAP_IDENT_TO_BOND.put(ident, bondId);
+            }
+        }
+        if (root.has("bonds") && !installBonds(root.getJSONObject("bonds"))) throw new JSONException("Invalid bonds");
+    }
+
+    static synchronized String strategistName(String id) {
+        return STRATEGIST_NAMES.getOrDefault(id, "");
+    }
+
+    static synchronized void loadOperatorReferenceJson(String rawJson) throws JSONException {
+        JSONObject mode = new JSONObject(rawJson).getJSONObject("mode");
+        if (mode.length() == 0) throw new JSONException("Empty mode");
+        Iterator<String> keys = mode.keys();
+        while (keys.hasNext()) {
+            String rawName = keys.next();
+            String norm = normalizeOperatorName(rawName);
+            JSONArray covArr = mode.getJSONObject(rawName).getJSONArray("covenants");
+            List<String> covs = new ArrayList<>(covArr.length());
+            for (int i = 0; i < covArr.length(); i++) {
+                String c = covArr.getString(i).trim();
+                if (!c.isEmpty() && !covs.contains(c)) covs.add(c);
+            }
+            if (!norm.isEmpty() && !covs.isEmpty()) {
+                OPERATOR_NAME_TO_COVENANTS.put(norm, Collections.unmodifiableList(covs));
+            }
+        }
     }
 
     static synchronized void registerCatalogForTest(int chessIdent, String chessId, String charId) {
@@ -377,6 +378,24 @@ final class StrongholdEnemyCatalog {
         return s != null ? s : "";
     }
 
+    static synchronized String operatorName(String charId) {
+        return OPERATOR_NAMES.getOrDefault(charId, "");
+    }
+
+    static synchronized String numericOperatorId(int number, List<StrongholdWireDecoder.SquadSlot> squad, boolean mapped) {
+        String key = String.valueOf(number), match = "";
+        boolean hasRoster = false;
+        for (StrongholdWireDecoder.SquadSlot slot : squad) {
+            if (slot.charId.isEmpty()) continue;
+            hasRoster = true;
+            if (!slot.charId.startsWith("char_" + key + "_") && !slot.charId.startsWith("token_" + key + "_")) continue;
+            if (!match.isEmpty() && !match.equals(slot.charId)) return "";
+            match = slot.charId;
+        }
+        if (!match.isEmpty()) return match;
+        return mapped || hasRoster ? UNIQUE_OPERATOR_IDS.getOrDefault(key, "") : "";
+    }
+
     static synchronized String nameForIdent(int chessIdent) {
         String s = CHESS_IDENT_TO_NAME.get(chessIdent);
         return s != null ? s : "";
@@ -406,53 +425,36 @@ final class StrongholdEnemyCatalog {
         return covenantName != null && BENCH_ACTIVATABLE_COVENANTS.contains(covenantName);
     }
 
-    static synchronized void loadFromJson(String rawJson) {
-        if (rawJson == null || rawJson.isEmpty()) return;
-        try {
-            JSONObject root = new JSONObject(rawJson);
-            JSONObject enemies = root.optJSONObject("enemies");
-            if (enemies != null) {
-                Iterator<String> keys = enemies.keys();
-                while (keys.hasNext()) {
-                    String id = keys.next();
-                    JSONArray arr = enemies.optJSONArray(id);
-                    if (arr != null && arr.length() > 0) {
-                        String name = arr.optString(0, "").trim();
-                        if (!name.isEmpty()) ENEMY_NAMES.put(id, name);
-                        if (arr.length() >= 6) {
-                            double hp = arr.optDouble(1, 0.0);
-                            double attack = arr.optDouble(2, 0.0);
-                            double defense = arr.optDouble(3, 0.0);
-                            double magic = arr.optDouble(4, 0.0);
-                            double factor = arr.optDouble(5, 1.0);
-                            float raw = (float) (hp + attack * 5.0);
-                            raw = (float) (raw + defense * 3.0);
-                            raw = (float) (raw + magic * 3.0);
-                            float pwr = factor > 0.0 ? (float) (raw / factor) : raw;
-                            if (!Float.isNaN(pwr) && pwr > 0f) {
-                                ENEMY_POWERS.put(id, (double) pwr);
-                            }
-                        } else if (arr.length() > 1) {
-                            double pwr = arr.optDouble(1, 0.0);
-                            if (!Double.isNaN(pwr) && pwr > 0.0) ENEMY_POWERS.put(id, pwr);
-                        }
-                    }
-                }
+    static synchronized void loadFromJson(String rawJson) throws JSONException {
+        JSONObject root = new JSONObject(rawJson);
+        JSONObject enemies = root.getJSONObject("enemies");
+        if (enemies.length() == 0) throw new JSONException("Empty enemies");
+        Iterator<String> keys = enemies.keys();
+        while (keys.hasNext()) {
+            String id = keys.next();
+            JSONArray arr = enemies.getJSONArray(id);
+            String name = arr.getString(0).trim();
+            if (!name.isEmpty()) ENEMY_NAMES.put(id, name);
+            double power;
+            if (arr.length() >= 6) {
+                float raw = (float) (arr.getDouble(1) + arr.getDouble(2) * 5.0);
+                raw = (float) (raw + arr.getDouble(3) * 3.0);
+                raw = (float) (raw + arr.getDouble(4) * 3.0);
+                double factor = arr.getDouble(5);
+                power = factor > 0.0 ? (float) (raw / factor) : raw;
+            } else {
+                power = arr.getDouble(1);
             }
-            JSONObject tokens = root.optJSONObject("tokens");
-            if (tokens != null) {
-                Iterator<String> keys = tokens.keys();
-                while (keys.hasNext()) {
-                    String key = keys.next();
-                    try {
-                        int idx = Integer.parseInt(key);
-                        String id = tokens.optString(key, "").trim();
-                        if (!id.isEmpty()) TOKEN_ENEMY_IDS.put(idx, id);
-                    } catch (NumberFormatException ignored) {}
-                }
-            }
-            loaded = true;
-        } catch (Exception ignored) {}
+            if (power > 0.0) ENEMY_POWERS.put(id, power);
+        }
+        if (!root.has("tokens")) return;
+        JSONObject tokens = root.getJSONObject("tokens");
+        keys = tokens.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            String id = tokens.getString(key).trim();
+            if (!id.isEmpty()) TOKEN_ENEMY_IDS.put(Integer.parseInt(key), id);
+        }
     }
 
     static synchronized void registerForTest(String enemyId, String displayName) {
@@ -467,19 +469,19 @@ final class StrongholdEnemyCatalog {
         }
     }
 
-    static double enemyPower(String enemyId) {
+    static synchronized double enemyPower(String enemyId) {
         if (enemyId == null || enemyId.isEmpty()) return 0.0;
         Double p = ENEMY_POWERS.get(enemyId);
         return p != null ? p.doubleValue() : 0.0;
     }
 
-    static String enemyName(String enemyId) {
+    static synchronized String enemyName(String enemyId) {
         if (enemyId == null || enemyId.isEmpty()) return "未知敌怪";
         String found = ENEMY_NAMES.get(enemyId);
         return (found != null && !found.isEmpty()) ? found : enemyId;
     }
 
-    static String resolveTokenEnemyId(int instanceId) {
+    static synchronized String resolveTokenEnemyId(int instanceId) {
         String id = TOKEN_ENEMY_IDS.get(instanceId >>> 16);
         return id != null ? id : "";
     }

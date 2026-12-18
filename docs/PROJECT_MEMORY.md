@@ -24,6 +24,7 @@
 - **冷开与热开**：`OverlayService` 仅抽屉传 `skipSplash=true`。首个有效视觉回调后才可热开立即同步，保留异步探测与超时恢复；遮罩、渲染进程丢失和 WebView 重建都要清就绪标记，否则展开事件可能早于新页面监听器。
 
 ### 1.4 无障碍事件驱动短时避让、商店同窗重绘与协议秒清离局
+- **ROM 热配只保 HUD，不保截图**：`OverlayOcclusion.classifyWindowEvent` 将热配包或限定类名判成 `UNKNOWN` 会沿用上个 `GAME` 的截图资格。热配命中须先于通用临时窗特征返回 `COVERED`，由 `PrtsOcclusionAccessibilityService` 撤销排队和在途代次；仅原生游戏事件可恢复。
 - **边界**：Android 11+ 的 `PrtsOcclusionAccessibilityService` 仅在用户主动开启后工作，仅订阅窗口状态变化，**严格分离 HUD 显隐（`away() == OTHER`）与截图资格（`canCapture() == GAME`）**；外部应用非全屏/小窗/分屏归为 `COVERED`（不粗暴撤掉 HUD，但立即 `reset()` 撤销采样资格与待执行任务，绝不对外部小窗截全屏，`OTHER -> COVERED` 不复活已藏 HUD）；`UNKNOWN` 降级协议显示不猜前台。禁止读窗口节点、模拟操作、保存上传帧或常驻后台轮询。三处隐私文案（`occlusion.xml`、`MainActivity.java`、`OcclusionSettings.tsx`）须与真实行为 100% 一致。
 - **有界采样与位掩码**：点击（`+60/+420ms` + 冲突 `DECIDE` + `1400/2800ms` 双段有界尾探 + 本人 `selfBoardVersion` 落子复核）、阶段切换/疑似断流复核与有目标命中时的开店窗（`OPEN_MS` 10 帧上限 `10800ms`，同回合按 `(round, phase)` 区分 `special_prep -> prep`）共用单飞名额；API 30 间隔 `1050ms`，API 31+ `360ms`。`OverlayOcclusion` 用位掩码 `LEFT(1)/SHOP(2)/BOTH(3)/UNKNOWN(-1)` 分位独立双帧确认，`expire()` 超时时仅在 `!leftHidden()` 清 `SHOP` 位可靠 fail-open（弹窗 `BOTH` 保持 `CLOSED`），末帧见到货架或独立开店采样限频用 `earlier(openAt, ...)` 保留 deadline 内确认机会；零目标回合不启动开店窗。
 - **硬遮挡恢复与超宽屏商店候选**：`OverlayOcclusion.complete()` 的 `review` 没有触摸尾探，`CLEAR → HARD_BOTH → CLEAR` 的裁决帧只够投第一张恢复票，裁决看到已隐藏位反转时按系统间隔补一次有界 `RESTORE`（不循环）。`20:9` 超宽屏两侧渐变装饰带非纯黑，`OverlayFrameVisibility.evaluateShopAnchors()` 严禁允许偏离自然/校准边距的 `right=0` 候选凭弱纹理单独自证或让无阶数免费青色块单独过关，须以 V3.1 右上价格 + 左上阶数 `keyed` / `LEVEL` 按钮 / 4 格强结构单候选独立自证。
@@ -96,6 +97,7 @@
 
 ### 3.4 空盟约和历史首领结果必须核对回合
 - `328` 帧仍有部署时，空盟约只保留同回合有效值；部署数与场上位置均为空时允许清空。R15 隐藏备战不能把 R14 击破结果当成本轮首领状态，手动战况复盘仍可查看历史数据。
+- `BattleCaptureState.BossFrames.noteProgress` 可能先见击败记录、后收零序号满血尾帧。首次正伤害必须初始化计时起点，不能用纪元毫秒当战斗时长。`buildBossSnapshot` 下界看最终采用的来源，不能因同席有少量上行就把官方榜或里程碑标成精确值。
 
 ---
 
@@ -117,6 +119,9 @@
 ### 5.2 安卓网页副屏主机只读已激活的网页资源
 - **边界**：`LanHostServer` 只为本地私网提供网页，优先 `currentSlot()` + `HotUpdateFiles.child`，再回退 APK `assets/` 根目录。不要为副屏打开 `openUiAsset("index.html")`，以免代替主机激活待更新版本或登记启动尝试；不要另打第二份网页。静态资源按路径与类型白名单开放，不提供 `product.json`。
 - **正确模式**：`/companion?pin=…` 与广场共用路径，局域网页必须注入 `__PRTS_LAN_WEB__`，否则会误标为跨网加密并隐藏换码输入。`WebCompanionApp` 可直接请求带配对码的 `/api/v1/state`，不要求先调用 `/pair`。以 `PRTSLanHost.getState()` 返回的 `webCompanion` 判断能力，旧壳没有该能力时不生成二维码。App 不再作为接收端，保留 `MobileSecondScreen` 和网页断开确认。
+
+### 5.3 常驻抓包不能只在 VPN 启动时加载协议词表
+- `HotUpdateManager` 手动应用、首文档激活及回滚均可能在同一抓包会话发生。目录变化只投递串行任务；`StrongholdEnemyCatalog` 在执行时读取当前槽，代次推进后先释放词表锁再通知 `BattleCaptureState`，避免旧槽回灌和快照反向锁序。
 
 ---
 

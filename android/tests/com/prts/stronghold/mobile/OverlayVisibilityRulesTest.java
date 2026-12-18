@@ -5,6 +5,9 @@ import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Collections;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Comprehensive unit test suite for Android native overlay:
@@ -28,6 +31,7 @@ public final class OverlayVisibilityRulesTest {
         testCaptureRecoveryAndPicking();
         testTextureBank();
         testHotReadRulesAndClamping();
+        testOcclusionLimits();
         testShopStructure();
         testClockCandidatesAndAsymmetricSelector();
         testFramePositiveAnchorsAndVetoes();
@@ -116,16 +120,24 @@ public final class OverlayVisibilityRulesTest {
         File repoRules = new File("public/catalog/android-overlay-rules.json");
         check(repoRules.isFile(), "missing packaged Android rules");
         OverlayVisibilityRules packagedRules = OverlayVisibilityRules.loadFromFile(repoRules);
-        org.json.JSONObject shop = new org.json.JSONObject(new String(Files.readAllBytes(repoRules.toPath()),
-                StandardCharsets.UTF_8)).getJSONObject("shopAnchor");
+        JSONObject catalog = new JSONObject(new String(Files.readAllBytes(repoRules.toPath()), StandardCharsets.UTF_8));
+        JSONObject shop = catalog.getJSONObject("shopAnchor");
+        JSONObject occlusion = catalog.getJSONObject("occlusion");
+        check(occlusion.getLong("firstMs") == 60 && occlusion.getLong("secondMs") == 420
+                && occlusion.getBoolean("fastHideEnabled") && occlusion.getJSONArray("extraOverlayPackages").length() == 0
+                && occlusion.getJSONObject("extraOverlayClassesByPackage").length() == 0, "explicit production occlusion defaults");
         OverlayVisibilityRules builtinRules = OverlayVisibilityRules.defaults();
         check(shop.getInt("priceOffsetV31") == builtinRules.priceOffsetV31 && shop.getInt("levelContrastMin") == builtinRules.levelContrastMin,
                 "packaged V3.1 and LEVEL fields explicitly match builtins");
         OverlayVisibilityRules custom = OverlayVisibilityRules.fromJson("{\"schemaVersion\":1,\"shopAnchor\":"
                 + "{\"priceOffsetV31\":148,\"levelContrastMin\":29}}");
         check(custom.priceOffsetV31 == 148 && custom.levelContrastMin == 29, "active slot overrides both anchor parameters");
+        check(custom.occlusion == builtinRules.occlusion, "old slot without occlusion inherits native defaults");
         check("file:android-overlay-rules.json".equals(packagedRules.source), "actual catalog parsed without falling back");
         for (OverlayVisibilityRules loaded : new OverlayVisibilityRules[]{packagedRules, OverlayVisibilityRules.defaults()}) {
+            check(loaded.occlusion.firstMs == 60 && loaded.occlusion.secondMs == 420 && loaded.occlusion.fastHideEnabled
+                    && loaded.occlusion.extraOverlayPackages.isEmpty() && loaded.occlusion.extraOverlayClassesByPackage.isEmpty(),
+                    "matching occlusion defaults: " + loaded.source);
             check(loaded.schemaVersion == 1, "rules schemaVersion=1");
             check(loaded.safeDegradeOnBackground && !loaded.safeDegradeOnFrameStall && !loaded.safeDegradeOnAuthLost
                     && !loaded.requireVisualAnchorWhenIdle && !loaded.calibrationRequireVisualAnchor, "protocol defaults " + loaded.source);
@@ -176,13 +188,17 @@ public final class OverlayVisibilityRulesTest {
             check(fromHotV1.frameStallMs == 3100L && fromHotV1.leftShowFrames == 3 && !fromHotV1.calibrationRequireVisualAnchor
                     && fromHotV1.source.startsWith("hot:"), "hot-update slot overrides builtin rules");
 
-            String hotV2 = "{\"schemaVersion\":1,\"timing\":{\"frameStallMs\":1900},\"hysteresis\":{\"leftShowFrames\":1},\"safety\":{\"calibrationRequireVisualAnchor\":true}}";
+            String hotV2 = "{\"schemaVersion\":1,\"timing\":{\"frameStallMs\":1900},\"hysteresis\":{\"leftShowFrames\":1},"
+                    + "\"safety\":{\"calibrationRequireVisualAnchor\":true},\"occlusion\":{\"firstMs\":130,\"secondMs\":700,\"fastHideEnabled\":false}}";
             Files.write(slotFile.toPath(), hotV2.getBytes(StandardCharsets.UTF_8));
             slotFile.setLastModified(slotFile.lastModified() + 2000L);
 
             OverlayVisibilityRules fromHotV2 = OverlayVisibilityRules.loadFromSlotOrFallback(tmpRoot, builtin);
             check(fromHotV2.frameStallMs == 1900L && fromHotV2.leftShowFrames == 1 && fromHotV2.calibrationRequireVisualAnchor,
                 "hot-reload detects updated file inside slot");
+            OverlayVisibilityRules.OcclusionRules hot = OverlayVisibilityRules.loadActiveSlot(tmpRoot, builtin).occlusion;
+            check(hot.firstMs == 130 && hot.secondMs == 700 && !hot.fastHideEnabled
+                    && hot == OverlayVisibilityRules.loadActiveSlot(tmpRoot, builtin).occlusion, "active slot reuses bounded occlusion rules");
 
             File bank = new File(tmpRoot, OverlayTextures.PATH);
             byte[] textures = Files.readAllBytes(new File("public/" + OverlayTextures.PATH).toPath());
@@ -231,6 +247,42 @@ public final class OverlayVisibilityRulesTest {
             HotUpdateFiles.removeSlot(tmpRoot);
             OverlayVisibilityRules.invalidateCache();
         }
+    }
+
+    private static void testOcclusionLimits() {
+        for (int[] row : new int[][]{{-1, -1, 20, 120}, {999, 5000, 400, 1200}, {401, 120, 400, 460}}) {
+            OverlayVisibilityRules.OcclusionRules timing = OverlayVisibilityRules.fromJson(
+                    "{\"occlusion\":{\"firstMs\":" + row[0] + ",\"secondMs\":" + row[1] + "}}").occlusion;
+            check(timing.firstMs == row[2] && timing.secondMs == row[3], "bounded pair and separation " + row[0]);
+        }
+        check(OverlayVisibilityRules.fromJson("{\"occlusion\":{\"firstMs\":400}}").occlusion.secondMs == 460,
+                "missing second delay still honors separation");
+        String longPart = String.join("", Collections.nCopies(65, "x"));
+        String longPkg = "com." + longPart + longPart;
+        JSONArray packages = new JSONArray().put("com.vendor.svc").put("").put("com.bad-name").put("com.*")
+                .put("com..bad").put(longPkg).put(234);
+        JSONArray parts = new JSONArray().put("  HelperBar  ").put("  ab  ").put(longPart).put(123).put(JSONObject.NULL);
+        JSONObject classes = new JSONObject().put("com.vendor.panel", parts).put("*", parts).put(longPkg, parts)
+                .put("com.vendor.empty", new JSONArray().put("ab"));
+        for (String game : OverlayOcclusion.GAMES) {
+            packages.put(game);
+            classes.put(game, parts);
+        }
+        JSONObject config = new JSONObject().put("occlusion", new JSONObject()
+                .put("extraOverlayPackages", packages).put("extraOverlayClassesByPackage", classes));
+        OverlayVisibilityRules.OcclusionRules rules = OverlayVisibilityRules.fromJson(config.toString()).occlusion;
+        check(rules.extraOverlayPackages.equals(Collections.singleton("com.vendor.svc")), "reject invalid and game packages");
+        check(rules.extraOverlayClassesByPackage.equals(Collections.singletonMap("com.vendor.panel", Collections.singleton("helperbar"))),
+                "reject wildcard/game keys and invalid or non-string substrings");
+        for (int i = 0; i < 40; i++) {
+            packages.put("com.vendor.pkg" + i);
+            classes.put("com.vendor.class" + i, parts);
+            parts.put("helper" + i);
+        }
+        rules = OverlayVisibilityRules.fromJson(config.toString()).occlusion;
+        check(rules.extraOverlayPackages.size() == 32 && rules.extraOverlayClassesByPackage.size() == 16
+                && rules.extraOverlayClassesByPackage.values().stream().allMatch(values -> values.size() == 12),
+                "cap packages, class tables and per-package substrings independently");
     }
 
     private static void fillRect(ByteBuffer buf, int stride, int w, int h, int x0, int y0, int x1, int y1,

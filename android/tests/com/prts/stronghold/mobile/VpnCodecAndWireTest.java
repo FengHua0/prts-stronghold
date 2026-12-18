@@ -9,6 +9,8 @@ import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /** 端到端校验 IPv4/TCP/UDP 报文编解码、卫戍二进制帧解码（300/302/303/311/313/367）及 v3.1 聚合状态（图标/4人漏兜/Boss MMO DPS）。 */
 public final class VpnCodecAndWireTest {
@@ -1294,6 +1296,10 @@ public final class VpnCodecAndWireTest {
         testHiddenBossAndFullNickname();
         testDuoSkippedAssistLastHpCostAndMidMatchSelfSeat();
         testPrepTrace(f306);
+        testBossHitAttribution();
+        testBossTimelineLimit();
+        testDefeatedBossZeroSeq();
+        testMixedBossDamageSources();
         System.out.println("VpnCodecAndWire: " + checks + " checks passed");
     }
 
@@ -1928,6 +1934,151 @@ public final class VpnCodecAndWireTest {
         return bytes.toByteArray();
     }
 
+    private static byte[] hits341(int seq, int[]... hits) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(bytes);
+        out.writeInt(seq); out.writeByte(2); out.writeShort(hits.length);
+        for (int[] hit : hits) {
+            out.writeByte(3); out.writeShort(hit.length);
+            for (int p : hit) out.writeInt(p);
+        }
+        return wrapFrame(341, bytes.toByteArray());
+    }
+
+    private static void testBossHitAttribution() throws Exception {
+        StrongholdEnemyCatalog.loadStrongholdCatalogJson(new String(Files.readAllBytes(
+            Paths.get("electron/prts_battle_core/stronghold_catalog.json")), StandardCharsets.UTF_8));
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.accept(singleFrame(1, buildPrep306(2, 14, new int[]{4, 6, 7}, new int[]{2, 1035, 301},
+            new int[3][0], new int[]{1, 2, 3}, new int[]{4}, new int[]{313})));
+        BattleCaptureState.accept(singleFrame(1, buildPrep306(3, 14, new int[]{4}, new int[]{2},
+            new int[1][0], new int[]{1}, new int[0], new int[0])));
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(302, buildMinimalSceneBody(6, 14, 20, null, 0, 0, null, 10000, null))));
+        String empty = BattleCaptureState.jsonForLivePoll(1000);
+        check(!new JSONObject(empty).getJSONObject("bossRounds").getJSONObject("14").has("boss_timeline"), "empty boss has no timeline");
+        byte[] up = hits341(10, new int[]{100, 4, 1, 2}, new int[]{50, 4, 0, 2}, new int[]{60, 4, 1, 1},
+            new int[]{40, 999999, 1, 2}, new int[]{20, 313, 2, 1}, new int[]{15, -1, 3, 2}, new int[]{60, 4, 2, 2},
+            new int[]{20, 6, 1, 2}, new int[]{20, 7, 1, 2}, new int[]{0, 4, 1, 2}, new int[]{20000000, 4, 1, 2});
+        BattleCaptureState.accept(singleFrame(0, up));
+        String first = BattleCaptureState.jsonForLivePoll(1001);
+        check(first != empty && first == BattleCaptureState.jsonForLivePoll(1002), "first hit invalidates cache immediately");
+        BattleCaptureState.accept(singleFrame(0, up));
+        BattleCaptureState.accept(singleFrame(0, hits341(11, new int[]{200, 4, 1, 2})));
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(11, 9000, 110, 3, 4, 1200))));
+        JSONObject live = new JSONObject(BattleCaptureState.jsonForLivePoll(1003));
+        JSONObject full = snapshot();
+        check(live.getJSONObject("bossRounds").similar(full.getJSONObject("bossRounds"))
+            && live.getJSONObject("boss").similar(full.getJSONObject("boss")), "poll and full export share boss data");
+        java.lang.reflect.Method reportMethod = LanHostServer.class.getDeclaredMethod("report", JSONObject.class);
+        reportMethod.setAccessible(true);
+        JSONObject lan = ((JSONObject) reportMethod.invoke(null, live)).getJSONObject("rounds").getJSONObject("14");
+        JSONObject r14 = full.getJSONObject("bossRounds").getJSONObject("14");
+        JSONArray rows = r14.getJSONArray("boss_uplink_rows");
+        check(rows.similar(lan.getJSONArray("boss_uplink_rows")) && r14.getJSONArray("boss_timeline").similar(lan.getJSONArray("boss_timeline")),
+            "LAN preserves hits and timeline");
+        check(rows.length() == 9 && r14.getJSONObject("boss_uplink").getInt("2") == 505
+            && r14.getJSONObject("boss_uplink").getInt("1") == 80, "seat totals and per-source aggregates deduplicate together");
+        JSONObject hit = rows.getJSONObject(0), official = r14.getJSONArray("boss_official").getJSONObject(0);
+        check(hit.getInt("player") == 2 && hit.getInt("attacker") == 4 && hit.getInt("source") == 1 && hit.getInt("damage") == 300
+            && "char_4047_pianst".equals(hit.getString("char_id")) && "车尔尼".equals(hit.getString("operator_name"))
+            && !hit.has("identifier"), "uplink instance 4 maps to chess 2");
+        check(official.getInt("identifier") == 4 && !official.has("attacker") && "黑键".equals(official.getString("operator_name")),
+            "official identifier 4 is not a board instance");
+        check(rows.getJSONObject(1).getInt("source") == 0 && rows.getJSONObject(1).getInt("damage") == 50, "separate sources");
+        check(!rows.getJSONObject(2).has("char_id") && !rows.getJSONObject(2).has("operator_name")
+            && rows.getJSONObject(2).getInt("attacker") == 4, "never guess from another seat or a raw chess identifier");
+        check(rows.getJSONObject(3).getInt("attacker") == 999999 && rows.getJSONObject(3).getInt("source") == 1
+            && !rows.getJSONObject(3).has("char_id"), "unresolved hit stays raw");
+        check("维式重锤".equals(rows.getJSONObject(4).getString("operator_name"))
+            && "维式重锤".equals(rows.getJSONObject(6).getString("operator_name")), "source 2 direct trap and equip-priority instance");
+        check("__env__".equals(rows.getJSONObject(5).getString("char_id")), "environment damage");
+        check("维什戴尔".equals(rows.getJSONObject(7).getString("operator_name")) && !rows.getJSONObject(8).has("char_id"),
+            "numeric char fallback is allowed for mapped IDs, never for unresolved DIY slots");
+        JSONArray players = live.getJSONObject("boss").getJSONArray("players");
+        for (int i = 0; i < players.length(); i++) {
+            JSONObject player = players.getJSONObject(i);
+            check(player.getBoolean("isLowerBound") == (player.getInt("seat") == 3), "only the official-only seat is a lower bound");
+        }
+        JSONArray points = r14.getJSONArray("boss_timeline");
+        check(points.length() == 2 && points.getJSONArray(0).getInt(1) == 385 && points.getJSONArray(1).getInt(1) == 1200,
+            "same tick takes max of summed sources, not their sum");
+
+        BattleCaptureState.accept(singleFrame(1, buildPrep306(2, 15, new int[]{4, 999999}, new int[]{4, 2},
+            new int[2][0], new int[]{1, 2}, new int[0], new int[0])));
+        BattleCaptureState.accept(singleFrame(0, hits341(12, new int[]{999, 4, 1, 2})));
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(302, buildMinimalSceneBody(6, 15, 20, null, 0, 0, null, 20000, null))));
+        BattleCaptureState.accept(singleFrame(0, hits341(10, new int[]{100, 4, 1, 2})));
+        JSONObject rounds = new JSONObject(BattleCaptureState.jsonForLivePoll(1004)).getJSONObject("bossRounds");
+        check(rows.similar(rounds.getJSONObject("14").getJSONArray("boss_uplink_rows"))
+            && points.similar(rounds.getJSONObject("14").getJSONArray("boss_timeline")), "R15 prep cannot relabel R14 or absorb tail hits");
+        JSONObject r15 = rounds.getJSONObject("15");
+        check(r15.getJSONArray("boss_uplink_rows").length() == 1
+            && "黑键".equals(r15.getJSONArray("boss_uplink_rows").getJSONObject(0).getString("operator_name"))
+            && r15.getJSONArray("boss_timeline").length() == 1 && r15.getJSONArray("boss_timeline").getJSONArray(0).getInt(1) == 100,
+            "R15 independently reuses sequence and instance");
+        BattleCaptureState.resetMatch();
+        check(snapshot().getJSONObject("bossRounds").length() == 0, "reset clears active and archived hits");
+    }
+
+    private static void testBossTimelineLimit() throws Exception {
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(302, buildMinimalSceneBody(6, 14, 20, null, 0, 0, null, 10000, null))));
+        for (int i = 1; i <= 1801; i++) {
+            BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(i, 10000 - i, 100, 1, 4, -1))));
+        }
+        JSONArray points = snapshot().getJSONObject("bossRounds").getJSONObject("14").getJSONArray("boss_timeline");
+        check(points.length() <= 900 && points.getJSONArray(0).getDouble(0) == 0.1
+            && points.getJSONArray(points.length() - 1).getInt(1) == 1801, "bounded timeline preserves first and latest samples");
+        for (int i = 1; i < points.length(); i++) {
+            JSONArray point = points.getJSONArray(i);
+            check(point.getDouble(0) > points.getJSONArray(i - 1).getDouble(0)
+                && point.getDouble(0) == point.getInt(1) / 10.0, "ordered compact samples");
+        }
+    }
+
+    private static void testDefeatedBossZeroSeq() throws Exception {
+        BattleCaptureState.resetMatch();
+        byte[] settlement = buildSceneBody(7, 14, 20, null, 0, 0, null, 1000, new int[]{0}, false, 14);
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(302, settlement)), 1_800_000_000_000L);
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(0, 1000, 0, -1, 0, -1))),
+                1_800_000_000_250L);
+        JSONObject round = snapshot().getJSONObject("bossRounds").getJSONObject("14");
+        JSONArray point = round.getJSONArray("boss_timeline").getJSONArray(0);
+        check(round.getInt("boss_live_hp") == 0 && point.getInt(1) == 1000
+                && point.getDouble(0) >= 0 && point.getDouble(0) < 10,
+                "defeated R14 reconnect with seq=0 uses combat time, not Unix time: " + point);
+    }
+
+    private static void checkBossSeatOne(int damage, boolean lowerBound, String source) throws Exception {
+        JSONObject player = new JSONObject(BattleCaptureState.jsonForLivePoll()).getJSONObject("boss")
+                .getJSONArray("players").getJSONObject(0);
+        check(player.getInt("seat") == 1 && player.getInt("damage") == damage
+                && player.getBoolean("isLowerBound") == lowerBound && player.getInt("bossHpPct") == damage / 10,
+                source + ": " + player);
+    }
+
+    private static void testMixedBossDamageSources() throws Exception {
+        BattleCaptureState.resetMatch();
+        byte[] zero = wrapFrame(302, buildMinimalSceneBody(6, 14, 20, null, 0, 0, null, 1000, new int[]{0}));
+        BattleCaptureState.accept(singleFrame(1, zero));
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(1, 1000, 120, 1, 4, 0))));
+        checkBossSeatOne(0, false, "zero official damage is not a lower bound");
+        BattleCaptureState.accept(singleFrame(0, hits341(2, new int[]{100, 4, 1, 1})));
+        checkBossSeatOne(100, false, "uplink");
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(2, 900, 119, 1, 4, 100))));
+        checkBossSeatOne(100, false, "uplink wins a tie with official");
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(3, 600, 118, 1, 4, 400))));
+        checkBossSeatOne(400, true, "official beats smaller uplink");
+        StrongholdWireDecoder.Event serverZero = singleFrame(1, zero);
+        check(serverZero.bossDamageBySeat.get(1) == 0, "302 decoded an explicit zero total");
+        BattleCaptureState.accept(serverZero);
+        checkBossSeatOne(400, true, "zero server total cannot erase official");
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(366, new byte[]{1, 0, 8, 0, 1, 0, 1, 'x', 0, 1, 0, 0, 0, 1})));
+        checkBossSeatOne(500, true, "50% milestone beats both observed sources");
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(302,
+                buildMinimalSceneBody(7, 14, 20, null, 0, 0, null, 1000, new int[]{350}))));
+        checkBossSeatOne(350, false, "positive server settlement overrides both official and milestone");
+    }
+
     private static void testBossCombatDurationExcludesPreSpawnAndPostKill() throws Exception {
         // 1. Normal boss fight: 8s pre-spawn intro (countdown 120 -> 112), first damage at seq=80,
         //    kill at seq=280, plus trailing post-kill settlement frames up to seq=315.
@@ -1950,6 +2101,10 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.BossSnapshot killSnap = BattleCaptureState.buildBossSnapshot();
         org.json.JSONObject r14 = new org.json.JSONObject(BattleCaptureState.json()).getJSONObject("bossRounds").getJSONObject("14");
         check(Math.abs(r14.getDouble("boss_duration") - 20.1) < 1e-6, "Android excludes 8s pre-spawn and 3.5s post-kill tail: " + r14.getDouble("boss_duration"));
+        JSONArray points = r14.getJSONArray("boss_timeline");
+        check(points.length() == 3 && points.getJSONArray(0).getDouble(0) == 0.1
+            && points.getJSONArray(2).getDouble(0) == 20.1 && points.getJSONArray(2).getInt(1) == 10_000_000,
+            "timeline shares the duration window and collapses post-kill frames");
         check(killSnap.elapsedSec == 20, "Android BossSnapshot elapsedSec matches 20s combat window: " + killSnap.elapsedSec);
         check(killSnap.teamDps == 500_000, "Android teamDps uses true 20s combat duration: " + killSnap.teamDps);
 
@@ -2342,6 +2497,14 @@ public final class VpnCodecAndWireTest {
         int[] instIds, int[] chessIdents, int[][] attachedEquips, int[] positions,
         int[] equipInsts, int[] equipIdents, int... shelf
     ) throws Exception {
+        return buildPrep306("", seat, round, instIds, chessIdents, attachedEquips, positions, equipInsts, equipIdents, shelf);
+    }
+
+    static byte[] buildPrep306(
+        String skillId, int seat, int round,
+        int[] instIds, int[] chessIdents, int[][] attachedEquips, int[] positions,
+        int[] equipInsts, int[] equipIdents, int... shelf
+    ) throws Exception {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(baos);
         out.writeByte(seat);
@@ -2379,7 +2542,7 @@ public final class VpnCodecAndWireTest {
         out.writeShort(0); out.writeByte(0);
         out.writeShort(0);
         out.writeShort(0); out.writeByte(0); out.writeShort(0);
-        out.writeShort(0); writeStr(out, ""); out.write(new byte[13]);
+        out.writeShort(0); writeStr(out, skillId); out.write(new byte[13]);
         return wrapFrame(306, baos.toByteArray());
     }
 }

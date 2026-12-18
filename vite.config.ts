@@ -167,6 +167,12 @@ function productFlavorPlugin(product: ProductManifest, mode: string): Plugin {
       fs.mkdirSync(catalogDir, {recursive: true});
       fs.copyFileSync(path.join(ROOT_DIR, 'electron/prts_battle_core/stronghold_catalog.json'),
         path.join(catalogDir, 'stronghold_catalog.json'));
+      fs.copyFileSync(path.join(ROOT_DIR, 'electron/prts_battle_core/enemy_power.json'),
+        path.join(catalogDir, 'enemy_power.json'));
+      fs.copyFileSync(path.join(ROOT_DIR, 'src/shared/flyingEnemies.json'),
+        path.join(catalogDir, 'flying_enemies.json'));
+      fs.copyFileSync(path.join(ROOT_DIR, 'src/data/operatorReference.json'),
+        path.join(catalogDir, 'operator_reference.json'));
       if (fs.existsSync(iconSource)) {
         fs.copyFileSync(iconSource, path.join(outDir, product.faviconFile));
       }

@@ -45,6 +45,7 @@ final class HotUpdateManager {
     private JSONObject saved, data, availableUi, nativeUpdate;
     private String kind = "builtin", status = "idle", error, lastChecked;
     private volatile File uiRoot;
+    private Runnable onSlotChanged;
     private volatile int progress;
     private boolean busy;
     private boolean stableConfirmed;
@@ -162,6 +163,9 @@ final class HotUpdateManager {
                 instance = new HotUpdateManager(app.getFilesDir(), app.getString(R.string.product_id), version,
                     MANIFEST, PUBLIC_KEY_PEM, HotUpdateFiles::download, GuideWebView::reloadActive,
                     app.getAssets()::open, HotUpdateFiles::downloadManifest, null);
+                instance.bindCatalogReload(Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, "catalog-reload"); t.setDaemon(true); return t;
+                }));
                 instance.configureMirror(app);
             } catch (PackageManager.NameNotFoundException impossible) { throw new IllegalStateException(impossible); }
         }
@@ -325,8 +329,16 @@ final class HotUpdateManager {
         if (files != null) for (File f : files)
             if (f.getName().startsWith("ui-") && !keep.contains(f.getName())) HotUpdateFiles.removeSlot(f);
     }
+    void bindCatalogReload(Executor worker) {
+        onSlotChanged = () -> worker.execute(() -> StrongholdEnemyCatalog.reloadActive(this, builtin));
+    }
+    private void selectUiRoot(File root) {
+        if (Objects.equals(uiRoot, root)) return;
+        uiRoot = root;
+        if (onSlotChanged != null) onSlotChanged.run();
+    }
     private void selectStable() {
-        uiRoot = slot(saved.optJSONObject("activeUi"));
+        selectUiRoot(slot(saved.optJSONObject("activeUi")));
         kind = uiRoot == null ? "builtin" : "stable";
     }
     private String uiVersion() {
@@ -346,7 +358,7 @@ final class HotUpdateManager {
         entry.put("failures", entry.optInt("failures") + 1);
         save(next);
         pendingOnFirstDocument = false;
-        kind = "pending"; uiRoot = root; status = "idle";
+        kind = "pending"; selectUiRoot(root); status = "idle";
         stableConfirmed = false;
         stableBootAttempted = false;
         watchdog = timer.schedule(() -> rollbackPending("watchdog-timeout"), 15, TimeUnit.SECONDS);

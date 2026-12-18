@@ -498,6 +498,8 @@ final class GuideWebView {
         }
         @JavascriptInterface public void setShopTargets(String json) { OverlayService.setShopTargetsFromBridge(appContext, json); }
         @JavascriptInterface public void setShopHighlightEnabled(boolean enabled) { OverlayService.setShopHighlightEnabled(appContext, enabled); }
+        @JavascriptInterface public void setShowLeftWhenCollapsed(boolean enabled) { OverlayService.setShowLeftWhenCollapsed(appContext, enabled); refreshMainPrefs(); }
+        @JavascriptInterface public void setShowShopWhenCollapsed(boolean enabled) { OverlayService.setShowShopWhenCollapsed(appContext, enabled); refreshMainPrefs(); }
         @JavascriptInterface public void setCutoutMarginPct(int pct) { OverlayService.setCutoutMarginPct(appContext, pct); refreshMainPrefs(); }
         @JavascriptInterface public void setOverlayCalibration(String json) { OverlayService.setOverlayCalibrationFromBridge(appContext, json, overlay); refreshMainPrefs(); }
         @JavascriptInterface public String diagnostic() { return SceneDiagnostics.export(appContext); }

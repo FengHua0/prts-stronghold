@@ -57,6 +57,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -367,6 +368,8 @@ public class OverlayService extends Service {
     private static final String PREF_HUD_THEME = "hudTheme";
     private static final String PREF_HUD_WIDE_PANEL = "hudWidePanel";
     private static final String PREF_HUD_LEGACY_BALL = "hudLegacyBall";
+    private static final String PREF_SHOW_LEFT_COLLAPSED = "showLeftWhenCollapsed";
+    private static final String PREF_SHOW_SHOP_COLLAPSED = "showShopWhenCollapsed";
     private static final String PREF_SHOP_TARGETS_JSON = "shopTargetsJson";
     private static final String PREF_SHOP_LOCKED = "shopPositionLocked";
     private static final String PREF_SHOP_BASE = "shopPositionBase";
@@ -381,13 +384,14 @@ public class OverlayService extends Service {
 
     private static final Object HUD_PREFS_LOCK = new Object();
     private static volatile boolean shopHighlight = true;
+    private static volatile boolean showLeftWhenCollapsed = true;
+    private static volatile boolean showShopWhenCollapsed = true;
     private static volatile boolean shopAutoTriple = true;
     private static volatile boolean shopAutoTrackBoardNonGold = true;
     private static volatile boolean shopStopOnGold = true;
     private static OverlayCalibrationState calibration = new OverlayCalibrationState();
     private static final OverlayFrameState frames = new OverlayFrameState();
     private static final OverlayVisibilityController visibility = new OverlayVisibilityController();
-    private static volatile OverlayVisibilityRules activeRules = OverlayVisibilityRules.defaults();
     private static volatile long fitGeneration;
     private static volatile long detailProbeGeneration;
     private static volatile long lastDetailSampleAtMs = 0L;
@@ -607,11 +611,8 @@ public class OverlayService extends Service {
     private volatile boolean displayInteractive;
     private static volatile boolean hostAppForeground;
     private long lastSyncedCaptureVersion = -1L;
-    private static OverlayVisibilityRules currentRules(Context context) {
-        if (context != null) {
-            activeRules = OverlayVisibilityRules.loadActive(context);
-        }
-        return activeRules != null ? activeRules : OverlayVisibilityRules.defaults();
+    static OverlayVisibilityRules currentRules(Context context) {
+        return context == null ? OverlayVisibilityRules.defaults() : OverlayVisibilityRules.loadActive(context);
     }
 
     static OverlayVisibilityController visibilityControllerForTests() {
@@ -681,8 +682,21 @@ public class OverlayService extends Service {
     static boolean canProbeOcclusion(boolean suspect) {
         OverlayService s = active;
         if (s == null || !s.canSampleHud()) return false;
+        return canProbeOcclusion(suspect, s.leftLiveReady(), s.currentLeftMode(), liveTelemetry,
+                s.matchHud.detailQuickHidden, s::hasMatchedShopTargets);
+    }
+
+    static boolean canProbeOcclusion(boolean suspect, boolean leftReady, String leftMode,
+            BattleCaptureState.TelemetrySnapshot snap, boolean detailQuickHidden, BooleanSupplier matchedShop) {
         // 疑似断流时协议已暂隐，两帧复核不依赖已撤下的业务窗口。
-        return suspect || (s.liveHudReady() && !"off".equals(s.currentLeftMode())) || s.hasMatchedShopTargets();
+        if (suspect) return true;
+        // onProtocol 先于重绘，按新帧判断需求；自动避让仍需探测恢复，席位顺序不影响判断。
+        if (leftReady && !detailQuickHidden) {
+            List<BattleCaptureState.SeatLeakRow> seats = populatedLeftSeats(snap);
+            if (!seats.isEmpty() && !"off".equals(effectiveLeftView(snap, leftMode, snap.currentRound, seats.size()))
+                    && !areAllPopulatedSeatsEliminated(seats)) return true;
+        }
+        return matchedShop.getAsBoolean();
     }
 
     static void refreshOcclusion() {
@@ -832,8 +846,24 @@ public class OverlayService extends Service {
         return liveMatchWindowReady() && !isCurrentlyInBallMode();
     }
 
+    private boolean leftLiveReady() {
+        return leftLiveReady(liveMatchWindowReady(), isLandscapeScreen(), isCurrentlyInBallMode(),
+                portraitBallCollapsed, showLeftWhenCollapsed);
+    }
+
+    static boolean leftLiveReady(boolean live, boolean landscape, boolean ballMode, boolean portraitCollapsed,
+            boolean showLeftWhenCollapsed) {
+        return live && (landscape || !portraitCollapsed) && (!ballMode || showLeftWhenCollapsed);
+    }
+
     private boolean shopLiveReady() {
-        return shopLiveReady(liveMatchWindowReady(), isLandscapeScreen(), portraitBallCollapsed);
+        return shopLiveReady(liveMatchWindowReady(), isLandscapeScreen(), isCurrentlyInBallMode(),
+                portraitBallCollapsed, showShopWhenCollapsed);
+    }
+
+    static boolean shopLiveReady(boolean live, boolean landscape, boolean ballMode, boolean portraitCollapsed,
+            boolean showShopWhenCollapsed) {
+        return shopLiveReady(live, landscape, portraitCollapsed) && (!ballMode || showShopWhenCollapsed);
     }
 
     static boolean shopLiveReady(boolean live, boolean landscape, boolean portraitCollapsed) {
@@ -1471,8 +1501,8 @@ public class OverlayService extends Service {
             firstFrame.firstFrameConfirmed = firstFrame.skipped = false;
             calibration = new OverlayCalibrationState();
             shopHighlight = true;
+            showLeftWhenCollapsed = showShopWhenCollapsed = true;
             visibility.resetAll();
-            activeRules = OverlayVisibilityRules.defaults();
             resetVisualFits();
             hudDock = "center";
             hudLeftMode = "auto";
@@ -1497,6 +1527,8 @@ public class OverlayService extends Service {
                 hudTheme = normalizeHudTheme(sp.getString(PREF_HUD_THEME, "closure"));
                 hudWidePanel = sp.getBoolean(PREF_HUD_WIDE_PANEL, false);
                 hudLegacyBall = sp.getBoolean(PREF_HUD_LEGACY_BALL, false);
+                showLeftWhenCollapsed = sp.getBoolean(PREF_SHOW_LEFT_COLLAPSED, true);
+                showShopWhenCollapsed = sp.getBoolean(PREF_SHOW_SHOP_COLLAPSED, true);
                 AndroidOverlayGeometry.OverlayCalibration legacy = new AndroidOverlayGeometry.OverlayCalibration(
                     sp.getInt(PREF_CAL_UI_SCALE, 100),
                     sp.getInt(PREF_CAL_LEFT_X, 0),
@@ -1571,6 +1603,8 @@ public class OverlayService extends Service {
             JSONObject obj = new JSONObject();
             synchronized (HUD_PREFS_LOCK) {
                 obj.put("shopHighlight", shopHighlight);
+                obj.put(PREF_SHOW_LEFT_COLLAPSED, showLeftWhenCollapsed);
+                obj.put(PREF_SHOW_SHOP_COLLAPSED, showShopWhenCollapsed);
                 OverlayService service = active;
                 calibration.writePrefs(obj, service != null && service.calibrationReady());
                 PickLayer layer = service == null ? null : service.pickLayer;
@@ -1596,8 +1630,42 @@ public class OverlayService extends Service {
             obj.put("targetCount", coreNames.size() + transitionNames.size() + holdNames.size() + equipNames.size() + covenantNames.size());
             return obj.toString();
         } catch (Exception ignored) {
-            return "{\"leftPositionLocked\":false,\"calLeftScale\":100,\"canUndoLeft\":false,\"canUndoShop\":false,\"leftFitScale\":0,\"shopFitScale\":0,\"calibrationReady\":false,\"calibrationNotice\":\"\",\"shopHighlight\":true,\"shopPositionLocked\":false,\"cutoutMarginPct\":-1,\"dock\":\"center\",\"leftMode\":\"auto\",\"leftStyle\":\"minimal\",\"widePanel\":false,\"alphaIndex\":0,\"alphaPct\":100,\"legacyBall\":false,\"theme\":\"closure\"}";
+            return "{\"leftPositionLocked\":false,\"calLeftScale\":100,\"canUndoLeft\":false,\"canUndoShop\":false,\"leftFitScale\":0,\"shopFitScale\":0,\"calibrationReady\":false,\"calibrationNotice\":\"\",\"shopHighlight\":true,\"showLeftWhenCollapsed\":true,\"showShopWhenCollapsed\":true,\"shopPositionLocked\":false,\"cutoutMarginPct\":-1,\"dock\":\"center\",\"leftMode\":\"auto\",\"leftStyle\":\"minimal\",\"widePanel\":false,\"alphaIndex\":0,\"alphaPct\":100,\"legacyBall\":false,\"theme\":\"closure\"}";
         }
+    }
+
+    static void setShowLeftWhenCollapsed(Context context, boolean enabled) {
+        synchronized (HUD_PREFS_LOCK) {
+            ensureHudPrefsLoaded(context);
+            if (showLeftWhenCollapsed == enabled) return;
+            showLeftWhenCollapsed = enabled;
+            savePrefBool(context, PREF_SHOW_LEFT_COLLAPSED, enabled);
+        }
+        refreshCollapsedPreference(true);
+    }
+
+    static void setShowShopWhenCollapsed(Context context, boolean enabled) {
+        synchronized (HUD_PREFS_LOCK) {
+            ensureHudPrefsLoaded(context);
+            if (showShopWhenCollapsed == enabled) return;
+            showShopWhenCollapsed = enabled;
+            savePrefBool(context, PREF_SHOW_SHOP_COLLAPSED, enabled);
+        }
+        refreshCollapsedPreference(false);
+    }
+
+    private static void refreshCollapsedPreference(boolean left) {
+        if (active == null) return;
+        mainHandler().post(() -> {
+            OverlayService s = active;
+            if (s == null) return;
+            if (s.hudInitialized && s.isCurrentlyInBallMode()) {
+                if (left) s.refreshLeftCompanion();
+                else s.refreshShopOverlay();
+                if (left ? showLeftWhenCollapsed : showShopWhenCollapsed) PrtsOcclusionAccessibilityService.onHudReady(true);
+            }
+            s.notifyWebHudPrefsChanged();
+        });
     }
 
     static void setRibbonDockFromBridge(Context context, String dock) {
@@ -3114,19 +3182,24 @@ public class OverlayService extends Service {
         }
     }
 
+    private static List<BattleCaptureState.SeatLeakRow> populatedLeftSeats(BattleCaptureState.TelemetrySnapshot snap) {
+        return filterPopulatedCompanionSeats(snap == null || snap.cumulativeLeak == null ? null : snap.cumulativeLeak.seats);
+    }
+
+    private static String effectiveLeftView(BattleCaptureState.TelemetrySnapshot snap, String mode, int round, int seatCount) {
+        boolean bossActive = snap != null && ("boss".equals(snap.phase) || snap.currentRound >= 14
+            || (snap.boss != null && (snap.boss.teamDamage > 0 || snap.boss.bossHp >= 0)));
+        return resolveEffectiveLeftCompanionView(mode, snap != null ? snap.phase : "", round, seatCount >= 2, bossActive);
+    }
+
     private void refreshLeftCompanion() {
         BattleCaptureState.TelemetrySnapshot snap = liveTelemetry;
         List<BattleCaptureState.SeatLeakRow> sortedSeats = sortCompanionSeatsToMatchNativeHud(
-                filterPopulatedCompanionSeats(snap == null || snap.cumulativeLeak == null ? null : snap.cumulativeLeak.seats),
-                isKoSinkSortEnabled());
+                populatedLeftSeats(snap), isKoSinkSortEnabled());
         leftSeatCount = sortedSeats.size();
         int curRound = effectiveCurrentRound();
-        boolean bossActive = snap != null && ("boss".equals(snap.phase) || snap.currentRound >= 14
-            || (snap.boss != null && (snap.boss.teamDamage > 0 || snap.boss.bossHp >= 0)));
-        String effectiveView = resolveEffectiveLeftCompanionView(
-            currentLeftMode(), snap != null ? snap.phase : "", curRound, leftSeatCount >= 2, bossActive
-        );
-        boolean hudReady = liveHudReady();
+        String effectiveView = effectiveLeftView(snap, currentLeftMode(), curRound, leftSeatCount);
+        boolean hudReady = leftLiveReady();
         LeftDecision decision = decideLeft(hudReady, hudReady ? maxObscuringOpacityForTouch() : 0f,
                 visibility.isLeftAllowed(SystemClock.elapsedRealtime(), currentRules(this)),
                 PrtsOcclusionAccessibilityService.hideLeft(), detailAutoHidden, matchHud.detailQuickHidden,
@@ -4571,6 +4644,7 @@ public class OverlayService extends Service {
     }
 
     private void minimizeToBall() {
+        boolean fromDrawer = expanded;
         hidePanel();
         endCalibration("");
         dismissLeftModeMenu();
@@ -4583,6 +4657,7 @@ public class OverlayService extends Service {
         attachCollapsedHudViews();
         notifyWebHudPrefsChanged();
         updateForegroundNotification();
+        PrtsOcclusionAccessibilityService.onHudReady(fromDrawer);
     }
 
     private void expandRibbonFromBall() {

@@ -1,6 +1,11 @@
 package com.prts.stronghold.mobile;
 
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.function.Supplier;
 
 /** 主线程上的有界事件窗口。外点、阶段复核和开店共用同一个截图名额。 */
 final class OverlayOcclusion {
@@ -9,16 +14,16 @@ final class OverlayOcclusion {
     private static final int HARD = 4;
     static final int HARD_LEFT = HARD | LEFT, HARD_BOTH = HARD | BOTH;
     static final int GAME = 1, OTHER = 2, COVERED = 3;
-    static final long FIRST_MS = 60, SECOND_MS = 420;
     private static final long ANDROID_11_INTERVAL_MS = 1050;
     private static final long[] OPEN_MS = {120, 620, 1370, 2370, 3570, 4870, 6270, 8100, 9270, 10270};
     static final long OPEN_LIMIT_MS = 10800;
     enum ShopState { WAIT_OPEN, OPEN, CLOSED }
     private enum Shot { PAIR, DECIDE, TAIL, RESTORE }
-    static final String[] GAMES = {
+    // 只有原生名单能授予截图资格。热配仅补充按包限定的 ROM 覆盖层。
+    static final List<String> GAMES = Collections.unmodifiableList(Arrays.asList(
         "com.hypergryph.arknights", "com.hypergryph.arknights.bilibili",
         "com.YoStarEN.Arknights", "com.YoStarJP.Arknights", "com.YoStarKR.Arknights", "tw.txwy.and.arknights"
-    };
+    ));
     private static final String[] OVERLAY_PACKAGES = {
         "com.xiaomi.joyose", "com.miui.touchassistant", "com.miui.screenrecorder",
         "com.lbe.security.miui", "com.miui.notification", "com.xiaomi.barrage", "com.miui.misightservice",
@@ -35,6 +40,7 @@ final class OverlayOcclusion {
     };
     private int foreground = UNKNOWN;
     private final long minInterval;
+    private final Supplier<OverlayVisibilityRules.OcclusionRules> rules;
     private long lastShot, retryAt;
     private long next = -1, second = -1, tail = -1, tail2 = -1;
     private Shot nextKind, inFlight;
@@ -48,17 +54,27 @@ final class OverlayOcclusion {
     private boolean seenShelf;
 
     OverlayOcclusion(int sdk) {
+        this(sdk, () -> OverlayVisibilityRules.defaults().occlusion);
+    }
+
+    OverlayOcclusion(int sdk, Supplier<OverlayVisibilityRules.OcclusionRules> rules) {
+        this.rules = rules;
         minInterval = sdk == 30 ? ANDROID_11_INTERVAL_MS : 360;
         lastShot = -minInterval;
     }
 
-    static int classifyWindowEvent(String pkg, String className, boolean full, String own, String ime) {
-        for (String game : GAMES) if (game.equals(pkg)) return GAME;
-        if (pkg == null || pkg.isEmpty() || pkg.equals(own) || pkg.equals(ime)
-                || "com.android.systemui".equals(pkg) || "android".equals(pkg)
-                || className == null || className.isEmpty()) return UNKNOWN;
-        for (String overlay : OVERLAY_PACKAGES) if (overlay.equals(pkg)) return UNKNOWN;
+    int classifyWindowEvent(String pkg, String className, boolean full, String own, String ime) {
+        if (GAMES.contains(pkg)) return GAME;
+        if (pkg == null || pkg.isEmpty()) return UNKNOWN;
+        // 热配即使与原生临时窗特征重叠，也只能保留 HUD，不能沿用游戏的截图资格。
+        OverlayVisibilityRules.OcclusionRules rom = rules.get();
+        if (rom.extraOverlayPackages.contains(pkg)) return COVERED;
+        if (className == null || className.isEmpty()) return UNKNOWN;
         String name = className.toLowerCase(Locale.ROOT);
+        Set<String> parts = rom.extraOverlayClassesByPackage.get(pkg);
+        if (parts != null) for (String part : parts) if (name.contains(part)) return COVERED;
+        if (pkg.equals(own) || pkg.equals(ime) || "com.android.systemui".equals(pkg) || "android".equals(pkg)) return UNKNOWN;
+        for (String overlay : OVERLAY_PACKAGES) if (overlay.equals(pkg)) return UNKNOWN;
         if (name.startsWith("android.widget.") || name.startsWith("android.view.")) return UNKNOWN;
         for (String part : OVERLAY_CLASSES) if (name.contains(part)) return UNKNOWN;
         if ("com.miui.securitycenter".equals(pkg) && !name.endsWith("activity")) return UNKNOWN;
@@ -147,9 +163,10 @@ final class OverlayOcclusion {
     void review(long now) {
         if (!busy && remaining(now) < 0) pending = UNKNOWN;
         retried = false;
-        next = earlier(next, now + FIRST_MS);
+        OverlayVisibilityRules.OcclusionRules timing = rules.get();
+        next = earlier(next, now + timing.firstMs);
         nextKind = Shot.PAIR;
-        second = earlier(second, now + SECOND_MS);
+        second = earlier(second, now + timing.secondMs);
         tail = tail2 = -1;
     }
 
@@ -248,7 +265,7 @@ final class OverlayOcclusion {
         int mask = vote & BOTH;
         int before = hidden;
         ShopState prior = shopState();
-        if ((vote & HARD) != 0) hidden |= mask;
+        if ((vote & HARD) != 0 && rules.get().fastHideEnabled) hidden |= mask;
         // 相邻有效帧中相同的位各自生效；另一位变化不抵消本位。
         if (pending != UNKNOWN) {
             int agreed = BOTH & ~(pending ^ mask);

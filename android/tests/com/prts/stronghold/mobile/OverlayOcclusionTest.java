@@ -1,6 +1,8 @@
 package com.prts.stronghold.mobile;
 
 import java.nio.ByteBuffer;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public final class OverlayOcclusionTest {
     private static int checks;
@@ -10,7 +12,7 @@ public final class OverlayOcclusionTest {
     }
 
     private static int classify(String pkg, String name, boolean full) {
-        return OverlayOcclusion.classifyWindowEvent(pkg, name, full, "own", "ime");
+        return new OverlayOcclusion(31).classifyWindowEvent(pkg, name, full, "own", "ime");
     }
 
     private static void testWindows() {
@@ -30,7 +32,7 @@ public final class OverlayOcclusionTest {
         check(classify(security, "MainActivity", true) == OverlayOcclusion.OTHER, "security app itself");
         OverlayOcclusion gate = new OverlayOcclusion(34);
         check(!gate.away() && !gate.canCapture(), "unknown foreground permits protocol display only");
-        int game = classify(OverlayOcclusion.GAMES[0], "GameActivity", true);
+        int game = classify(OverlayOcclusion.GAMES.get(0), "GameActivity", true);
         check(gate.switchWindow(classify("com.android.settings", "Settings", true)) && gate.away(), "settings hidden");
         check(!gate.switchWindow(OverlayOcclusion.COVERED) && gate.away() && !gate.canCapture(), "floating app cannot revive HUD");
         check(gate.onLaunchingGame() && !gate.away() && !gate.canCapture(), "explicit launch clears stale settings without a game event");
@@ -64,6 +66,54 @@ public final class OverlayOcclusionTest {
         check(recent.length() == 6 && "Overlay2".equals(recent.getJSONObject(0).getString("class"))
                 && recent.getJSONObject(5).length() == 4 && !recent.getJSONObject(5).getBoolean("full")
                 && "UNKNOWN".equals(recent.getJSONObject(5).getString("result")), "bounded window metadata only");
+    }
+
+    private static void testRomWindows() {
+        JSONObject config = new JSONObject().put("games", new JSONArray().put("com.vendor.fake"))
+                .put("extraOverlayPackages", new JSONArray().put("com.vendor.tools").put("com.hypergryph.arknights"))
+                .put("extraOverlayClassesByPackage", new JSONObject()
+                        .put("com.vendor.host", new JSONArray().put("  AssistRail  "))
+                        .put("com.YoStarEN.Arknights", new JSONArray().put("activity"))
+                        .put("*", new JSONArray().put("activity")));
+        OverlayVisibilityRules rules = OverlayVisibilityRules.fromJson(
+                new JSONObject().put("schemaVersion", 1).put("occlusion", config).toString());
+        check("json".equals(rules.source), "ROM config must not fall back to defaults");
+        OverlayOcclusion gate = new OverlayOcclusion(31, () -> rules.occlusion);
+        String rail = "vendor.AssistRAILActivity";
+        check(gate.classifyWindowEvent("com.vendor.tools.copy", "MainActivity", true, "own", "ime") == OverlayOcclusion.OTHER
+                && gate.classifyWindowEvent("com.vendor.host", "MainActivity", true, "own", "ime") == OverlayOcclusion.OTHER,
+                "unmatched full-screen apps and classes are still OTHER");
+        int foreign = gate.classifyWindowEvent("com.vendor.fake", rail, true, "own", "ime");
+        int covered = gate.classifyWindowEvent("com.vendor.fake", rail, false, "own", "ime");
+        check(foreign == OverlayOcclusion.OTHER && covered == OverlayOcclusion.COVERED
+                && gate.switchWindow(foreign) && !gate.switchWindow(covered) && gate.away() && !gate.canCapture(),
+                "same class in another app cannot claim game eligibility or revive a hidden HUD");
+        int nativeGame = gate.classifyWindowEvent(OverlayOcclusion.GAMES.get(0), "GameActivity", true, "own", "ime");
+        for (boolean full : new boolean[]{true, false}) {
+            for (int event : new int[]{
+                    gate.classifyWindowEvent("com.vendor.tools", "MainActivity", full, "own", "ime"),
+                    gate.classifyWindowEvent("com.vendor.host", rail, full, "own", "ime"),
+                    gate.classifyWindowEvent("com.vendor.host", "AssistRailDialog", full, "own", "ime")}) {
+                check(event == OverlayOcclusion.COVERED && !gate.switchWindow(event) && gate.away() && !gate.canCapture(),
+                        "ROM window cannot revive HUD from OTHER");
+                check(gate.switchWindow(nativeGame) && gate.canCapture(), "native game grants capture");
+                gate.touch(100);
+                check(gate.remaining(100) == 60, "game touch queued");
+                check(PrtsOcclusionAccessibilityService.applyWindowChange(gate, event, gate::reset)
+                        && !gate.away() && !gate.canCapture() && gate.remaining(100) == -1,
+                        "ROM window revokes capture and cancels queued shots without hiding HUD");
+                check(gate.switchWindow(nativeGame) && gate.canCapture() && !gate.begin(160), "return never replays old touch");
+                check(gate.switchWindow(foreign), "return to OTHER");
+            }
+        }
+        for (String game : OverlayOcclusion.GAMES) {
+            int event = gate.classifyWindowEvent(game, rail, true, "own", "ime");
+            check(event == OverlayOcclusion.GAME && gate.switchWindow(event) && gate.canCapture(),
+                    "native game takes precedence over ROM rules: " + game);
+            check(gate.switchWindow(covered) && !gate.canCapture() && !gate.away(), "small window immediately revokes capture");
+            check(!gate.switchWindow(gate.classifyWindowEvent("com.vendor.host", rail, false, "own", "ime"))
+                    && !gate.canCapture(), "a ROM exception cannot restore capture");
+        }
     }
 
     private static void testLongDrag() {
@@ -234,6 +284,49 @@ public final class OverlayOcclusionTest {
         }
     }
 
+    private static void testConfiguredReview() {
+        OverlayVisibilityRules rules = OverlayVisibilityRules.fromJson("{\"schemaVersion\":1,\"occlusion\":"
+                + "{\"firstMs\":95,\"secondMs\":855,\"fastHideEnabled\":false}}");
+        for (int hard : new int[]{OverlayOcclusion.HARD_LEFT, OverlayOcclusion.HARD_BOTH}) {
+            OverlayOcclusion gate = new OverlayOcclusion(31, () -> rules.occlusion);
+            gate.review(0);
+            check(gate.remaining(0) == 95 && !gate.begin(94), "configured first delay");
+            shot(gate, 95, hard);
+            check(!gate.leftHidden() && !gate.shopHidden() && gate.remaining(95) == 760 && !gate.begin(854),
+                    "hard vote waits for configured second frame");
+            shot(gate, 855, hard);
+            check(gate.leftHidden() && gate.shopHidden() == (hard == OverlayOcclusion.HARD_BOTH)
+                    && gate.remaining(860) == -1, "two hard votes confirm only their own bits and stop");
+
+            gate.review(2000);
+            shot(gate, 2095, OverlayOcclusion.CLEAR);
+            check(gate.leftHidden(), "one clear cannot restore even without fast hide");
+            shot(gate, 2855, hard);
+            shot(gate, 3215, OverlayOcclusion.CLEAR);
+            check(gate.leftHidden() && gate.remaining(3220) == 355, "reversed DECIDE needs one RESTORE");
+            shot(gate, 3575, OverlayOcclusion.CLEAR);
+            check(!gate.leftHidden() && !gate.shopHidden() && gate.remaining(3580) == -1, "RESTORE terminates");
+
+            gate.review(4000);
+            shot(gate, 4095, OverlayOcclusion.CLEAR);
+            shot(gate, 4855, hard);
+            shot(gate, 5215, OverlayOcclusion.CLEAR);
+            check(!gate.leftHidden() && !gate.shopHidden() && gate.remaining(5220) == -1,
+                    "unconfirmed hard vote does not invent a restore or a new pair");
+        }
+        OverlayVisibilityRules fast = OverlayVisibilityRules.fromJson("{\"occlusion\":"
+                + "{\"firstMs\":0,\"secondMs\":1,\"minIntervalMs\":1,\"android11IntervalMs\":1}}");
+        for (int sdk : new int[]{30, 31}) {
+            OverlayOcclusion gate = new OverlayOcclusion(sdk, () -> fast.occlusion);
+            long interval = sdk == 30 ? 1050 : 360;
+            gate.touch(0);
+            shot(gate, 20, OverlayOcclusion.CLEAR);
+            check(gate.remaining(20) == interval && !gate.begin(19 + interval), "native floor beats JSON on " + sdk);
+            shot(gate, 20 + interval, OverlayOcclusion.CLEAR);
+            check(gate.remaining(25 + interval) == -1, "stable pair stops on " + sdk);
+        }
+    }
+
     private static void testRateLimit() {
         OverlayOcclusion api30 = new OverlayOcclusion(30);
         api30.touch(0);
@@ -257,11 +350,13 @@ public final class OverlayOcclusionTest {
 
     public static void main(String[] args) {
         testWindows();
+        testRomWindows();
         testAuthorization();
         testMasks();
         testTouchWindow();
         testFastHideAndStableRestore();
         testReviewRestore();
+        testConfiguredReview();
         testLongDrag();
         testRateLimit();
         ByteBuffer blank = ByteBuffer.allocate(640 * 360 * 4);

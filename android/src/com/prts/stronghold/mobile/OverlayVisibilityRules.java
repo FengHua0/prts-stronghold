@@ -10,6 +10,13 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Hot-readable rule configuration for Android native overlay visibility,
@@ -30,6 +37,59 @@ final class OverlayVisibilityRules {
     final boolean enabled;
     final int schemaVersion;
     final String source;
+    final OcclusionRules occlusion;
+
+    static final class OcclusionRules {
+        final long firstMs, secondMs;
+        final boolean fastHideEnabled;
+        final Set<String> extraOverlayPackages;
+        final Map<String, Set<String>> extraOverlayClassesByPackage;
+
+        private OcclusionRules(JSONObject config) {
+            firstMs = clampLong(config, "firstMs", 60L, 20L, 400L);
+            secondMs = Math.max(firstMs + 60L, clampLong(config, "secondMs", 420L, 120L, 1200L));
+            fastHideEnabled = optBool(config, "fastHideEnabled", true);
+            if (config == null) {
+                extraOverlayPackages = Collections.emptySet();
+                extraOverlayClassesByPackage = Collections.emptyMap();
+                return;
+            }
+            Set<String> packages = new HashSet<>();
+            JSONArray names = config.optJSONArray("extraOverlayPackages");
+            if (names != null) {
+                for (int i = 0; i < names.length() && packages.size() < 32; i++) {
+                    Object name = names.opt(i);
+                    if (name instanceof String && validPackage((String) name)) packages.add((String) name);
+                }
+            }
+            extraOverlayPackages = Collections.unmodifiableSet(packages);
+
+            Map<String, Set<String>> classes = new HashMap<>();
+            JSONObject byPackage = config.optJSONObject("extraOverlayClassesByPackage");
+            if (byPackage != null) {
+                Iterator<String> keys = byPackage.keys();
+                while (keys.hasNext() && classes.size() < 16) {
+                    String pkg = keys.next();
+                    JSONArray parts = byPackage.optJSONArray(pkg);
+                    if (!validPackage(pkg) || parts == null) continue;
+                    Set<String> matches = new HashSet<>();
+                    for (int i = 0; i < parts.length() && matches.size() < 12; i++) {
+                        Object value = parts.opt(i);
+                        if (!(value instanceof String)) continue;
+                        String part = ((String) value).trim().toLowerCase(Locale.ROOT);
+                        if (part.length() >= 3 && part.length() <= 64) matches.add(part);
+                    }
+                    if (!matches.isEmpty()) classes.put(pkg, Collections.unmodifiableSet(matches));
+                }
+            }
+            extraOverlayClassesByPackage = Collections.unmodifiableMap(classes);
+        }
+
+        private static boolean validPackage(String pkg) {
+            return pkg.length() <= 128 && pkg.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+                    && !OverlayOcclusion.GAMES.contains(pkg);
+        }
+    }
 
     // Timing
     final long probeIntervalMs;
@@ -118,7 +178,7 @@ final class OverlayVisibilityRules {
 
     private OverlayVisibilityRules(
         boolean enabled, int schemaVersion,
-        String source,
+        String source, OcclusionRules occlusion,
         long probeIntervalMs,
         long watchdogActiveIntervalMs,
         long frameStallMs, long recoveryDelayMs, long probeBudgetMs,
@@ -189,6 +249,7 @@ final class OverlayVisibilityRules {
         this.enabled = enabled;
         this.schemaVersion = schemaVersion;
         this.source = source;
+        this.occlusion = occlusion;
         this.probeIntervalMs = probeIntervalMs;
         this.watchdogActiveIntervalMs = watchdogActiveIntervalMs;
         this.frameStallMs = frameStallMs;
@@ -272,7 +333,7 @@ final class OverlayVisibilityRules {
 
     private static OverlayVisibilityRules buildDefaults() {
         return new OverlayVisibilityRules(
-            true, 1, "builtin-default",
+            true, 1, "builtin-default", new OcclusionRules(null),
             220L, 450L, 2600L, 4000L, 24L, 1400L,
             2, 1, 2, 1, 1,
             true, false, false, false, false,
@@ -410,6 +471,7 @@ final class OverlayVisibilityRules {
             int schema = root.optInt("schemaVersion", 1);
             if (schema != 1) return DEFAULTS;
             JSONObject timing = root.optJSONObject("timing");
+            JSONObject occlusion = root.optJSONObject("occlusion");
             JSONObject hyst = root.optJSONObject("hysteresis");
             JSONObject safety = root.optJSONObject("safety");
             JSONObject veto = root.optJSONObject("globalVeto");
@@ -421,6 +483,7 @@ final class OverlayVisibilityRules {
             return new OverlayVisibilityRules(
                 optBool(root, "enabled", true), schema,
                 sourceName != null ? sourceName : "json",
+                occlusion == null ? d.occlusion : new OcclusionRules(occlusion),
                 clampLong(timing, "probeIntervalMs", d.probeIntervalMs, 80L, 1000L),
                 clampLong(timing, "watchdogActiveIntervalMs", d.watchdogActiveIntervalMs, 150L, 2000L),
                 clampLong(timing, "frameStallMs", d.frameStallMs, 800L, 10000L),

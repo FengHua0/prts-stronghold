@@ -169,6 +169,12 @@ public final class OverlayRoundContinuityTest {
         BattleCaptureState.SeatLeakRow alive2 = new BattleCaptureState.SeatLeakRow(2, "2P", true, 7, 1, 7, 0, 0, 7, Collections.<BattleCaptureState.BondStatus>emptyList());
         check(OverlayService.areAllPopulatedSeatsEliminated(Arrays.asList(elim1, elim2)), "all seats eliminated hides left companion on 模拟中断");
         check(!OverlayService.areAllPopulatedSeatsEliminated(Arrays.asList(elim1, alive2)), "at least one alive seat keeps left companion visible");
+        BattleCaptureState.LeakSnapshot eliminated = new BattleCaptureState.LeakSnapshot(
+                0, 17, 0, 17, Arrays.asList(elim1, elim2), Collections.emptyList());
+        BattleCaptureState.TelemetrySnapshot ko = new BattleCaptureState.TelemetrySnapshot(
+                true, 8, "settle", 2, 0, 6, 8, null, null, null, false, eliminated, eliminated, null, null);
+        check(!OverlayService.canProbeOcclusion(false, true, "auto", ko, false, () -> false),
+                "all populated seats eliminated need no left probe");
     }
 
     private static BattleCaptureState.TelemetrySnapshot shelf(int round, String phase, long version, int slot, boolean purchased) {
@@ -184,7 +190,7 @@ public final class OverlayRoundContinuityTest {
         frames.observe(shelf(0, "idle", 1, -1, false));
         BattleCaptureState.TelemetrySnapshot initial = shelf(4, "prep", 2, 1, false);
         frames.observe(initial);
-        boolean wide = OverlayService.shopLiveReady(frames.live(initial), true, true);
+        boolean wide = OverlayService.shopLiveReady(frames.live(initial), true, true, true, true);
         for (boolean minimized : new boolean[]{true, false, true}) {
             check(OverlayService.isBallCollapsedState(true, minimized, true, false) == minimized
                     && OverlayService.shopTargetReady(wide, true, frames, initial), "shelf survives ball/ribbon transitions");
@@ -219,7 +225,80 @@ public final class OverlayRoundContinuityTest {
         AndroidOverlayGeometry.RectInt shop = new AndroidOverlayGeometry.RectInt(180, 774, 1500, 300);
         int depth = AndroidOverlayGeometry.maxOverlapDepthForIndex(new AndroidOverlayGeometry.RectInt[]{null, shop, null, null}, 1);
         float alpha = AndroidOverlayGeometry.passThroughOverlayAlpha(0.79f, 0.8f, depth);
-        check(depth == 1 && alpha > 0 && alpha < 0.8f, "ball leaves only the pass-through shelf in the opacity budget");
+        check(depth == 1 && alpha > 0 && alpha < 0.8f, "shop-only ball keeps the pass-through opacity budget");
+    }
+
+    private static void testCollapsedHud(BattleCaptureState.LeakSnapshot coop) {
+        OverlayService.resetHudPrefsForTests();
+        check(OverlayService.currentRules(null) == OverlayVisibilityRules.defaults(), "no context uses only native defaults");
+        JSONObject prefs = new JSONObject(OverlayService.getHudPrefsJson(null));
+        boolean keepLeft = prefs.getBoolean("showLeftWhenCollapsed");
+        boolean keepShop = prefs.getBoolean("showShopWhenCollapsed");
+        check(keepLeft && keepShop, "both collapsed overlays default on");
+        OverlayFrameState frames = new OverlayFrameState();
+        frames.observe(shelf(0, "idle", 1, -1, false));
+        BattleCaptureState.TelemetrySnapshot prep = new BattleCaptureState.TelemetrySnapshot(true, 4, "prep", 1,
+                42, 6, 4, null, null, null, false, coop, coop, null, null, "", shelf(4, "prep", 2, 1, false).selfShopGoods,
+                Collections.emptyMap(), Collections.emptySet(), 2);
+        frames.observe(prep);
+        boolean live = frames.live(prep);
+        OverlayService.MatchHudState hud = new OverlayService.MatchHudState();
+        hud.observe(prep, live, false, false, false);
+        List<BattleCaptureState.SeatLeakRow> seats = prep.cumulativeLeak.seats;
+        String mode = prefs.getString("leftMode");
+        String view = OverlayService.resolveEffectiveLeftCompanionView(mode, prep.phase, prep.currentRound,
+                OverlayService.hasMultiSeatTelemetry(prep), false);
+        OverlayOcclusion gate = new OverlayOcclusion(31);
+        gate.observe(OverlayOcclusion.HARD_LEFT);
+        hud.detailQuickHidden = true;
+        for (boolean minimized : new boolean[]{false, true, false}) {
+            boolean ball = hud.ballMode(true, minimized, false, false);
+            boolean left = OverlayService.leftLiveReady(live, true, ball, false, keepLeft);
+            boolean shop = OverlayService.shopLiveReady(live, true, ball, false, keepShop);
+            check(ball == minimized && OverlayService.shopTargetReady(shop, prefs.getBoolean("shopHighlight"), frames, prep)
+                    && OverlayService.decideLeft(left, .8f, true, false, false, false, false, view, seats)
+                    == OverlayService.LeftDecision.SHOW, "both windows eligible across ribbon/ball transitions");
+            check(OverlayService.decideLeft(left, .8f, true, false, false, hud.detailQuickHidden, false, view, seats)
+                    == OverlayService.LeftDecision.MANUAL, "collapse preserves manual hide");
+            check(OverlayService.decideLeft(left, .8f, true, gate.leftHidden(), false, false, false, view, seats)
+                    == OverlayService.LeftDecision.OCCLUDED, "collapse preserves accessibility avoidance");
+            check(OverlayService.decideLeft(left, .8f, true, false, true, false, false, view, seats)
+                    == OverlayService.LeftDecision.DETAIL && OverlayService.decideLeft(left, .8f, false, false,
+                    false, false, false, view, seats) == OverlayService.LeftDecision.VISUAL, "detail and visual veto survive");
+            check(OverlayService.canProbeOcclusion(false, left, mode, prep, false, () -> false)
+                    && !OverlayService.canProbeOcclusion(false, left, "off", prep, false, () -> false),
+                    "automatic avoidance can probe for recovery even before the left window redraws");
+            check(!OverlayService.canProbeOcclusion(false, left, mode, prep, hud.detailQuickHidden, () -> false)
+                    && OverlayService.canProbeOcclusion(false, left, mode, prep, hud.detailQuickHidden,
+                            () -> OverlayService.shopTargetReady(shop, true, frames, prep)),
+                    "manual hide suppresses only the left probe");
+        }
+        Set<String> empty = Collections.emptySet();
+        for (boolean leftOn : new boolean[]{false, true}) for (boolean shopOn : new boolean[]{true, false}) {
+            OverlayService.setShowLeftWhenCollapsed(null, leftOn);
+            OverlayService.setShowShopWhenCollapsed(null, shopOn);
+            JSONObject current = new JSONObject(OverlayService.getHudPrefsJson(null));
+            boolean left = OverlayService.leftLiveReady(live, true, true, false, current.getBoolean("showLeftWhenCollapsed"));
+            boolean shop = OverlayService.shopLiveReady(live, true, true, false, current.getBoolean("showShopWhenCollapsed"));
+            check(left == leftOn && shop == shopOn && current.getBoolean("shopHighlight"), "independent collapse preferences");
+            check(OverlayService.canProbeOcclusion(false, left, mode, prep, false, () -> OverlayService.shopTargetReady(shop, true, frames, prep)
+                    && !OverlayService.computeShopHighlights(prep, Collections.singleton("核心"), empty, empty, empty, empty,
+                            true, true, true, empty).isEmpty()) == (leftOn || shopOn), "probe only retained business windows");
+            check(OverlayService.canProbeOcclusion(false, left, mode, prep, false, () -> false) == leftOn,
+                    "no shop match cannot start a probe for a collapsed-away left");
+        }
+        check(OverlayService.leftLiveReady(live, true, false, false, false)
+                && OverlayService.shopLiveReady(live, true, false, false, false), "expanding ignores collapse preferences");
+        check(!OverlayService.leftLiveReady(live, false, true, true, keepLeft)
+                && !OverlayService.shopLiveReady(live, false, true, true, keepShop), "portrait collapse hides both");
+        BattleCaptureState.TelemetrySnapshot end = shelf(4, "end", 3, -1, false);
+        frames.observe(end);
+        hud.observe(end, frames.live(end), false, false, false);
+        boolean standby = hud.ballMode(true, false, false, false);
+        check(standby && !OverlayService.leftLiveReady(frames.live(end), true, standby, false, keepLeft)
+                && !OverlayService.shopLiveReady(frames.live(end), true, standby, false, keepShop), "no overlays after confirmed exit");
+        check(OverlayService.canProbeOcclusion(true, false, "off", end, true, () -> false), "suspect disconnect retains independent review");
+        OverlayService.resetHudPrefsForTests();
     }
 
     private static void testShopOpening(java.lang.reflect.Method restore, String legacy) throws ReflectiveOperationException {
@@ -905,6 +984,10 @@ public final class OverlayRoundContinuityTest {
             false, soloLeak, soloLeak, emptyBoss, Collections.<BattleCaptureState.EventLogEntry>emptyList());
         check(!OverlayService.hasMultiSeatTelemetry(null), "null telemetry is not multi-seat");
         check(!OverlayService.hasMultiSeatTelemetry(soloSnap), "solo mode with placeholder seats is not multi-seat");
+        check(!OverlayService.canProbeOcclusion(false, true, "auto", soloSnap, false, () -> false),
+                "solo placeholders do not need a left probe");
+        check(!OverlayService.canProbeOcclusion(false, true, "bonds", shelf(4, "prep", 1, -1, false), false, () -> false),
+                "no seats and no matched shop do not need a probe");
 
         BattleCaptureState.LeakSnapshot coopLeak = new BattleCaptureState.LeakSnapshot(
             0, 6, 9, 3, bySeat, Collections.<BattleCaptureState.EnemyCount>emptyList());
@@ -915,6 +998,7 @@ public final class OverlayRoundContinuityTest {
             Collections.<BattleCaptureState.RoundWave>emptyList(),
             false, coopLeak, coopLeak, emptyBoss, Collections.<BattleCaptureState.EventLogEntry>emptyList());
         check(OverlayService.hasMultiSeatTelemetry(coopSnap), "coop telemetry with >=2 populated seats detected");
+        testCollapsedHud(coopLeak);
 
         BattleCaptureState.TelemetrySnapshot stoppedCoopSnap = new BattleCaptureState.TelemetrySnapshot(
             false, 8, "prep", 1, 42, 6, 8,

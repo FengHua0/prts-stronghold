@@ -464,6 +464,8 @@ final class BattleCaptureState {
         if (skillId == null) return "";
         String clean = skillId.trim();
         if (clean.isEmpty()) return "";
+        String dynamic = StrongholdEnemyCatalog.strategistName(clean);
+        if (!dynamic.isEmpty()) return dynamic;
         String exact = STRATEGIST_NAMES.get(clean);
         if (exact != null) return exact;
         String lower = clean.toLowerCase(java.util.Locale.ROOT);
@@ -538,6 +540,24 @@ final class BattleCaptureState {
         }
     }
 
+    private static final class BossHitKey {
+        final int player, attacker, source;
+
+        BossHitKey(int player, int attacker, int source) {
+            this.player = player;
+            this.attacker = attacker;
+            this.source = source;
+        }
+
+        @Override public int hashCode() { return (player * 31 + attacker) * 31 + source; }
+
+        @Override public boolean equals(Object other) {
+            if (!(other instanceof BossHitKey)) return false;
+            BossHitKey key = (BossHitKey) other;
+            return player == key.player && attacker == key.attacker && source == key.source;
+        }
+    }
+
     private static final class BossFrames {
         Integer liveHp, countdown, cleared;
         long countdownOrder = Long.MIN_VALUE, rankOrder = Long.MIN_VALUE;
@@ -552,6 +572,8 @@ final class BattleCaptureState {
         final Set<String> hitFrames = new HashSet<>();
         final Map<Integer, Set<Integer>> acks = new HashMap<>();
         final Map<Integer, Integer> uplink = new HashMap<>();
+        final Map<BossHitKey, Long> hits = new LinkedHashMap<>();
+        final List<long[]> timeline = new ArrayList<>(); // [百分之一秒, 累计伤害]
         List<Integer> official = Collections.emptyList();
 
         void notePreCombat(int seq) {
@@ -577,20 +599,68 @@ final class BattleCaptureState {
             if (killSeq == 0 || seq < killSeq) killSeq = seq;
         }
 
+        int originSeq() {
+            if (zeroDamageSeq == 0 || zeroDamageSeq > combatStartSeq) return 0;
+            return preCombatMaxSeq > 0 && preCombatMaxSeq < combatStartSeq
+                ? Math.max(combatStartSeq - 15, preCombatMaxSeq) : combatStartSeq - 1;
+        }
+
+        int endSeq() {
+            return killSeq > 0 ? Math.max(killSeq, combatStartSeq) : maxStepSeq;
+        }
+
         double combatDurationSec() {
             if (maxStepSeq <= 0) return -1.0;
             if (zeroDamageSeq > 0 && combatStartSeq == 0) return 0.0;
-            int endSeq = killSeq > 0 ? Math.max(killSeq, combatStartSeq) : maxStepSeq;
-            int originSeq = 0;
-            if (zeroDamageSeq > 0 && combatStartSeq > 0 && zeroDamageSeq <= combatStartSeq) {
-                if (preCombatMaxSeq > 0 && preCombatMaxSeq < combatStartSeq) {
-                    originSeq = Math.max(combatStartSeq - 15, preCombatMaxSeq);
-                } else {
-                    originSeq = Math.max(0, combatStartSeq - 1);
+            return Math.max(1.0, (endSeq() - originSeq()) / 10.0);
+        }
+
+        void noteProgress(long now) {
+            long rank = 0, sent = 0, runtime = 0;
+            for (int i = 2; i < official.size(); i += 3) rank += official.get(i);
+            for (int damage : uplink.values()) sent += damage;
+            for (int damage : bossDamageBySeat.values()) runtime += damage;
+            long dealt = liveHp != null && bossMaxHp > 0 ? bossMaxHp - liveHp : 0;
+            long total = Math.max(Math.max(rank, sent), Math.max(runtime, dealt));
+            if (total <= 0) return;
+            if (bossCombatStartMs == 0) bossCombatStartMs = now;
+            int step = killSeq > 0 ? Math.min(maxStepSeq, killSeq) : maxStepSeq;
+            long end = bossCombatEndMs > 0 ? bossCombatEndMs : now;
+            long time = step > 0 ? step * 10L : Math.round(Math.max(0L, end - bossCombatStartMs) / 10.0);
+            if (!timeline.isEmpty()) {
+                long[] last = timeline.get(timeline.size() - 1);
+                if (time / 10 <= last[0] / 10) {
+                    last[1] = Math.max(last[1], total);
+                    return;
                 }
             }
-            double raw = Math.round(Math.max(0, endSeq - originSeq) * 10.0) / 100.0;
-            return Math.max(1.0, raw);
+            // 对齐 PC：保留首尾，旧点隔点压缩，最近的采样仍为 10 Hz。
+            if (timeline.size() >= 900) {
+                int write = 1;
+                for (int i = 2; i < timeline.size() - 1; i += 2) timeline.set(write++, timeline.get(i));
+                timeline.subList(write, timeline.size() - 1).clear();
+            }
+            timeline.add(new long[]{time, total});
+        }
+
+        JSONArray timelineJson() throws org.json.JSONException {
+            JSONArray result = new JSONArray();
+            long origin = originSeq() * 10L;
+            long limit = Math.max(10, endSeq() * 10L - origin);
+            long lastBucket = -1;
+            for (long[] point : timeline) {
+                long time = point[0];
+                if (origin > 0) time = Math.max(10, time - origin);
+                if (origin > 0 || killSeq > 0) time = Math.min(limit, time);
+                if (time / 10 <= lastBucket) {
+                    JSONArray last = result.getJSONArray(result.length() - 1);
+                    last.put(1, Math.max(last.getLong(1), point[1]));
+                } else {
+                    result.put(new JSONArray().put(time / 100.0).put(point[1]));
+                    lastBucket = time / 10;
+                }
+            }
+            return result;
         }
     }
 
@@ -1355,7 +1425,7 @@ final class BattleCaptureState {
             }
             boolean combat = currentRound == bossRoundNumber && "boss".equals(phase);
             boolean terminal = currentRound == bossRoundNumber && ("settle".equals(phase) || "end".equals(phase));
-            shouldPushOverlay = (combat || (!uplink && terminal)) && applyBossSteps(ev, uplink);
+            shouldPushOverlay = (combat || (!uplink && terminal)) && applyBossSteps(ev, uplink, now);
             if (shouldPushOverlay) bossLastMs = now;
             // 普通战斗的 341/344/348 仅 op 12 可能改叠层；首领覆盖率仍须逐帧记账。
             counterOnly = !combat && !terminal;
@@ -1751,6 +1821,8 @@ final class BattleCaptureState {
 
     private static String resolveNameByCharId(String charId) {
         if (charId == null || charId.isEmpty()) return "";
+        String catalogName = StrongholdEnemyCatalog.operatorName(charId);
+        if (!catalogName.isEmpty()) return catalogName;
         for (Map<Integer, Integer> seatMap : pieceHistoryBySeat.values()) {
             for (Integer ident : seatMap.values()) {
                 if (ident != null && charId.equals(StrongholdEnemyCatalog.charIdForIdent(ident))) {
@@ -2127,9 +2199,8 @@ final class BattleCaptureState {
         return rows;
     }
 
-    private static boolean applyBossSteps(StrongholdWireDecoder.Event ev, boolean uplink) {
+    private static boolean applyBossSteps(StrongholdWireDecoder.Event ev, boolean uplink, long now) {
         boolean changed = false;
-        long now = System.currentTimeMillis();
         for (StrongholdWireDecoder.Step step : ev.steps) {
             if (uplink) {
                 bossFrames.uplinkSeqs.add(step.seq);
@@ -2152,6 +2223,7 @@ final class BattleCaptureState {
                     if (seat >= 1 && seat <= 4 && damage > 0 && damage < 20000000
                             && bossFrames.hitFrames.add(step.seq + ":" + ev.seat + ":" + i + ":" + p)) {
                         bossFrames.uplink.merge(seat, damage, Integer::sum);
+                        bossFrames.hits.merge(new BossHitKey(seat, p.get(1), p.get(2)), (long) damage, Long::sum);
                         bossFrames.noteCombatDamage(step.seq);
                         if (bossCombatStartMs == 0) bossCombatStartMs = now;
                         stepHadDamage = true;
@@ -2177,6 +2249,7 @@ final class BattleCaptureState {
                             if (bossCombatEndMs == 0) bossCombatEndMs = now;
                         }
                         bossFrames.liveHp = defeatedBossRounds.contains(bossRoundNumber) ? 0 : hp;
+                        bossFrames.noteProgress(now);
                         changed = true;
                     }
                     if (group == 1 || group == 2) {
@@ -2202,9 +2275,11 @@ final class BattleCaptureState {
                     }
                     bossFrames.official = p;
                     bossFrames.rankOrder = order;
+                    bossFrames.noteProgress(now);
                     changed = true;
                 }
             }
+            if (uplink && stepHadDamage) bossFrames.noteProgress(now);
             if (!uplink && step.seq > 0 && step.seq <= 36000 && !stepHadDamage
                     && (stepProvedZeroDamage
                         || (bossFrames.combatStartSeq == 0 && step.seq <= 30)
@@ -2534,6 +2609,7 @@ final class BattleCaptureState {
                 changed = true;
             }
             bossLastMs = now;
+            if (bossRoundNumber > 0 && currentRound == bossRoundNumber) bossFrames.noteProgress(now);
             long curSec = (bossLastMs - bossStartMs) / 1000L;
             if (curSec != prevSec) changed = true;
         }
@@ -2800,15 +2876,23 @@ final class BattleCaptureState {
         String bName = !resolvedId.isEmpty() ? StrongholdEnemyCatalog.enemyName(resolvedId) : "终局首领";
         int teamDmg = 0;
         List<int[]> rawSeats = new ArrayList<>();
+        boolean[] lowerBoundBySeat = new boolean[5];
         Map<Integer, Integer> official = new HashMap<>();
         for (int i = 0; i < bossFrames.official.size(); i += 3)
             official.merge(bossFrames.official.get(i), bossFrames.official.get(i + 2), Integer::sum);
         for (int s = 1; s <= 4; s++) {
-            int floor = (int)((long)bossMaxHp * bossMilestonePctBySeat.getOrDefault(s, 0) / 100);
-            int observed = Math.max(official.getOrDefault(s, 0), bossFrames.uplink.getOrDefault(s, 0));
-            int damage = Math.max(bossDamageBySeat.getOrDefault(s, observed), floor);
+            int pct = bossMilestonePctBySeat.getOrDefault(s, 0);
+            int floor = (int)Math.round((long)bossMaxHp * pct / 100.0);
+            int officialSum = official.getOrDefault(s, 0), uplink = bossFrames.uplink.getOrDefault(s, 0);
+            int observed = Math.max(officialSum, uplink);
+            Integer server = bossDamageBySeat.get(s);
+            boolean useServer = server != null && (server > 0 || (observed <= 0 && floor <= 0));
+            boolean useMilestone = !useServer && floor > observed;
+            int damage = useServer ? server : useMilestone ? floor : observed;
+            // 同伤害时上行优先；只有实际采用里程碑或官方榜才是下界。
+            lowerBoundBySeat[s] = useMilestone || (!useServer && officialSum > uplink);
             teamDmg = (int)Math.min(Integer.MAX_VALUE, (long)teamDmg + damage);
-            rawSeats.add(new int[] {s, damage});
+            rawSeats.add(new int[] {s, damage, useMilestone || (bossMaxHp <= 0 && damage == 0) ? pct : 0});
         }
         double stepDur = bossFrames.combatDurationSec();
         int elapsedSec;
@@ -2848,11 +2932,9 @@ final class BattleCaptureState {
             int d = rawSeats.get(i)[1];
             int dps = d > 0 ? Math.round((float) d / dpsDiv) : 0;
             int bossHpPct = effMaxHp > 0 ? (int)Math.min(100, Math.max(0, Math.floor(((float)d / (float)effMaxHp) * 100.0f))) : 0;
-            bossHpPct = Math.max(bossHpPct, bossMilestonePctBySeat.getOrDefault(s, 0));
+            bossHpPct = Math.max(bossHpPct, rawSeats.get(i)[2]);
             int share = effMaxHp > 0 ? bossHpPct : attributed > 0 ? (int)((long)d * 100 / attributed) : 0;
-            boolean lowerBound = !bossDamageBySeat.containsKey(s) && !bossFrames.uplink.containsKey(s)
-                && (official.containsKey(s) || bossMilestonePctBySeat.containsKey(s));
-            players.add(new BossPlayerRow(i + 1, s, seatLabel(s), s == effectiveSelf, d, dps, bossHpPct, share, lowerBound));
+            players.add(new BossPlayerRow(i + 1, s, seatLabel(s), s == effectiveSelf, d, dps, bossHpPct, share, lowerBoundBySeat[s]));
         }
         return new BossSnapshot(resolvedId, bName, effectiveBossHp, effMaxHp, hpPct, teamDmg, teamDps, elapsedSec, players);
     }
@@ -2924,6 +3006,12 @@ final class BattleCaptureState {
         return true;
     }
 
+    static synchronized void onCatalogReloaded() {
+        if (!running) return;
+        stateVersion++;
+        pushToOverlay();
+    }
+
     private static void pushToOverlay() { pushToOverlay(true); }
 
     private static void pushToOverlay(boolean urgent) {
@@ -2937,6 +3025,55 @@ final class BattleCaptureState {
         JSONObject obj = new JSONObject();
         for (Map.Entry<Integer, Integer> e : values.entrySet()) obj.put(String.valueOf(e.getKey()), e.getValue());
         return obj;
+    }
+
+    private static Integer bossInstanceIdent(BossHitKey hit) {
+        // R15 备战也会替换当前棋盘，归档 R14 时不能借用后续回合的实例。
+        for (int r = bossRoundNumber; r >= 1; r--) {
+            Map<Integer, SeatBoardSnapshot> seats = roundLineupSnapshots.get(r);
+            SeatBoardSnapshot board = seats == null ? null : seats.get(hit.player);
+            if (board == null) continue;
+            Integer equip = board.equipInstToIdent.get(hit.attacker);
+            if (hit.source == 2 && equip != null) return equip;
+            Integer piece = board.pieces.get(hit.attacker);
+            if (piece != null) return piece;
+            if (equip != null) return equip;
+        }
+        if (currentRound != bossRoundNumber) return null;
+        Integer equip = equipInstToIdentBySeat.getOrDefault(hit.player, Collections.emptyMap()).get(hit.attacker);
+        if (hit.source == 2 && equip != null) return equip;
+        Integer piece = pieceHistoryBySeat.getOrDefault(hit.player, Collections.emptyMap()).get(hit.attacker);
+        return piece != null ? piece : equip;
+    }
+
+    private static void addBossOperator(JSONObject row, int player, int id, BossHitKey hit) throws org.json.JSONException {
+        if (player < 1 || player > 4 || (hit != null && (hit.source < 0 || hit.source > 3))) return;
+        if (id < 0) {
+            row.put("char_id", "__env__").put("operator_name", "非单卡/同步伤害");
+            return;
+        }
+        // 官方榜直接给 identifier；341 的 attacker 必须先查实例，只有来源 2 可直接给陷阱编号。
+        Integer mapped = hit == null ? null : bossInstanceIdent(hit);
+        int ident = mapped != null ? mapped : id;
+        String trap = StrongholdEnemyCatalog.trapIdForIdent(ident);
+        String charId, name;
+        if (!trap.isEmpty()) {
+            if (hit != null && mapped == null && hit.source != 2) return;
+            charId = trap;
+            name = StrongholdEnemyCatalog.nameForIdent(ident);
+        } else if (!StrongholdEnemyCatalog.chessIdForIdent(ident).isEmpty()
+                || !StrongholdEnemyCatalog.charIdForIdent(ident).isEmpty()) {
+            if (hit != null && mapped == null) return;
+            String[] meta = resolvePieceMeta(player, ident);
+            charId = meta[1];
+            name = meta[2];
+        } else {
+            if (ident <= 0) return;
+            List<StrongholdWireDecoder.SquadSlot> squad = squadSlotsBySeat.getOrDefault(player, Collections.emptyList());
+            charId = StrongholdEnemyCatalog.numericOperatorId(ident, squad, mapped != null);
+            name = StrongholdEnemyCatalog.operatorName(charId);
+        }
+        if (!charId.isEmpty() && !name.isEmpty()) row.put("char_id", charId).put("operator_name", name);
     }
 
     private static JSONObject bossReport() {
@@ -2960,9 +3097,21 @@ final class BattleCaptureState {
             }
             JSONArray official = new JSONArray();
             for (int i = 0; i < bossFrames.official.size(); i += 3) {
-                official.put(new JSONObject().put("player", bossFrames.official.get(i))
-                    .put("identifier", bossFrames.official.get(i + 1)).put("damage", bossFrames.official.get(i + 2)));
+                int player = bossFrames.official.get(i), ident = bossFrames.official.get(i + 1);
+                JSONObject entry = new JSONObject().put("player", player)
+                    .put("identifier", ident).put("damage", bossFrames.official.get(i + 2));
+                addBossOperator(entry, player, ident, null);
+                official.put(entry);
             }
+            JSONArray uplinkRows = new JSONArray();
+            for (Map.Entry<BossHitKey, Long> e : bossFrames.hits.entrySet()) {
+                BossHitKey hit = e.getKey();
+                JSONObject entry = new JSONObject().put("player", hit.player).put("attacker", hit.attacker)
+                    .put("source", hit.source).put("damage", e.getValue());
+                addBossOperator(entry, hit.player, hit.attacker, hit);
+                uplinkRows.put(entry);
+            }
+            if (!bossFrames.timeline.isEmpty()) row.put("boss_timeline", bossFrames.timelineJson());
             for (Map.Entry<Integer, Set<Integer>> e : bossFrames.acks.entrySet()) {
                 if (e.getValue().isEmpty()) continue;
                 int matched = 0;
@@ -2998,6 +3147,7 @@ final class BattleCaptureState {
                 .put("boss_duration", bossDurationVal)
                 .put("boss_damage", seatValues(bossDamageBySeat)).put("boss_percent", seatValues(bossMilestonePctBySeat))
                 .put("boss_official", official).put("boss_uplink", seatValues(bossFrames.uplink))
+                .put("boss_uplink_rows", uplinkRows)
                 .put("boss_group_coverage", coverage).put("boss_ended", bossDefeated || currentRound > bossRoundNumber || "settle".equals(phase) || "end".equals(phase));
         } catch (org.json.JSONException ex) {
             throw new IllegalStateException(ex);
@@ -3222,6 +3372,7 @@ final class BattleCaptureState {
     private static final String JSON_ERROR = "{\"running\":false,\"status\":\"error\"}";
     private static final class LivePoll {
         final long version = stateVersion;
+        final long catalogGeneration;
         final boolean active = running;
         final String state = status, detail = message;
         final JSONObject body;
@@ -3229,10 +3380,13 @@ final class BattleCaptureState {
         long counterAt;
         String text;
 
-        LivePoll(JSONObject body) { this.body = body; }
+        LivePoll(JSONObject body, long catalogGeneration) {
+            this.body = body;
+            this.catalogGeneration = catalogGeneration;
+        }
 
-        boolean current() {
-            return version == stateVersion && active == running
+        boolean current(long generation) {
+            return version == stateVersion && catalogGeneration == generation && active == running
                 && java.util.Objects.equals(state, status) && java.util.Objects.equals(detail, message);
         }
     }
@@ -3247,10 +3401,12 @@ final class BattleCaptureState {
 
     static synchronized String jsonForLivePoll(long nowMs) {
         LivePoll poll = livePoll;
-        if (poll == null || !poll.current()) {
+        // 先取代次，避免汇总期间切槽把旧名称缓存到新槽。
+        long generation = StrongholdEnemyCatalog.generation();
+        if (poll == null || !poll.current(generation)) {
             JSONObject body = jsonInternal(false);
             if (body == null) return JSON_ERROR;
-            poll = new LivePoll(body);
+            poll = new LivePoll(body, generation);
         } else {
             if ((poll.packets == packetCount && poll.messages == messageCount)
                     || nowMs - poll.counterAt < 1200L) return poll.text;
@@ -3441,6 +3597,7 @@ final class BattleCaptureState {
                     .put("seat", bp.seat)
                     .put("name", bp.name)
                     .put("isSelf", bp.isSelf)
+                    .put("isLowerBound", bp.isLowerBound)
                     .put("damage", bp.damage)
                     .put("dps", bp.dps)
                     .put("bossHpPct", bp.bossHpPct)

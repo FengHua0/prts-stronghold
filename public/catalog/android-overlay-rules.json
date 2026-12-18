@@ -10,6 +10,13 @@
     "probeBudgetMs": 24,
     "calibrationVerifyTimeoutMs": 1400
   },
+  "occlusion": {
+    "firstMs": 60,
+    "secondMs": 420,
+    "fastHideEnabled": true,
+    "extraOverlayPackages": [],
+    "extraOverlayClassesByPackage": {}
+  },
   "hysteresis": {
     "leftShowFrames": 2,
     "leftHideFrames": 1,

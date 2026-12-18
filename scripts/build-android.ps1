@@ -128,8 +128,12 @@ try {
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $dex.FullName, $dex.Name, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
         }
         # aapt2 的 Windows 文件枚举不能正确处理中文头像名，使用 UTF-8 ZIP 条目打包资产。
+        # 热更包保留 catalog/ 四表，APK 只用下方 assets/ 根目录的内置回退。
+        $nativeCatalogEntries = @('assets/catalog/stronghold_catalog.json', 'assets/catalog/enemy_power.json',
+            'assets/catalog/flying_enemies.json', 'assets/catalog/operator_reference.json')
         foreach ($asset in Get-ChildItem -LiteralPath $WebRoot -File -Recurse) {
             $entryName = 'assets/' + (Get-RelPath (Join-Path $projectRoot $WebRoot) $asset.FullName)
+            if ($entryName -in $nativeCatalogEntries) { continue }
             [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $asset.FullName, $entryName, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
         }
         $enemyCatalogPath = Join-Path $projectRoot 'electron\prts_battle_core\enemy_power.json'
