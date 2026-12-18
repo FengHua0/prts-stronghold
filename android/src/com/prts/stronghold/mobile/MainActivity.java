@@ -131,7 +131,7 @@ public class MainActivity extends Activity {
                 "切出去回消息或回桌面时，助手会隐藏，回到游戏后恢复。");
         occlusionSection(content, "不开启可以吗？",
                 "此功能为可选功能，关闭后仍可正常使用助手的基础功能。",
-                "挡住画面时，点顶栏「藏左」，看完再点「显左」。");
+                "挡住画面时，点顶栏「隐藏左栏」，看完再点「显示左栏」。");
         occlusionSection(content, "为什么需要无障碍权限？",
                 "只用来判断是否在《明日方舟》中、有没有打开需要避让的界面，以便隐藏或恢复助手。");
         occlusionSection(content, "隐私与安全",

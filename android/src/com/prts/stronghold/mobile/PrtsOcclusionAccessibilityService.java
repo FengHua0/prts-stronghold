@@ -256,19 +256,19 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
                         return;
                     }
                     worker.execute(() -> {
-                        int mask = OverlayOcclusion.UNKNOWN;
+                        int vote = OverlayOcclusion.UNKNOWN;
                         Bitmap hardware = null;
                         try (HardwareBuffer owned = buffer) {
                             if (epoch != ticket || owned.getWidth() != w || owned.getHeight() != h) return;
                             hardware = Bitmap.wrapHardwareBuffer(owned, result.getColorSpace());
                             if (hardware == null) return;
-                            mask = probe(hardware, left, right, cutL, cutR, exit, clock, scale);
+                            vote = probe(hardware, left, right, cutL, cutR, exit, clock, scale);
                         } catch (RuntimeException | OutOfMemoryError error) {
                             Log.w(TAG, "Screenshot conversion unavailable");
                             releaseTarget();
                         } finally {
                             if (hardware != null) hardware.recycle();
-                            final int outcome = mask;
+                            final int outcome = vote;
                             main.post(() -> complete(ticket, outcome, false));
                         }
                     });
@@ -277,10 +277,10 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
         } catch (RuntimeException unavailable) { complete(ticket, OverlayOcclusion.UNKNOWN, false); }
     }
 
-    private void complete(long ticket, int mask, boolean limited) {
+    private void complete(long ticket, int vote, boolean limited) {
         if (ticket != epoch || !ready()) {
             gate.finish();
-        } else if (gate.complete(SystemClock.uptimeMillis(), mask, limited)) {
+        } else if (gate.complete(SystemClock.uptimeMillis(), vote, limited)) {
             OverlayService.refreshOcclusion();
         }
         if (connected == this) schedule();

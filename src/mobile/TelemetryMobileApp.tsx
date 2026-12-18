@@ -73,6 +73,7 @@ import { OcclusionSettings } from './OcclusionSettings';
 import { OverlayCutoutControls } from './MobileCalibrationPanel';
 import {
   buildAndroidShopTargetsPayload,
+  MobileShopControls,
   MobileShopTargetSheet,
 } from './MobileShopTargetSheet';
 import { isOverlayRuntime } from './RoundSync';
@@ -420,16 +421,8 @@ export default function TelemetryMobileApp() {
           <span className="mlite-brand-name">{PRODUCT_BRAND.shortName}</span>
         </div>
         <div className="mlite-topbar-actions">
-          <button
-            type="button"
-            className={`mlite-top-btn${liteHudPrefs.shopHighlight ? ' is-connected' : ''}`}
-            aria-label="商店描框库（自选抓牌目标）"
-            title="商店描框库（自选抓牌/装备/盟约）"
-            onClick={() => setShopTargetSheet('targets')}
-          >
-            <Crosshair size={12} />
-            <span>描框</span>
-          </button>
+          <MobileShopControls enabled={liteHudPrefs.shopHighlight} onToggle={handleSetLiteShopHighlight}
+            onOpen={() => setShopTargetSheet('targets')} />
           {lanHost.supported && (
             <button
               type="button"

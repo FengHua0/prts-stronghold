@@ -1,5 +1,42 @@
 /* 青逝痕 Tenkinoko 制作 · 移动端商店描框目标库（Full/Lite 四主题共用） */
 
+.m-shop-split {
+  --shop-line: var(--ov-line, var(--border-hairline));
+  --shop-accent: var(--ov-accent, var(--mtt-accent, var(--accent-endfield)));
+  display: inline-flex;
+  flex: none;
+}
+.m-shop-split > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 26px;
+  padding: 2px 6px;
+  border: 1px solid var(--shop-line);
+  background: var(--ov-card, var(--bg-elevated));
+  color: var(--ov-text, var(--text-primary));
+  font: 700 11px/1.2 var(--font-sans);
+  white-space: nowrap;
+}
+.m-shop-split > button[aria-pressed] {
+  border-radius: 2px 0 0 2px;
+  background: var(--ov-track, var(--bg-canvas));
+  color: var(--ov-muted, var(--text-secondary));
+}
+.m-shop-split > button[aria-pressed="true"] {
+  background: var(--shop-accent);
+  border-color: var(--shop-accent);
+  color: var(--ov-accent-fg, var(--mtt-accent-fg, var(--accent-endfield-fg)));
+}
+.m-shop-split > button:last-child {
+  border-radius: 0 2px 2px 0;
+  border-left: 0;
+}
+@media (max-width: 420px) {
+  .m-shop-split > button { font-size: 10px; padding-inline: 4px; }
+}
+
 .m-shop-backdrop {
   position: fixed;
   inset: 0;

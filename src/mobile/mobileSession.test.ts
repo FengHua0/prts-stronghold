@@ -5,13 +5,16 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { META_COMPS } from '../data/strongholdData';
+import { COVENANT_NAMES } from './covenantScan';
+import type { MobileCaptureState } from './MobileCapturePanel';
+import { mobileMatchState } from './mobileCaptureMatch';
 import { rankCompsByBanState } from '../utils/tacticalLogic';
 import { listenForOverlayInput } from './MobileLanPanel';
 import {
   calibrationFrame, DEFAULT_ANDROID_OVERLAY_CALIBRATION, mergeHudReceipt, parseHudPrefsJson, resetCalibrationPatch,
   sendCalibrationPatch, type AndroidCalibrationPatch,
 } from './androidHudPrefs';
-import { isOverlayRuntime } from './RoundSync';
+import { isOverlayRuntime, readBestNativeLiveRound, resetRoundSync, takeScannedRound, type RoundSyncProgress } from './RoundSync';
 import { consumeHomeAction } from './homeAction';
 import { listenForDrawerWake } from './useAndroidHudPrefs';
 import { emptySession, MOBILE_SESSION_KEY, mobileReducer, nextOwnershipState, restoreFavorites, restoreSession, toggleFavoriteId } from './mobileSession';
@@ -159,6 +162,231 @@ test('本机 VPN 抓包自动同步 26 项 Ban 选、回合推进与新局自动
   assert.deepEqual(['阿戈尔'], session.bans.bannedCovenants);
   assert.deepEqual({}, session.ownedOperators);
   assert.deepEqual({}, session.rounds);
+});
+
+test('重置只清当前阵容和本套打卡，局内保留两类 Ban 与回合，局外不再应用旧 OCR', () => {
+  const a = META_COMPS[0].id, b = META_COMPS[1].id;
+  const scan = {
+    id: 'ocr-7', status: 'ready' as const, message: '', complete: true,
+    bannedCovenants: ['炎'], seenCovenants: COVENANT_NAMES, missingCovenants: [],
+  };
+  let state = mobileReducer(emptySession(), { type: 'applyScan', scan });
+  state = mobileReducer(state, { type: 'applyCaptureSync', matchSerial: 7, round: 8,
+    bannedCovenants: ['炎'], bannedOperators: ['空弦'], bansConfirmed: true });
+  for (const id of [b, a]) {
+    state = mobileReducer(state, { type: 'choose', id });
+    state = mobileReducer(state, { type: 'toggleOwned', compId: id, name: '野鬃' });
+  }
+  const keep = mobileReducer(state, { type: 'resetComp', resetBans: false });
+  assert.equal(mobileReducer(keep, { type: 'applyScan', scan }), keep);
+  const clear = mobileReducer(state, { type: 'resetComp', resetBans: true });
+  for (const next of [keep, clear]) {
+    assert.equal(next.compId, null);
+    assert.deepEqual(next.rounds, { [b]: 8 });
+    assert.deepEqual(next.ownedOperators, { [b]: { 野鬃: 'owned' } });
+    assert.equal(restoreSession(JSON.stringify(next)).compId, null);
+  }
+  assert.deepEqual(keep.bans, { bannedOperators: ['空弦'], bannedCovenants: ['炎'] });
+  for (const key of ['captureMatchSerial', 'captureRound', 'liveRound', 'scanId', 'scanComplete', 'confirmedCovenants'] as const) {
+    assert.equal(keep[key], state[key]);
+    assert.equal(clear[key], undefined);
+  }
+  assert.equal(mobileReducer(keep, { type: 'choose', id: a }).rounds[a], 8);
+  assert.deepEqual(clear.bans, emptySession().bans);
+  const restored = restoreSession(JSON.stringify(clear));
+  assert.equal(mobileReducer(restored, { type: 'applyScan', scan }), restored);
+  assert.equal(mobileReducer(restored, { type: 'applyScan', scan: { ...scan, id: 'ocr-8' } }).scanId, 'ocr-8');
+  const onlyBans = mobileReducer(emptySession(), { type: 'applyScan', scan });
+  const reset = mobileReducer(onlyBans, { type: 'resetComp', resetBans: true });
+  assert.equal(mobileReducer(reset, { type: 'applyScan', scan }), reset);
+});
+
+function liveCapture(): MobileCaptureState {
+  return {
+    running: true, status: 'running', message: '', packets: 1, messages: 1, matchSerial: 12,
+    phase: 'settle', round: 8, selfSeat: 2, selfHp: 0, bossHp: 0, bossTotalDamage: 0, updatedAt: 1,
+    bansConfirmed: true, bannedCovenants: ['炎'], bannedOperators: ['空弦'],
+    forecastRound: 9, forecastText: '', forecastEnemies: [],
+    leak: { round: 8, totalLeaks: 0, assistKills: 0, uncoveredLeaks: 0, summary: '', enemies: [] },
+    seats: [{ seat: 2, isSelf: true, name: '', hp: 0, eliminated: true, connState: 2,
+      shopLevel: 3, leaked: 0, assisted: 0, covered: 0, escaped: 0 }],
+  };
+}
+
+test('阵容重置读实时快照：结算、观战、选禁、疑似断线和读取失败均保留 Ban，离局不回灌', async () => {
+  const { readMobileCapturePoll, shouldResetBans, shouldEmitMobileAutoSync } = await import('./MobileCapturePanel');
+  const live = liveCapture();
+  const exited = { ...live, overlayPresence: 'EXITED' as const, inActiveMatch: false };
+  const waiting = { ...live, phase: 'loading', round: 0, inActiveMatch: false,
+    bansConfirmed: false, bannedCovenants: [], bannedOperators: [] };
+  let current = live;
+  const bridge = {
+    getState: () => JSON.stringify(current), isRunning: () => current.running,
+    start() {}, stop() {}, reset() { assert.fail('resetMatch must not be called'); },
+  };
+  const readResetBans = () => shouldResetBans(readMobileCapturePoll(bridge).state, true);
+  const globals = globalThis as Record<string, unknown>;
+  const previous = globals.window;
+  try {
+    globals.window = { PRTSCapture: bridge, PRTSOverlay: { getCurrentRound: () => 15 },
+      PRTSScan: { reset() { assert.fail('must preserve the report'); } } };
+    for (const phase of ['prep', 'battle', 'assist', 'settle', 'boss']) {
+      current = { ...live, phase, inActiveMatch: true };
+      assert.equal(readResetBans(), false);
+      assert.equal(shouldEmitMobileAutoSync(current), true);
+      assert.equal(readBestNativeLiveRound({ round: 15 }), 8);
+    }
+    assert.equal(mobileMatchState(live), 'active');
+    assert.equal(mobileMatchState({ ...live, player_conn_states: { '2': 3 } }), 'outside');
+    const left = { ...live, seats: live.seats!.map(s => ({ ...s, connState: 3 })) };
+    assert.equal(mobileMatchState({ ...left, player_conn_states: { '2': 2 } }), 'active');
+    for (current of [exited, waiting, left, { ...live, running: false },
+      ...['idle', 'lobby', 'end', 'result'].map(phase => ({ ...live, phase }))]) {
+      assert.equal(readResetBans(), true);
+      assert.equal(shouldEmitMobileAutoSync(current), false);
+      assert.equal(readBestNativeLiveRound({ round: 15 }), null);
+    }
+    for (current of [{ ...waiting, bansConfirmed: true }, { ...waiting, bannedCovenants: ['炎'] },
+      { ...waiting, bannedOperators: ['空弦'] }]) {
+      assert.equal(mobileMatchState(current), 'draft');
+      assert.equal(readResetBans(), false);
+      assert.equal(shouldEmitMobileAutoSync(current), true);
+      assert.equal(readBestNativeLiveRound(15), null);
+    }
+    current = { ...live, overlayPresence: 'SUSPECT', inActiveMatch: false };
+    assert.equal(readResetBans(), false);
+    assert.equal(shouldEmitMobileAutoSync(current), false);
+    assert.equal(shouldResetBans(live, false), false);
+    assert.equal(shouldResetBans(null, false), true);
+    bridge.getState = () => '{"running":false,"status":"error"}';
+    assert.equal(readResetBans(), false);
+    bridge.getState = () => '{';
+    assert.equal(readResetBans(), false);
+    bridge.getState = () => { throw Error('bridge'); };
+    assert.equal(readResetBans(), false);
+    assert.equal(readBestNativeLiveRound(15), null);
+  } finally {
+    if (previous === undefined) delete globals.window;
+    else globals.window = previous;
+  }
+});
+
+test('停抓重开保留 R8 战报，首个新协议事件前不自动回灌回合或 Ban', async () => {
+  const { readMobileCapturePoll, shouldResetBans, shouldEmitMobileAutoSync } = await import('./MobileCapturePanel');
+  const cap = { ...liveCapture(), phase: 'prep', overlayPresence: 'NORMAL' as const, inActiveMatch: true, sessionFresh: true };
+  const bridge = { getState: () => JSON.stringify(cap), isRunning: () => cap.running, start() {}, stop() {}, reset() {} };
+  let poll = readMobileCapturePoll(bridge);
+  assert.equal(shouldEmitMobileAutoSync(poll.state), true);
+  Object.assign(cap, { running: false, status: 'idle', inActiveMatch: false, sessionFresh: false });
+  poll = readMobileCapturePoll(bridge, poll);
+  assert.equal(shouldEmitMobileAutoSync(poll.state), false);
+  Object.assign(cap, { running: true, status: 'running' });
+  poll = readMobileCapturePoll(bridge, poll);
+  assert.equal(mobileMatchState(poll.state!), 'waiting');
+  assert.equal(shouldResetBans(poll.state, true), true);
+  assert.equal(shouldEmitMobileAutoSync(poll.state), false);
+  assert.equal(poll.state?.round, 8);
+  assert.deepEqual(poll.state?.bannedOperators, ['空弦']);
+  assert.equal(poll.state?.bansConfirmed, true);
+  Object.assign(cap, { inActiveMatch: true, sessionFresh: true });
+  const fresh = readMobileCapturePoll(bridge, poll);
+  assert.notEqual(fresh.signature, poll.signature);
+  assert.equal(mobileMatchState(fresh.state!), 'active');
+  assert.equal(shouldEmitMobileAutoSync(fresh.state), true);
+});
+
+test('确认重置区分局内、选禁或断抓待确认、明确离局', async () => {
+  const { resetConfirmation } = await import('./MobileApp');
+  const { shouldResetBans, shouldEmitMobileAutoSync } = await import('./MobileCapturePanel');
+  const live = { ...liveCapture(), overlayPresence: 'NORMAL' as const, inActiveMatch: true };
+  const active = resetConfirmation(live, true);
+  assert.equal(active.mode, 'keep_active');
+  assert.match(active.message, /检测到当前仍在对局中，将保留本局 Ban 位/);
+  const error = { ...live, running: false, status: 'error' as const, sessionFresh: false, inActiveMatch: false };
+  for (const cap of [error, { ...error, running: true }, { ...live, overlayPresence: 'SUSPECT' as const }]) {
+    assert.equal(mobileMatchState(cap), 'uncertain');
+    assert.equal(shouldResetBans(cap, true), false);
+    assert.equal(shouldEmitMobileAutoSync(cap), false);
+  }
+  for (const cap of [error, null, { ...live, round: 0, inActiveMatch: false }]) {
+    const pending = resetConfirmation(cap, true);
+    assert.equal(pending.mode, 'keep_uncertain');
+    assert.match(pending.message, /当前处于选禁中或对局状态待确认，为防误清将保留当前 Ban 位/);
+    assert.doesNotMatch(pending.message, /仍在对局中/);
+  }
+  for (const cap of [{ ...error, overlayPresence: 'EXITED' as const }, { ...error, phase: 'result' },
+    { ...live, phase: 'end', overlayPresence: 'SUSPECT' as const }]) {
+    const outside = resetConfirmation(cap, true);
+    assert.equal(outside.mode, 'reset_all');
+    assert.match(outside.message, /清除当前已选阵容、跟打打卡及 Ban 位/);
+  }
+});
+
+test('OCR R7 后 VPN 接管 R8，局内重置停识别，重选后旧 OCR 与待确认回合均不能降级', () => {
+  const id = META_COMPS[0].id;
+  const progress = { current: { id: '', handled: '', synchronized: false, pending: null } as RoundSyncProgress };
+  const scan = { id: 'round-1', status: 'scanning' as const, sequence: 1, round: 7, message: '' };
+  const cap = { ...liveCapture(), phase: 'prep', sessionFresh: true, inActiveMatch: true };
+  const globals = globalThis as Record<string, unknown>;
+  const previous = globals.window;
+  let stops = 0;
+  try {
+    globals.window = {
+      PRTSRound: { stop() { stops++; }, getState: () => JSON.stringify(scan) },
+      PRTSCapture: { getState: () => JSON.stringify(cap), stop() { assert.fail(); }, reset() { assert.fail(); } },
+      PRTSScan: { reset() { assert.fail(); } },
+    };
+    let state = mobileReducer(emptySession(), { type: 'choose', id });
+    const ocr = takeScannedRound(progress.current, scan, 1);
+    assert.equal(ocr, 7);
+    state = mobileReducer(state, { type: 'round', round: ocr! });
+    takeScannedRound(progress.current, { ...scan, sequence: 2, round: 5 }, 7);
+    assert.equal(progress.current.pending, 5);
+    state = mobileReducer(state, { type: 'applyCaptureSync', ...cap });
+    assert.equal(takeScannedRound(progress.current, scan, 8, cap), null);
+    assert.equal(progress.current.pending, null);
+    resetRoundSync(progress, false);
+    assert.equal(stops, 1);
+    state = mobileReducer(state, { type: 'resetComp', resetBans: false });
+    state = mobileReducer(state, { type: 'choose', id });
+    assert.equal(state.rounds[id], 8);
+    assert.equal(readBestNativeLiveRound(7, progress.current), 8);
+    assert.equal(takeScannedRound(progress.current, scan, 8, cap), null);
+    assert.equal(takeScannedRound(progress.current, { ...scan, id: 'round-2' }, 8, cap), null);
+    assert.equal(progress.current.pending, null);
+    assert.equal(takeScannedRound(progress.current, scan, 8, null), null);
+    assert.equal(takeScannedRound(progress.current, { ...scan, id: 'round-2' }, 8, null), 7);
+  } finally {
+    if (previous === undefined) delete globals.window; else globals.window = previous;
+  }
+});
+
+test('无抓包桥的局外重置：展开、恢复可见和重选均不回放旧末回合，新识别或新局可接管', () => {
+  const globals = globalThis as Record<string, unknown>;
+  const previous = globals.window;
+  const progress = { current: { id: 'old', handled: 'old:1', synchronized: true, pending: null } as RoundSyncProgress };
+  const scan = { id: 'old', status: 'scanning', sequence: 1, round: 14 };
+  const expanded = { round: 15, manualStepped: false, stripTab: 'guide' };
+  let stops = 0, stripRound = 15;
+  try {
+    globals.window = {
+      PRTSOverlay: { getCurrentRound: () => stripRound },
+      PRTSRound: { getState: () => JSON.stringify(scan), stop() { stops++; } },
+    };
+    assert.equal(readBestNativeLiveRound(expanded, progress.current), 15);
+    resetRoundSync(progress, true);
+    assert.equal(stops, 1);
+    assert.equal(readBestNativeLiveRound(expanded, progress.current), null);
+    assert.equal(readBestNativeLiveRound(undefined, progress.current), null);
+    assert.equal(readBestNativeLiveRound('15', progress.current), null);
+    Object.assign(scan, { id: 'new', round: 2 });
+    assert.equal(readBestNativeLiveRound(expanded, progress.current), 2);
+    stripRound = 3;
+    resetRoundSync(progress, false);
+    assert.equal(readBestNativeLiveRound(3, progress.current), 3);
+  } finally {
+    if (previous === undefined) delete globals.window; else globals.window = previous;
+  }
 });
 
 test('极端损坏缓存与非法输入在 restoreSession / restoreFavorites / mobileReducer 下永不崩溃', () => {
@@ -483,6 +711,7 @@ test('移动端支持全量 142 名干员禁选、持久化恢复、抓包同步
 
 test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与五页签渲染', async () => {
   const { default: MobileApp, parseHudPrefsJson } = await import('./MobileApp');
+  const { default: TelemetryMobileApp } = await import('./TelemetryMobileApp');
   const { MobileGuide } = await import('./MobileGuide');
 
   // 1. parseHudPrefsJson 校验合法 JSON、非法输入与越界兜底
@@ -566,7 +795,20 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
   assert.match(v2Html, /站位·全程/);
   assert.match(v2Html, /漏兜·DPS/);
   assert.match(v2Html, />宽窗</);
-  assert.match(v2Html, /100%/);
+  assert.match(v2Html, /m-ov-reset" disabled="">重置/);
+  for (const shopHighlight of [true, false]) {
+    const bridge = { ...fullV2Bridge, getHudPrefsJson: () => JSON.stringify({ shopHighlight, alphaPct: 100 }) };
+    const session = JSON.stringify({ ...emptySession(), compId: META_COMPS[0].id });
+    for (const app of [createElement(MobileApp), createElement(TelemetryMobileApp)]) {
+      const html = withEnv('?mobile=1&overlay=1', bridge, session, () => renderToStaticMarkup(app));
+      const header = html.match(/<header class="(?:m-ov-topbar|mlite-topbar)">(.*?)<\/header>/s)?.[1] ?? '';
+      assert.match(header, shopHighlight ? /aria-pressed="true">商店描框·开/ : /aria-pressed="false">商店描框·关/);
+      assert.match(header, /aria-label="打开商店描框目标库" title="打开商店描框目标库".*选牌/);
+      assert.doesNotMatch(header, /透明度|100%|86%|72%/);
+      if (app.type === MobileApp) assert.match(header, /⇄ 换阵.*m-ov-reset">重置.*商店描框/);
+      else assert.doesNotMatch(header, /重置/);
+    }
+  }
   assert.match(v2Html, />收起</);
   assert.doesNotMatch(v2Html, /右缘6dp/);
 

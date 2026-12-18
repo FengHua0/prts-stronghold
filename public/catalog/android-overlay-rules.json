@@ -70,6 +70,8 @@
     "clockAmberMin": 0.25
   },
   "shopAnchor": {
+    "priceOffsetV31": 155,
+    "levelContrastMin": 22,
     "freeCyan": 5,
     "freeDark": 32,
     "minSlots": 3,

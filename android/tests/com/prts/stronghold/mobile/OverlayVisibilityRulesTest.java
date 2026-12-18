@@ -28,6 +28,7 @@ public final class OverlayVisibilityRulesTest {
         testCaptureRecoveryAndPicking();
         testTextureBank();
         testHotReadRulesAndClamping();
+        testShopStructure();
         testClockCandidatesAndAsymmetricSelector();
         testFramePositiveAnchorsAndVetoes();
         testOddFrameBoundsAndChannelOrder();
@@ -51,7 +52,7 @@ public final class OverlayVisibilityRulesTest {
         check(!health.needsRebind(150000, 100005, 4000, false), "no recovery offscreen");
         OverlayVisibilityController c = new OverlayVisibilityController();
         OverlayVisibilityRules rules = OverlayVisibilityRules.defaults();
-        check("藏左".equals(c.leftStatus()) && c.canPick(true, true, rules),
+        check("隐藏左栏".equals(c.leftStatus()) && c.canPick(true, true, rules),
                 "manual picking and protocol overlays work without capture");
         c.onProjectionStarted(1, 1000);
         check("识别中".equals(c.leftStatus()), "first frame not reported as avoidance");
@@ -61,14 +62,15 @@ public final class OverlayVisibilityRulesTest {
                 "one uncertain sample cannot blink the strip");
         check(!c.observeVerdict(1, verdict(false, false, true, "modal_texture"), 1400, rules).leftVisible
                 && c.canPick(true, true, rules), "modal veto immediate, picking independent");
-        check(c.checkStall(5000, rules) && "藏左".equals(c.leftStatus()) && c.canPick(true, true, rules), "stall is not a modal");
+        check("自动避让中".equals(c.leftStatus()), "modal reports automatic avoidance");
+        check(c.checkStall(5000, rules) && "隐藏左栏".equals(c.leftStatus()) && c.canPick(true, true, rules), "stall is not a modal");
         check(c.stalled(5001, rules), "an existing stall remains observable");
         c.markCleanFrameRequiredFrom(5010);
         check(c.canPick(true, true, rules) && !c.isLeftAllowed(5011, rules) && !c.isShopAllowed(5011, rules),
                 "drawer pause cannot reject a manual pick or approve an old frame");
         c.onProjectionAuthLost(2, 5100);
         c.markCleanFrameRequiredFrom(5110);
-        check("藏左".equals(c.leftStatus()) && c.canPick(true, true, rules) && !c.canPick(false, true, rules),
+        check("隐藏左栏".equals(c.leftStatus()) && c.canPick(true, true, rules) && !c.canPick(false, true, rules),
                 "manual picking after revocation still requires a usable screen");
         AndroidOverlayGeometry.ScreenLayout layout = AndroidOverlayGeometry.computeScreenLayout(2750,1260,126,0,-1,2.4f,-1,-1,1);
         check(layout.gameLeft == 126 && layout.gameW == 2624, "asymmetric notch is not doubled");
@@ -114,6 +116,14 @@ public final class OverlayVisibilityRulesTest {
         File repoRules = new File("public/catalog/android-overlay-rules.json");
         check(repoRules.isFile(), "missing packaged Android rules");
         OverlayVisibilityRules packagedRules = OverlayVisibilityRules.loadFromFile(repoRules);
+        org.json.JSONObject shop = new org.json.JSONObject(new String(Files.readAllBytes(repoRules.toPath()),
+                StandardCharsets.UTF_8)).getJSONObject("shopAnchor");
+        OverlayVisibilityRules builtinRules = OverlayVisibilityRules.defaults();
+        check(shop.getInt("priceOffsetV31") == builtinRules.priceOffsetV31 && shop.getInt("levelContrastMin") == builtinRules.levelContrastMin,
+                "packaged V3.1 and LEVEL fields explicitly match builtins");
+        OverlayVisibilityRules custom = OverlayVisibilityRules.fromJson("{\"schemaVersion\":1,\"shopAnchor\":"
+                + "{\"priceOffsetV31\":148,\"levelContrastMin\":29}}");
+        check(custom.priceOffsetV31 == 148 && custom.levelContrastMin == 29, "active slot overrides both anchor parameters");
         check("file:android-overlay-rules.json".equals(packagedRules.source), "actual catalog parsed without falling back");
         for (OverlayVisibilityRules loaded : new OverlayVisibilityRules[]{packagedRules, OverlayVisibilityRules.defaults()}) {
             check(loaded.schemaVersion == 1, "rules schemaVersion=1");
@@ -336,6 +346,66 @@ public final class OverlayVisibilityRulesTest {
         }
     }
 
+    private static void testShopStructure() throws Exception {
+        for (OverlayVisibilityRules rules : new OverlayVisibilityRules[]{OverlayVisibilityRules.defaults(),
+                OverlayVisibilityRules.loadFromFile(new File("public/" + OverlayVisibilityRules.ASSET_PATH))}) {
+            for (int[] layout : new int[][]{{1920,1080,0,0}, {1920,1280,0,0}, {2400,1080,120,120}, {2400,1080,120,0}}) {
+                int w = layout[0], h = layout[1], stride = w * 4, inset = layout[2], right = layout[3];
+                ByteBuffer buf = ByteBuffer.allocate(stride * h);
+                paintCheckerTextures(buf, stride, w, h, 150, 136, 106, 26, false);
+                paintExitDoor(buf, stride, w, h, inset, 1, false);
+                int x = w - right - 459, y = h - 272;
+                paintShopShelf(buf, stride, w, h, right, 1f, 90, 0, 0, false);
+                for (int slot = 0; slot < 3; slot++) {
+                    int cx = x - 220 * slot;
+                    fillRect(buf,stride,w,h,cx+139,y,cx+171,y+31,14,16,18,false);
+                    fillRect(buf,stride,w,h,cx+151,y+4,cx+159,y+22,10,195,230,false);
+                }
+                OverlayFrameVisibility.FrameVerdict cyan = OverlayFrameVisibility.evaluateRgbaFrame(buf,buf.limit(),
+                        w,h,stride,4,inset,inset,inset,0,false,false,90,rules);
+                check(cyan.shopControlsPresent && !cyan.shopAllowed && !cyan.shopAlignedPrices
+                        && cyan.matchedShopSlots == 0, "three cyan badges without shelf structure are not free cards");
+                paintShopShelf(buf, stride, w, h, right, 1f, 90, 3, 0, false);
+                OverlayFrameVisibility.FrameVerdict weak = OverlayFrameVisibility.evaluateRgbaFrame(buf, buf.limit(),
+                        w,h,stride,4,inset,inset,inset,0,false,false,90,rules);
+                check(weak.shopControlsPresent && !weak.shopAllowed && weak.shopAnchor == null,
+                        "wallet, collapse and three weak tiles cannot open a shop");
+                int up = x - 820;
+                fillRect(buf,stride,w,h,up,y+54,up+150,y+170,200,200,202,false);
+                fillRect(buf,stride,w,h,up+54,y+55,up+85,y+170,36,36,36,false);
+                fillRect(buf,stride,w,h,up,y+175,up+150,y+250,82,82,82,false);
+                OverlayFrameVisibility.FrameVerdict level = OverlayFrameVisibility.evaluateRgbaFrame(buf, buf.limit(),
+                        w,h,stride,4,inset,inset,inset,0,false,false,90,rules);
+                check(level.shopAllowed == (inset == right) && !level.shopAlignedPrices,
+                        "LEVEL supports only a trusted grid without prices: " + w + "/" + right);
+                fillRect(buf,stride,w,h,up,y+54,up+150,y+250,130,130,130,false);
+                for (int slot = 0; slot < 3; slot++) {
+                    int cx = x - 220 * slot;
+                    fillRect(buf,stride,w,h,cx+139,y,cx+171,y+31,14,16,18,false);
+                    fillRect(buf,stride,w,h,cx+151,y+4,cx+159,y+22,235,178,36,false);
+                }
+                check(!OverlayFrameVisibility.evaluateRgbaFrame(buf,buf.limit(),w,h,stride,4,inset,inset,inset,0,
+                        false,false,90,rules).shopAllowed, "price without tier glyph is not a V3.1 pair");
+                for (int slot = 0; slot < 3; slot++) {
+                    int cx = x - 220 * slot;
+                    fillRect(buf,stride,w,h,cx+21,y+18,cx+31,y+29,236,236,236,false);
+                }
+                OverlayFrameVisibility.FrameVerdict paired = OverlayFrameVisibility.evaluateRgbaFrame(buf,buf.limit(),
+                        w,h,stride,4,inset,inset,inset,0,false,false,90,rules);
+                check(paired.shopAllowed && paired.shopAlignedPrices && paired.shopAnchor.rightInset == right,
+                        "three V3.1 pairs independently identify " + w + "/" + right);
+                for (int slot = 0; slot < 3; slot++) {
+                    int cx = x - 220 * slot;
+                    fillRect(buf,stride,w,h,cx+151,y+4,cx+159,y+22,10,195,230,false);
+                }
+                OverlayFrameVisibility.FrameVerdict free = OverlayFrameVisibility.evaluateRgbaFrame(buf,buf.limit(),
+                        w,h,stride,4,inset,inset,inset,0,false,false,90,rules);
+                check(free.shopAllowed && free.shopAlignedPrices && free.shopAnchor.rightInset == right,
+                        "cyan free prices with tier glyphs keep the correct grid");
+            }
+        }
+    }
+
     private static void testClockCandidatesAndAsymmetricSelector() throws Exception {
         OverlayVisibilityRules rules = OverlayVisibilityRules.loadFromFile(new File("public/" + OverlayVisibilityRules.ASSET_PATH));
         int w = 2400, h = 1080, stride = w * 4;
@@ -407,7 +477,7 @@ public final class OverlayVisibilityRulesTest {
         check(!AndroidOverlayGeometry.detectDetailBlueBar(frame, frame.limit(), w, h, stride, 4, 0), "weak edge needs dark background");
         fillRect(frame, stride, w, h, 0, 259, 350, 280, 38, 40, 44, false);
         check(OverlayFrameVisibility.occlusion(frame, w, h, stride, 0, 0, 0, 0, false, false, 100, rules)
-                == OverlayOcclusion.BOTH, "960px short edge + strong label and dark background hides both");
+                == OverlayOcclusion.HARD_BOTH, "960px short edge + strong label and dark background hides both");
         fillRect(frame, stride, w, h, 185, 253, 198, 258, 38, 40, 44, false);
         check(!AndroidOverlayGeometry.detectDetailBlueBar(frame, frame.limit(), w, h, stride, 4, 0), "weak edge needs strong label");
     }
@@ -437,7 +507,7 @@ public final class OverlayVisibilityRulesTest {
                         == OverlayOcclusion.CLEAR, "blue edge alone is not detail");
                 fillRect(prep, stride, w, h, 310, 502, 454, 539, 0, 159, 255, false);
                 check(OverlayFrameVisibility.occlusion(prep,w,h,stride,0,0,0,0,false,false,100,rules)
-                        == OverlayOcclusion.LEFT, "low HP detail keeps shelf");
+                        == OverlayOcclusion.HARD_LEFT, "low HP detail keeps shelf");
             }
         }
 
@@ -477,10 +547,10 @@ public final class OverlayVisibilityRulesTest {
             check(!vBlocked.globalVeto && !vBlocked.leftAllowed && !vBlocked.shopAllowed,
                 "teammate overview with left-docked ribbon still hides shop");
             check(OverlayFrameVisibility.occlusion(overview,w,h,stride,0,0,0,0,false,false,100,rules)
-                    == OverlayOcclusion.BOTH, "overview mask");
+                    == OverlayOcclusion.HARD_BOTH, "overview mask");
             fillRect(overview, stride, w, h, 800, 550, 1100, 580, 220, 220, 220, false);
             check(OverlayFrameVisibility.occlusion(overview,w,h,stride,0,0,0,0,false,false,100,rules)
-                    == OverlayOcclusion.BOTH, "confirmation on top of the shelf");
+                    == OverlayOcclusion.HARD_BOTH, "confirmation on top of the shelf");
         }
 
         // 4. Global Gaussian Blur Modal (smooth blurred gradients top & bottom, even with exit/center blobs) -> globalVeto!
@@ -588,9 +658,9 @@ public final class OverlayVisibilityRulesTest {
                     == OverlayOcclusion.SHOP, "unobscured bare board stays visible under left dock");
             fillRect(loading, stride, w, h, 0, 250, w, 800, 115, 115, 115, false);
             check(OverlayFrameVisibility.occlusion(loading,w,h,stride,0,0,0,0,false,false,100,rules)
-                    == OverlayOcclusion.BOTH, "loading background without any HUD anchors");
+                    == OverlayOcclusion.HARD_BOTH, "loading background without any HUD anchors");
             check(OverlayFrameVisibility.occlusion(loading,w,h,stride,0,0,0,0,true,false,100,rules)
-                    == OverlayOcclusion.BOTH, "left dock cannot exempt loading from the missing-HUD check");
+                    == OverlayOcclusion.HARD_BOTH, "left dock cannot exempt loading from the missing-HUD check");
         }
     }
 
@@ -603,7 +673,7 @@ public final class OverlayVisibilityRulesTest {
 
     private static void checkProtocolAllowed(OverlayVisibilityController ctrl, OverlayVisibilityRules rules, long now) {
         check(ctrl.isLeftAllowed(now, rules) && ctrl.isShopAllowed(now, rules)
-                && "藏左".equals(ctrl.leftStatus(rules)) && !ctrl.isAutoHiddenForLeft(now, rules),
+                && "隐藏左栏".equals(ctrl.leftStatus(rules)) && !ctrl.isAutoHiddenForLeft(now, rules),
                 "protocol overlays available " + ctrl.state() + " " + rules.source);
     }
 
@@ -650,11 +720,15 @@ public final class OverlayVisibilityRulesTest {
         ctrl.observeVerdict(gen, verdict(true, true, false, ""), 2100L, rules);
         ctrl.observeVerdict(gen, verdict(true, true, false, ""), 2320L, rules);
         check(ctrl.isLeftAllowed(2320L, rules) && ctrl.isShopAllowed(2320L, rules), "prep recovers left");
+        ctrl.observeVerdict(gen, verdict(false, false, true, "settlement_banner"), 2400L, rules);
+        check(ctrl.isLeftAllowed(2400L, rules) && !ctrl.isShopAllowed(2400L, rules), "round OCR banner only stops shelf");
 
         // Global modal blur/scrim -> IMMEDIATE hide in 1 tick (modalHideFrames=1)
         ctrl.observeVerdict(gen, verdict(false, false, true, "modal_blur"), 2540L, rules);
         check(!ctrl.isLeftAllowed(2540L, rules) && !ctrl.isShopAllowed(2540L, rules),
             "global modal veto hides both regions immediately");
+        ctrl.observeVerdict(gen, verdict(false, false, true, "settlement_banner"), 2600L, rules);
+        check(!ctrl.isLeftAllowed(2600L, rules), "banner cannot release a hidden left");
 
         // Recover back to prep
         ctrl.observeVerdict(gen, verdict(true, true, false, ""), 2760L, rules);
@@ -763,7 +837,7 @@ public final class OverlayVisibilityRulesTest {
         // Explicit user stop resets to IDLE
         OverlayService.onVisualProjectionStarted(2000L);
         OverlayService.onVisualProjectionStopped(true, false);
-        check(ctrl.state() == OverlayVisibilityController.CaptureState.IDLE && "藏左".equals(ctrl.leftStatus()),
+        check(ctrl.state() == OverlayVisibilityController.CaptureState.IDLE && "隐藏左栏".equals(ctrl.leftStatus()),
             "user-initiated stop returns to IDLE without a reauthorization warning");
         OverlayService.resetHudPrefsForTests();
     }

@@ -6,6 +6,7 @@ import { PRODUCT_BRAND } from '../brand/productBrand';
 import { bossEncounter, bossToken, modeBossRounds, type ReportSeat } from '../desktop/battleReportData';
 import type { PrepReadySummary } from '../desktop/hudTelemetryViewModel';
 import { isOverlayRuntime } from './RoundSync';
+import { mobileMatchState } from './mobileCaptureMatch';
 import enemyPortraitsJson from '../desktop/enemyPortraits.json';
 import enemyPortraitsUrl from '../desktop/enemyPortraits.webp';
 
@@ -170,6 +171,9 @@ export interface MobileCaptureWave {
 
 export interface MobileCaptureState {
   running: boolean;
+  overlayPresence?: 'NORMAL' | 'SUSPECT' | 'EXITED';
+  inActiveMatch?: boolean;
+  sessionFresh?: boolean;
   status: 'idle' | 'permission' | 'running' | 'error';
   message: string;
   packets: number;
@@ -248,10 +252,22 @@ function buildCaptureBusinessSignature(state: MobileCaptureState): string {
 type CapturePoll = { raw: string; state: MobileCaptureState | null; signature: string };
 
 export function readMobileCapturePoll(bridge: NonNullable<Window['PRTSCapture']>, previous?: CapturePoll): CapturePoll {
-  const raw = bridge.getState() || '';
-  if (previous && previous.raw === raw) return previous;
-  const state = raw ? JSON.parse(raw) as MobileCaptureState : null;
+  let raw: string;
+  let state: MobileCaptureState | null;
+  try {
+    raw = bridge.getState() || '';
+    if (previous && previous.raw === raw) return previous;
+    state = raw ? JSON.parse(raw) as MobileCaptureState : null;
+  } catch {
+    return { raw: '', state: null, signature: '' };
+  }
   return { raw, state, signature: state ? buildCaptureBusinessSignature(state) : '' };
+}
+
+export function shouldResetBans(cap: MobileCaptureState | null, supported: boolean): boolean {
+  if (!cap) return !supported;
+  const state = mobileMatchState(cap);
+  return state === 'outside' || state === 'waiting';
 }
 
 export function buildMobileAutoSyncKey(next: MobileCaptureState): string {
@@ -259,13 +275,9 @@ export function buildMobileAutoSyncKey(next: MobileCaptureState): string {
 }
 
 export function shouldEmitMobileAutoSync(next: MobileCaptureState | null | undefined): boolean {
-  if (!next?.running || next.phase === 'end') return false;
-  return Boolean(
-    next.bansConfirmed
-    || (next.bannedCovenants?.length ?? 0) > 0
-    || (next.bannedOperators?.length ?? 0) > 0
-    || next.round > 0,
-  );
+  if (!next) return false;
+  const state = mobileMatchState(next);
+  return state === 'active' || state === 'draft';
 }
 
 export function useMobileCaptureSync(
@@ -280,12 +292,7 @@ export function useMobileCaptureSync(
   const bridge = typeof window !== 'undefined' ? window.PRTSCapture : undefined;
   const lastPollRef = useRef<CapturePoll | null>(null);
   if (lastPollRef.current === null) {
-    try {
-      if (bridge) lastPollRef.current = readMobileCapturePoll(bridge);
-    } catch {
-      // Wait for the next valid bridge response.
-    }
-    lastPollRef.current ??= { raw: '', state: null, signature: '' };
+    lastPollRef.current = bridge ? readMobileCapturePoll(bridge) : { raw: '', state: null, signature: '' };
   }
   const initialParsed = lastPollRef.current;
   const [capture, setCapture] = useState<MobileCaptureState | null>(initialParsed.state);
@@ -299,7 +306,12 @@ export function useMobileCaptureSync(
   const overlayRuntime = isOverlayRuntime();
 
   const emitAutoSyncIfNeeded = useCallback((next: MobileCaptureState | null) => {
-    if (!onAutoSync || !shouldEmitMobileAutoSync(next) || !next) return;
+    if (!onAutoSync || !next) return;
+    if (!shouldEmitMobileAutoSync(next)) {
+      // 停抓再开后首包可能仍是同一局、同一回合和同一组 Ban。
+      lastSyncKey.current = '';
+      return;
+    }
     const key = buildMobileAutoSyncKey(next);
     if (key !== lastSyncKey.current) {
       lastSyncKey.current = key;
@@ -314,29 +326,26 @@ export function useMobileCaptureSync(
   }, [onAutoSync]);
 
   const poll = useCallback((force = false) => {
-    if (!bridge) return;
-    if (!force && !overlayRuntime && typeof document !== 'undefined' && document.hidden) return;
-    try {
-      const reading = readMobileCapturePoll(bridge, lastPollRef.current ?? undefined);
-      const next = reading.state;
-      if (!next) return;
-      const businessChanged = reading.signature !== lastPollRef.current?.signature;
-      lastPollRef.current = reading;
-      emitAutoSyncIfNeeded(next);
-      // LAN 可能先刷新原生计数；即使后续原文不变，窗口到期也要补上最后一次读数。
-      const now = Date.now();
-      const counterChanged =
-        next.packets !== lastCountersRef.current.packets
-        || next.messages !== lastCountersRef.current.messages;
-      const counterDue = counterChanged && (now - lastCounterFlushRef.current >= 1200);
-      if (!force && !businessChanged && !counterDue) return;
+    if (!bridge) return null;
+    if (!force && !overlayRuntime && typeof document !== 'undefined' && document.hidden) return null;
+    const reading = readMobileCapturePoll(bridge, lastPollRef.current ?? undefined);
+    const next = reading.state;
+    if (!next) return null;
+    const businessChanged = reading.signature !== lastPollRef.current?.signature;
+    lastPollRef.current = reading;
+    emitAutoSyncIfNeeded(next);
+    // LAN 可能先刷新原生计数；即使后续原文不变，窗口到期也要补上最后一次读数。
+    const now = Date.now();
+    const counterChanged =
+      next.packets !== lastCountersRef.current.packets
+      || next.messages !== lastCountersRef.current.messages;
+    const counterDue = counterChanged && (now - lastCounterFlushRef.current >= 1200);
+    if (!force && !businessChanged && !counterDue) return next;
 
-      lastCountersRef.current = { packets: next.packets, messages: next.messages };
-      lastCounterFlushRef.current = now;
-      setCapture(next);
-    } catch {
-      // ignore parse errors
-    }
+    lastCountersRef.current = { packets: next.packets, messages: next.messages };
+    lastCounterFlushRef.current = now;
+    setCapture(next);
+    return next;
   }, [bridge, emitAutoSyncIfNeeded, overlayRuntime]);
 
   useEffect(() => {

@@ -124,20 +124,32 @@ final class OverlayFrameVisibility {
             if ("all_black".equals(v.vetoReason)) return OverlayOcclusion.UNKNOWN;
             if ("settlement_banner".equals(v.vetoReason)) return OverlayOcclusion.SHOP;
             // 结算卡片也有成排边缘。HUD 全缺时，左停靠不能让暗幕借格线冒充裸棋盘。
-            boolean uncertain = "modal_blur".equals(v.vetoReason)
-                    || ("no_hud".equals(v.vetoReason) && v.centerDarkRatio < rules.scrimCenterDarkMin);
-            if (!uncertain || !bareBoard(pixels, w, h, stride, rules)) return OverlayOcclusion.BOTH;
+            switch (v.vetoReason) {
+                case "modal_blur":
+                case "no_hud":
+                    if (!bareBoard(pixels, w, h, stride, rules)) return OverlayOcclusion.HARD_BOTH;
+                    if ("no_hud".equals(v.vetoReason) && v.centerDarkRatio >= rules.scrimCenterDarkMin)
+                        return OverlayOcclusion.BOTH;
+                    break;
+                case "modal_dark_scrim":
+                case "modal_center":
+                case "shop_popup":
+                case "foreign_occluder":
+                    return OverlayOcclusion.HARD_BOTH;
+                default:
+                    return OverlayOcclusion.BOTH;
+            }
         }
         // 确认退出时自身顶栏仍很锐利；中央与下方的大面积暗幕独立于边缘密度。
         if (v.teammateOverviewLikely || (v.centerDarkRatio >= rules.boardCenterDarkMax
-                && v.lowerDarkRatio >= rules.boardLowerDarkMax)) return OverlayOcclusion.BOTH;
+                && v.lowerDarkRatio >= rules.boardLowerDarkMax)) return OverlayOcclusion.HARD_BOTH;
         int mask = v.shopAllowed ? OverlayOcclusion.CLEAR : OverlayOcclusion.SHOP;
-        if ("detail".equals(v.leftReason)) return mask | OverlayOcclusion.LEFT;
+        if ("detail".equals(v.leftReason)) return mask | OverlayOcclusion.HARD_LEFT;
         int natural = AndroidOverlayGeometry.resolveHorizontalInset(w, h, 0, 0, -1);
         for (int origin : uniqueInts(left, natural, cutLeft, 0)) {
             if (origin <= w * 0.14f && AndroidOverlayGeometry.detectDetailBlueBar(
                     pixels, pixels.limit(), w, h, stride, 4, origin)) {
-                return mask | OverlayOcclusion.LEFT;
+                return mask | OverlayOcclusion.HARD_LEFT;
             }
         }
         return mask;
@@ -336,7 +348,7 @@ final class OverlayFrameVisibility {
         // 7. Shop positive strong anchors (evaluated independently; still subject to global modal veto)
         ShopAnchorResult shop = evaluateShopAnchors(
             buf, safeLimit, w, h, rowStride, pixelStride, rOff, bOff,
-            blackLeft, blackRight, effLeft, uniqueInts(effRight, blackRight, 0, naturalInset, Math.max(0, cutRight)),
+            blackLeft, blackRight, effLeft, uniqueInts(effRight, blackRight, naturalInset, Math.max(0, cutRight), 0),
             maxInset, cfg
         );
         boolean rawShopPositive = shop.controls && shop.matchedSlots >= cfg.shopMinSlots;
@@ -790,26 +802,68 @@ final class OverlayFrameVisibility {
         return dark >= cfg.selectorDark && label >= cfg.selectorLabel && arrow >= cfg.selectorArrow;
     }
 
-    private static int shopPriceScore(
-        ByteBuffer buf, int limit, int w, int h, int stride, int pixelStride, int rOff, int bOff,
-        float x, float y, float sc
-    ) {
-        int gold = 0, dark = 0, moment = 0;
-        for (int iy = 0; iy < 8; iy++) {
-            for (int ix = 0; ix < 8; ix++) {
-                int px = Math.round(x + (97f + (ix + 0.5f) * 2f) * sc);
-                int py = Math.round(y + (11f + (iy + 0.5f) * 2f) * sc);
-                if (px < 0 || px >= w || py < 0 || py >= h) return 0;
-                int at = py * stride + px * pixelStride;
-                if (at + 2 >= limit) return 0;
-                int r = buf.get(at + rOff) & 0xff;
-                int g = buf.get(at + 1) & 0xff;
-                int b = buf.get(at + bOff) & 0xff;
-                if (isShopGold(r, g, b)) { gold++; moment += 2 * ix - 7; }
-                if (r + g + b < 150) dark++;
-            }
+    // 同一帧复用采样器。只在钱包和收起键都命中后检查格头及 LEVEL。
+    private static final class ShopRegion {
+        final ByteBuffer pixels;
+        final int w, h, stride, pixel, red, blue;
+        int dark, bright, gold, grey, cyan, navy, mid, min, max;
+        float mean, saturation, variance;
+
+        ShopRegion(ByteBuffer pixels, int w, int h, int stride, int pixel, int red, int blue) {
+            this.pixels = pixels;
+            this.w = w;
+            this.h = h;
+            this.stride = stride;
+            this.pixel = pixel;
+            this.red = red;
+            this.blue = blue;
         }
-        return gold >= 4 && dark >= 32 ? 8 - Math.abs(moment) / gold : 0;
+
+        void sample(float x, float y, float width, float height, int nx, int ny) {
+            dark = bright = gold = grey = cyan = navy = mid = max = 0;
+            min = 255;
+            int sum = 0, squares = 0, sat = 0;
+            for (int row = 0; row < ny; row++) {
+                int py = Math.round(y + (row + .5f) * height / ny);
+                if (py < 0 || py >= h) continue;
+                for (int col = 0; col < nx; col++) {
+                    int px = Math.round(x + (col + .5f) * width / nx);
+                    if (px < 0 || px >= w) continue;
+                    int at = py * stride + px * pixel;
+                    int r = pixels.get(at + red) & 255, g = pixels.get(at + 1) & 255, b = pixels.get(at + blue) & 255;
+                    int lum = (77 * r + 150 * g + 29 * b) >> 8;
+                    int spread = Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b));
+                    sum += lum;
+                    squares += lum * lum;
+                    sat += spread;
+                    min = Math.min(min, lum);
+                    max = Math.max(max, lum);
+                    if (lum < 48) dark++;
+                    if (lum >= 48 && lum < 240) mid++;
+                    if (lum > 145 && spread < 30) bright++;
+                    if (spread <= 36) grey++;
+                    if (isShopGold(r, g, b)) gold++;
+                    if (g > 115 && g - r > 35 && b - r > 20) cyan++;
+                    if (r < 72 && g < 92 && b >= 40 && b <= 160 && b - r > 10) navy++;
+                }
+            }
+            float n = nx * ny;
+            mean = sum / n;
+            saturation = sat / n;
+            variance = squares / n - mean * mean;
+        }
+
+        boolean level(float x, float y, float sc, float height, int left, int contrast) {
+            for (int slots = 4; slots <= 6; slots++) {
+                float start = Math.max(left + 6, x - ((slots - 1) * 220 + 160) * sc) + 24 * sc;
+                sample(start, y + .22f * height, 102 * sc, .42f * height, 12, 10);
+                if (bright < 27 || saturation > 34 || min > 80 || max < 160 || variance < 400) continue;
+                float upper = mean;
+                sample(start, y + .70f * height, 102 * sc, .23f * height, 10, 6);
+                if (saturation <= 34 && mean >= 36 && mean <= 175 && upper - mean >= contrast) return true;
+            }
+            return false;
+        }
     }
 
     private static ShopAnchorResult evaluateShopAnchors(
@@ -817,10 +871,15 @@ final class OverlayFrameVisibility {
         int blackLeft, int blackRight, int effLeft, int[] rightCandidates, int maxInset, OverlayVisibilityRules cfg
     ) {
         ShopAnchorResult res = new ShopAnchorResult();
-        int bestVisScore = 0;
-        int bestGeomScore = 0;
+        ShopRegion region = new ShopRegion(buf, w, h, stride, pixelStride, rOff, bOff);
+        int bestScore = 0;
+        int natural = AndroidOverlayGeometry.resolveHorizontalInset(w, h, 0, 0, -1);
+        int slack = Math.max(2, Math.round(w * .012f));
+        int preferred = rightCandidates[0];
+        if (preferred <= slack) preferred = Math.max(blackRight, natural);
         for (int right : rightCandidates) {
             if (right < 0 || right > maxInset) continue;
+            boolean trusted = Math.abs(preferred - right) <= slack;
             int left = blackLeft == 0 && blackRight == 0 && effLeft == right ? effLeft : blackLeft;
             float base = Math.min(Math.max(1, w - left - right) / 1920f, h / 1080f);
             if (base <= 0f) continue;
@@ -867,90 +926,50 @@ final class OverlayFrameVisibility {
                 boolean illustrated = grey < cfg.collapseGreyMin;
                 if (illustrated && (grey * 4 < cfg.collapseGreyMin * 3 || gold < cfg.walletGoldMin * 4)) continue;
 
-                // Free offers have cyan zeroes on black price discs instead of gold digits.
-                int free = 0;
+                boolean level = region.level(x, y, sc, 262 * sc + 36 * (sc - base), left, cfg.levelContrastMin);
+                int visSlots = 0, keyed = 0, prices = 0, free = 0, strongSlots = 0;
                 for (int slot = 0; slot < 4; slot++) {
-                    int cyan = 0, black = 0;
-                    for (int dy = -10; dy <= 10; dy += 2) for (int dx = -10; dx <= 10; dx += 2) {
-                        int px = Math.round(x + (151 + dx - slot * 220) * sc);
-                        int py = Math.round(y + (18 + dy) * sc);
-                        if (px < 0 || px >= w || py < 0 || py >= h) continue;
-                        int at = py * stride + px * pixelStride;
-                        if (at + 2 >= limit) continue;
-                        int r = buf.get(at+rOff)&255, g = buf.get(at+1)&255, b = buf.get(at+bOff)&255;
-                        if (g > 115 && g-r > 35 && b-r > 20) cyan++;
-                        if (r+g+b < 180) black++;
-                    }
-                    if (cyan >= cfg.freeCyan && black >= cfg.freeDark) free++;
-                }
-                int visSlots = 0;
-                int liveCards = 0;
-                int headers = 0;
-                for (int slot = 0; slot < 4; slot++) {
-                    int tier = 0, mid = 0, navy = 0;
-                    for (int iy = 0; iy < 6; iy++) {
-                        for (int ix = 0; ix < 6; ix++) {
-                            int px = Math.round(x + (26 + ix * 6 - slot * 220) * sc);
-                            int py = Math.round(y + (26 + iy * 7) * sc);
-                            if (px >= 0 && px < w && py >= 0 && py < h) {
-                                int at = py * stride + px * pixelStride;
-                                if (at + 2 < limit) {
-                                    int r = buf.get(at + rOff) & 0xff;
-                                    int g = buf.get(at + 1) & 0xff;
-                                    int b = buf.get(at + bOff) & 0xff;
-                                    if (r + g + b < 150) tier++;
-                                }
-                            }
-                            int px2 = Math.round(x + (42 + ix * 24 - slot * 220) * sc);
-                            int py2 = Math.round(y + (86 + iy * 18) * sc);
-                            if (px2 >= 0 && px2 < w && py2 >= 0 && py2 < h) {
-                                int at2 = py2 * stride + px2 * pixelStride;
-                                if (at2 + 2 < limit) {
-                                    int r = buf.get(at2 + rOff) & 0xff;
-                                    int g = buf.get(at2 + 1) & 0xff;
-                                    int b = buf.get(at2 + bOff) & 0xff;
-                                    int sum = r + g + b;
-                                    if (sum >= 144 && sum < 720) mid++;
-                                    if (r < 72 && g < 92 && b >= 40 && b <= 160 && (b - r) > 10) navy++;
-                                }
-                            }
-                        }
-                    }
-                    boolean isLiveCard = tier >= cfg.cardTierDarkMin && mid >= cfg.cardMidInteriorMin;
-                    boolean isEmptySlot = navy >= cfg.emptySlotNavyMin;
-                    if (isLiveCard) {
-                        liveCards++;
-                        headers += tier;
-                    }
-                    if (isLiveCard || isEmptySlot) {
-                        visSlots++;
-                    }
-                }
-                if (free >= 3) {
-                    visSlots = Math.max(visSlots, free);
-                    liveCards = Math.max(liveCards, free);
+                    float cx = x - slot * 220 * sc;
+                    // V3.1 双角配对；免费青色 0 缺左上阶数时须另有卡头或升级按钮。
+                    region.sample(cx + (cfg.priceOffsetV31 - 12) * sc, y, 24 * sc, 24 * sc, 8, 8);
+                    boolean badge = (region.gold >= 4 && region.dark >= 13)
+                            || (region.min < 85 && region.max >= 160 && region.grey >= 36);
+                    region.sample(cx + (cfg.priceOffsetV31 - 15) * sc, y + 7 * sc, 22 * sc, 22 * sc, 11, 11);
+                    boolean zero = region.cyan >= cfg.freeCyan && region.dark >= cfg.freeDark;
+                    region.sample(cx + 4 * sc, y + 5 * sc, 42 * sc, 32 * sc, 8, 8);
+                    boolean corner = region.dark >= 10 && region.max >= 150;
+                    boolean paired = (badge || zero) && corner;
+                    if (paired) keyed++;
+                    region.sample(cx + 93 * sc, y + 7 * sc, 24 * sc, 24 * sc, 8, 8);
+                    if (region.gold >= 4 && region.dark >= 32) prices++;
+                    region.sample(cx + 23 * sc, y + 22.5f * sc, 36 * sc, 42 * sc, 6, 6);
+                    boolean tier = region.dark >= cfg.cardTierDarkMin;
+                    boolean freeCard = zero && (corner || tier || level);
+                    if (freeCard) free++;
+                    boolean darkHeader = region.dark >= 27;
+                    float header = region.mean;
+                    region.sample(cx + 30 * sc, y + 77 * sc, 144 * sc, 108 * sc, 6, 6);
+                    boolean empty = tier && region.navy >= cfg.emptySlotNavyMin && region.mean <= 78;
+                    boolean live = tier && region.mid >= cfg.cardMidInteriorMin;
+                    if ((empty && region.navy >= 32) || (live && darkHeader && region.mean - header >= 45)) strongSlots++;
+                    if (paired || freeCard || empty || live) visSlots++;
                 }
                 if (illustrated && free < 3) continue;
                 res.controls = true;
-                int visScore = visSlots * 400 + liveCards * 120 + Math.min(gold, 24) + Math.min(bright, 24) + (pct % 5 == 0 ? 1 : 0);
-                if (visScore > bestVisScore) {
-                    bestVisScore = visScore;
+                if (visSlots < cfg.shopMinSlots) continue;
+                boolean aligned = keyed >= 3 || prices >= 3 || free >= 3;
+                // 错位的右边缘也能扫到钱包、收起键和三块地砖。每个候选必须独立自证。
+                // 无价格或买空时，只认整排四格重复的深色格头与亮卡身 / 深蓝空槽。
+                boolean structured = strongSlots == 4 || keyed >= 3 || (aligned && level);
+                if (!structured && !(trusted && (aligned || level))) continue;
+                int score = (trusted ? 2000 : 0) + (aligned ? 800 : 0) + (level ? 400 : 0)
+                        + visSlots * 100 + keyed * 50 + Math.min(gold, 24) + Math.min(bright, 24)
+                        + (pct % 5 == 0 ? 12 : 0);
+                if (score > bestScore) {
+                    bestScore = score;
                     res.matchedSlots = visSlots;
-                }
-                if (liveCards >= 3) {
-                    int prices = 0, alignment = 0;
-                    for (int slot = 0; slot < 4; slot++) {
-                        int ps = shopPriceScore(buf, limit, w, h, stride, pixelStride, rOff, bOff, x - slot * 220f * sc, y, sc);
-                        if (ps > 0) { prices++; alignment += ps; }
-                    }
-                    prices = Math.max(prices, free);
-                    int geomScore = (prices >= 3 ? 2000 + alignment * 20 : 0) + liveCards * 300 + headers
-                        + Math.min(gold, 24) + Math.min(bright, 24) + (pct % 5 == 0 ? 1 : 0);
-                    if (geomScore > bestGeomScore) {
-                        bestGeomScore = geomScore;
-                        res.alignedPrices = prices >= 3;
-                        res.anchor = new AndroidOverlayGeometry.HorizontalInsets(left, right, pct, left);
-                    }
+                    res.alignedPrices = aligned;
+                    res.anchor = new AndroidOverlayGeometry.HorizontalInsets(left, right, pct, left);
                 }
             }
         }

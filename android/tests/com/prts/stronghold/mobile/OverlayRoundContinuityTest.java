@@ -1,5 +1,7 @@
 package com.prts.stronghold.mobile;
 
+import android.content.SharedPreferences;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -349,7 +351,7 @@ public final class OverlayRoundContinuityTest {
             BattleCaptureState.TelemetrySnapshot special = shelf(4, "special_prep", 1, 1, false);
             gate.protocol(special, 0);
             check(gate.shelf(4, 0) && gate.deadline() == 10800, "special prep opens its own window");
-            check(gate.protocol(prep, 100) && gate.deadline() == -1 && gate.remaining(100) == 120,
+            check(gate.protocol(prep, 100) && gate.deadline() == -1 && gate.remaining(100) == 60,
                     "same-round prep closes special prep and schedules edge review");
             check(gate.shelf(4, 100) && gate.deadline() == 10900 && !gate.shelf(4, 200)
                     && !gate.protocol(prep, 300) && gate.deadline() == 10900, "regular prep rearms exactly once");
@@ -426,7 +428,7 @@ public final class OverlayRoundContinuityTest {
             move[10] = 3;
             BattleCaptureState.accept(StrongholdWireDecoder.decodeMessage(StrongholdWireDecoder.DIR_DOWN, 328, move, 0, move.length));
             BattleCaptureState.OverlayFrame landed = BattleCaptureState.buildTelemetrySnapshot();
-            check(gate.protocol(landed, 9000) && !gate.protocol(landed, 9100) && gate.remaining(9100) == 20,
+            check(gate.protocol(landed, 9000) && !gate.protocol(landed, 9040) && gate.remaining(9040) == 20,
                     "landing after long drag requests one review");
             check(gate.begin(9120), "landing first frame");
             gate.complete(9125, OverlayOcclusion.CLEAR, false);
@@ -543,12 +545,63 @@ public final class OverlayRoundContinuityTest {
                 check(budget == (width >= 444 ? (width - 402) * density : 0),
                         "fixed buttons before title, no chip reservation: " + width + "@" + density);
                 check(OverlayService.ribbonTitleBudget((width - 16) * density, 380 * density, density, true)
-                        == Math.min(budget, 112 * density), "in-game title cap: " + width + "@" + density);
+                        == Math.min(budget, 88 * density), "in-game title cap: " + width + "@" + density);
             }
         }
-        check(OverlayService.ribbonTitleBudget(1280, 900, 2.75f, true) == 308
+        check(OverlayService.ribbonTitleBudget(1280, 900, 2.75f, true) == 242
                 && OverlayService.ribbonTitleBudget(1030, 900, 2.75f, true) == 0,
                 "fractional density honors the cap and drops title before clipping controls");
+    }
+
+    private static void testResetStrip() throws ReflectiveOperationException {
+        java.lang.reflect.Field telemetry = OverlayService.class.getDeclaredField("liveTelemetry");
+        telemetry.setAccessible(true);
+        Object previous = telemetry.get(null);
+        try {
+            BattleCaptureState.TelemetrySnapshot settle = shelf(8, "settle", 10, -1, false);
+            telemetry.set(null, settle);
+            OverlayService.applyPendingStripUpdate(8, 5, 4, "阵容", "干员", "核心", "禁选", "建议", false, true, false);
+            check(OverlayService.applyPendingStripUpdate(0, 0, 0, "", "", "", "", "", false, true, true),
+                    "empty guide payload clears the entire strip");
+            check(telemetry.get(null) == settle && OverlayService.getCurrentRound() == 8,
+                    "reset during round settlement keeps live telemetry and round");
+            check(OverlayService.getPendingTierForTests() == 0 && OverlayService.getPendingPrevTierForTests() == 0
+                    && OverlayService.getPendingHeadlineForTests().isEmpty() && OverlayService.getPendingGrabHintForTests().isEmpty()
+                    && OverlayService.getPendingProgressForTests().isEmpty() && OverlayService.getPendingBanWarningForTests().isEmpty()
+                    && OverlayService.getPendingDetailForTests().isEmpty(), "reset clears guide text and tiers");
+            telemetry.set(null, shelf(8, "end", 11, -1, false));
+            check(OverlayService.applyPendingStripUpdate(1, 0, 0, "  ", "", "", "", "", false, true, true)
+                    && OverlayService.getCurrentRound() == 0, "stale expanded drawer cannot keep the last round after exit");
+        } finally {
+            telemetry.set(null, previous);
+        }
+    }
+
+    private static void testPanelAlphaMigration() throws Exception {
+        for (int oldIndex : new int[]{0, 1, 2, 9}) {
+            int[] stored = { oldIndex };
+            int[] writes = { 0 };
+            SharedPreferences prefs = (SharedPreferences) Proxy.newProxyInstance(
+                    OverlayRoundContinuityTest.class.getClassLoader(),
+                    new Class<?>[]{SharedPreferences.class, SharedPreferences.Editor.class}, (proxy, method, args) -> {
+                        switch (method.getName()) {
+                            case "getInt": return "alphaIndex".equals(args[0]) ? stored[0] : args[1];
+                            case "edit": return proxy;
+                            case "putInt":
+                                check("alphaIndex".equals(args[0]), "only migrate the old panel opacity preference");
+                                stored[0] = (int) args[1];
+                                return proxy;
+                            case "apply": writes[0]++; return null;
+                            default: throw new AssertionError(method);
+                        }
+                    });
+            OverlayService.migratePanelAlpha(prefs);
+            OverlayService.migratePanelAlpha(prefs);
+            check(stored[0] == 0 && writes[0] == (oldIndex == 0 ? 0 : 1), "one-time alpha migration: " + oldIndex);
+        }
+        check(OverlayService.cyclePanelAlphaFromBridge(null) == 100, "old web UI cannot leave panel translucent");
+        JSONObject hud = new JSONObject(OverlayService.getHudPrefsJson(null));
+        check(hud.getInt("alphaIndex") == 0 && hud.getInt("alphaPct") == 100, "compatible opaque panel receipt");
     }
 
     private static void testStandbyBall() {
@@ -660,6 +713,17 @@ public final class OverlayRoundContinuityTest {
         check(!autoTrack.getBoolean(null), "persisted tracking preference is restored");
         restore.invoke(null, legacy);
         check(autoTrack.getBoolean(null), "legacy shop preferences default to tracking");
+        Runnable queuedTargets = OverlayService.shopTargetUpdate(new JSONObject(legacy).put("autoTrackBoardNonGold", false));
+        java.lang.reflect.Method toggle = OverlayService.class.getDeclaredMethod("updateShopHighlight", boolean.class);
+        toggle.setAccessible(true);
+        toggle.invoke(null, false);
+        long disabledGeneration = OverlayService.currentFitGeneration();
+        queuedTargets.run();
+        check(!autoTrack.getBoolean(null) && !new JSONObject(OverlayService.getHudPrefsJson(null)).getBoolean("shopHighlight")
+                && OverlayService.currentFitGeneration() == disabledGeneration,
+                "queued enabled:true targets apply tracking without re-enabling highlights or restarting sampling");
+        restore.invoke(null, legacy);
+        check(new JSONObject(OverlayService.getHudPrefsJson(null)).getBoolean("shopHighlight"), "legacy enabled still seeds cold start");
         testOcrConsent();
         testDrawerLifecycle();
         testOverlayGeometry();
@@ -730,6 +794,7 @@ public final class OverlayRoundContinuityTest {
         check(OverlayService.getPendingPrevTierForTests() == 4, "prevTier updated to 4");
         check("干员B7".equals(OverlayService.getPendingGrabHintForTests()), "grabHint updated to R7");
         check("R7 新阵升五本".equals(OverlayService.getPendingDetailForTests()), "detail updated to R7");
+        testResetStrip();
 
         // ===== HUD 2.0 状态归一化与展示标签 =====
         check("center".equals(OverlayService.normalizeHudDock(null)), "dock null -> center");
@@ -754,16 +819,12 @@ public final class OverlayRoundContinuityTest {
         check("endfield".equals(OverlayService.normalizeHudTheme("endfield")), "theme endfield");
         check("closure".equals(OverlayService.normalizeHudTheme("nope")), "theme invalid -> closure");
 
-        check("左标:随阶段 ▾".equals(OverlayService.leftModeButtonLabel("auto")), "stage mode is not occlusion");
-        check("左标:盟约 ▾".equals(OverlayService.leftModeButtonLabel("bonds")), "label bonds");
-        check("左标:漏兜 ▾".equals(OverlayService.leftModeButtonLabel("leak")), "label leak");
-        check("左标:DPS ▾".equals(OverlayService.leftModeButtonLabel("dps")), "label dps");
-        check("左标:已关 ▾".equals(OverlayService.leftModeButtonLabel("off")), "label off");
-
-        check(OverlayService.alphaPctForIndex(0) == 100, "alpha index 0 -> 100");
-        check(OverlayService.alphaPctForIndex(1) == 86, "alpha index 1 -> 86");
-        check(OverlayService.alphaPctForIndex(2) == 72, "alpha index 2 -> 72");
-        check(OverlayService.alphaPctForIndex(9) == 100, "alpha out-of-range -> 100");
+        check("左侧信息:随阶段 ▾".equals(OverlayService.leftModeButtonLabel("auto")), "stage mode is not occlusion");
+        check("左侧信息:盟约 ▾".equals(OverlayService.leftModeButtonLabel("bonds")), "label bonds");
+        check("左侧信息:漏兜 ▾".equals(OverlayService.leftModeButtonLabel("leak")), "label leak");
+        check("左侧信息:DPS ▾".equals(OverlayService.leftModeButtonLabel("dps")), "label dps");
+        check("左侧信息:已关 ▾".equals(OverlayService.leftModeButtonLabel("off")), "label off");
+        testPanelAlphaMigration();
 
         // ===== HUD 2.0 阶段自动视图推导（auto -> bonds / leak / dps / off）=====
         check("off".equals(OverlayService.resolveEffectiveLeftCompanionView("off", "prep", 8, true, false)),
@@ -1035,9 +1096,37 @@ public final class OverlayRoundContinuityTest {
         check(AndroidOverlayGeometry.isDetailBlueBarPixel(0, 159, 255), "Real operator detail electric cyan-blue HP bar matches");
         check(!AndroidOverlayGeometry.isDetailBlueBarPixel(15, 23, 42), "Dark slate UI background does not match detail blue bar");
 
-        check(OverlayService.shouldHideLeftCompanionForDetail(true, false), "Auto-hide suppresses left companion");
-        check(OverlayService.shouldHideLeftCompanionForDetail(false, true), "Quick-hide toggle suppresses left companion");
-        check(!OverlayService.shouldHideLeftCompanionForDetail(false, false), "Both false keeps left companion visible");
+        String settleView = OverlayService.resolveEffectiveLeftCompanionView("auto", "settle", 8, true, false);
+        OverlayService.LeftDecision show = OverlayService.decideLeft(true, .8f, true, false, false, false, false, settleView, bySeat);
+        check("leak".equals(settleView) && show == OverlayService.LeftDecision.SHOW && show.hasButton(),
+                "settle retains visible leak rows and hide button");
+        check(!show.actual(false, true, .8f).hasButton() && !show.actual(true, false, .8f).hasButton()
+                && !show.actual(true, true, 0).hasButton() && show.actual(true, true, .79f) == show,
+                "no hide action before attach, on invisible window or zero alpha");
+        check(OverlayService.decideLeft(true,.8f,true,false,true,false,false,"leak",bySeat) == OverlayService.LeftDecision.DETAIL
+                && OverlayService.decideLeft(true,.8f,true,true,false,false,false,"leak",bySeat) == OverlayService.LeftDecision.OCCLUDED
+                && OverlayService.decideLeft(true,.8f,false,false,false,false,false,"leak",bySeat) == OverlayService.LeftDecision.VISUAL,
+                "both automatic paths and visual controller report hidden instead of offering hide");
+        check(OverlayService.decideLeft(true,.8f,false,true,true,true,false,"leak",bySeat) == OverlayService.LeftDecision.MANUAL,
+                "manual restore action survives automatic avoidance");
+        check(!OverlayService.decideLeft(false,.8f,true,false,false,false,false,"leak",bySeat).hasButton()
+                && !OverlayService.decideLeft(true,0,true,false,false,false,false,"leak",bySeat).hasButton()
+                && !OverlayService.decideLeft(true,.8f,true,false,false,false,false,"off",bySeat).hasButton()
+                && !OverlayService.decideLeft(true,.8f,true,false,false,false,false,"leak",Collections.emptyList()).hasButton()
+                && !OverlayService.decideLeft(true,.8f,true,false,false,false,false,"leak",Arrays.asList(seat3Ko, seat3Ko)).hasButton()
+                && !OverlayService.LeftDecision.WINDOW_ERROR.hasButton(), "blocked rows never advertise a hide action");
+        for (int i = 0; i < 20; i++) {
+            SceneDiagnostics.leftWindow(12000 + i, show, "settle", 8, 4, true, true, .79f, null);
+        }
+        check(SceneDiagnostics.recentLeft().length() == 1, "stable HUD state is not logged repeatedly");
+        for (int i = 0; i < 18; i++) {
+            SceneDiagnostics.leftWindow(12020 + i, OverlayService.LeftDecision.WINDOW_ERROR, "prep", 1 + i % 15, 4,
+                    false, false, 0f, new IllegalArgumentException("sensitive content"));
+        }
+        org.json.JSONArray changes = SceneDiagnostics.recentLeft();
+        check(changes.length() == 16 && changes.getJSONObject(15).getInt("ms") == 37
+                && changes.getJSONObject(15).getString("error").equals("IllegalArgumentException")
+                && !changes.toString().contains("sensitive"), "bounded relative-time diagnostics never keep exception messages");
 
         // ===== R6 P1-01: Android 12+ overlapping FLAG_NOT_TOUCHABLE opacity budget =====
         {

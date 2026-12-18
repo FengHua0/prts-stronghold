@@ -4,6 +4,8 @@ import android.content.Context;
 import android.os.SystemClock;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -11,6 +13,8 @@ import org.json.JSONObject;
 final class SceneDiagnostics {
     private static final ArrayDeque<Integer> events = new ArrayDeque<>();
     private static final ArrayDeque<JSONObject> windows = new ArrayDeque<>();
+    private static final ArrayDeque<Map<String, Object>> leftChanges = new ArrayDeque<>();
+    private static long leftStart;
     private static long generation = -1, sampledAt;
     private static String lightMap = "";
 
@@ -25,6 +29,32 @@ final class SceneDiagnostics {
     }
 
     static synchronized JSONArray recentWindows() { return new JSONArray(windows); }
+
+    static synchronized void leftWindow(long now, OverlayService.LeftDecision reason, String phase, int round,
+            int seats, boolean attached, boolean visible, float alpha, RuntimeException failure) {
+        Map<String, Object> last = leftChanges.peekLast();
+        int opacity = Math.round(alpha * 100);
+        String error = failure == null ? "" : failure.getClass().getSimpleName();
+        if (last != null && reason.name().equals(last.get("reason")) && phase.equals(last.get("phase"))
+                && round == (int) last.get("round") && seats == (int) last.get("seats")
+                && attached == (boolean) last.get("attached") && visible == (boolean) last.get("visible")
+                && opacity == (int) last.get("alpha") && error.equals(last.get("error"))) return;
+        if (last == null) leftStart = now;
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("ms", now - leftStart);
+        row.put("reason", reason.name());
+        row.put("phase", phase);
+        row.put("round", round);
+        row.put("seats", seats);
+        row.put("attached", attached);
+        row.put("visible", visible);
+        row.put("alpha", opacity);
+        row.put("error", error);
+        if (leftChanges.size() == 16) leftChanges.removeFirst();
+        leftChanges.addLast(row);
+    }
+
+    static synchronized JSONArray recentLeft() { return new JSONArray(leftChanges); }
 
     static synchronized void observe(long session, boolean detail, boolean left, boolean shop,
             boolean teamData, boolean shopData) {
@@ -72,6 +102,7 @@ final class SceneDiagnostics {
         try {
             JSONObject out = new JSONObject().put("width", w).put("height", h)
                     .put("windows", recentWindows())
+                    .put("leftChanges", recentLeft())
                     .put("captureHealth", CovenantScanService.captureHealth())
                     .put("density", context.getResources().getDisplayMetrics().densityDpi)
                     .put("left", OverlayService.captureCutout(w, false)).put("right", OverlayService.captureCutout(w, true));

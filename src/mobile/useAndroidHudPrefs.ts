@@ -68,9 +68,10 @@ export function useAndroidHudPrefs(
   useEffect(() => {
     if (!visible) return;
     setCalibrationError('');
-    if (!sheetOpen || !bridge?.getHudPrefsJson) return;
-    // 主应用不一定收到悬浮窗事件；只在面板可见时补读，不重放任何写请求。
+    if (!bridge?.getHudPrefsJson) return;
+    // 主应用不一定收到悬浮窗事件；恢复可见时同步开关，只有打开选牌库才轮询。
     refresh();
+    if (!sheetOpen) return;
     const timer = window.setInterval(refresh, 1000);
     return () => window.clearInterval(timer);
   }, [sheetOpen, bridge, refresh, visible]);

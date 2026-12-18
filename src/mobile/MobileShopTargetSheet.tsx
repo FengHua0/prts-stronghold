@@ -60,6 +60,23 @@ import './mobileShopTargetSheet.css';
 
 export { DEFAULT_ANDROID_OVERLAY_CALIBRATION, type AndroidOverlayCalibration, type AndroidOverlayDiagnostics };
 
+export function MobileShopControls({ enabled, onToggle, onOpen }: {
+  enabled: boolean;
+  onToggle(enabled: boolean): void;
+  onOpen(): void;
+}) {
+  return (
+    <div className="m-shop-split" role="group" aria-label="商店描框">
+      <button type="button" aria-pressed={enabled} onClick={() => onToggle(!enabled)}>
+        {enabled ? '商店描框·开' : '商店描框·关'}
+      </button>
+      <button type="button" aria-label="打开商店描框目标库" title="打开商店描框目标库" onClick={onOpen}>
+        <Crosshair size={12} aria-hidden="true" />选牌
+      </button>
+    </div>
+  );
+}
+
 // ---------- Shared Android Native Shop Highlight Payload ----------
 
 export function cleanAndroidEquipName(raw: string): string {

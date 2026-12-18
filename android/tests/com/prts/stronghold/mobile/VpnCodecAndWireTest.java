@@ -387,6 +387,47 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, buildConnection310(seat, conn, hp)));
     }
 
+    private static void checkLivePresence(String presence, boolean active) throws Exception {
+        org.json.JSONObject live = new org.json.JSONObject(BattleCaptureState.jsonForLivePoll());
+        check(presence.equals(live.getString("overlayPresence")) && live.getBoolean("inActiveMatch") == active
+                && BattleCaptureState.buildTelemetrySnapshot().inMatch() == active, "live state " + presence + "/" + active);
+    }
+
+    private static void testCaptureRestart() throws Exception {
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.setStatus(true, "running", "");
+        BattleCaptureState.accept(singleFrame(1, buildFrame300(703, new String[]{"yanShip"}, 3, 8, null, 0, 0)));
+        BattleCaptureState.accept(singleFrame(1, buildPrep306(1, 8, new int[]{10}, new int[]{9101}, new int[1][0],
+                new int[]{65537}, new int[0], new int[0], 9101, 9102)));
+        connection310(1, 1, 10);
+        org.json.JSONObject before = snapshot();
+        check(before.getInt("round") == 8 && "prep".equals(before.getString("phase")) && before.getBoolean("bansConfirmed")
+                && before.getJSONArray("prep_trace").length() > 0, "R8 prep report with bans and trace");
+        checkLivePresence("NORMAL", true);
+        BattleCaptureState.setStatus(false, "idle", "");
+        check(!new org.json.JSONObject(BattleCaptureState.jsonForLivePoll()).getBoolean("sessionFresh"), "stop expires session");
+        BattleCaptureState.setStatus(true, "running", "");
+        org.json.JSONObject waiting = new org.json.JSONObject(BattleCaptureState.jsonForLivePoll());
+        check(!waiting.getBoolean("inActiveMatch") && !waiting.getBoolean("sessionFresh")
+                && waiting.getInt("round") == 8 && waiting.getBoolean("bansConfirmed"), "restart cannot replay archived R8");
+        org.json.JSONObject after = snapshot();
+        check(!after.has("sessionFresh") && !after.has("inActiveMatch") && !after.has("overlayPresence")
+                && before.put("updatedAt", after.getLong("updatedAt")).similar(after), "restart preserves entire report");
+        BattleCaptureState.accept(singleFrame(1, buildConnection310(1, 1, 10)), false);
+        BattleCaptureState.notePacket();
+        check(!new org.json.JSONObject(BattleCaptureState.jsonForLivePoll()).getBoolean("sessionFresh"),
+                "closing stream and packet counters cannot refresh the session");
+        connection310(1, 1, 10);
+        org.json.JSONObject fresh = new org.json.JSONObject(BattleCaptureState.jsonForLivePoll());
+        check(fresh.getBoolean("inActiveMatch") && fresh.getBoolean("sessionFresh") && fresh.getInt("round") == 8,
+                "identical live 310 immediately restores R8");
+        BattleCaptureState.setStatus(true, "running", "");
+        checkLivePresence("NORMAL", true);
+        BattleCaptureState.resetMatch();
+        check(!new org.json.JSONObject(BattleCaptureState.jsonForLivePoll()).getBoolean("sessionFresh"), "reset expires session");
+        BattleCaptureState.setStatus(false, "idle", "");
+    }
+
     private static void testOverlayPresence() throws Exception {
         java.lang.reflect.Field field = OverlayService.class.getDeclaredField("frames");
         field.setAccessible(true);
@@ -407,7 +448,10 @@ public final class VpnCodecAndWireTest {
         hud.observe(shop, frames.live(shop), false, false, false);
         hud.detailQuickHidden = true;
         String archive = BattleCaptureState.json();
+        checkLivePresence("NORMAL", true);
+        check(!archive.contains("\"overlayPresence\"") && !archive.contains("\"inActiveMatch\""), "no display fields in archive");
         BattleCaptureState.noteGameConnectionClosing();
+        checkLivePresence("SUSPECT", false);
         BattleCaptureState.TelemetrySnapshot closing = BattleCaptureState.buildTelemetrySnapshot();
         BattleCaptureState.TelemetrySnapshot display = frames.forDisplay(closing);
         hud.observe(closing, display.inMatch(), false, false, false);
@@ -421,6 +465,7 @@ public final class VpnCodecAndWireTest {
         check(!frames.live(BattleCaptureState.buildTelemetrySnapshot()), "packet counters and status cannot reopen HUD");
         connection310(1, 2, 10);
         BattleCaptureState.TelemetrySnapshot resumed = BattleCaptureState.buildTelemetrySnapshot();
+        checkLivePresence("NORMAL", true);
         hud.observe(resumed, frames.live(resumed), false, false, false);
         check(frames.shopLive(resumed) && !frames.shopLive(shop) && hud.detailQuickHidden
                 && resumed.selfShopGoods.equals(shop.selfShopGoods), "identical fresh 310 resumes, not a stale tail");
@@ -436,9 +481,11 @@ public final class VpnCodecAndWireTest {
         connection310(1, 1, 0);
         BattleCaptureState.TelemetrySnapshot spectating = BattleCaptureState.buildTelemetrySnapshot();
         check(spectating.selfHp == 0 && frames.live(spectating), "elimination is not a voluntary quit");
+        checkLivePresence("NORMAL", true);
         BattleCaptureState.noteGameConnectionClosing();
         BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, buildConnection310(1, 3, 0)), false);
         BattleCaptureState.TelemetrySnapshot quit = BattleCaptureState.buildTelemetrySnapshot();
+        checkLivePresence("EXITED", false);
         display = frames.forDisplay(quit);
         hud.observe(quit, display.inMatch(), false, false, false);
         check(quit.presence == BattleCaptureState.OverlayPresence.EXITED && quit.confirmedExit()
@@ -464,6 +511,7 @@ public final class VpnCodecAndWireTest {
                 && "self".equals(finish.phase), "new 300 resets quit and 311 is not an exit");
         sceneAt(1, 7, 2000);
         check(frames.live(BattleCaptureState.buildTelemetrySnapshot()), "ordinary settle stays in match");
+        checkLivePresence("NORMAL", true);
         sceneAt(14, 6, 3000);
         sceneAt(14, 7, 4000);
         check(frames.live(BattleCaptureState.buildTelemetrySnapshot())
@@ -473,6 +521,7 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.noteGameConnectionClosed();
         BattleCaptureState.TelemetrySnapshot end = BattleCaptureState.buildTelemetrySnapshot();
         check(end.confirmedExit() && "end".equals(end.phase) && !frames.live(end), "formal close ends the archived match");
+        checkLivePresence("NORMAL", false);
         BattleCaptureState.setStatus(false, "idle", "");
         BattleCaptureState.resetMatch();
     }
@@ -556,6 +605,7 @@ public final class VpnCodecAndWireTest {
         testShopSnapshotDelivery();
         testOverlayMatchExit();
         testFlyingWaveAlert();
+        testCaptureRestart();
         testOverlayPresence();
         // 1. PacketCodec IPv4 + TCP (含 MSS 选项) 与 UDP 往返校验
         int clientIp = (10 << 24) | (215 << 16) | (173 << 8) | 1;
@@ -1272,6 +1322,11 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.accept(singleFrame(1, wrapFrame(310, bytes.toByteArray())), now);
     }
 
+    private static boolean matchesLiveReport(org.json.JSONObject live, org.json.JSONObject report, boolean active) {
+        return !report.has("overlayPresence") && !report.has("inActiveMatch") && !report.has("sessionFresh")
+                && live.similar(report.put("overlayPresence", "NORMAL").put("inActiveMatch", active).put("sessionFresh", true));
+    }
+
     private static void testLivePollCache() throws Exception {
         BattleCaptureState.resetMatch();
         BattleCaptureState.setStatus(true, "running", "capture");
@@ -1279,7 +1334,7 @@ public final class VpnCodecAndWireTest {
         runtimeAt(2, 3, 1, 1001);
         String first = BattleCaptureState.jsonForLivePoll(1001);
         org.json.JSONObject baseline = new org.json.JSONObject(first);
-        check(baseline.similar(snapshot()), "live polling and full report agree before prep trace");
+        check(matchesLiveReport(baseline, snapshot(), true), "live polling and full report agree before prep trace");
         long version = BattleCaptureState.getStateVersion();
         for (int i = 0; i < 500; i++) {
             BattleCaptureState.notePacket();
@@ -1291,12 +1346,12 @@ public final class VpnCodecAndWireTest {
         check(full.getInt("packets") == baseline.getInt("packets") + 500
             && full.getInt("messages") == baseline.getInt("messages") + 50, "full export always gets exact counters");
         String counters = BattleCaptureState.jsonForLivePoll(2201);
-        check(new org.json.JSONObject(counters).similar(full), "counter flush retains every business field");
+        check(matchesLiveReport(new org.json.JSONObject(counters), full, true), "counter flush retains every business field");
         check(counters == BattleCaptureState.jsonForLivePoll(5000), "no periodic rebuild when nothing changed");
         BattleCaptureState.notePacket();
         runtimeAt(3, 3, 1, 5001);
         org.json.JSONObject ready = new org.json.JSONObject(BattleCaptureState.jsonForLivePoll(5001));
-        check(ready.getJSONObject("player_game_states").getInt("1") == 3 && ready.similar(snapshot()),
+        check(ready.getJSONObject("player_game_states").getInt("1") == 3 && matchesLiveReport(ready, snapshot(), true),
             "ready state bypasses counter window");
         sceneAt(1, 4, 5002);
         String battle = BattleCaptureState.jsonForLivePoll(5002);
@@ -1315,7 +1370,7 @@ public final class VpnCodecAndWireTest {
         check("prep".equals(new org.json.JSONObject(restarted).getString("phase")), "restart preempts ended cache");
         sceneAt(1, 8, 5005);
         org.json.JSONObject finished = new org.json.JSONObject(BattleCaptureState.jsonForLivePoll(5005));
-        check("end".equals(finished.getString("phase")) && finished.similar(snapshot()), "302 end bypasses live cache");
+        check("end".equals(finished.getString("phase")) && matchesLiveReport(finished, snapshot(), false), "302 end bypasses live cache");
         BattleCaptureState.setStatus(false, "idle", "stopped");
         org.json.JSONObject stopped = new org.json.JSONObject(BattleCaptureState.jsonForLivePoll());
         check(!stopped.getBoolean("running") && "stopped".equals(stopped.getString("message"))

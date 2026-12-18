@@ -92,6 +92,8 @@ final class OverlayVisibilityRules {
 
     // Shop positive anchors
     final int shopMinSlots;
+    final int priceOffsetV31;
+    final int levelContrastMin;
     final int walletGoldMin;
     final int walletDarkMin;
     final int collapseGreyMin;
@@ -165,6 +167,7 @@ final class OverlayVisibilityRules {
         float clockDigitBlueMin,
         float clockAmberMin,
         int shopMinSlots,
+        int priceOffsetV31, int levelContrastMin,
         int walletGoldMin,
         int walletDarkMin,
         int collapseGreyMin,
@@ -238,6 +241,8 @@ final class OverlayVisibilityRules {
         this.clockDigitBlueMin = clockDigitBlueMin;
         this.clockAmberMin = clockAmberMin;
         this.shopMinSlots = shopMinSlots;
+        this.priceOffsetV31 = priceOffsetV31;
+        this.levelContrastMin = levelContrastMin;
         this.walletGoldMin = walletGoldMin;
         this.walletDarkMin = walletDarkMin;
         this.collapseGreyMin = collapseGreyMin;
@@ -275,7 +280,7 @@ final class OverlayVisibilityRules {
             55, 0.45f, 0.58f, 0.52f, 0.80f, 0.76f, 0.45f,
             2, 78, 0.30f, 165, 55, 0.04f, 115, 30, 75, 0.01f,
             130f, 40f, 0.55f, 0.50f, 0.12f, 0.56f, 25, true, 0.08f, 0.35f, 0.10f, 0.25f,
-            3, 2, 36, 88, 4, 104, 9, 14, 20, false,
+            3, 155, 22, 2, 36, 88, 4, 104, 9, 14, 20, false,
             new float[]{576f, 378f, 1344f, 702f},
             new float[]{180f, 16f, 1620f, 140f},
             new float[]{180f, 820f, 1620f, 1040f},
@@ -473,6 +478,8 @@ final class OverlayVisibilityRules {
                 clampFloat(left, "clockAmberMin", d.clockAmberMin, 0.10f, 0.80f),
 
                 clampInt(shop, "minSlots", d.shopMinSlots, 1, 4),
+                clampInt(shop, "priceOffsetV31", d.priceOffsetV31, 120, 195),
+                clampInt(shop, "levelContrastMin", d.levelContrastMin, 10, 80),
                 clampInt(shop, "walletGoldMin", d.walletGoldMin, 1, 30),
                 clampInt(shop, "walletDarkMin", d.walletDarkMin, 12, 120),
                 clampInt(shop, "collapseGreyMin", d.collapseGreyMin, 30, 140),

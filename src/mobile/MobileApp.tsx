@@ -57,6 +57,7 @@ import { OcclusionSettings } from './OcclusionSettings';
 import { OverlayCutoutControls } from './MobileCalibrationPanel';
 import {
   buildAndroidShopTargetsPayload,
+  MobileShopControls,
   MobileShopTargetSheet,
   type AndroidShopTargetsPayload,
 } from './MobileShopTargetSheet';
@@ -83,10 +84,13 @@ import {
   resolveMobileLeakEnemies,
   resolveMobileWaves,
   shouldEmitMobileAutoSync,
+  shouldResetBans,
   useMobileCaptureSync,
+  type MobileCaptureState,
 } from './MobileCapturePanel';
+import { mobileMatchState } from './mobileCaptureMatch';
 import { buildMobileReportMetrics, MobileLeakPills, MobileReportMatrix } from './MobileReportMatrix';
-import { isOverlayRuntime, parseOverlayExpandEvent, readBestNativeLiveRound, useRoundScannerSync, type RoundSyncProgress } from './RoundSync';
+import { isOverlayRuntime, parseOverlayExpandEvent, readBestNativeLiveRound, resetRoundSync, useRoundScannerSync, type RoundSyncProgress } from './RoundSync';
 import { StrategyBadge } from '../components/StrategyBadge';
 import { OperatorAvatar } from '../components/OperatorAvatar';
 import { summarizeBlockedReasons } from '../components/guidePresentation';
@@ -234,7 +238,6 @@ interface PrtsOverlayHudV2Bridge extends AndroidHudBridge {
   setHudTheme?(theme: DesktopThemeId): void;
   setHudFontScale?(scale: FontScaleId): void;
   toggleWidePanel?(): boolean;
-  cyclePanelAlpha?(): number;
   toggleLegacyBall?(): boolean;
   collapseDrawer?(): void;
   stopOverlay?(): void;
@@ -321,6 +324,20 @@ function buildCompSearchIndex(comp: MetaCompGuide): string {
 
 export { readBestNativeLiveRound };
 
+export function resetConfirmation(cap: MobileCaptureState | null, supported: boolean) {
+  if (shouldResetBans(cap, supported)) return {
+    mode: 'reset_all', title: '重置阵容与 Ban 位？',
+    message: '将清除当前已选阵容、跟打打卡及 Ban 位，恢复全新选阵状态；不影响历史战报、收藏与个人设置。',
+  } as const;
+  const active = cap && mobileMatchState(cap) === 'active';
+  return {
+    mode: active ? 'keep_active' : 'keep_uncertain', title: '重置当前阵容？',
+    message: active
+      ? '将清除当前已选阵容及本套跟打打卡。检测到当前仍在对局中，将保留本局 Ban 位，不影响历史战报、收藏与个人设置。'
+      : '将清除当前已选阵容及本套跟打打卡。当前处于选禁中或对局状态待确认，为防误清将保留当前 Ban 位，不影响历史战报、收藏与个人设置。',
+  } as const;
+}
+
 function loadMobileImportedComps(): MetaCompGuide[] {
   try {
     const raw = localStorage.getItem(MOBILE_IMPORTED_COMPS_KEY);
@@ -386,6 +403,7 @@ export default function MobileApp(props: MobileAppProps) {
   const [ovPickerOpen, setOvPickerOpen] = useState(() => Boolean(props?.initialOvPickerOpen));
   const [ovPickerPool, setOvPickerPool] = useState<PlanPoolTab>(() => props?.initialOvPickerPool ?? 's1');
   const [ovPickerQuery, setOvPickerQuery] = useState('');
+  const [confirmReset, setConfirmReset] = useState<ReturnType<typeof resetConfirmation> | null>(null);
   const ovSearchInputRef = useRef<HTMLInputElement>(null);
   const handleSelectTheme = useCallback((next: DesktopThemeId) => {
     const applied = applyDesktopTheme(next);
@@ -735,6 +753,7 @@ export default function MobileApp(props: MobileAppProps) {
     if (session.bans.bannedOperators.length === 0) setOpBanExpanded(false);
   }, [session.bans.bannedOperators.length]);
   useEscapeLayer(ovPickerOpen, ESCAPE_PRIORITY.POPOVER, () => setOvPickerOpen(false));
+  useEscapeLayer(confirmReset !== null, ESCAPE_PRIORITY.MODAL, () => setConfirmReset(null));
   useEscapeLayer(Boolean(image), ESCAPE_PRIORITY.LIGHTBOX, () => setImage(null));
   useEscapeLayer(sysMenuOpen, ESCAPE_PRIORITY.MODAL, () => setSysMenuOpen(false));
   useEscapeLayer(shareModalOpen, ESCAPE_PRIORITY.MODAL, () => setShareModalOpen(false));
@@ -742,11 +761,15 @@ export default function MobileApp(props: MobileAppProps) {
   useEscapeLayer(help, ESCAPE_PRIORITY.MODAL, () => setHelp(false));
   const toggleFavorite = useCallback((id: string) => setFavorites(prev => toggleFavoriteId(prev, id)), []);
   const manualRound = useCallback((value: number) => {
+    roundSyncProgress.current.blockOverlayRound = false;
     window.PRTSRound?.pause();
     dispatch({ type: 'round', round: value });
   }, []);
   const openImage = useCallback((url: string, title: string) => { setZoom(100); setImage({ url, title }); }, []);
-  const handleGuideRound = useCallback((value: number) => dispatch({ type: 'round', round: value }), []);
+  const handleGuideRound = useCallback((value: number) => {
+    roundSyncProgress.current.blockOverlayRound = false;
+    dispatch({ type: 'round', round: value });
+  }, []);
   const handleRoundSync = useCallback((nextRound: number) => dispatch({ type: 'round', round: nextRound }), []);
   const handleToggleOwned = useCallback((name: string) => {
     if (!compIdRef.current) return;
@@ -758,13 +781,9 @@ export default function MobileApp(props: MobileAppProps) {
   }, []);
   const handleGuideBack = useCallback(() => dispatch({ type: 'step', step: 'plans' }), []);
   const handleRequireAuth = useCallback((hint?: string) => setAuthModalState({ open: true, hint }), []);
-  const resetRoundSync = useCallback(() => {
-    window.PRTSRound?.stop();
-    roundSyncProgress.current = { id: '', handled: '', synchronized: false, pending: null };
-  }, []);
   const applyScan = useCallback((scan: CovenantScan) => {
     if (scan.status === 'ready') {
-      resetRoundSync();
+      resetRoundSync(roundSyncProgress, false);
       setHelp(false);
       setImage(null);
       if (overlay) {
@@ -774,21 +793,35 @@ export default function MobileApp(props: MobileAppProps) {
     }
     dispatch({ type: 'applyScan', scan });
     setCorrecting(false);
-  }, [overlay, resetRoundSync]);
-  useCovenantScanner(session.scanId, applyScan, overlay ? ovPickerOpen : session.step === 'ban');
-  const roundSync = useRoundScannerSync(round, roundSyncProgress, handleRoundSync, Boolean(comp), comp?.id ?? null);
+  }, [overlay]);
+  const scanner = useCovenantScanner(session.scanId, applyScan, overlay ? ovPickerOpen : session.step === 'ban', session.ignoredScanId);
+  const handleCaptureSync = useCallback((data: {
+    matchSerial: number;
+    bansConfirmed: boolean;
+    bannedCovenants: string[];
+    bannedOperators?: string[];
+    round: number;
+  }) => {
+    roundSyncProgress.current.blockOverlayRound = false;
+    dispatch({ type: 'applyCaptureSync', ...data });
+  }, []);
+  const captureSync = useMobileCaptureSync(handleCaptureSync);
+  const roundSync = useRoundScannerSync(round, roundSyncProgress, handleRoundSync, Boolean(comp), comp?.id, captureSync.capture);
   useEffect(() => {
     if (bootRoundCaughtUpRef.current || !comp) return;
     bootRoundCaughtUpRef.current = true;
     if (round === 1) {
-      const nativeR = readBestNativeLiveRound();
+      const nativeR = readBestNativeLiveRound(undefined, roundSyncProgress.current);
       if (nativeR !== null && nativeR > 1 && nativeR <= 15) {
         dispatch({ type: 'round', round: nativeR });
       }
     }
   }, [comp, round]);
   const stripPayload = useMemo(() => {
-    if (!comp) return null;
+    if (!comp) return {
+      round: 0, tier: 0, prevTier: 0, title: '', grabHint: '', progressText: '',
+      banWarning: '', fallbackAdvice: '', action: '',
+    };
     const pace = getRecommendedPaceForRound(comp, round);
     const prevTier = round > 1 ? getRecommendedPaceForRound(comp, round - 1).recommendedTier : pace.recommendedTier;
     const phases = comp.phases?.length ? comp.phases : [];
@@ -840,7 +873,6 @@ export default function MobileApp(props: MobileAppProps) {
     };
   }, [comp, round, ownedMapForComp, session.bans]);
   useEffect(() => {
-    if (!stripPayload) return;
     if (!(overlay || (typeof document !== 'undefined' && !document.hidden))) return;
     if (window.PRTSOverlay?.updateStripV2) {
       window.PRTSOverlay.updateStripV2(
@@ -867,17 +899,7 @@ export default function MobileApp(props: MobileAppProps) {
       window.PRTSOverlay?.updateStrip?.(stripPayload.round, stripPayload.title, stripPayload.action);
     }
   }, [overlay, stripPayload]);
-  const handleCaptureSync = useCallback((data: {
-    matchSerial: number;
-    bansConfirmed: boolean;
-    bannedCovenants: string[];
-    bannedOperators?: string[];
-    round: number;
-  }) => {
-    dispatch({ type: 'applyCaptureSync', ...data });
-  }, []);
   const lanHost = useMobileLanHost();
-  const captureSync = useMobileCaptureSync(handleCaptureSync);
   const liveShopLevel = useMemo(() => {
     const cap = captureSync.capture;
     if (!cap) return null;
@@ -985,11 +1007,10 @@ export default function MobileApp(props: MobileAppProps) {
   }, [captureSync.capture]);
   useEffect(() => {
     if (!lanHost.hostState?.enabled) return;
-    const activeGuideComp = comp || banPreviewPool[0]?.comp || s1Pool[0]?.comp;
     const activeGuideRound = comp ? round : (session.liveRound || session.captureRound || 1);
-    const pace = activeGuideComp ? getRecommendedPaceForRound(activeGuideComp, activeGuideRound) : null;
+    const pace = comp ? getRecommendedPaceForRound(comp, activeGuideRound) : null;
     const rawPaceTip = pace
-      ? `推荐 ${pace.recommendedTier} 本 · ${pace.currentAction || activeGuideComp.strategistTip}`
+      ? `推荐 ${pace.recommendedTier} 本 · ${pace.currentAction || comp?.strategistTip}`
       : '';
     const paceTip = rawPaceTip.replace(/(?:【推导】|\[推导\]|（推导）|\(推导\))\s*/g, '').trim();
     lanHost.syncGuide({
@@ -1007,7 +1028,6 @@ export default function MobileApp(props: MobileAppProps) {
     session.captureRound,
     comp,
     round,
-    available,
   ]);
   useEffect(() => {
     writeMobileUiState({
@@ -1083,12 +1103,13 @@ export default function MobileApp(props: MobileAppProps) {
       roundSyncProgress.current.synchronized = false;
       roundSyncProgress.current.handled = '';
       roundSyncProgress.current.pending = null;
-      if (parsed.manualStepped && parsed.round !== null) {
+      if (compIdRef.current && parsed.manualStepped && parsed.round !== null) {
+        roundSyncProgress.current.blockOverlayRound = false;
         lastManualStepAtRef.current = Date.now();
         window.PRTSRound?.pause();
         dispatch({ type: 'round', round: parsed.round });
-      } else {
-        const bestRound = readBestNativeLiveRound(parsed.round ?? detail);
+      } else if (compIdRef.current) {
+        const bestRound = readBestNativeLiveRound(parsed.round ?? detail, roundSyncProgress.current);
         if (bestRound !== null && bestRound >= 1) {
           dispatch({ type: 'round', round: bestRound });
         }
@@ -1118,8 +1139,10 @@ export default function MobileApp(props: MobileAppProps) {
       }
     };
     const onStripRound = (ev: Event) => {
+      if (!compIdRef.current) return;
       const next = Number((ev as CustomEvent).detail);
       if (!Number.isFinite(next) || next < 1 || next > 15) return;
+      roundSyncProgress.current.blockOverlayRound = false;
       lastManualStepAtRef.current = Date.now();
       const targetRound = Math.trunc(next);
       try {
@@ -1163,14 +1186,6 @@ export default function MobileApp(props: MobileAppProps) {
     const next = Boolean(bridge.toggleWidePanel());
     setHudPrefs(prev => ({ ...prev, widePanel: next }));
   };
-  const handleCycleAlpha = () => {
-    const bridge = getOverlayBridge();
-    if (!bridge?.cyclePanelAlpha) return;
-    const pct = bridge.cyclePanelAlpha();
-    if (typeof pct === 'number' && Number.isFinite(pct)) {
-      setHudPrefs(prev => ({ ...prev, alphaPct: pct, alphaIndex: pct <= 75 ? 2 : pct <= 90 ? 1 : 0 }));
-    }
-  };
   const handleToggleLegacyBall = () => {
     const bridge = getOverlayBridge();
     if (!bridge?.toggleLegacyBall) return;
@@ -1209,6 +1224,22 @@ export default function MobileApp(props: MobileAppProps) {
     setOvPickerQuery('');
     setOvTab('round');
   };
+  const handleReset = (confirmed: boolean) => {
+    const latest = captureSync.supported ? captureSync.poll(true) : captureSync.capture;
+    const next = resetConfirmation(latest, captureSync.supported);
+    // 对话框打开期间可能进局或离局，范围改变时必须重新确认。
+    if (!confirmed || confirmReset?.mode !== next.mode) {
+      setConfirmReset(next);
+      return;
+    }
+    const resetBans = next.mode === 'reset_all';
+    resetRoundSync(roundSyncProgress, resetBans);
+    dispatch({ type: 'resetComp', resetBans, ignoredScanId: scanner.scan?.id });
+    setConfirmReset(null);
+    setOvPickerOpen(false);
+    setOvPickerQuery('');
+    setOvTab('round');
+  };
 
   const renderOverlayTelemBody = () => {
     const cap = captureSync.capture;
@@ -1232,7 +1263,7 @@ export default function MobileApp(props: MobileAppProps) {
         {hasNativeHudV2 && (
           <div className="m-ov-companion-ctrl" aria-label="左侧 4 队友伴生条控制">
             <div className="m-ov-comp-ctrl-group">
-              <span>左标</span>
+              <span>左侧信息</span>
               {HUD_LEFT_MODE_OPTIONS.map(opt => (
                 <button
                   key={opt.id}
@@ -1373,39 +1404,24 @@ export default function MobileApp(props: MobileAppProps) {
             <span className="m-ov-comp-title">{comp ? comp.title : '选择本局阵容'}</span>
             <span className="m-ov-comp-swap">{ovPickerOpen ? '返回跟打' : '⇄ 换阵'}</span>
           </button>
-
+          <button
+            type="button"
+            className="m-ov-tool-btn m-ov-reset"
+            disabled={!session.compId && (!banCount || !shouldResetBans(captureSync.capture, captureSync.supported))}
+            onClick={() => handleReset(false)}
+          >重置</button>
           <div className="m-ov-tools">
-            <button
-              type="button"
-              className={`m-ov-tool-btn is-shop${hudPrefs.shopHighlight ? ' is-active' : ''}`}
-              aria-label="打开商店描框目标库（自定义抓牌、装备与凑盟约）"
-              title="商店描框库（自由选牌 / 装备 / 凑盟约）"
-              onClick={() => setShopTargetSheet('targets')}
-            >
-              <Crosshair size={12} aria-hidden="true" />
-              <span>描框</span>
-            </button>
-            {hasNativeHudV2 && (
-              <>
-                {isLandscapeViewport && (
-                  <button
-                    type="button"
-                    className={`m-ov-tool-btn${hudPrefs.widePanel ? ' is-active' : ''}`}
-                    title="切换侧边抽屉宽度（窄窗 / 宽窗）"
-                    onClick={handleToggleWidePanel}
-                  >
-                    {hudPrefs.widePanel ? '窄窗' : '宽窗'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="m-ov-tool-btn"
-                  title="循环切换抽屉透明度（100% / 86% / 72%）"
-                  onClick={handleCycleAlpha}
-                >
-                  {hudPrefs.alphaPct}%
-                </button>
-              </>
+            <MobileShopControls enabled={hudPrefs.shopHighlight} onToggle={handleSetShopHighlightEnabled}
+              onOpen={() => setShopTargetSheet('targets')} />
+            {hasNativeHudV2 && isLandscapeViewport && (
+              <button
+                type="button"
+                className={`m-ov-tool-btn${hudPrefs.widePanel ? ' is-active' : ''}`}
+                title="切换侧边抽屉宽度（窄窗 / 宽窗）"
+                onClick={handleToggleWidePanel}
+              >
+                {hudPrefs.widePanel ? '窄窗' : '宽窗'}
+              </button>
             )}
             <button
               type="button"
@@ -1428,6 +1444,20 @@ export default function MobileApp(props: MobileAppProps) {
             )}
           </div>
         </header>
+
+        {confirmReset && (
+          <div className="m-modal-backdrop" onClick={() => setConfirmReset(null)}>
+            <section className="m-confirm m-ov-reset-confirm" role="dialog" aria-modal="true"
+              aria-labelledby="reset-comp-title" aria-describedby="reset-comp-message" onClick={e => e.stopPropagation()}>
+              <h2 id="reset-comp-title">{confirmReset.title}</h2>
+              <p id="reset-comp-message">{confirmReset.message}</p>
+              <div className="m-two-buttons">
+                <button type="button" className="m-secondary" onClick={() => setConfirmReset(null)}>取消</button>
+                <button type="button" className="m-primary" onClick={() => handleReset(true)}>确认重置</button>
+              </div>
+            </section>
+          </div>
+        )}
 
         {showOvCaptureBanner && (() => {
           const capErr = captureSync.capture?.status === 'error' ? captureSync.capture.message : '';
@@ -2318,7 +2348,7 @@ export default function MobileApp(props: MobileAppProps) {
             </>
           )}
         </section>
-        {banCount > 0 && <button className="m-text-button" onClick={() => { window.PRTSScan?.reset(); dispatch({ type: 'clearBans' }); }}>清空 Ban 选择</button>}
+        {banCount > 0 && <button className="m-text-button" onClick={() => dispatch({ type: 'clearBans', ignoredScanId: scanner.scan?.id })}>清空 Ban 选择</button>}
       </div>
     </dialog>
     {help && <div className="m-modal-backdrop" onClick={() => setHelp(false)}><section className="m-confirm" role="dialog" aria-modal="true" aria-label="使用帮助" onClick={e => e.stopPropagation()}><button className="m-icon-button m-close" aria-label="关闭帮助" onClick={() => setHelp(false)}><X size={18} /></button><h2>识别 → 选方案 → 跟进</h2><p><b>本机实时抓包（免 Root）</b>：开启后仅旁路解析明日方舟对局 TCP 帧，自动同步本局 Ban、回合、<b>下回合出怪种类</b>与<b>实时漏怪/协防兜底数</b>（与系统梯子/加速器互斥，建议进局前开启，不点开启则保持纯离线模式）。</p><p><b>悬浮入口与自动同步</b>：进游默认显示顶栏与左侧 4 席伴生条，点顶栏「收球」缩为迷你悬浮球；单击悬浮球展开顶栏，点顶栏展开侧边抽屉，切回桌面自动收球；开启本机抓包后自动同步禁选、回合、左框与商店描框。</p><p><b>核心打卡与分享码</b>：点击干员角标打卡（<b>✓ 已到手 / ★ 已精锐</b>）同步缺卡清单；支持一键导入 <b>PRTS#</b> 超短分享码直达跟打；常用阵容可点星标收藏置顶。</p></section></div>}

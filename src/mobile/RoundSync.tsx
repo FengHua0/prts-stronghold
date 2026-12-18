@@ -2,6 +2,8 @@
 import { usePanelVisible } from './usePanelVisible';
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { ScanLine, X } from 'lucide-react';
+import { mobileMatchState } from './mobileCaptureMatch';
+import type { MobileCaptureState } from './MobileCapturePanel';
 
 interface RoundScan {
   id: string; status: 'idle' | 'permission' | 'capturing' | 'calibrating' | 'scanning' | 'paused' | 'stopped' | 'error';
@@ -15,7 +17,20 @@ declare global {
   } }
 }
 
-export interface RoundSyncProgress { id: string; handled: string; synchronized: boolean; pending: number | null }
+export interface RoundSyncProgress {
+  id: string; handled: string; synchronized: boolean; pending: number | null;
+  blockOverlayRound?: boolean;
+  stoppedScanId?: string;
+}
+
+export function resetRoundSync(progress: RefObject<RoundSyncProgress>, blockOverlayRound: boolean) {
+  window.PRTSRound?.stop();
+  // 原生 stop 异步执行，旧一轮识别结果可能还在返回途中。
+  progress.current = {
+    id: '', handled: '', synchronized: false, pending: null, blockOverlayRound,
+    stoppedScanId: progress.current.id || progress.current.stoppedScanId,
+  };
+}
 
 export interface ParsedOverlayExpandEvent {
   round: number | null;
@@ -60,7 +75,7 @@ export function parseOverlayExpandEvent(detail: unknown): ParsedOverlayExpandEve
   return { round, manualStepped, stripTab, hasComp };
 }
 
-export function readBestNativeLiveRound(eventDetail?: unknown): number | null {
+export function readBestNativeLiveRound(eventDetail?: unknown, progress?: RoundSyncProgress): number | null {
   if (typeof window === 'undefined') return null;
   const candidates: number[] = [];
   const pushValid = (raw: unknown) => {
@@ -74,27 +89,25 @@ export function readBestNativeLiveRound(eventDetail?: unknown): number | null {
       if (r >= 1 && r <= 15) candidates.push(r);
     }
   };
-  const parsedDetail = parseOverlayExpandEvent(eventDetail);
-  if (parsedDetail.round !== null) candidates.push(parsedDetail.round);
-  try {
-    pushValid(window.PRTSOverlay?.getCurrentRound?.());
-  } catch {}
-  try {
-    const rawCap = window.PRTSCapture?.getState?.();
-    if (rawCap) {
-      const cap = JSON.parse(rawCap) as { running?: boolean; round?: number; phase?: string };
-      // 局末展开事件和悬浮条仍可能携带同一局的末回合。
-      if (cap?.running && cap.phase === 'end') return null;
-      if (cap?.running && typeof cap.round === 'number' && cap.round >= 1) {
-        pushValid(cap.round);
-      }
+  if (window.PRTSCapture) {
+    try {
+      const cap = JSON.parse(window.PRTSCapture.getState()) as MobileCaptureState;
+      // 旧展开事件和丝带可能仍是上局末回合；停抓后只采信独立的回合识别。
+      if (cap.running) return mobileMatchState(cap) === 'active' && cap.round >= 1 && cap.round <= 15 ? cap.round : null;
+    } catch {
+      return null;
     }
-  } catch {}
+  } else if (!progress?.blockOverlayRound) {
+    pushValid(parseOverlayExpandEvent(eventDetail).round);
+    try {
+      pushValid(window.PRTSOverlay?.getCurrentRound?.());
+    } catch {}
+  }
   try {
     const rawRound = window.PRTSRound?.getState?.();
     if (rawRound) {
-      const scan = JSON.parse(rawRound) as { status?: string; round?: number };
-      if (scan?.status === 'scanning' && typeof scan.round === 'number' && scan.round >= 1) {
+      const scan = JSON.parse(rawRound) as RoundScan;
+      if (scan?.status === 'scanning' && !(progress?.stoppedScanId && progress.stoppedScanId === scan.id)) {
         pushValid(scan.round);
       }
     }
@@ -119,12 +132,34 @@ export interface RoundScannerController {
   close(): void;
 }
 
+export function takeScannedRound(progress: RoundSyncProgress, scan: RoundScan, round: number, capture?: MobileCaptureState | null) {
+  if (progress.id !== scan.id) {
+    progress.id = scan.id;
+    progress.handled = '';
+    progress.synchronized = false;
+    progress.pending = null;
+  }
+  if (scan.status !== 'scanning' || scan.round < 1 || scan.round > 15 || scan.id === progress.stoppedScanId
+      || (capture && capture.round >= 1 && mobileMatchState(capture) === 'active')) {
+    progress.pending = null;
+    return null;
+  }
+  const token = `${scan.id}:${scan.sequence}`;
+  if (progress.handled === token) return null;
+  progress.handled = token;
+  const auto = !progress.synchronized || scan.round === round || scan.round === round + 1;
+  progress.synchronized = true;
+  progress.pending = auto ? null : scan.round;
+  return auto ? scan.round : null;
+}
+
 export function useRoundScannerSync(
   round: number,
   progress: RefObject<RoundSyncProgress>,
   onRound: (round: number) => void,
   enabled = true,
   compId?: string | null,
+  capture?: MobileCaptureState | null,
 ): RoundScannerController {
   const [scan, setScan] = useState<RoundScan | null>(null);
   const [preview, setPreview] = useState('');
@@ -143,7 +178,12 @@ export function useRoundScannerSync(
   const overlayRuntime = isOverlayRuntime();
 
   useEffect(() => {
-    if (!native || !enabled) return;
+    if (!enabled) {
+      lastRawRef.current = '';
+      setScan(null);
+      return;
+    }
+    if (!native) return;
     const poll = (force = false) => {
       if (!force && !overlayRuntime && typeof document !== 'undefined' && document.hidden) return;
       try {
@@ -202,26 +242,10 @@ export function useRoundScannerSync(
       setPending(null);
     }
     if (!enabled || !scan) return;
-    if (progress.current.id !== scan.id) {
-      progress.current = { id: scan.id, handled: '', synchronized: false, pending: null };
-      setPending(null);
-    }
-    if (scan.status === 'paused' || scan.status === 'stopped' || scan.status === 'idle') {
-      setPending(null);
-      return;
-    }
-    if (scan.status !== 'scanning' || scan.round < 1 || scan.round > 15) return;
-    const token = `${scan.id}:${scan.sequence}`;
-    if (progress.current.handled === token) return;
-    progress.current.handled = token;
-    if (!progress.current.synchronized || scan.round === round || scan.round === round + 1) {
-      onRoundRef.current(scan.round);
-      setPending(null);
-    } else {
-      setPending(scan.round);
-    }
-    progress.current.synchronized = true;
-  }, [compId, enabled, progress, round, scan, setPending]);
+    const next = takeScannedRound(progress.current, scan, round, capture);
+    updatePending(progress.current.pending);
+    if (next !== null) onRoundRef.current(next);
+  }, [capture, compId, enabled, progress, round, scan, setPending]);
 
   const close = useCallback(() => {
     native?.stop();

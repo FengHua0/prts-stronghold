@@ -136,13 +136,13 @@ public final class OverlayOcclusionTest {
         OverlayOcclusion gate = new OverlayOcclusion(31);
         check(gate.remaining(0) == -1 && !gate.begin(0), "no idle shots");
         gate.touch(0);
-        check(gate.remaining(0) == 120 && !gate.begin(119), "fast first shot");
-        shot(gate, 120, OverlayOcclusion.CLEAR);
-        check(!gate.begin(479) && gate.remaining(479) == 1, "360 ms floor");
-        shot(gate, 480, OverlayOcclusion.CLEAR);
+        check(gate.remaining(0) == 60 && !gate.begin(59), "fast first shot");
+        shot(gate, 60, OverlayOcclusion.CLEAR);
+        check(!gate.begin(419) && gate.remaining(419) == 1, "360 ms floor");
+        shot(gate, 420, OverlayOcclusion.CLEAR);
         check(gate.remaining(2000) == -1, "stable clear has no third shot");
         gate.touch(500);
-        check(!gate.begin(839), "throttle spans taps");
+        check(!gate.begin(779), "throttle spans taps");
         shot(gate, 840, OverlayOcclusion.CLEAR);
         shot(gate, 1200, OverlayOcclusion.BOTH);
         check(!gate.leftHidden() && gate.remaining(1205) == 355, "animation split requests deciding frame");
@@ -181,6 +181,59 @@ public final class OverlayOcclusionTest {
         check(gate.remaining(8100) == -1 && !gate.leftHidden(), "protected frames stop without a vote");
     }
 
+    private static void testFastHideAndStableRestore() {
+        for (int sdk : new int[]{30, 31}) {
+            OverlayOcclusion gate = new OverlayOcclusion(sdk);
+            long second = sdk == 30 ? 1110 : 420;
+            gate.touch(0);
+            for (int t = 5; t < 60; t += 5) gate.touch(t);
+            shot(gate, 60, OverlayOcclusion.HARD_BOTH);
+            check(gate.leftHidden() && gate.shopHidden(), "first hard sample covers a 576ms popup");
+            for (int t = 85; t < second; t += 35) gate.touch(t);
+            check(gate.remaining(second - 1) == 1, "tap burst preserves confirmation time on " + sdk);
+            shot(gate, second, OverlayOcclusion.CLEAR);
+            check(gate.leftHidden() && gate.shopHidden(), "one clear cannot restore either bit");
+            shot(gate, second + (sdk == 30 ? 1050 : 360), OverlayOcclusion.SHOP);
+            check(!gate.leftHidden() && gate.shopHidden(), "return from modal to closed board only restores left");
+            gate.observe(OverlayOcclusion.HARD_LEFT);
+            check(gate.leftHidden() && gate.shopHidden(), "hard detail cannot clear a closed shop in one frame");
+            gate.observe(OverlayOcclusion.SHOP);
+            gate.observe(OverlayOcclusion.SHOP);
+            check(!gate.leftHidden() && gate.shopHidden(), "transition followed by empty board stays closed");
+            gate.observe(OverlayOcclusion.CLEAR);
+            check(gate.shopHidden(), "actual shelf still needs two votes");
+            gate.observe(OverlayOcclusion.CLEAR);
+            check(!gate.shopHidden(), "confirmed shelf opens");
+            gate.reset();
+            check(!gate.observe(OverlayOcclusion.UNKNOWN) && !gate.observe(OverlayOcclusion.SHOP)
+                    && !gate.shopHidden(), "unknown and weak miss never fast-hide");
+            check(gate.observe(OverlayOcclusion.HARD_LEFT) && gate.leftHidden() && !gate.shopHidden(),
+                    "detail with a shelf only fast-hides left");
+        }
+    }
+
+    private static void testReviewRestore() {
+        for (int sdk : new int[]{30, 31}) {
+            long interval = sdk == 30 ? 1050 : 360;
+            for (int last : new int[]{OverlayOcclusion.CLEAR, OverlayOcclusion.BOTH, OverlayOcclusion.UNKNOWN}) {
+                OverlayOcclusion gate = new OverlayOcclusion(sdk);
+                gate.review(0);
+                shot(gate, 60, OverlayOcclusion.CLEAR);
+                shot(gate, 60 + interval, OverlayOcclusion.HARD_BOTH);
+                shot(gate, 60 + 2 * interval, OverlayOcclusion.CLEAR);
+                long restore = 60 + 3 * interval;
+                check(gate.leftHidden() && gate.shopState() == OverlayOcclusion.ShopState.CLOSED
+                        && gate.remaining(restore - 1) == 1 && !gate.begin(restore - 1),
+                        "one clear after hard cover needs a rate-limited restore on " + sdk);
+                shot(gate, restore, last);
+                boolean clear = last == OverlayOcclusion.CLEAR;
+                check(gate.leftHidden() == !clear && gate.shopState() == (clear
+                        ? OverlayOcclusion.ShopState.OPEN : OverlayOcclusion.ShopState.CLOSED)
+                        && gate.remaining(restore + 5) == -1, "review stops after restore " + last + " on " + sdk);
+            }
+        }
+    }
+
     private static void testRateLimit() {
         OverlayOcclusion api30 = new OverlayOcclusion(30);
         api30.touch(0);
@@ -207,6 +260,8 @@ public final class OverlayOcclusionTest {
         testAuthorization();
         testMasks();
         testTouchWindow();
+        testFastHideAndStableRestore();
+        testReviewRestore();
         testLongDrag();
         testRateLimit();
         ByteBuffer blank = ByteBuffer.allocate(640 * 360 * 4);

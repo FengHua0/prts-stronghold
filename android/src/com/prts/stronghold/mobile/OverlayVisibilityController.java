@@ -214,7 +214,11 @@ final class OverlayVisibilityController {
         lastEvaluatedAtMs = Math.max(lastEvaluatedAtMs, nowMs);
         lastVerdict = verdict;
 
-        if (verdict.globalVeto) {
+        if ("settlement_banner".equals(verdict.vetoReason)) {
+            // 普通回合横幅冻结左栏原态，不主动恢复已被详情遮挡的左栏。
+            resetStreaks();
+            shopVisible = false;
+        } else if (verdict.globalVeto) {
             leftShowStreak = 0;
             shopShowStreak = 0;
             modalVetoStreak++;
@@ -330,14 +334,14 @@ final class OverlayVisibilityController {
     synchronized String leftStatus(OverlayVisibilityRules rules) {
         if (!rules.enabled) return "已暂停";
         switch (state) {
-            case IDLE: return rules.requireVisualAnchorWhenIdle ? "已避让" : "藏左";
-            case AUTH_LOST: return rules.safeDegradeOnAuthLost ? "已避让" : "藏左";
-            case STALLED: return rules.safeDegradeOnFrameStall ? "恢复中" : "藏左";
+            case IDLE: return rules.requireVisualAnchorWhenIdle ? "自动避让中" : "隐藏左栏";
+            case AUTH_LOST: return rules.safeDegradeOnAuthLost ? "自动避让中" : "隐藏左栏";
+            case STALLED: return rules.safeDegradeOnFrameStall ? "恢复中" : "隐藏左栏";
             case BACKGROUNDED: return "后台";
             default:
-                if (leftVisible) return "藏左";
+                if (leftVisible) return "隐藏左栏";
                 if (lastVerdict == null || lastVerdict.leftAllowed) return "识别中";
-                return lastVerdict.globalVeto || "board_occluded".equals(lastVerdict.leftReason) ? "已避让" : "待确认";
+                return lastVerdict.globalVeto || "board_occluded".equals(lastVerdict.leftReason) ? "自动避让中" : "待确认";
         }
     }
 

@@ -70,7 +70,7 @@
 }
 .mlite-root .mlite-brand {
   flex: 1 1 auto;
-  min-width: 0;
+  min-width: min-content;
 }
 .mlite-root .mlite-brand-chip {
   flex: none;
@@ -81,8 +81,12 @@
 }
 .mlite-root .mlite-topbar-actions {
   gap: 5px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
 }
+.mlite-topbar-actions .m-shop-split > button { min-height: 36px; }
 .mlite-root .mlite-update-label-short {
   display: none;
 }
@@ -103,7 +107,7 @@
   background: rgba(220, 38, 38, 0.34);
   color: #ffffff;
 }
-@media (max-width: 440px) {
+@media (max-width: 540px) {
   .mlite-root .mlite-topbar {
     padding: calc(4px + var(--m-workbar-inset, env(safe-area-inset-top, 0px))) max(6px, env(safe-area-inset-right, 0px)) 4px max(6px, env(safe-area-inset-left, 0px));
     gap: 4px;
@@ -114,11 +118,10 @@
   .mlite-root .mlite-brand-chip {
     padding: 1px 4px;
     font-size: 10px;
-    letter-spacing: 0.04em;
+    letter-spacing: 0;
   }
   .mlite-root .mlite-brand-name {
-    font-size: 12px;
-    letter-spacing: 0;
+    display: none;
   }
   .mlite-root .mlite-topbar-actions {
     gap: 3px;
@@ -146,6 +149,9 @@
     width: 5px;
     height: 5px;
   }
+}
+@media (max-width: 389px) {
+  .mlite-root .mlite-top-btn { padding-inline: 2px; gap: 2px; }
 }
 .mlite-root .m-capture-bar {
   padding: 6px 9px;

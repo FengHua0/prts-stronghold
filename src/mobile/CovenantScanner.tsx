@@ -9,6 +9,7 @@ export function useCovenantScanner(
   appliedId: string | undefined,
   onApply: (scan: CovenantScan) => void,
   active = true,
+  ignoredId?: string,
 ) {
   const [scan, setScan] = useState<CovenantScan | null>(null);
   const [error, setError] = useState('');
@@ -42,12 +43,12 @@ export function useCovenantScanner(
     const poll = (force = false) => {
       if (!force && !overlayRuntime && typeof document !== 'undefined' && document.hidden) return;
       const result = read(force);
-      if (result?.status === 'ready' && result.id && result.id !== appliedId) onApply(result);
+      if (result?.status === 'ready' && result.id && result.id !== appliedId && result.id !== ignoredId) onApply(result);
     };
     poll(false);
     const timer = window.setInterval(() => poll(false), pollIntervalMs);
     return () => window.clearInterval(timer);
-  }, [native, read, appliedId, onApply, shouldPoll, overlayRuntime, pollIntervalMs, visible]);
+  }, [native, read, appliedId, ignoredId, onApply, shouldPoll, overlayRuntime, pollIntervalMs, visible]);
   const control = (action: 'start' | 'stop') => {
     try { setError(''); native?.[action](); read(true); }
     catch { setError('识别操作未完成，请重试。'); }

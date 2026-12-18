@@ -5,8 +5,11 @@ import java.util.Locale;
 /** 主线程上的有界事件窗口。外点、阶段复核和开店共用同一个截图名额。 */
 final class OverlayOcclusion {
     static final int UNKNOWN = -1, CLEAR = 0, LEFT = 1, SHOP = 2, BOTH = LEFT | SHOP;
+    // 高位只描述本次证据，不能进入 hidden / pending 或参与清位投票。
+    private static final int HARD = 4;
+    static final int HARD_LEFT = HARD | LEFT, HARD_BOTH = HARD | BOTH;
     static final int GAME = 1, OTHER = 2, COVERED = 3;
-    static final long FIRST_MS = 120, SECOND_MS = 480;
+    static final long FIRST_MS = 60, SECOND_MS = 420;
     private static final long ANDROID_11_INTERVAL_MS = 1050;
     private static final long[] OPEN_MS = {120, 620, 1370, 2370, 3570, 4870, 6270, 8100, 9270, 10270};
     static final long OPEN_LIMIT_MS = 10800;
@@ -146,7 +149,7 @@ final class OverlayOcclusion {
         retried = false;
         next = earlier(next, now + FIRST_MS);
         nextKind = Shot.PAIR;
-        second = now + SECOND_MS;
+        second = earlier(second, now + SECOND_MS);
         tail = tail2 = -1;
     }
 
@@ -191,7 +194,7 @@ final class OverlayOcclusion {
 
     void finish() { busy = false; }
 
-    boolean complete(long now, int mask, boolean limited) {
+    boolean complete(long now, int vote, boolean limited) {
         finish();
         if (limited) {
             retryAt = now + ANDROID_11_INTERVAL_MS;
@@ -205,11 +208,16 @@ final class OverlayOcclusion {
             }
         }
         int previous = pending;
-        boolean changed = observe(mask);
+        boolean changed = observe(vote);
+        int mask = vote == UNKNOWN ? UNKNOWN : pending;
         if (next < 0) {
             if (!limited && inFlight == Shot.PAIR && previous != mask
                     && ((previous != UNKNOWN && mask != UNKNOWN) || (pending != UNKNOWN && pending != hidden))) {
                 nextKind = Shot.DECIDE;
+                next = lastShot + minInterval;
+            } else if (!limited && inFlight == Shot.DECIDE && mask != UNKNOWN && (hidden & ~mask) != 0) {
+                // 单帧硬遮挡已立即生效，裁决帧可能只是第一张恢复证据。
+                nextKind = Shot.RESTORE;
                 next = lastShot + minInterval;
             } else if (inFlight == Shot.TAIL && (mask == UNKNOWN || (hidden & ~mask) != 0)) {
                 tail = tail2 = -1;
@@ -235,10 +243,12 @@ final class OverlayOcclusion {
     }
     boolean leftHidden() { return (hidden & LEFT) != 0; }
     boolean shopHidden() { return (hidden & SHOP) != 0; }
-    boolean observe(int mask) {
-        if (mask == UNKNOWN) return false;
+    boolean observe(int vote) {
+        if (vote == UNKNOWN) return false;
+        int mask = vote & BOTH;
         int before = hidden;
         ShopState prior = shopState();
+        if ((vote & HARD) != 0) hidden |= mask;
         // 相邻有效帧中相同的位各自生效；另一位变化不抵消本位。
         if (pending != UNKNOWN) {
             int agreed = BOTH & ~(pending ^ mask);

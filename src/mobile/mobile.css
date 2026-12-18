@@ -2336,19 +2336,19 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 5px 7px;
   background: var(--ov-head);
   border-bottom: 1px solid var(--ov-line);
 }
 .mobile-app .m-ov-comp-capsule {
-  flex: 1 1 auto;
+  flex: 1 1 100px;
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  min-width: 0;
+  min-width: 100px;
   min-height: 26px;
   padding: 2px 8px;
   border-radius: 2px;
@@ -2382,17 +2382,19 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   white-space: nowrap;
 }
 .m-ov-tools {
-  flex: none;
+  flex: 0 1 auto;
   display: inline-flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
   gap: 4px;
 }
 .mobile-app .m-ov-tool-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 24px;
+  min-height: 26px;
   padding: 2px 6px;
   border-radius: 2px;
   border: 1px solid var(--ov-line);
@@ -2414,6 +2416,28 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
 }
 .mobile-app .m-ov-tool-btn.m-ov-tool-icon {
   padding: 2px 6px;
+}
+.mobile-app .m-ov-reset {
+  flex: none;
+  font-size: 11px;
+  color: var(--ov-accent);
+}
+.mobile-app .m-ov-reset-confirm {
+  border-left: 3px solid var(--ov-accent);
+  font-size: 14px;
+}
+.m-ov-reset-confirm .m-two-buttons { margin-bottom: 0; }
+@media (max-width: 420px) {
+  .m-ov-topbar { padding-inline: 5px; gap: 3px; }
+  .m-ov-tools { gap: 3px; }
+  .mobile-app .m-ov-comp-capsule {
+    flex-basis: 92px;
+    min-width: 92px;
+    gap: 3px;
+    padding-inline: 4px;
+  }
+  .m-ov-comp-swap { padding-left: 3px; }
+  .mobile-app .m-ov-topbar .m-ov-tool-btn { padding-inline: 4px; }
 }
 .mobile-app .m-ov-tool-btn.m-ov-restart-btn {
   gap: 3px;
@@ -3535,11 +3559,6 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-}
-.m-ov-tool-btn.is-shop {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
 }
 .m-ov-shop-lib-btn {
   margin-left: 2px;

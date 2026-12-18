@@ -18,6 +18,7 @@ export interface MobileSession {
   /** 每套阵容已抓干员打卡（owned=已到手，elite=已精锐）；开新局自动清空 */
   ownedOperators?: Record<string, Record<string, OperatorOwnership>>;
   scanId?: string;
+  ignoredScanId?: string;
   scanComplete?: boolean;
   confirmedCovenants?: string[];
   captureMatchSerial?: number;
@@ -127,6 +128,7 @@ export function restoreSession(raw: string | null): MobileSession {
       ...(captureMatchSerial ? { captureMatchSerial } : {}),
       ...(captureRound ? { captureRound } : {}),
       ...(liveRound ? { liveRound } : {}),
+      ...(typeof value.ignoredScanId === 'string' ? { ignoredScanId: value.ignoredScanId } : {}),
       ...(typeof value.scanId === 'string'
         ? {
             scanId: value.scanId,
@@ -150,10 +152,11 @@ export type MobileAction =
   | { type: 'ban'; group: keyof BanPickState; name: string }
   | { type: 'step'; step: MobileStep }
   | { type: 'choose'; id: string }
+  | { type: 'resetComp'; resetBans: boolean; ignoredScanId?: string }
   | { type: 'round'; round: number }
   | { type: 'toggleOwned'; compId: string; name: string }
   | { type: 'clearOwned'; compId: string }
-  | { type: 'clearBans' };
+  | { type: 'clearBans'; ignoredScanId?: string };
 
 function sameStringArray(a: readonly string[] | undefined, b: readonly string[]): boolean {
   if (!a) return b.length === 0;
@@ -168,7 +171,8 @@ export function mobileReducer(state: MobileSession, action: MobileAction): Mobil
   switch (action.type) {
     case 'applyScan': {
       const scan = parseCovenantScan(JSON.stringify(action.scan));
-      if (!scan?.id || scan.id === state.scanId || !['ready', 'incomplete'].includes(scan.status) || !scan.seenCovenants.length) return state;
+      if (!scan?.id || scan.id === state.scanId || scan.id === state.ignoredScanId
+          || !['ready', 'incomplete'].includes(scan.status) || !scan.seenCovenants.length) return state;
       const next = scan.status === 'ready' ? emptySession() : state;
       return {
         ...next,
@@ -185,7 +189,9 @@ export function mobileReducer(state: MobileSession, action: MobileAction): Mobil
       const isNewVpnMatch = state.captureMatchSerial !== undefined
         ? state.captureMatchSerial !== nextMatchSerial
         : Boolean(state.scanId && state.scanId.startsWith('vpn-') && state.scanId !== scanId);
-      const base = isNewVpnMatch ? emptySession() : state;
+      // VPN 接管时，识别桥仍可能反复返回上一次 ready 的 OCR 结果。
+      const ignoredScanId = state.scanId && !state.scanId.startsWith('vpn-') ? state.scanId : state.ignoredScanId;
+      const base = isNewVpnMatch ? { ...emptySession(), ignoredScanId } : state;
       const cleanBans = [...new Set(action.bannedCovenants.filter(name => covenantNames.has(name)))];
       const hasExplicitOps = Array.isArray(action.bannedOperators);
       const cleanOps = hasExplicitOps ? filterOperatorNames(action.bannedOperators) : [];
@@ -233,6 +239,7 @@ export function mobileReducer(state: MobileSession, action: MobileAction): Mobil
         ...(action.bansConfirmed
           ? {
               scanId,
+              ignoredScanId,
               scanComplete: true,
               confirmedCovenants: scanSame && base.confirmedCovenants ? base.confirmedCovenants : [...covenantNames],
             }
@@ -269,6 +276,18 @@ export function mobileReducer(state: MobileSession, action: MobileAction): Mobil
       };
     }
     case 'step': return { ...state, step: action.step === 'guide' && !state.compId ? 'plans' : action.step };
+    case 'resetComp': {
+      const rounds = { ...state.rounds };
+      const ownedOperators = { ...state.ownedOperators };
+      if (state.compId) {
+        delete rounds[state.compId];
+        delete ownedOperators[state.compId];
+      }
+      const base = action.resetBans
+        ? { ...emptySession(), ignoredScanId: action.ignoredScanId || state.ignoredScanId || state.scanId }
+        : state;
+      return { ...base, compId: null, step: 'plans', rounds, ownedOperators };
+    }
     case 'choose': {
       if (!isAcceptableCompId(action.id)) return state;
       const liveRound = Math.max(
@@ -305,6 +324,9 @@ export function mobileReducer(state: MobileSession, action: MobileAction): Mobil
       delete prevAll[action.compId];
       return { ...state, ownedOperators: prevAll };
     }
-    case 'clearBans': return { ...state, scanId: undefined, scanComplete: undefined, confirmedCovenants: undefined, bans: emptySession().bans };
+    case 'clearBans': return {
+      ...state, ignoredScanId: action.ignoredScanId || state.ignoredScanId || state.scanId,
+      scanId: undefined, scanComplete: undefined, confirmedCovenants: undefined, bans: emptySession().bans,
+    };
   }
 }

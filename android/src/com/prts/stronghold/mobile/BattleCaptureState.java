@@ -608,6 +608,7 @@ final class BattleCaptureState {
     private static final Map<Integer, Map<Integer, SeatBoardSnapshot>> roundLineupSnapshots = new LinkedHashMap<>();
     private static final Map<Integer, List<StrongholdWireDecoder.SquadSlot>> squadSlotsBySeat = new HashMap<>();
     private static volatile boolean running = false;
+    private static boolean sessionFresh;
     private static String status = "idle";
     private static String message = "未开启本机抓包（开启后可自动 Ban 选并实时显示出怪图标、4人漏兜与 Boss DPS）";
     private static int packetCount = 0;
@@ -717,6 +718,7 @@ final class BattleCaptureState {
 
     static synchronized void setStatus(boolean active, String nextStatus, String detail) {
         stateVersion++;
+        if (!active || !running) sessionFresh = false;
         running = active;
         status = nextStatus;
         message = detail != null ? detail : "";
@@ -1045,6 +1047,7 @@ final class BattleCaptureState {
 
     private static void clearMatch() {
         livePoll = null;
+        sessionFresh = false;
         overlayPresence = OverlayPresence.NORMAL;
         selfBoardVersion = 0;
         selfShopGoods = Collections.emptyList();
@@ -1544,6 +1547,11 @@ final class BattleCaptureState {
                 && (overlayPresence == OverlayPresence.SUSPECT || prevSeat != selfSeat
                     || ev.connStateBySeat.getOrDefault(selfSeat, 0) == 1)) {
             overlayPresence = OverlayPresence.NORMAL;
+        }
+        // 重启保留战报；首个活跃流事件即使只是重复的 310，也要刷新实时缓存。
+        if (!sessionFresh && running && liveStream && overlayPresence != OverlayPresence.EXITED) {
+            sessionFresh = true;
+            shouldPushOverlay = true;
         }
         finishedBySeat.putAll(ev.finishedBySeat);
         for (int seat : ev.finishedBySeat.keySet()) {
@@ -3265,6 +3273,11 @@ final class BattleCaptureState {
             SelfPeakSummary peakSummary = computeSelfOperatorPeaks();
             JSONObject obj = new JSONObject();
             obj.put("running", running);
+            if (!includePrepTrace) {
+                obj.put("overlayPresence", snap.presence.name());
+                obj.put("inActiveMatch", snap.inMatch() && sessionFresh);
+                obj.put("sessionFresh", sessionFresh);
+            }
             obj.put("status", status);
             obj.put("message", message);
             obj.put("packets", packetCount);
