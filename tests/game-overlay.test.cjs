@@ -3509,6 +3509,56 @@ public static class OverlayRegression {
     for (int i=0;i<3;i++) board.Observe(w,right,left,right,ui,false);
     Require(board.Locked && board.Ui==pct,"relock with "+seats+" portraits at "+pct);
   }
+  static void ExitRedWindow(byte[] board) {
+    // The extra six columns alone have only 114 pixels. Require 118 in all,
+    // including some of the original area, and keep the original glyph/edge checks.
+    var gate = new PrtsGameViewportWatcher.SceneGate();
+    var clear = PrtsGameViewportWatcher.Cover.Clear;
+    byte[] frame = (byte[])board.Clone();
+    Fill(frame,384,6,5,28,19,60,60,60);
+    Fill(frame,384,12,10,5,7,210,210,210);
+    Fill(frame,384,28,5,6,19,100,24,24);
+    gate.Sample(frame,false,clear);
+    Require(gate.BlocksCompanion && !gate.ProbeShop,"red only outside the old window");
+    Fill(frame,384,28,5,6,19,60,60,60);
+    Fill(frame,384,21,9,13,9,100,24,24);
+    gate.Sample(frame,false,clear);
+    Require(gate.BlocksCompanion && !gate.ProbeShop,"117 crimson pixels below threshold");
+    Fill(frame,384,21,18,1,1,100,24,24);
+    gate.Sample(frame,false,clear);
+    Require(!gate.BlocksCompanion && gate.ProbeShop,"partially shifted exit in a 384x216 thumbnail");
+    Require(PrtsGameViewportWatcher.SceneMask(frame,false)==3,"shifted exit with board and rail");
+    gate.Sample(frame,false,PrtsGameViewportWatcher.Cover.Popup);
+    Require(gate.BlocksCompanion && !gate.ProbeShop,"texture veto survives exit tolerance");
+    Fill(frame,384,12,10,5,7,60,60,60);
+    gate.Sample(frame,false,clear);
+    Require(!gate.ProbeShop,"red cannot replace the exit glyph and edges");
+    Fill(frame,384,6,5,28,19,100,70,70);
+    gate.Sample(frame,false,clear);
+    Require(gate.BlocksCompanion && !gate.ProbeShop,"muted reddish background still fails the pixel test");
+  }
+  static void ShelfWithVariableExit(byte[] open) {
+    var gate=new PrtsGameViewportWatcher.SceneGate();
+    var rail=new PrtsGameViewportWatcher.CompanionGate();
+    var shelf=new PrtsGameViewportWatcher.ShopAnchor();
+    int missed=0;
+    bool shown=false;
+    byte[] frame=new byte[384*216*4];
+    Fill(frame,384,0,0,384,216,120,120,120);
+    Fill(frame,384,6,5,28,19,60,60,60);
+    Fill(frame,384,21,10,5,7,210,210,210);
+    Fill(frame,384,6,9,14,9,100,24,24);
+    // Keep an open shelf and toggle one pixel around the previous 126-pixel cutoff.
+    for (int i=0;i<24;i++) {
+      Fill(frame,384,19,17,1,1,i%3==2?45:100,24,24);
+      gate.Sample(frame,false,PrtsGameViewportWatcher.Cover.Clear);
+      Require(rail.CompanionVisible(true,true,true,false,gate.BlocksCompanion) && gate.ProbeShop,
+        "near-threshold red variation cannot drop either layer at frame "+i);
+      bool raw=shelf.Observe(open,1920,368,1080,712,100,5,3,0,false);
+      shown=PrtsGameViewportWatcher.ShelfVisible(shown,shelf.Ready,raw,false,2,ref missed);
+      Require(shown==(i>=1),"open grid stays visible after cold start "+i);
+    }
+  }
   static void Shop(int pct) {
     int w=1920,h=1080,top=712;
     byte[] b = new byte[w*(h-top)*4];
@@ -3522,7 +3572,7 @@ public static class OverlayRegression {
     int controls=x+(int)(228*k);
     Fill(b,w,controls+30,y+2,25,32,238,176,32);
     Fill(b,w,controls+20,h-top-(int)(70*k),90,19,238,238,238);
-    if (pct==100) TerrainMatrix(b);
+    if (pct==100) { TerrainMatrix(b); ShelfWithVariableExit(b); }
     var shelf=new PrtsGameViewportWatcher.ShopAnchor();
     Require(shelf.Observe(b,w,h-top,h,top,100,5,3,156,false) && !shelf.Ready,"cold hit must wait for grid");
     Require(shelf.Observe(b,w,h-top,h,top,100,5,3,156,false) && shelf.Ready==(pct==100),"only configured grid at frame two "+pct);
@@ -3791,6 +3841,7 @@ public static class OverlayRegression {
     Require(PrtsGameViewportWatcher.SceneMask(scene,false)==2,"no player rail");
     for(int column=7;column<22;column+=2) Fill(scene,384,column,45,1,60,190,190,190);
     Require(PrtsGameViewportWatcher.SceneMask(scene,false)==3,"board and rail");
+    ExitRedWindow(scene);
     Require(PrtsGameViewportWatcher.SceneMask(scene,true)==0,"detail veto");
     Require(gate.Observe(3,false)==0 && gate.Observe(3,false)==3,"confirm both regions");
     Require(gate.Observe(0,false)==3,"one flash holds the last confirmed shelf without sampling");

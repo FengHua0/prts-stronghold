@@ -35,6 +35,7 @@ public final class OverlayVisibilityRulesTest {
         testShopStructure();
         testClockCandidatesAndAsymmetricSelector();
         testFramePositiveAnchorsAndVetoes();
+        testRepeatedScrimTransitions();
         testOddFrameBoundsAndChannelOrder();
         testHysteresisAndSafeDegradation();
         testManualCalibrationIsolation();
@@ -557,6 +558,61 @@ public final class OverlayVisibilityRulesTest {
                 == OverlayOcclusion.HARD_BOTH, "960px short edge + strong label and dark background hides both");
         fillRect(frame, stride, w, h, 185, 253, 198, 258, 38, 40, 44, false);
         check(!AndroidOverlayGeometry.detectDetailBlueBar(frame, frame.limit(), w, h, stride, 4, 0), "weak edge needs strong label");
+    }
+
+    private static void testRepeatedScrimTransitions() {
+        OverlayVisibilityRules rules = OverlayVisibilityRules.loadFromSlotOrFallback(new File("public"), null);
+        check("hot:public".equals(rules.source) && rules.textures != OverlayTextures.EMPTY, "load both scene catalogs");
+        int w = 1920, h = 1080, stride = w * 4 + 32;
+        ByteBuffer frame = ByteBuffer.allocate(stride * h);
+        paintCheckerTextures(frame, stride, w, h, 152, 138, 108, 26, false);
+        paintClock(frame, stride, w, h, 0, 1f, "white", false);
+        paintPortraits(frame, stride, w, h, 0, 1f, 4, 48, 215, 240, false);
+        paintShopShelf(frame, stride, w, h, 0, 1f, 100, 2, 2, false);
+        OverlayFrameVisibility.FrameVerdict[] frames = new OverlayFrameVisibility.FrameVerdict[3];
+        int[] votes = new int[3];
+        for (int i = 0; i < 3; i++) {
+            // Keep the same clock, rail and shop. First darken 9/20 of the sampled board,
+            // then restore just the exit button on that dark board.
+            if (i == 1) fillRect(frame, stride, w, h, 420, 260, 1500, 480, 22, 26, 30, false);
+            if (i == 2) paintExitDoor(frame, stride, w, h, 0, 1f, false);
+            frames[i] = OverlayFrameVisibility.evaluateRgbaFrame(frame, frame.limit(), w, h, stride, 4,
+                    0, 0, 0, 0, false, false, 100, rules);
+            ByteBuffer small = ByteBuffer.allocate(w * h);
+            for (int y = 1; y < h; y += 2) for (int x = 1; x < w; x += 2)
+                small.putInt(frame.getInt(y * stride + x * 4));
+            small.flip();
+            votes[i] = OverlayFrameVisibility.occlusion(small, w/2, h/2, w*2, 0, 0, 0, 0, false, false, 100, rules);
+            check(frames[i].exitClear == (i == 2), "only the final frame has a red exit");
+            if (i == 1) {
+                check(frames[i].globalVeto && "modal_dark_scrim".equals(frames[i].vetoReason)
+                        && votes[i] == OverlayOcclusion.HARD_BOTH, "dim board plus missing exit vetoes both paths");
+            } else {
+                check(frames[i].leftAllowed && frames[i].shopAllowed && !frames[i].globalVeto
+                        && votes[i] == OverlayOcclusion.CLEAR, "bright without exit or dim with exit: " + i);
+            }
+        }
+        // A single clean observation between vetoes is not enough to reopen either layer.
+        int[] sequence = {0, 2, 1, 2, 1, 2, 2, 1, 2, 2};
+        boolean[] visible = {false, true, false, false, false, false, true, false, false, true};
+        OverlayVisibilityController projection = new OverlayVisibilityController();
+        projection.onProjectionStarted(1, 1000);
+        for (int i = 0; i < sequence.length; i++) {
+            OverlayVisibilityController.UpdateResult result = projection.observeVerdict(1, frames[sequence[i]],
+                    1000L + (i + 1) * rules.probeIntervalMs, rules);
+            check(result.leftVisible == visible[i] && result.shopVisible == visible[i], "projection transition " + i);
+        }
+        for (int sdk : new int[]{30, 31}) {
+            OverlayOcclusion gate = new OverlayOcclusion(sdk, () -> rules.occlusion);
+            for (int i = 0; i < sequence.length; i++) {
+                long now = 1000L + i * (sdk == 30 ? 1050 : 360);
+                gate.touch(now - rules.occlusion.firstMs);
+                check(gate.begin(now), "scheduled shot " + sdk + "/" + i);
+                gate.complete(now, votes[sequence[i]], false);
+                boolean hidden = i > 0 && !visible[i];
+                check(gate.leftHidden() == hidden && gate.shopHidden() == hidden, "accessibility transition " + sdk + "/" + i);
+            }
+        }
     }
 
     private static void testFramePositiveAnchorsAndVetoes() {
