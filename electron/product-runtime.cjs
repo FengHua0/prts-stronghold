@@ -7,7 +7,14 @@ function loadRuntimeProduct(app) {
   if (app.isPackaged) {
     const packagedManifest = path.join(appPath, 'dist', 'product.json');
     if (fs.existsSync(packagedManifest)) {
-      return JSON.parse(fs.readFileSync(packagedManifest, 'utf8'));
+      const product = JSON.parse(fs.readFileSync(packagedManifest, 'utf8'));
+      // Native build channel belongs to the immutable package, never a UI slot.
+      if (require('../package.json').prtsTestBuild === true) {
+        product.desktop = { ...product.desktop, testBuild: true, useIsolatedUserData: true,
+          appId: product.desktop.appId + '.test', productName: product.desktop.productName + ' Test' };
+        product.windowTitle += ' · 测试版';
+      }
+      return product;
     }
   }
   const requested = (process.env.PRTS_PRODUCT || '').trim();

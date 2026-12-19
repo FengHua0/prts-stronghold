@@ -22,6 +22,41 @@ const {
   writePointerIni,
 } = require('../electron/storage-manager.cjs');
 
+test('Windows test builds have independent profiles, native caches, reports and pointers', t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-test-build-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const env = { LOCALAPPDATA: tmp, PRTS_DATA_ROOT: path.join(tmp, 'PRTS-Data') };
+  for (const id of ['stronghold', 'telemetry']) {
+    const options = { platform: 'win32', env, portableDir: tmp };
+    const stable = resolveBootstrapStorage({ ...options, product: { id } });
+    const trial = resolveBootstrapStorage({ ...options, product: { id, desktop: { testBuild: true } } });
+    assert.equal(trial.productKey, id + '-test');
+    for (const key of ['profileDir', 'runtimeCacheDir', 'defaultReportDir', 'pointerFile', 'portableIni']) {
+      assert.notEqual(trial[key], stable[key], key);
+    }
+    assert.equal(path.basename(trial.portableIni), 'prts-portable-test.ini');
+  }
+});
+
+test('test build refuses migration and residue cleanup even for trusted IPC senders', async () => {
+  const handles = new Map();
+  const mgr = installStorageManager({
+    bootstrap: { productKey: 'stronghold-test' },
+    product: { id: 'stronghold', desktop: { testBuild: true } },
+    ipcMain: { handle: (name, fn) => handles.set(name, fn) },
+    isTrustedSender: () => true,
+    dialog: { showOpenDialog: () => assert.fail('unexpected directory picker') },
+  });
+  try {
+    for (const name of ['storage-choose-root', 'storage-migrate-root', 'storage-clean-c-residues']) {
+      const result = await handles.get(name)({}, { uninstallAll: true, includeReports: true });
+      assert.equal(result.ok, false, name);
+      assert.match(result.error, /测试版使用独立数据目录/);
+      if (name === 'storage-choose-root') assert.equal(result.canceled, true);
+    }
+  } finally { mgr.dispose(); }
+});
+
 test('pointer INI writes UTF-16LE with BOM and reads UTF-16BE and legacy UTF-8', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-storage-ini-'));
   try {

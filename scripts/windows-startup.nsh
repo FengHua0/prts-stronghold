@@ -19,6 +19,9 @@ Var prtsSwitchEvent
 !ifndef PRTS_PRODUCT_KEY
   !define PRTS_PRODUCT_KEY "stronghold"
 !endif
+!ifndef PRTS_PORTABLE_INI_NAME
+  !define PRTS_PORTABLE_INI_NAME "prts-portable.ini"
+!endif
 !ifndef PRTS_POINTER_INI_NAME
   !define PRTS_POINTER_INI_NAME "storage-root.ini"
 !endif
@@ -153,7 +156,7 @@ FunctionEnd
 
 Function PrtsSavePointers
   StrCpy $1 "$prtsDataRoot"
-  StrCpy $0 "$EXEDIR\prts-portable.ini"
+  StrCpy $0 "$EXEDIR\${PRTS_PORTABLE_INI_NAME}"
   Call PrtsWritePointerIni
   ${If} $LOCALAPPDATA != ""
     CreateDirectory "$LOCALAPPDATA\PRTS-Stronghold"
@@ -486,7 +489,7 @@ FunctionEnd
   StrCpy $prtsCleanupInstDir "0"
   StrCpy $prtsPointerIni "$LOCALAPPDATA\PRTS-Stronghold\${PRTS_POINTER_INI_NAME}"
 
-  ReadINIStr $prtsDataRoot "$EXEDIR\prts-portable.ini" "storage" "dataRoot"
+  ReadINIStr $prtsDataRoot "$EXEDIR\${PRTS_PORTABLE_INI_NAME}" "storage" "dataRoot"
   ${If} $prtsDataRoot == ""
   ${AndIf} $LOCALAPPDATA != ""
     ReadINIStr $prtsDataRoot "$prtsPointerIni" "storage" "dataRoot"

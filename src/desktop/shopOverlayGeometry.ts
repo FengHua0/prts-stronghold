@@ -192,6 +192,34 @@ export function resolveUltraWideHorizontalInset(viewportW: number, viewportH: nu
   return Math.min(maxInset, raw);
 }
 
+/** Clip only the parts physically behind other windows. Splitting into horizontal
+ * bands keeps overlapping exclusions hidden (an even-odd hole would reopen them). */
+export function overlayVisibleClip(rects: number[][] | undefined, width: number, height: number): string | undefined {
+  if (!rects?.length || !(width > 0 && height > 0)) return undefined;
+  const clipped = rects.slice(0, 12).filter(r => Array.isArray(r) && r.length === 4 && r.every(Number.isFinite))
+    .map(([x, y, w, h]) => [Math.max(0, Math.floor(x * width)), Math.max(0, Math.floor(y * height)),
+      Math.min(width, Math.ceil((x + w) * width)), Math.min(height, Math.ceil((y + h) * height))])
+    .filter(([x, y, right, bottom]) => x < right && y < bottom)
+    .sort((a, b) => a[0] - b[0]);
+  if (!clipped.length) return undefined;
+  const ys = [...new Set([0, height, ...clipped.flatMap(r => [r[1], r[3]])])].sort((a, b) => a - b);
+  let path = '';
+  for (let i = 1; i < ys.length; i++) {
+    const y = ys[i - 1], bottom = ys[i];
+    let x = 0;
+    const emit = (right: number) => {
+      if (right > x) path += `M${x} ${y}H${right}V${bottom}H${x}Z`;
+    };
+    for (const [left, top, right, end] of clipped) {
+      if (top >= bottom || end <= y) continue;
+      emit(left);
+      x = Math.max(x, right);
+    }
+    emit(width);
+  }
+  return path ? `path("${path}")` : 'inset(100%)';
+}
+
 export interface ResolvedVisualShopGood {
   good: ShopGood;
   visualSlot: number;

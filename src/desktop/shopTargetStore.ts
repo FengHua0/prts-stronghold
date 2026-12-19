@@ -137,6 +137,7 @@ export type GameOverlayBlockingReason =
   | 'unfocused'
   | 'shop-disabled'
   | 'no-shop-targets'
+  | 'capture-failed'
   | 'shop-visual-hidden'
   | 'ready';
 
@@ -149,6 +150,7 @@ export interface GameOverlayViewportState {
   viewportWidth: number;
   viewportHeight: number;
   physicalRect?: { x: number; y: number; width: number; height: number };
+  avoidRects?: number[][];
   dpiScalePct?: number;
   autoInsets?: OverlayAutoInsets | null;
   shopInsets?: OverlayAutoInsets | null;
@@ -238,6 +240,9 @@ export interface GameOverlayBridgeState extends CalibrationState {
   scenePaused?: boolean;
   exitCovered?: boolean;
   shopUiVisible?: boolean;
+  captureBackend?: 'wgc' | 'printwindow' | 'idle' | 'unavailable' | 'warming' | 'resizing';
+  blockedBy?: string;
+  avoidRects?: number[][];
   shopVisualConfirmed?: boolean;
   shopVisualDegraded?: boolean;
   companionUiVisible?: boolean;

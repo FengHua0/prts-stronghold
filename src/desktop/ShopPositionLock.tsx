@@ -93,6 +93,7 @@ export function frameStatus(state: FrameState, target: CalibrationTarget) {
   const left = target === 'left';
   if (state?.safeGpu) return '安全图形模式';
   if (state?.blockingReason === 'watcher-failed') return '检测失败';
+  if (state?.blockingReason === 'capture-failed') return '请恢复游戏窗口，正在重试';
   if (state?.blockingReason === 'minimized') return '游戏已最小化';
   if (!state || noWindow(state)) return '等待游戏窗口';
   if (state.dragging) return '等待窗口稳定';

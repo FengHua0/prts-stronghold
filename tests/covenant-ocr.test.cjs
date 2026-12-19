@@ -3287,7 +3287,72 @@ test('real screenshot regression: a0f1f438 achieves 18/18 exact operator match &
   }
 });
 
-test('production window probe: Stage 2 OCR miss never enumerates windows; manual scan still can', async () => {
+test('strict game provider keeps the HUD visible and rejects cross-instance frames', async () => {
+  const std = buildStandardScreen(new Set(['炎', '聚合']));
+  const thumb = downsampleBgra(std.bgra, std.width, std.height, 320, 180);
+  const handlers = new Map();
+  const senderFrame = { url: 'prts://app/' };
+  const sender = { mainFrame: senderFrame, send() {} };
+  const event = { sender, senderFrame };
+  let sourceKey = '1/1/50', focused = false, fail = false, swap = false, changeAfterOcr = false;
+  let desktopReads = 0, hidden = 0, recognized = 0;
+  const requests = [];
+  const image = (preview) => ({
+    isEmpty: () => false,
+    getSize: () => preview ? { width: 320, height: 180 } : { width: std.width, height: std.height },
+    toBitmap: () => preview ? thumb : std.bgra,
+    toPNG: () => Buffer.from('window'),
+  });
+  const ocr = installCovenantOcr({
+    mainWindow: { webContents: sender, isDestroyed: () => false },
+    ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), removeHandler: ch => handlers.delete(ch) },
+    clipboard: { readImage: () => image(false) },
+    globalShortcut: null, autoPollMs: 100000,
+    getGameWindowState: () => ({ detected: true, minimized: false, foreground: true, prtsFocused: focused,
+      sourceKey, occluded: true, prtsOccluded: true }),
+    captureGameFrame: async req => {
+      requests.push(req);
+      if (fail) return null;
+      const shot = image(req.preview);
+      if (swap && !req.preview) sourceKey += '/replaced';
+      return { image: shot, sourceKey: req.sourceKey, bgra: shot.toBitmap(), isWindow: true };
+    },
+    desktopCapturer: { getSources: async () => { desktopReads++; return []; } },
+    setHudTemporarilyHidden: () => { hidden++; },
+    setGameOverlayTemporarilyHidden: () => { hidden++; },
+    setMainWindowTemporarilyHidden: () => { hidden++; },
+    ocrRunner: { recognizePng: async () => {
+      recognized++;
+      if (changeAfterOcr) sourceKey += '/new';
+      return { lines: std.lines };
+    }, stop() {} },
+  });
+  try {
+    swap = true;
+    await ocr.pollOnce();
+    assert.deepEqual(requests.map(r => r.preview), [true, false]);
+    assert.equal(recognized, 0, 'reject a replacement between preview and full resolution');
+    swap = false;
+    await ocr.pollOnce();
+    assert.equal(recognized, 1, 'verified game pixels survive external overlays');
+    focused = true;
+    await ocr.pollOnce();
+    assert.equal(requests.length, 4, 'no automatic scan while PRTS is focused');
+    assert.equal((await handlers.get('covenant-ocr-window')(event)).status, 'ready');
+    assert.equal(requests.at(-1).manual, true);
+    changeAfterOcr = true;
+    assert.match((await handlers.get('covenant-ocr-window')(event)).message, /窗口已切换/);
+    changeAfterOcr = false;
+    fail = true;
+    assert.match((await handlers.get('covenant-ocr-window')(event)).message, /粘贴截图/);
+    const count = requests.length;
+    assert.equal((await handlers.get('covenant-ocr-clipboard')(event)).status, 'ready');
+    assert.equal(requests.length, count);
+    assert.equal(desktopReads + hidden, 0);
+  } finally { ocr.dispose(); }
+});
+
+test('legacy window probe: Stage 2 OCR miss never enumerates windows; manual scan still can', async () => {
   const std = buildStandardScreen(new Set(['炎', '聚合']));
   const thumb = downsampleBgra(std.bgra, std.width, std.height, 320, 180);
   for (const single of [true, false]) {
@@ -3754,12 +3819,9 @@ test('Track 2A shell decoupling: hotUpdate.getActiveUiDir, gameOverlay.getTarget
     const preloadSrc = fs.readFileSync(path.join(__dirname, '..', 'electron', 'preload.cjs'), 'utf8');
     assert.match(mainSrc, /app-command[\s\S]*browser-backward[\s\S]*app-navigate-back/);
     assert.match(preloadSrc, /onNavigateBack[\s\S]*app-navigate-back/);
-    // 7. main.cjs does NOT exclude hudOverlay display from Ban OCR (HUD 2.0 docks on game monitor)
-    assert.match(mainSrc, /getGameDisplayId:\s*\(\)\s*=>/);
-    const excludedBlock = mainSrc.match(/getExcludedDisplayIds:\s*\(\)\s*=>\s*\{[\s\S]*?return ids;\s*\}/);
-    assert.ok(excludedBlock, 'getExcludedDisplayIds block exists');
-    const excludedCodeOnly = excludedBlock[0].replace(/\/\/[^\n]*/g, '');
-    assert.doesNotMatch(excludedCodeOnly, /hudOverlay|hudWin/);
+    // Only the watcher supplies production OCR frames, including manual scans.
+    assert.match(mainSrc, /captureGameFrame: request => gameOverlay\?\.captureGameFrame/);
+    assert.doesNotMatch(mainSrc, /desktopCapturer|getExcludedDisplayIds:|getGameDisplayId:|setHudTemporarilyHidden:|setMainWindowTemporarilyHidden:/);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

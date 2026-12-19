@@ -9,13 +9,14 @@ const DISK_CACHE_LIMIT_BYTES = 64 * 1024 * 1024; // 64 MiB Chromium disk cache c
 const MIN_FREE_MARGIN_BYTES = 300 * 1024 * 1024; // 300 MiB safety margin
 
 function productStorageKey(product) {
-  return product?.id === 'telemetry' || product?.mode === 'telemetry' ? 'telemetry' : 'stronghold';
+  const id = product?.id === 'telemetry' || product?.mode === 'telemetry' ? 'telemetry' : 'stronghold';
+  return product?.desktop?.testBuild ? id + '-test' : id;
 }
 
 function getPointerFilePath(product, env = process.env) {
   const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   const key = productStorageKey(product);
-  const name = key === 'telemetry' ? 'storage-root-telemetry.ini' : 'storage-root.ini';
+  const name = key === 'stronghold' ? 'storage-root.ini' : 'storage-root-' + key + '.ini';
   return path.join(localAppData, 'PRTS-Stronghold', name);
 }
 
@@ -266,7 +267,8 @@ function resolveBootstrapStorage({
 }) {
   const key = productStorageKey(product);
   const pointerFile = getPointerFilePath(product, env);
-  const portableIni = portableDir ? path.join(path.resolve(portableDir), 'prts-portable.ini') : null;
+  const portableIni = portableDir ? path.join(path.resolve(portableDir),
+    product?.desktop?.testBuild ? 'prts-portable-test.ini' : 'prts-portable.ini') : null;
 
   let dataRoot = null;
   let source = 'legacy-appdata';
@@ -748,6 +750,8 @@ function installStorageManager({
   onBeforeQuitForMigration,
 }) {
   const key = bootstrap.productKey;
+  const trial = product?.desktop?.testBuild === true;
+  const isolated = { ok: false, error: '测试版使用独立数据目录，不操作正式版的迁移或残留清理。' };
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
 
   function resolveCurrentRuntimeCacheDir() {
@@ -792,7 +796,7 @@ function installStorageManager({
       + measureDirBytes(path.join(profileDir, 'GPUCache'));
     const reportsBytes = reportDir ? measureDirBytes(reportDir) : 0;
 
-    const cDriveResidues = discoverCDriveResidues({
+    const cDriveResidues = trial ? [] : discoverCDriveResidues({
       env: process.env,
       activeProfileDir: profileDir,
       activeRuntimeCacheDir: runtimeCacheDir || '',
@@ -857,7 +861,7 @@ function installStorageManager({
       measureDirBytesAsync(path.join(profileDir, 'Code Cache')),
       measureDirBytesAsync(path.join(profileDir, 'GPUCache')),
       reportDir ? measureDirBytesAsync(reportDir) : Promise.resolve(0),
-      discoverCDriveResiduesAsync({
+      trial ? [] : discoverCDriveResiduesAsync({
         env: process.env,
         activeProfileDir: profileDir,
         activeRuntimeCacheDir: runtimeCacheDir || '',
@@ -918,6 +922,7 @@ function installStorageManager({
 
   ipcMain.handle('storage-choose-root', async (event) => {
     if (!isTrustedSender(event)) return { canceled: true };
+    if (trial) return { ...isolated, canceled: true };
     const overview = await buildOverviewAsync();
     const win = getMainWindow?.();
     const res = await dialog.showOpenDialog(win && !win.isDestroyed() ? win : undefined, {
@@ -944,6 +949,7 @@ function installStorageManager({
 
   ipcMain.handle('storage-migrate-root', async (event, options) => {
     if (!isTrustedSender(event)) return { ok: false, error: '未受信任的调用来源。' };
+    if (trial) return isolated;
     const targetDir = typeof options?.targetDir === 'string' ? options.targetDir : '';
     const includeReports = options?.includeReports !== false;
     const overview = await buildOverviewAsync();
@@ -1035,6 +1041,7 @@ function installStorageManager({
 
   ipcMain.handle('storage-clean-c-residues', async (event, options) => {
     if (!isTrustedSender(event)) return { ok: false, error: '未受信任的调用来源。' };
+    if (trial) return isolated;
     const overview = await buildOverviewAsync();
     const uninstallAll = Boolean(options?.uninstallAll);
     const includeReports = Boolean(options?.includeReports);

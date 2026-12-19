@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, net, protocol, screen, session, shell, Tray, Menu } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, net, protocol, screen, session, shell, Tray, Menu } = require('electron');
 const { ALLOWED_DOWNLOAD_HOSTS, createHotUpdateManager } = require('./hot-update.cjs');
 const { createDirectHotUpdateFetch, installPlazaNetIpc } = require('./plaza-net.cjs');
 const HOT_UPDATE_PUBKEY = require('./hot-update-pubkey.cjs');
@@ -995,68 +995,18 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         },
       })
     : null;
-  let ocrPrevMainOpacity = 1;
   const covenantOcr = process.platform === 'win32' && product.mode === 'full'
     ? installCovenantOcr({
         mainWindow,
         ipcMain,
-        desktopCapturer,
+        captureGameFrame: request => gameOverlay?.captureGameFrame?.(request) ?? null,
+        cancelGameFrame: () => gameOverlay?.cancelGameFrame?.(),
         clipboard,
         globalShortcut,
         getGameWindowState: () => gameOverlay?.getTargetWindowInfo?.() ?? null,
         getActiveUiDir: () => hotUpdate?.getActiveUiDir?.() ?? null,
         // R0 抓包（down 802 / down 300）为主通道，OCR 仅作兜底；按需惰性拉起 WinRT PowerShell，避免开机常驻 200MB 闲置进程
         warmupMs: 0,
-        getExcludedWindowHandles: () => [
-          hudOverlay?.getMediaSourceId?.().split(':')[1],
-          gameOverlay?.getMediaSourceId?.().split(':')[1],
-        ].filter(Boolean),
-        getGameDisplayId: () => {
-          try {
-            const info = gameOverlay?.getTargetWindowInfo?.();
-            if (info?.clientBounds) {
-              const gd = screen.getDisplayMatching(info.clientBounds);
-              if (gd?.id !== undefined) return String(gd.id);
-            }
-          } catch {
-            // ignore display lookup errors
-          }
-          return '';
-        },
-        getExcludedDisplayIds: () => {
-          // Intentionally omit both gameOverlay and hudOverlay here: both live on the game monitor,
-          // and excluding the game monitor disables dual-display whole-screen fast Ban OCR.
-          const ids = [];
-          try {
-            if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
-              const d = screen.getDisplayMatching(mainWindow.getBounds());
-              if (d?.id !== undefined) ids.push(String(d.id));
-            }
-          } catch {
-            // ignore display lookup errors
-          }
-          return ids;
-        },
-        isSingleDisplay: () => {
-          try {
-            return screen.getAllDisplays().length <= 1;
-          } catch {
-            return false;
-          }
-        },
-        setHudTemporarilyHidden: (hidden) => Boolean(hudOverlay?.setTemporarilyHidden?.(hidden)),
-        setGameOverlayTemporarilyHidden: (hidden) => Boolean(gameOverlay?.setTemporarilyHidden?.(hidden)),
-        setMainWindowTemporarilyHidden: (hidden) => {
-          if (mainWindow.isDestroyed()) return false;
-          if (hidden) {
-            if (!mainWindow.isVisible() || mainWindow.isMinimized()) return false;
-            ocrPrevMainOpacity = typeof mainWindow.getOpacity === 'function' ? mainWindow.getOpacity() : 1;
-            mainWindow.setOpacity(0);
-            return true;
-          }
-          mainWindow.setOpacity(Number.isFinite(ocrPrevMainOpacity) && ocrPrevMainOpacity > 0 ? ocrPrevMainOpacity : 1);
-          return true;
-        },
       })
     : null;
   const reportStore = installReportStore({

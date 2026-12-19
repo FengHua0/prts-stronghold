@@ -1058,9 +1058,13 @@ test('PS_VIEWPORT_WATCHER_SCRIPT and createWin32ViewportWatcher cover v2 DPI awa
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /SHOP_STEADY_INTERVAL_MS = 450/);
   assert.doesNotMatch(PS_VIEWPORT_WATCHER_SCRIPT, /DRAG_HOLD_MS|prtsOccluded \|\| dragging/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /dragging = lbtnDown && gameFocused;/);
-  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /ShopStripCapture : IDisposable/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /GameFrame : IDisposable/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /CreateDIBSection/);
-  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /SRCCOPY = 0x00CC0020/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /OpenWindowFrames/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /PrintWindow\(target\.TopHwnd,dc,3\)/);
+  assert.doesNotMatch(PS_VIEWPORT_WATCHER_SCRIPT, /GetDC\(|BitBlt|StretchBlt|SetWindowDisplayAffinity/);
+  assert.equal((PS_VIEWPORT_WATCHER_SCRIPT.match(/frame\.Acquire\(/g) || []).length, 1);
+  assert.doesNotMatch(PS_VIEWPORT_WATCHER_SCRIPT, /current == null \|\| minimizedTarget/);
   assert.doesNotMatch(PS_VIEWPORT_WATCHER_SCRIPT, /CAPTUREBLT/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /TryTrimPcBlackBars/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /public static bool EvaluateShopUi/);
@@ -1068,17 +1072,12 @@ test('PS_VIEWPORT_WATCHER_SCRIPT and createWin32ViewportWatcher cover v2 DPI awa
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /\\"shopUiVisible\\":/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /\\"shopCheckSeq\\":/);
 
-  // DPI-scaled companion bypass + bottom-zone threshold
-  const occludedSection = PS_VIEWPORT_WATCHER_SCRIPT.slice(
-    PS_VIEWPORT_WATCHER_SCRIPT.indexOf('static bool IsOccluded'),
-    PS_VIEWPORT_WATCHER_SCRIPT.indexOf('public static bool IsBandPureBlack'),
-  );
-  assert.match(occludedSection, /bool ownProcess = \(pid == gamePid\) \|\| \(renderPid != 0 && pid == renderPid\);/);
-  assert.match(occludedSection, /out bool prtsOccluded/);
-  assert.match(occludedSection, /ww <= \(int\)\(780 \* dpiScale\) \|\| wh <= \(int\)\(540 \* dpiScale\)/);
-  assert.match(occludedSection, /clientArea \* 45L/);
-  assert.match(occludedSection, /bottomInterArea \* 100L >= bottomZoneArea \* 12L \|\| \(\(ix2 - ix1\) >= 260 && \(biy2 - biy1\) >= 130\)/);
-  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /\\"prtsOccluded\\":/);
+  // Small windows clip drawing only, independent of frame acquisition.
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /BlocksWholeOverlay/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /GetWindowDpiScale\(cur\)/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /out bool prtsOccluded/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /avoidRects/);
+  assert.doesNotMatch(PS_VIEWPORT_WATCHER_SCRIPT, /bottomZoneArea|bottomInterArea|IsRoiCoveredByOwnPrtsWindow/);
 
   // P1-4: index.html suppresses #app-startup synchronously before first paint for ?game-overlay=1 and ?hud=1
   const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
@@ -2427,12 +2426,11 @@ test('companionUiVisible auto-hides left companion strip when operator detail dr
     f.overlay.syncCompanions({ visible: false, view: 'off', rows: [] });
     assert.equal(f.shopConfigWrites.at(-1).checkCompanionUi, false);
 
-    // The last assignment in the watcher must not overwrite the veto with a pixel vote.
-    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /companionUiVisible = companionGate\.CompanionVisible\(checkCompanionUi, windowClear, sampledCompanion, exitBlocked,\s+sceneGate.BlocksCompanion\)/);
-    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /bool windowClear = !occluded && !prtsOccluded && foregroundClear && !inFocusSettle;/);
+    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /companionUiVisible = validScene && companionGate\.CompanionVisible\(companionArmed, windowClear, sampledCompanion, false,\s+sceneGate.BlocksCompanion\)/);
+    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /bool windowClear = foregroundClear && !inFocusSettle;/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /EvaluateOperatorDetailBlueBar/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /EvaluateBoardHudState/);
-    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /IsRoiCoveredByOwnPrtsWindow/);
+    assert.doesNotMatch(PS_VIEWPORT_WATCHER_SCRIPT, /IsRoiCoveredByOwnPrtsWindow/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /for \(int yRef = 430; yRef <= 735; yRef \+= 3\)/);
     assert.doesNotMatch(PS_VIEWPORT_WATCHER_SCRIPT, /CompanionVisible\([^)]*sceneMask|SetWindowDisplayAffinity/);
   } finally {
@@ -2445,7 +2443,7 @@ test('PC black-bar trim threshold ignores maximized 16:9 windowed ratios and Alt
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /BLACK_BAR_WIDE_ASPECT_MIN = 1\.98/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /FOCUS_SETTLE_GRACE_MS = 450/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /ShouldCheckPcBlackBars/);
-  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /IsViewportCenterAllBlack/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /MeasureBlackBars/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /trimConfirmStreak/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /MultitaskingViewFrame/);
   assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /TaskSwitcherWnd/);
@@ -3119,6 +3117,48 @@ test('无检测时确认的 90% 超宽屏框位持久化为物理基准，旧 st
   } finally { restored?.cleanup(); f.cleanup(); }
 });
 
+test('相同窗口句柄和尺寸更换渲染实例时取消校准，平移则保留当前拟合和草稿', () => {
+  const f = createFixture();
+  try {
+    f.emitViewport({ ...fittedFrame, generation: 1 });
+    const key = f.overlay.getTargetWindowInfo().sourceKey;
+    assert.ok(key);
+    const { pickId } = startSession(f);
+    sendDraft(f, pickId, legacyCalibration, 'shop', ['shop']);
+    f.emitViewport({ ...gameFrame, generation: 1, x: -300 });
+    assert.equal(f.overlay.getTargetWindowInfo().sourceKey, key);
+    assert.equal(f.overlay.getState().pickTarget, 'shop');
+    assert.equal(f.overlay.getState().shopInsets.physicalLeft, 60);
+    assert.equal(f.overlay.getState().autoInsets.physicalLeft, 48);
+    f.emitViewport({ ...gameFrame, generation: 2, x: -300 });
+    assert.notEqual(f.overlay.getTargetWindowInfo().sourceKey, key);
+    assert.equal(f.overlay.getState().pickTarget, null);
+    assert.equal(f.overlay.getState().shopInsets, null);
+    assert.equal(f.overlay.getState().autoInsets, null);
+    const late = f.invoke('game-overlay-prefs', { pickId, pickAction: 'finish', confirmStandard: true });
+    assert.equal(late.shopPositionLocked, false);
+    assert.equal(late.pickTarget, null);
+  } finally { f.cleanup(); }
+});
+
+test('遮挡程序只在本机有效，局部避让按物理客户区归一化，不进入诊断导出', () => {
+  const f = createFixture();
+  try {
+    f.emitViewport({ ...gameFrame, occluded: true, blockedBy: 'Local Tool_2', captureBackend: 'wgc' });
+    assert.equal(f.overlay.getState().blockedBy, 'Local Tool_2');
+    assert.equal(f.overlay.getState().blockingReason, 'occluded');
+    assert.doesNotMatch(JSON.stringify(f.invoke('game-overlay-diagnostic')), /Local Tool|blockedBy/);
+    f.emitViewport({ ...gameFrame, blockedBy: 'Local Tool_2', avoidRects: [
+      [960, 540, 192, 108], [-1, 20, 20, 30], [0, 0, 1921, 10], [0, 0, 0, 0],
+    ] });
+    assert.equal(f.overlay.getState().blockedBy, '');
+    assert.deepEqual(f.overlay.getState().avoidRects, [[0.5, 0.5, 0.1, 0.1]]);
+    assert.doesNotMatch(JSON.stringify(f.invoke('game-overlay-diagnostic')), /avoidRects|Local Tool/);
+    f.emitViewport({ ...gameFrame, captureBackend: 'unavailable', shopCaptureFailed: true });
+    assert.equal(f.overlay.getState().blockingReason, 'capture-failed');
+  } finally { f.cleanup(); }
+});
+
 test('点选只确认本轮目标，失败后切组也不能提交旧草稿，重校准采用本次可见基准', () => {
   const f = createFixture({ withShopCheckWatcher: true, hudVisible: true });
   const edit = patch => f.invoke('game-overlay-prefs', patch, f.hudWindow.webContents);
@@ -3473,6 +3513,61 @@ test('R5: pick always restores pass-through on viewport, watcher and renderer fa
   }
 });
 
+test('native OCR uses a bounded one-use binary channel and leaves JSON events untouched',
+  { skip: process.platform !== 'win32', timeout: 15000 }, async t => {
+    const { spawn } = require('node:child_process');
+    const { once } = require('node:events');
+    const { requestWindowFrame } = require('../electron/window-frames.cjs');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'window-transport-'));
+    const file = path.join(dir, 'transport.ps1');
+    // Exercise the real client and server, with synthetic pixels and no game discovery.
+    const fixture = [
+      '  public static void ExercisePipe(uint parent) {',
+      '    Console.Out.WriteLine("ready"); Console.Out.Flush();',
+      '    string line;',
+      '    while ((line=Console.In.ReadLine())!=null) {',
+      '      string nonce;',
+      '      if(!TryParseJsonString(line,"framePipe",out nonce)) continue;',
+      '      var request=FrameRequest.Parse(line,nonce);',
+      '      if(request==null) continue;',
+      '      if(request.Generation==17) continue;',
+      '      var frame=new GameFrame(); frame.Fixture();',
+      '      request.Reply(parent,frame,new RECT{Right=960,Bottom=540});',
+      '    }',
+      '  }',
+    ].join('\n');
+    const script = PS_VIEWPORT_WATCHER_SCRIPT.replace('public GameFrame() {', [
+      'public void Fixture() {',
+      '  bounds.Right=960; bounds.Bottom=540; Ready=true; buffer=new byte[960*540*4];',
+      '  for(int i=1;i<buffer.Length;i+=4) buffer[i]=187;',
+      '} public GameFrame() {',
+    ].join('\n')).replace('  public static void Run(int prtsPidInt) {', fixture + '\n  public static void Run(int prtsPidInt) {')
+      .replace('::Run($PrtsPid)', '::ExercisePipe($PrtsPid)');
+    fs.writeFileSync(file, '\uFEFF' + script, 'utf8');
+    const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file, '-PrtsPid', String(process.pid)],
+      { windowsHide: true, env: { ...process.env, PRTS_WINDOW_CAPTURE_DLL: '' } });
+    t.after(() => { child.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+    let err = '';
+    child.stderr.on('data', part => { err += part; });
+    const ready = await Promise.race([once(child.stdout, 'data'), once(child, 'close')]);
+    assert.match(String(ready[0]), /ready/, err);
+    for (const preview of [true, false]) {
+      const result = await requestWindowFrame(child, { generation: 8, preview }, () => true).promise;
+      assert.ok(result, err);
+      assert.deepEqual(result.size, preview ? { width: 320, height: 180 } : { width: 960, height: 540 });
+      assert.equal(result.bgra.length, result.size.width * result.size.height * 4);
+      assert.deepEqual([...result.bgra.subarray(-4)], [0, 187, 0, 255]);
+    }
+    assert.equal(await requestWindowFrame(child, { generation: 17 }, () => true, 90).promise, null);
+    assert.equal(await requestWindowFrame(child, { generation: 8 }, () => false).promise, null);
+    const pending = requestWindowFrame(child, { generation: 8 }, () => true);
+    pending.cancel();
+    assert.equal(await pending.promise, null);
+    child.stdin.end();
+    const [exit] = await once(child, 'close');
+    assert.equal(exit, 0, err);
+  });
+
 test('native watcher: 2/3/4-seat portrait grids, scale selection, red title, detail, evidence retention and independent shelf',
   { skip: process.platform !== 'win32' }, () => {
     const { withSceneRules } = require('../electron/game-overlay.cjs');
@@ -3510,8 +3605,7 @@ public static class OverlayRegression {
     Require(board.Locked && board.Ui==pct,"relock with "+seats+" portraits at "+pct);
   }
   static void ExitRedWindow(byte[] board) {
-    // The extra six columns alone have only 114 pixels. Require 118 in all,
-    // including some of the original area, and keep the original glyph/edge checks.
+    // On a bright board the glyph, edges and clock must survive the old red cutoff.
     var gate = new PrtsGameViewportWatcher.SceneGate();
     var clear = PrtsGameViewportWatcher.Cover.Clear;
     byte[] frame = (byte[])board.Clone();
@@ -3519,11 +3613,16 @@ public static class OverlayRegression {
     Fill(frame,384,12,10,5,7,210,210,210);
     Fill(frame,384,28,5,6,19,100,24,24);
     gate.Sample(frame,false,clear);
-    Require(gate.BlocksCompanion && !gate.ProbeShop,"red only outside the old window");
+    Require(!gate.BlocksCompanion && gate.ProbeShop,"shifted red with corroborating glyph and clock");
     Fill(frame,384,28,5,6,19,60,60,60);
     Fill(frame,384,21,9,13,9,100,24,24);
     gate.Sample(frame,false,clear);
-    Require(gate.BlocksCompanion && !gate.ProbeShop,"117 crimson pixels below threshold");
+    Require(!gate.BlocksCompanion && gate.ProbeShop,"117 pixels with glyph must not veto both layers");
+    for (int i=0;i<24;i++) {
+      Fill(frame,384,21,18,1,1,i%2==0 ? 100 : 60,24,24);
+      gate.Sample(frame,false,clear);
+      Require(!gate.BlocksCompanion && gate.ProbeShop,"117/118 boundary flutter "+i);
+    }
     Fill(frame,384,21,18,1,1,100,24,24);
     gate.Sample(frame,false,clear);
     Require(!gate.BlocksCompanion && gate.ProbeShop,"partially shifted exit in a 384x216 thumbnail");
@@ -3816,7 +3915,60 @@ public static class OverlayRegression {
     Require(!held.Observe(b,w,h-top,h,top,100,4,3,0,false,false,false,false),"an old lock must not light up the opening animation");
     Require(held.Observe(b,w,h-top,h,top,100,4,3,0,false,false,false,true),"weak evidence can maintain an already visible grid");
   }
+  static void SparseShelf(int slots) {
+    int w=1920,h=1080,top=712;
+    byte[] b=new byte[w*(h-top)*4];
+    int x=1461, y=808-top;
+    int upgrade=x-(slots-1)*220-85;
+    Fill(b,w,upgrade-60,y+55,90,115,220,220,220);
+    Fill(b,w,upgrade-60,y+180,120,78,78,78,78);
+    Fill(b,w,upgrade-12,y+55,22,115,20,20,20);
+    Fill(b,w,x+258,y+2,25,32,238,176,32);
+    Fill(b,w,x+248,h-top-70,90,19,238,238,238);
+    for (int i=0; i<3; i++) {
+      int slot=i==0 ? 0 : i==1 ? slots-2 : slots-1;
+      int xx=x-slot*220;
+      Fill(b,w,xx,y,210,248,120,120,120);
+      Fill(b,w,xx+4,y+3,52,60,20,20,20);
+      Fill(b,w,xx+13,y+10,15,13,230,230,230);
+      Fill(b,w,xx+140,y,30,24,20,20,20);
+      Fill(b,w,xx+151,y+6,10,16,215,215,215);
+      if (i==1) Require(!PrtsGameViewportWatcher.EvaluateShopUi(b,w,h-top,w,h,top,90,slots),
+        "two cards cannot pass a three-card check "+slots);
+    }
+    Require(PrtsGameViewportWatcher.EvaluateShopUi(b,w,h-top,w,h,top,90,slots),
+      "empty middle, include first two and last grey-price cards "+slots);
+    if (slots>4) Require(!PrtsGameViewportWatcher.EvaluateShopUi(b,w,h-top,w,h,top,90,slots-1),
+      "do not count a card beyond the declared slots "+slots);
+  }
+  static void WindowEvidence() {
+    foreach (int n in new[]{4,5,6}) SparseShelf(n);
+    Require(PrtsGameViewportWatcher.MatchesClient("pc","Arknights.exe"),"PC identity");
+    Require(!PrtsGameViewportWatcher.MatchesClient("pc","MuMuPlayer.exe"),"PC must not fall through to MuMu");
+    Require(!PrtsGameViewportWatcher.MatchesClient("mumu","Arknights.exe"),"MuMu must not attach to PC");
+    long area=1920L*1080;
+    for (int i=0;i<60;i++) Require(!PrtsGameViewportWatcher.BlocksWholeOverlay((259+i%2)*130,area,false,true,false),
+      "a pet near the old size threshold cannot hide both layers");
+    Require(PrtsGameViewportWatcher.BlocksWholeOverlay(area/2,area,false,false,true),"opaque foreground obstruction");
+    Require(!PrtsGameViewportWatcher.BlocksWholeOverlay(area,area,false,true,false),"unknown layered alpha alone is insufficient");
+    int w=2560,h=1080;
+    byte[] wide=new byte[w*h*4];
+    Require(PrtsGameViewportWatcher.MeasureBlackBars(wide,w,h)==0,"black transition");
+    Fill(wide,w,180,0,w-360,h,105,80,70);
+    Require(PrtsGameViewportWatcher.MeasureBlackBars(wide,w,h)==180,"actual partial bars, not a forced 16:9");
+    Fill(wide,w,0,0,180,h,105,80,70);
+    Require(PrtsGameViewportWatcher.MeasureBlackBars(wide,w,h)==0,"asymmetric content");
+    var measured=new PrtsGameViewportWatcher.TrimGate();
+    measured.Measure(180); measured.Measure(180); measured.Measure(315);
+    Require(measured.Active && measured.Margin==180,"one noisy edge never moves the lock");
+    measured.Measure(0); measured.Measure(0); measured.Measure(0);
+    Require(measured.Margin==0 && !measured.Active,"drop confirmed stale bar geometry");
+    byte[] tall=new byte[1680*1050*4];
+    Fill(tall,1680,0,52,1680,946,150,100,70);
+    Require(PrtsGameViewportWatcher.MeasureBlackBars(tall,1680,1050)==52,"vertical letterbox");
+  }
   public static void Run() {
+    WindowEvidence();
     ColdShop90();
     var trim=new PrtsGameViewportWatcher.TrimGate();
     trim.Observe(true);

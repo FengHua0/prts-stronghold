@@ -2392,6 +2392,8 @@ function installCovenantOcr({
   mainWindow,
   ipcMain,
   desktopCapturer,
+  captureGameFrame,
+  cancelGameFrame,
   clipboard,
   globalShortcut,
   ocrRunner,
@@ -2793,10 +2795,29 @@ function installCovenantOcr({
     return capturePrimaryScreen(thumbnailSize);
   }
 
+  const windowOnly = typeof captureGameFrame === 'function';
+  function sameGameSource(key, manual) {
+    const info = safeGetGameWindowState();
+    return Boolean(key && info?.detected && info.sourceKey === key && !info.minimized
+      && (manual || (info.foreground && !info.prtsFocused)));
+  }
+
+  async function readGameFrame(size, manual, preferredSourceKey) {
+    const sourceKey = preferredSourceKey || safeGetGameWindowState()?.sourceKey;
+    if (!sameGameSource(sourceKey, manual)) return null;
+    const frame = await captureGameFrame({ sourceKey, preview: size.width <= 320, manual });
+    if (!frame?.isWindow || frame.sourceKey !== sourceKey || !sameGameSource(sourceKey, manual)) return null;
+    const { width, height } = frame.image.getSize();
+    if (width < 200 || height < 80 || width > size.width || height > size.height
+        || frame.bgra?.length !== width * height * 4 || isBlankOrBlackBgra(frame.bgra, width, height)) return null;
+    return { ...frame, size: { width, height } };
+  }
+
   async function captureForAutoPoll(
     thumbnailSize = { width: 1920, height: 1080 },
     { preferredSourceKey = '', isFastRetry = false, isAutoSupplement = false, winInfo } = {},
   ) {
+    if (windowOnly) return readGameFrame(thumbnailSize, false, preferredSourceKey || winInfo?.sourceKey);
     const excludedDisplayIds = collectExcludedDisplayIds();
     let gameDisplayId = '';
     if (typeof getGameDisplayId === 'function') {
@@ -2895,6 +2916,7 @@ function installCovenantOcr({
   }
 
   async function captureForManualWindowScan(thumbnailSize = { width: 1920, height: 1080 }) {
+    if (windowOnly) return readGameFrame(thumbnailSize, true);
     const singleScreen = typeof isSingleDisplay === 'function' && Boolean(isSingleDisplay());
     if (singleScreen) {
       // 单屏快路径：先短暂隐藏主窗口与悬浮窗，直接抓唯一屏幕（避免遍历全系统 20+ 窗口做 1080p 缩略图，同时防止置顶主窗口遮挡游戏画面）
@@ -3019,7 +3041,8 @@ function installCovenantOcr({
         const thumbCaptured = await captureForAutoPoll({ width: 320, height: 180 }, { isFastRetry, isAutoSupplement, winInfo });
         if (disposed || !autoPollEnabled || mainWindow.isDestroyed() || seqAtStart !== manualRequestSeq) return;
         if (!thumbCaptured) {
-          handleNonGateTick();
+          // No frame is unknown, not evidence that the player left the page.
+          if (!windowOnly) handleNonGateTick();
           return;
         }
         if (thumbCaptured.suppressed) {
@@ -3113,11 +3136,12 @@ function installCovenantOcr({
 
         const ocr = await runner.recognizePng(encodeImageForOcr(captured.image));
         if (disposed || !autoPollEnabled || mainWindow.isDestroyed() || seqAtStart !== manualRequestSeq) return;
+        if (windowOnly && !sameGameSource(sourceKey, false)) return;
         let result = evaluateRecognizedFrame(ocr.lines, bgra, size.width, size.height, evalOpts);
         let { canMergePartial, validOpening } = checkOpening(result);
 
         // 与 captureForAutoPoll 同一约束：只有没有窗口探针的旧入口才允许自动抓窗。
-        if (!validOpening && !captured.isWindow && typeof getGameWindowState !== 'function') {
+        if (!windowOnly && !validOpening && !captured.isWindow && typeof getGameWindowState !== 'function') {
           const winFallback = await captureGameOrScreen(false, { width: 1920, height: 1080 });
           if (disposed || !autoPollEnabled || mainWindow.isDestroyed() || seqAtStart !== manualRequestSeq) return;
           if (winFallback) {
@@ -3300,6 +3324,7 @@ function installCovenantOcr({
     if (disposed) return state;
     if (manualBusy) return state;
     manualBusy = true;
+    cancelGameFrame?.();
     const seqAtStart = ++manualRequestSeq;
     rearmedAfterLeave = false;
     pendingManualBaseline = null;
@@ -3318,10 +3343,10 @@ function installCovenantOcr({
       progress: 18,
       stageLabel: mode === 'clipboard'
         ? '读取剪贴板截图'
-        : (singleScreen ? '短暂避让窗口并截取画面' : '暂时隐藏悬浮窗并截取画面'),
+        : windowOnly ? '读取游戏窗口' : (singleScreen ? '短暂避让窗口并截取画面' : '暂时隐藏悬浮窗并截取画面'),
       message: mode === 'clipboard'
         ? '正在识别剪贴板截图中的盟约…'
-        : (singleScreen ? '单屏模式已短暂避让主窗口，正在极速截取游戏画面…' : '已暂时隐藏悬浮窗，正在截取游戏画面…'),
+        : windowOnly ? '正在读取游戏窗口中的盟约…' : (singleScreen ? '单屏模式已短暂避让主窗口，正在极速截取游戏画面…' : '已暂时隐藏悬浮窗，正在截取游戏画面…'),
     });
     try {
       // 若后台自动轮询恰好在跑，已通过 manualRequestSeq 通知其放弃写入，等当前轻量步骤退出后立即接管，绝不丢弃用户点击
@@ -3329,7 +3354,7 @@ function installCovenantOcr({
         await pollPromise.catch(() => {});
         if (disposed || seqAtStart !== manualRequestSeq) return state;
       }
-      let image;
+      let image, manualSource;
       if (mode === 'clipboard') {
         image = clipboard.readImage();
         if (!image || image.isEmpty()) {
@@ -3338,7 +3363,10 @@ function installCovenantOcr({
       } else {
         const captured = await captureForManualWindowScan({ width: 1920, height: 1080 });
         if (disposed || seqAtStart !== manualRequestSeq) return state;
-        if (!captured) throw new Error('未找到明日方舟窗口或可用屏幕画面。');
+        if (!captured) throw new Error(windowOnly
+          ? '未取得游戏窗口画面，请恢复游戏窗口，或粘贴截图识别。'
+          : '未找到明日方舟窗口或可用屏幕画面。');
+        manualSource = captured.sourceKey;
         image = captured.image;
       }
       publish({
@@ -3350,6 +3378,9 @@ function installCovenantOcr({
       });
       const result = await recognizeNativeImage(image);
       if (disposed || seqAtStart !== manualRequestSeq) return state;
+      if (windowOnly && mode !== 'clipboard' && !sameGameSource(manualSource, true)) {
+        throw new Error('游戏窗口已切换，请重新识别。');
+      }
 
       if (result.scanMode === 'banned_operators') {
         if (!result.sectionsSeen.length || !result.bannedOperators.length) {
@@ -3478,6 +3509,7 @@ function installCovenantOcr({
   }
 
   function reset() {
+    cancelGameFrame?.();
     manualRequestSeq++;
     rearmedAfterLeave = false;
     pendingManualBaseline = null;
@@ -3551,6 +3583,7 @@ function installCovenantOcr({
     getPollIntervalMs: () => computeNextPollDelayMs(),
     dispose() {
       disposed = true;
+      cancelGameFrame?.();
       clearFastRetry();
       clearPollTimer();
       clearTimeout(warmupTimer);

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { Arch, Platform, build } = require('electron-builder');
+const { productStorageKey, getPointerFilePath } = require('../electron/storage-manager.cjs');
 const nsis = require('app-builder-lib/out/targets/nsis/nsisUtil.js');
 
 function replaceTemplateBlock(template, original, replacement) {
@@ -217,7 +218,8 @@ function configureWindowsBuildCacheEnv(env = process.env, options = {}) {
   return { applied };
 }
 
-async function packageWindows(arg1, arg2) {
+async function packageWindows(arg1, arg2, mode) {
+  const testBuild = mode === '--test-build';
   const isProductFirst = arg1 === 'stronghold' || arg1 === 'telemetry';
   const productId = isProductFirst ? arg1 : 'stronghold';
   const version = isProductFirst ? arg2 : arg1;
@@ -226,6 +228,13 @@ async function packageWindows(arg1, arg2) {
   const root = path.resolve(__dirname, '..');
   const product = JSON.parse(fs.readFileSync(path.join(root, 'products', productId, 'product.json'), 'utf8'));
   const desktop = product.desktop;
+  if (testBuild) {
+    desktop.testBuild = true;
+    desktop.productName += ' Test';
+    desktop.appId += '.test';
+    desktop.artifactName = desktop.artifactName.replace('.${ext}', '-Test.${ext}');
+    desktop.splashTitle += ' · 测试版';
+  }
   const work = path.join(root, 'work');
   const oldTemplates = nsis.nsisTemplatesDir;
   const template = patchPortableNsiTemplate(fs.readFileSync(path.join(oldTemplates, 'portable.nsi'), 'utf8'));
@@ -239,11 +248,12 @@ async function packageWindows(arg1, arg2) {
   const outputPath = path.resolve(root, outputDirectory);
   try {
     fs.cpSync(oldTemplates, templates, { recursive: true });
-    const productKey = product.id === 'telemetry' ? 'telemetry' : 'stronghold';
-    const pointerIniName = productKey === 'telemetry' ? 'storage-root-telemetry.ini' : 'storage-root.ini';
-    const workerFilename = desktop.workerName ? `${desktop.workerName}.exe` : '';
+    const productKey = productStorageKey(product);
+    const pointerIniName = path.basename(getPointerFilePath(product));
+    const workerFilename = !testBuild && desktop.workerName ? `${desktop.workerName}.exe` : '';
     const startupNshHeader = [
       `!define PRTS_PRODUCT_KEY "${productKey}"`,
+      `!define PRTS_PORTABLE_INI_NAME "${testBuild ? 'prts-portable-test.ini' : 'prts-portable.ini'}"`,
       `!define PRTS_POINTER_INI_NAME "${pointerIniName}"`,
       ...(workerFilename ? [`!define PRTS_WORKER_FILENAME "${workerFilename}"`] : []),
       '',
@@ -263,18 +273,21 @@ async function packageWindows(arg1, arg2) {
       directories: { output: outputDirectory },
       extraMetadata: {
         version,
+        ...(testBuild ? { prtsTestBuild: true } : {}),
         productName: desktop.productName,
         description: product.windowTitle,
       },
       files: [
         'dist/**/*',
         'electron/*.cjs',
+        'electron/window-frames.cs',
         'package.json',
         '!node_modules/**/*',
         { from: `products/${productId}/electron`, to: 'electron/branding', filter: ['*.ico', '*.bmp'] },
       ],
       extraResources: [
         { from: desktop.workerRuntimeDir, to: 'worker' },
+        { from: 'work/windows-capture/window-capture.dll', to: 'capture/window-capture.dll' },
       ],
       win: {
         target: ['portable'],

@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const electron = require('electron');
+const { captureLibrary, requestWindowFrame } = require('./window-frames.cjs');
 const { BrowserWindow, screen } = electron && typeof electron === 'object' ? electron : {};
 const { isNoSandboxMode, isSafeGpuMode } = require('./startup-guard.cjs');
 
@@ -133,9 +134,7 @@ public static class PrtsGameViewportWatcher {
   const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
   const int DWMWA_CLOAKED = 14;
   const int VK_LBUTTON = 0x01;
-  const uint SRCCOPY = 0x00CC0020;
   const uint DIB_RGB_COLORS = 0;
-  const uint BI_RGB = 0;
   const int ACTIVE_POLL_MS = 100;
   const int IDLE_POLL_MS = 1000;
   const int REDISCOVERY_MS = 2500;
@@ -148,7 +147,7 @@ public static class PrtsGameViewportWatcher {
   const double BLACK_BAR_WIDE_ASPECT_MIN = 1.98;
   const double BLACK_BAR_TALL_ASPECT_MAX = 1.74;
   const int MAX_CAPTURE_W = 8192;
-  const int MAX_CAPTURE_H = 2600;
+  const int MAX_CAPTURE_H = 4320;
 
   static volatile bool _checkShopUi = false;
   static volatile bool _allowUnfocused;
@@ -283,97 +282,7 @@ public static class PrtsGameViewportWatcher {
     public double DarkNavyPct;
   }
 
-  sealed class ShopStripCapture : IDisposable {
-    IntPtr _memDc = IntPtr.Zero;
-    IntPtr _hBitmap = IntPtr.Zero;
-    IntPtr _oldObj = IntPtr.Zero;
-    IntPtr _bitsPtr = IntPtr.Zero;
-    int _width = 0;
-    int _height = 0;
-    byte[] _buffer = null;
-
-    bool EnsureBuffer(int w, int h) {
-      if (w <= 0 || h <= 0 || w > MAX_CAPTURE_W || h > MAX_CAPTURE_H) return false;
-      if (_memDc != IntPtr.Zero && _hBitmap != IntPtr.Zero && _width == w && _height == h) return true;
-      ReleaseResources();
-      _memDc = CreateCompatibleDC(IntPtr.Zero);
-      if (_memDc == IntPtr.Zero) return false;
-      BITMAPINFO bmi = new BITMAPINFO();
-      bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
-      bmi.bmiHeader.biWidth = w;
-      bmi.bmiHeader.biHeight = -h;
-      bmi.bmiHeader.biPlanes = 1;
-      bmi.bmiHeader.biBitCount = 32;
-      bmi.bmiHeader.biCompression = BI_RGB;
-      IntPtr bits;
-      _hBitmap = CreateDIBSection(_memDc, ref bmi, DIB_RGB_COLORS, out bits, IntPtr.Zero, 0);
-      if (_hBitmap == IntPtr.Zero || bits == IntPtr.Zero) {
-        ReleaseResources();
-        return false;
-      }
-      _bitsPtr = bits;
-      _oldObj = SelectObject(_memDc, _hBitmap);
-      _width = w;
-      _height = h;
-      _buffer = new byte[w * h * 4];
-      return true;
-    }
-
-    public bool Thumbnail(int x, int y, int w, int h, out byte[] pixels) {
-      pixels = null;
-      if (w < 160 || h < 90 || !EnsureBuffer(384, 216)) return false;
-      IntPtr dc = GetDC(IntPtr.Zero);
-      if (dc == IntPtr.Zero) return false;
-      try {
-        // COLORONCOLOR drops source rows instead of combining glyphs with their dark background.
-        if (SetStretchBltMode(_memDc, 3) == 0) return false;
-        if (!StretchBlt(_memDc, 0, 0, 384, 216, dc, x, y, w, h, SRCCOPY)) return false;
-        if (!GdiFlush()) return false;
-        Marshal.Copy(_bitsPtr, _buffer, 0, 384 * 216 * 4);
-        pixels = _buffer;
-        return true;
-      } finally { ReleaseDC(IntPtr.Zero, dc); }
-    }
-
-    public bool Capture(int srcX, int srcY, int w, int h, out byte[] bgra) {
-      bgra = null;
-      if (!EnsureBuffer(w, h)) return false;
-      IntPtr screenDc = GetDC(IntPtr.Zero);
-      if (screenDc == IntPtr.Zero) return false;
-      try {
-        if (!BitBlt(_memDc, 0, 0, w, h, screenDc, srcX, srcY, SRCCOPY)) return false;
-        if (!GdiFlush()) return false;
-        Marshal.Copy(_bitsPtr, _buffer, 0, w * h * 4);
-        bgra = _buffer;
-        return true;
-      } finally {
-        ReleaseDC(IntPtr.Zero, screenDc);
-      }
-    }
-
-    void ReleaseResources() {
-      if (_memDc != IntPtr.Zero && _oldObj != IntPtr.Zero) {
-        try { SelectObject(_memDc, _oldObj); } catch {}
-        _oldObj = IntPtr.Zero;
-      }
-      if (_hBitmap != IntPtr.Zero) {
-        try { DeleteObject(_hBitmap); } catch {}
-        _hBitmap = IntPtr.Zero;
-      }
-      if (_memDc != IntPtr.Zero) {
-        try { DeleteDC(_memDc); } catch {}
-        _memDc = IntPtr.Zero;
-      }
-      _bitsPtr = IntPtr.Zero;
-      _width = 0;
-      _height = 0;
-    }
-
-    public void Dispose() {
-      ReleaseResources();
-      _buffer = null;
-    }
-  }
+${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
 
   delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -458,12 +367,6 @@ public static class PrtsGameViewportWatcher {
   [DllImport("user32.dll")]
   static extern short GetAsyncKeyState(int vKey);
 
-  [DllImport("user32.dll")]
-  static extern IntPtr GetDC(IntPtr hWnd);
-
-  [DllImport("user32.dll")]
-  static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
-
   [DllImport("gdi32.dll")]
   static extern IntPtr CreateCompatibleDC(IntPtr hdc);
 
@@ -480,13 +383,7 @@ public static class PrtsGameViewportWatcher {
   static extern bool DeleteObject(IntPtr hObject);
 
   [DllImport("gdi32.dll")]
-  static extern int SetStretchBltMode(IntPtr dc, int mode);
-  [DllImport("gdi32.dll")]
-  static extern bool StretchBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, int sw, int sh, uint op);
-  [DllImport("gdi32.dll")]
   static extern bool GdiFlush();
-  [DllImport("gdi32.dll")]
-  static extern bool BitBlt(IntPtr hdcDest, int nXDest, int nYDest, int nWidth, int nHeight, IntPtr hdcSrc, int nXSrc, int nYSrc, uint dwRop);
 
   [DllImport("dwmapi.dll")]
   static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
@@ -579,6 +476,13 @@ public static class PrtsGameViewportWatcher {
           line = line.Trim();
           if (line.Length == 0) continue;
 
+          string nonce;
+          if (TryParseJsonString(line, "framePipe", out nonce)) {
+            Interlocked.Exchange(ref _pendingFrame, FrameRequest.Parse(line,nonce));
+            _wakeEvent.Set();
+            continue;
+          }
+
           bool nextCheck = _checkShopUi;
           bool parsedCheck;
           if (TryParseJsonBool(line, "checkShopUi", out parsedCheck)) {
@@ -611,6 +515,7 @@ public static class PrtsGameViewportWatcher {
             if (string.Equals(parsedPref, "pc", StringComparison.OrdinalIgnoreCase)) _preferredClient = "pc";
             else if (string.Equals(parsedPref, "mumu", StringComparison.OrdinalIgnoreCase)) _preferredClient = "mumu";
             else if (string.Equals(parsedPref, "ldplayer", StringComparison.OrdinalIgnoreCase)) _preferredClient = "ldplayer";
+            else if (string.Equals(parsedPref, "emulator", StringComparison.OrdinalIgnoreCase)) _preferredClient = "emulator";
             else _preferredClient = "none";
           }
 
@@ -918,6 +823,14 @@ public static class PrtsGameViewportWatcher {
     return t;
   }
 
+  public static bool MatchesClient(string preferred, string exe) {
+    if (preferred=="pc") return PcExes.Contains(exe);
+    if (preferred=="mumu") return MumuExes.Contains(exe);
+    if (preferred=="ldplayer") return LdExes.Contains(exe);
+    if (preferred=="emulator") return OtherEmulatorExes.Contains(exe) || TitleGatedEmulatorExes.Contains(exe);
+    return preferred=="none";
+  }
+
   static TargetInfo DiscoverTarget(Dictionary<uint, string> procMap, string preferredClient, out bool minimizedFound, out IntPtr minimizedHwnd) {
     minimizedFound = false;
     minimizedHwnd = IntPtr.Zero;
@@ -949,13 +862,14 @@ public static class PrtsGameViewportWatcher {
 
     bool foundMinimized = false;
     IntPtr firstMinimizedHwnd = IntPtr.Zero;
+    IntPtr active = GetForegroundWindow();
 
     EnumWindowsProc cb = delegate(IntPtr hwnd, IntPtr lp) {
       if (!IsWindowVisible(hwnd) || IsCloaked(hwnd)) return true;
       uint pid;
       GetWindowThreadProcessId(hwnd, out pid);
       string exe;
-      if (!procMap.TryGetValue(pid, out exe)) return true;
+      if (!procMap.TryGetValue(pid, out exe) || !MatchesClient(preferredClient,exe)) return true;
 
       long exStyle = GetExStyle(hwnd);
       if ((exStyle & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT)) != 0) return true;
@@ -981,6 +895,7 @@ public static class PrtsGameViewportWatcher {
 
       if (PcExes.Contains(exe)) {
         int tier = IsArknightsTitle(title) ? 2 : (string.IsNullOrEmpty(title) ? 0 : 1);
+        tier = tier*2 + (hwnd == active ? 1 : 0);
         if (tier > pcTier || (tier == pcTier && area > pcArea)) {
           pcTier = tier;
           pcArea = area;
@@ -991,6 +906,7 @@ public static class PrtsGameViewportWatcher {
       } else if (MumuExes.Contains(exe)) {
         if (string.IsNullOrEmpty(title)) return true;
         int tier = IsArknightsTitle(title) ? 2 : 1;
+        tier = tier*2 + (hwnd == active ? 1 : 0);
         if (tier > mumuTier || (tier == mumuTier && area > mumuArea)) {
           mumuTier = tier;
           mumuArea = area;
@@ -1001,6 +917,7 @@ public static class PrtsGameViewportWatcher {
       } else if (LdExes.Contains(exe)) {
         if (string.IsNullOrEmpty(title)) return true;
         int tier = IsArknightsTitle(title) ? 2 : 1;
+        tier = tier*2 + (hwnd == active ? 1 : 0);
         if (tier > ldTier || (tier == ldTier && area > ldArea)) {
           ldTier = tier;
           ldArea = area;
@@ -1011,6 +928,7 @@ public static class PrtsGameViewportWatcher {
       } else if (OtherEmulatorExes.Contains(exe) || (TitleGatedEmulatorExes.Contains(exe) && IsArknightsTitle(title))) {
         if (string.IsNullOrEmpty(title)) return true;
         int tier = IsArknightsTitle(title) ? 2 : 1;
+        tier = tier*2 + (hwnd == active ? 1 : 0);
         if (tier > emuTier || (tier == emuTier && area > emuArea)) {
           emuTier = tier;
           emuArea = area;
@@ -1023,20 +941,10 @@ public static class PrtsGameViewportWatcher {
     };
 
     EnumWindows(cb, IntPtr.Zero);
-    minimizedFound = foundMinimized;
-    minimizedHwnd = firstMinimizedHwnd;
-
-    if (string.Equals(preferredClient, "mumu", StringComparison.Ordinal) && mumuHwnd != IntPtr.Zero) {
-      return BuildTargetInfo("mumu", mumuHwnd, mumuPid, mumuOuter, true, true);
-    }
-    if (string.Equals(preferredClient, "ldplayer", StringComparison.Ordinal) && ldHwnd != IntPtr.Zero) {
-      return BuildTargetInfo("ldplayer", ldHwnd, ldPid, ldOuter, true, false);
-    }
-    if (string.Equals(preferredClient, "emulator", StringComparison.Ordinal) && emuHwnd != IntPtr.Zero) {
-      return BuildTargetInfo("emulator", emuHwnd, emuPid, emuOuter, true, false);
-    }
-    if (string.Equals(preferredClient, "pc", StringComparison.Ordinal) && pcHwnd != IntPtr.Zero) {
-      return BuildTargetInfo("pc", pcHwnd, pcPid, pcRect, false, false);
+    // A minimized *other* instance is irrelevant to the chosen visible window.
+    if (pcHwnd==IntPtr.Zero && mumuHwnd==IntPtr.Zero && ldHwnd==IntPtr.Zero && emuHwnd==IntPtr.Zero) {
+      minimizedFound = foundMinimized;
+      minimizedHwnd = firstMinimizedHwnd;
     }
 
     if (pcHwnd != IntPtr.Zero) {
@@ -1055,86 +963,73 @@ public static class PrtsGameViewportWatcher {
     return null;
   }
 
-  static bool IsOccluded(IntPtr topGameHwnd, uint gamePid, uint renderPid, uint prtsPid, RECT clientRect, out bool prtsOccluded) {
-    prtsOccluded = false;
-    int cw = clientRect.Right - clientRect.Left;
-    int ch = clientRect.Bottom - clientRect.Top;
-    if (cw <= 0 || ch <= 0) return false;
-    long clientArea = (long)cw * (long)ch;
-    int bottomTop = clientRect.Top + (int)(ch * 0.65);
-    long bottomZoneArea = (long)cw * (long)Math.Max(1, clientRect.Bottom - bottomTop);
+  // Visibility is a desktop policy. Rectangles here never exclude any part of
+  // the game's pixels from capture, scene classification or position fitting.
+  public static bool BlocksWholeOverlay(long intersection, long area, bool own, bool weakLayer, bool foreground) {
+    return area > 0 && (!weakLayer || foreground || own) && intersection*100L >= area*(own ? 45L : 15L);
+  }
 
-    IntPtr cur = GetWindow(topGameHwnd, GW_HWNDPREV);
-    int guard = 0;
-    while (cur != IntPtr.Zero && guard < 512) {
-      guard++;
-      if (IsWindowVisible(cur) && !IsIconic(cur)) {
-        long exStyle = GetExStyle(cur);
-        bool skipByStyle = (exStyle & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW)) != 0;
-        if (!skipByStyle && (exStyle & WS_EX_LAYERED) != 0) {
-          uint crKey;
-          byte alpha;
-          uint lwaFlags;
-          if (GetLayeredWindowAttributes(cur, out crKey, out alpha, out lwaFlags)) {
-            if ((lwaFlags & LWA_ALPHA) != 0 && alpha == 0) skipByStyle = true;
-          }
-        }
-        if (!skipByStyle) {
-          uint pid;
-          GetWindowThreadProcessId(cur, out pid);
-          bool ownProcess = (pid == gamePid) || (renderPid != 0 && pid == renderPid);
-          if (!ownProcess) {
-            string cls = GetWindowClass(cur);
-            if (!IgnoredShellClasses.Contains(cls) && !IsCloaked(cur)) {
-              RECT wr;
-              if (GetVisibleFrameRect(cur, out wr)) {
-                int ww = wr.Right - wr.Left;
-                int wh = wr.Bottom - wr.Top;
-                if (prtsPid != 0 && pid == prtsPid) {
-                  double dpiScale = GetWindowDpiScale(cur);
-                  if (ww <= (int)(780 * dpiScale) || wh <= (int)(540 * dpiScale)
-                      || IsOwnGameOverlayWindow(cur, exStyle, wr, clientRect)) {
-                    cur = GetWindow(cur, GW_HWNDPREV);
-                    continue;
-                  }
-                  int pix1 = Math.Max(wr.Left, clientRect.Left);
-                  int piy1 = Math.Max(wr.Top, clientRect.Top);
-                  int pix2 = Math.Min(wr.Right, clientRect.Right);
-                  int piy2 = Math.Min(wr.Bottom, clientRect.Bottom);
-                  if (pix2 > pix1 && piy2 > piy1) {
-                    long pInterArea = (long)(pix2 - pix1) * (long)(piy2 - piy1);
-                    if (pInterArea * 100L >= clientArea * 45L) {
-                      prtsOccluded = true;
-                    }
-                  }
-                  cur = GetWindow(cur, GW_HWNDPREV);
-                  continue;
-                }
-                if (ww >= 32 && wh >= 32) {
-                  int ix1 = Math.Max(wr.Left, clientRect.Left);
-                  int iy1 = Math.Max(wr.Top, clientRect.Top);
-                  int ix2 = Math.Min(wr.Right, clientRect.Right);
-                  int iy2 = Math.Min(wr.Bottom, clientRect.Bottom);
-                  if (ix2 > ix1 && iy2 > iy1) {
-                    long interArea = (long)(ix2 - ix1) * (long)(iy2 - iy1);
-                    if (interArea * 100L >= clientArea * 15L) return true;
-                    int biy1 = Math.Max(wr.Top, bottomTop);
-                    int biy2 = Math.Min(wr.Bottom, clientRect.Bottom);
-                    if (biy2 > biy1) {
-                      long bottomInterArea = (long)(ix2 - ix1) * (long)(biy2 - biy1);
-                      if (bottomInterArea * 100L >= bottomZoneArea * 12L || ((ix2 - ix1) >= 260 && (biy2 - biy1) >= 130)) {
-                        return true;
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
+  static string ProcessLabel(uint pid) {
+    try {
+      using (Process p = Process.GetProcessById((int)pid)) {
+        string name = p.ProcessName;
+        if (name.Length > 64) return "";
+        foreach (char c in name) if (!char.IsLetterOrDigit(c) && c!='.' && c!='-' && c!='_' && c!=' ') return "";
+        return name;
+      }
+    } catch { return ""; }
+  }
+
+  static bool IsOccluded(IntPtr topGameHwnd, uint gamePid, uint renderPid, uint prtsPid, RECT clientRect,
+      out bool prtsOccluded, out string blockedBy, out string avoid) {
+    prtsOccluded = false;
+    blockedBy = "";
+    avoid = "[]";
+    int cw = clientRect.Right-clientRect.Left, ch = clientRect.Bottom-clientRect.Top;
+    if (cw <= 0 || ch <= 0) return false;
+    long area = (long)cw*ch;
+    IntPtr foreground = GetForegroundWindow();
+    StringBuilder clips = new StringBuilder();
+    int count = 0, guard = 0;
+    for (IntPtr cur = GetWindow(topGameHwnd,GW_HWNDPREV); cur != IntPtr.Zero && guard++<512; cur=GetWindow(cur,GW_HWNDPREV)) {
+      if (!IsWindowVisible(cur) || IsIconic(cur)) continue;
+      uint pid;
+      GetWindowThreadProcessId(cur,out pid);
+      if ((pid==gamePid || (renderPid!=0 && pid==renderPid)) && GetAncestor(cur,GA_ROOT)==topGameHwnd) continue;
+      bool own = prtsPid!=0 && pid==prtsPid;
+      long style = GetExStyle(cur);
+      if ((style & WS_EX_TRANSPARENT)!=0 || (!own && (style & WS_EX_TOOLWINDOW)!=0 && cur!=foreground)) continue;
+      if (IgnoredShellClasses.Contains(GetWindowClass(cur)) || IsCloaked(cur)) continue;
+      RECT wr;
+      if (!GetVisibleFrameRect(cur,out wr) || (own && IsOwnGameOverlayWindow(cur,style,wr,clientRect))) continue;
+      int x = Math.Max(0,wr.Left-clientRect.Left), y = Math.Max(0,wr.Top-clientRect.Top);
+      int w = Math.Min(cw,wr.Right-clientRect.Left)-x, h = Math.Min(ch,wr.Bottom-clientRect.Top)-y;
+      if (w<3 || h<3) continue;
+      bool weakLayer = (style & WS_EX_LAYERED)!=0;
+      if (weakLayer) {
+        uint key, flags;
+        byte alpha;
+        if (GetLayeredWindowAttributes(cur,out key,out alpha,out flags) && (flags&LWA_ALPHA)!=0) {
+          if (alpha==0) continue;
+          weakLayer = alpha<240 || (flags&1)!=0;
         }
       }
-      cur = GetWindow(cur, GW_HWNDPREV);
+      long overlap=(long)w*h;
+      // A small PRTS ribbon cannot suppress a low-resolution game.
+      double dpi = own ? GetWindowDpiScale(cur) : 1;
+      bool ribbon = own && (wr.Right-wr.Left<=780*dpi || wr.Bottom-wr.Top<=540*dpi);
+      if (!ribbon && BlocksWholeOverlay(overlap,area,own,weakLayer,cur==foreground)) {
+        prtsOccluded=own;
+        if (!own) blockedBy=ProcessLabel(pid);
+        return !own;
+      }
+      // A full-screen layered surface can be a tiny desktop pet in a transparent
+      // canvas. Do not clip its entire bounding box without opacity evidence.
+      if (count>=12 || (!own && weakLayer && overlap*100L>=area*15L)) continue;
+      if (count++>0) clips.Append(',');
+      clips.Append('[').Append(x).Append(',').Append(y).Append(',').Append(w).Append(',').Append(h).Append(']');
     }
+    if (count>0) avoid="["+clips.ToString()+"]";
     return false;
   }
 
@@ -1156,44 +1051,6 @@ public static class PrtsGameViewportWatcher {
         long gameArea = (long)gw * (long)gh;
         if (interArea * 100L >= gameArea * 90L) return true;
       }
-    }
-    return false;
-  }
-
-  static bool IsRoiCoveredByOwnPrtsWindow(IntPtr topGameHwnd, uint prtsPid, RECT gameClientRect, RECT roi) {
-    if (prtsPid == 0 || roi.Right <= roi.Left || roi.Bottom <= roi.Top) return false;
-    IntPtr cur = GetWindow(topGameHwnd, GW_HWNDPREV);
-    int guard = 0;
-    while (cur != IntPtr.Zero && guard < 512) {
-      guard++;
-      if (IsWindowVisible(cur) && !IsIconic(cur)) {
-        long exStyle = GetExStyle(cur);
-        if (!IsCloaked(cur)) {
-          uint pid;
-          GetWindowThreadProcessId(cur, out pid);
-          if (pid == prtsPid) {
-            RECT wr;
-            if (GetVisibleFrameRect(cur, out wr)) {
-              if (IsOwnGameOverlayWindow(cur, exStyle, wr, gameClientRect)) {
-                cur = GetWindow(cur, GW_HWNDPREV);
-                continue;
-              }
-              int ix1 = Math.Max(wr.Left, roi.Left);
-              int iy1 = Math.Max(wr.Top, roi.Top);
-              int ix2 = Math.Min(wr.Right, roi.Right);
-              int iy2 = Math.Min(wr.Bottom, roi.Bottom);
-              if (ix2 > ix1 && iy2 > iy1) {
-                long roiArea = (long)(roi.Right - roi.Left) * (long)(roi.Bottom - roi.Top);
-                long interArea = (long)(ix2 - ix1) * (long)(iy2 - iy1);
-                if (roiArea > 0 && interArea * 100L >= roiArea * 20L) {
-                  return true;
-                }
-              }
-            }
-          }
-        }
-      }
-      cur = GetWindow(cur, GW_HWNDPREV);
     }
     return false;
   }
@@ -1659,9 +1516,31 @@ public static class PrtsGameViewportWatcher {
     return !Region(thumb,6) && BroadcastEdge(thumb,21) && BroadcastEdge(thumb,22);
   }
 
+  // A dim or shifted red badge alone cannot prove a modal. Require the glyph,
+  // its edge and an independent clock/rail on a bright board as corroboration.
+  static bool ExitEvidence(byte[] thumb) {
+    if (Region(thumb,0)) return true;
+    if (!Region(thumb,1) || !Region(thumb,9) || Region(thumb,6)) return false;
+    if (!Region(thumb,2) && !(Region(thumb,3) && Region(thumb,8) && Region(thumb,4) && Region(thumb,5))) return false;
+    // Check both sides of interior light strokes. A flat tile against the
+    // snow map can pass the generic edge and brightness tests at its border.
+    int strokes=0, k=6;
+    for (int y=SceneRules[k+1]; y<SceneRules[k+3]; y++) {
+      bool rise=false;
+      for (int x=SceneRules[k]+1; x<SceneRules[k+2]; x++) {
+        int p=(384*y+x)*4;
+        int light=(thumb[p]+thumb[p+1]+thumb[p+2])/3;
+        int before=(thumb[p-4]+thumb[p-3]+thumb[p-2])/3;
+        if (light>=140 && light-before>=SceneRules[9*6+4]) rise=true;
+        if (rise && before-light>=SceneRules[9*6+4]) { if (++strokes>=3) return true; break; }
+      }
+    }
+    return false;
+  }
+
   static Cover SceneCover(byte[] thumb, bool exitBlocked) {
     if (thumb == null || thumb.Length < 384*216*4) return Cover.Clear;
-    if ((!exitBlocked && !Region(thumb,0)) || ThinCyanText(thumb)) return Cover.Popup;
+    if (ThinCyanText(thumb) || (!exitBlocked && !ExitEvidence(thumb))) return Cover.Popup;
     if (!CentralPopup(thumb)) return Cover.Clear;
     return PhaseBroadcast(thumb) ? Cover.Broadcast : Cover.Popup;
   }
@@ -1673,7 +1552,7 @@ public static class PrtsGameViewportWatcher {
   // Bit 1 describes the native rail for scene sampling only. Bit 2 allows a shelf probe.
   public static int SceneMask(byte[] pixels, bool detail) {
     if (SceneConfirm == 0 || detail || pixels == null || pixels.Length < 384*216*4
-      || !Region(pixels,0) || !Region(pixels,1) || !Region(pixels,9) || Region(pixels,7)) return 0;
+      || !ExitEvidence(pixels) || !Region(pixels,1) || !Region(pixels,9) || Region(pixels,7)) return 0;
     bool west = Region(pixels,4), east = Region(pixels,5), portraits = Region(pixels,3) && Region(pixels,8);
     // During clock animation require both lower controls and a sharp rail instead.
     if (!Region(pixels,2) && !(west && east && portraits && Region(pixels,10) && Region(pixels,11))) return 0;
@@ -1949,9 +1828,21 @@ public static class PrtsGameViewportWatcher {
 
   public sealed class TrimGate {
     public bool Active { get; private set; }
-    int trimConfirmStreak, trimExitStreak;
-    public void Freeze() { trimConfirmStreak = trimExitStreak = 0; }
-    public void Reset() { Active = false; Freeze(); }
+    int trimConfirmStreak, trimExitStreak, pendingMargin, pendingFrames;
+    public int Margin { get; private set; }
+    public void Freeze() { trimConfirmStreak = trimExitStreak = pendingFrames = 0; }
+    public void Reset() { Active = false; Margin = 0; Freeze(); }
+    public void Measure(int value) {
+      if (value == 0) {
+        pendingFrames = 0;
+        Observe(false);
+        if (!Active) Margin = 0;
+        return;
+      }
+      if (Math.Abs(value-pendingMargin)>2) { pendingMargin = value; pendingFrames = trimConfirmStreak = 0; }
+      Observe(true);
+      if (++pendingFrames>=2 && Active && Math.Abs(Margin-pendingMargin)>2) Margin = pendingMargin;
+    }
     public void Observe(bool detected) {
       if (detected) {
         trimExitStreak = 0;
@@ -1963,66 +1854,48 @@ public static class PrtsGameViewportWatcher {
     }
   }
 
-  static bool IsViewportCenterAllBlack(RECT rawCr, int innerW, int innerH, ShopStripCapture barCapture) {
-    int rawW = rawCr.Right - rawCr.Left;
-    int rawH = rawCr.Bottom - rawCr.Top;
-    int cW = Math.Max(32, Math.Min(320, Math.Min(innerW, rawW) / 3));
-    int cH = Math.Max(32, Math.Min(240, Math.Min(innerH, rawH) / 3));
-    int cX = rawCr.Left + (rawW - cW) / 2;
-    int cY = rawCr.Top + (rawH - cH) / 2;
-    byte[] centerBuf;
-    if (!barCapture.Capture(cX, cY, cW, cH, out centerBuf)) return true;
-    return IsBandPureBlack(centerBuf, cW, cH, 12, 10);
+  // Measure both edges of the *actual* frame. A partially letterboxed client
+  // must not be cropped all the way to 16:9 just because its outer band is black.
+  public static int MeasureBlackBars(byte[] pixels, int w, int h) {
+    if (pixels == null || !ShouldCheckPcBlackBars(w,h) || w>MAX_CAPTURE_W || h>MAX_CAPTURE_H || pixels.Length!=w*h*4) return 0;
+    bool side = (double)w/h > BLACK_BAR_WIDE_ASPECT_MIN;
+    int span = side ? w : h, cross = side ? h : w;
+    int limit = Math.Min(span/3, (span-(side ? 320 : 180))/2);
+    int first = BlackRun(pixels,w,span,cross,limit,side,false);
+    if (first < 12) return 0;
+    int second = BlackRun(pixels,w,span,cross,limit,side,true);
+    if (second < 12 || Math.Abs(first-second)>Math.Max(3,span/500)) return 0;
+    int lit=0;
+    for (int iy=1; iy<10; iy++) for (int ix=1; ix<10; ix++) {
+      int p=((h*(iy+5)/20)*w+w*(ix+5)/20)*4;
+      if (pixels[p]+pixels[p+1]+pixels[p+2]>30) lit++;
+    }
+    return lit<6 ? 0 : Math.Min(first,second);
   }
 
-  static bool TryTrimPcBlackBars(RECT rawCr, ShopStripCapture barCapture, out RECT trimmedCr) {
-    trimmedCr = rawCr;
-    int rawW = rawCr.Right - rawCr.Left;
-    int rawH = rawCr.Bottom - rawCr.Top;
-    if (!ShouldCheckPcBlackBars(rawW, rawH)) return false;
-    double aspect = rawW / (double)rawH;
-    if (aspect > BLACK_BAR_WIDE_ASPECT_MIN) {
-      int innerW = (int)Math.Round(rawH * 16.0 / 9.0);
-      int margin = (rawW - innerW) / 2;
-      if (margin < 24 || innerW < 320) return false;
-      int bandW = Math.Max(8, Math.Min(margin / 2, 240));
-      int bandH = Math.Min(rawH, MAX_CAPTURE_H);
-      int yOff = (rawH - bandH) / 2;
-      byte[] leftBuf;
-      if (!barCapture.Capture(rawCr.Left, rawCr.Top + yOff, bandW, bandH, out leftBuf)) return false;
-      if (!IsBandPureBlack(leftBuf, bandW, bandH, 8, 24)) return false;
-      byte[] rightBuf;
-      if (!barCapture.Capture(rawCr.Right - bandW, rawCr.Top + yOff, bandW, bandH, out rightBuf)) return false;
-      if (!IsBandPureBlack(rightBuf, bandW, bandH, 8, 24)) return false;
-      // Guard against full-black transitions / Alt+Tab dark frames falsely triggering pillarbox trim
-      if (IsViewportCenterAllBlack(rawCr, innerW, rawH, barCapture)) return false;
-      trimmedCr.Left = rawCr.Left + margin;
-      trimmedCr.Top = rawCr.Top;
-      trimmedCr.Right = trimmedCr.Left + innerW;
-      trimmedCr.Bottom = rawCr.Bottom;
-      return true;
+  static int BlackRun(byte[] pixels, int w, int span, int cross, int limit, bool side, bool reverse) {
+    int consecutive=0;
+    for (int inward=0; inward<=limit; inward++) {
+      int pos=reverse ? span-1-inward : inward, nonBlack=0;
+      for (int n=0;n<32;n++) {
+        int q=(2*n+1)*cross/64;
+        int k=(side ? q*w+pos : pos*w+q)*4;
+        if (pixels[k]>5 || pixels[k+1]>5 || pixels[k+2]>5) nonBlack++;
+      }
+      consecutive = nonBlack>=3 ? consecutive+1 : 0;
+      if (consecutive==3) return inward-2;
     }
-    if (aspect < BLACK_BAR_TALL_ASPECT_MAX) {
-      int innerH = (int)Math.Round(rawW * 9.0 / 16.0);
-      int margin = (rawH - innerH) / 2;
-      if (margin < 24 || innerH < 180) return false;
-      int bandH = Math.Max(8, Math.Min(margin / 2, 240));
-      int bandW = Math.Min(rawW, MAX_CAPTURE_W);
-      int xOff = (rawW - bandW) / 2;
-      byte[] topBuf;
-      if (!barCapture.Capture(rawCr.Left + xOff, rawCr.Top, bandW, bandH, out topBuf)) return false;
-      if (!IsBandPureBlack(topBuf, bandW, bandH, 24, 8)) return false;
-      byte[] botBuf;
-      if (!barCapture.Capture(rawCr.Left + xOff, rawCr.Bottom - bandH, bandW, bandH, out botBuf)) return false;
-      if (!IsBandPureBlack(botBuf, bandW, bandH, 24, 8)) return false;
-      if (IsViewportCenterAllBlack(rawCr, rawW, innerH, barCapture)) return false;
-      trimmedCr.Left = rawCr.Left;
-      trimmedCr.Top = rawCr.Top + margin;
-      trimmedCr.Right = rawCr.Right;
-      trimmedCr.Bottom = trimmedCr.Top + innerH;
-      return true;
+    return 0;
+  }
+
+  static RECT TryTrimPcBlackBars(RECT raw, int margin) {
+    if (margin<=0) return raw;
+    if ((double)(raw.Right-raw.Left)/(raw.Bottom-raw.Top)>BLACK_BAR_WIDE_ASPECT_MIN) {
+      raw.Left+=margin; raw.Right-=margin;
+    } else {
+      raw.Top+=margin; raw.Bottom-=margin;
     }
-    return false;
+    return raw;
   }
 
   static RoiStats SampleRoi(byte[] bgra, int stripW, int stripH, double x0, double y0, double x1, double y1, int nx, int ny) {
@@ -2132,12 +2005,12 @@ public static class PrtsGameViewportWatcher {
   }
   // 余额不足时价格变灰，已购槽甚至没有价格。两个同间距圆环须共享动画偏移。
   static readonly double[] RingDirections = { 1, .707, 0, -.707, -1, -.707, 0, .707 };
-  static bool GreyPriceGrid(byte[] pixels, int w, int h, double x, double y, double scale, double pitch) {
+  static bool GreyPriceGrid(byte[] pixels, int w, int h, double x, double y, double scale, double pitch, int slots) {
     double cy=y+17*scale;
     if (cy-20*scale<0 || cy+20*scale>=h-1) return false;
     for (int shift=-4; shift<=14; shift+=2) {
       int rings=0;
-      for (int slot=0; slot<4; slot++) {
+      for (int slot=0; slot<slots; slot++) {
         double cx=x+(PriceOffsetV31+shift)*scale-slot*pitch;
         if (cx-20*scale<0 || cx+20*scale>=w-1) continue;
         int hits=0;
@@ -2158,9 +2031,9 @@ public static class PrtsGameViewportWatcher {
     return false;
   }
 
-  static bool HasFineShopGrid(byte[] pixels, int w, int h, double x, double y, double scale, double pitch) {
+  static bool HasFineShopGrid(byte[] pixels, int w, int h, double x, double y, double scale, double pitch, int slots) {
     int prices = 0, legacyPrices = 0, gaps = 0;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < slots; i++) {
       double start = x - i * pitch;
       for (int variant = 0; variant < 2; variant++) {
         double center = start + (variant == 0 ? PriceOffsetV31 : 105) * scale;
@@ -2179,7 +2052,7 @@ public static class PrtsGameViewportWatcher {
           }
         }
       }
-      if (i == 3) continue;
+      if (i == slots-1) continue;
       int mid = (int)Math.Round(start - 5 * scale);
       int side = Math.Max(2, (int)Math.Round(12 * scale));
       int row = (int)Math.Round(y + 120 * scale);
@@ -2192,7 +2065,7 @@ public static class PrtsGameViewportWatcher {
     int delta = Math.Max(1,(int)Math.Round(2*scale));
     for (int shift=0; shift<=8; shift+=2) {
       int edges = 0;
-      for (int i=0; i<4; i++) {
+      for (int i=0; i<slots; i++) {
         int border = (int)Math.Round(x-i*pitch+shift*scale);
         if (border<delta || border+delta>=w) break;
         int hits=0;
@@ -2202,10 +2075,9 @@ public static class PrtsGameViewportWatcher {
           int p=(py*w+border)*4+1;
           if (Math.Abs(pixels[p-delta*4]-pixels[p+delta*4]) >= 30) hits++;
         }
-        if (hits<12) break;
-        edges++;
+        edges = hits<12 ? 0 : edges+1;
+        if (edges>=4) return true;
       }
-      if (edges==4) return true;
     }
     return false;
   }
@@ -2227,22 +2099,7 @@ public static class PrtsGameViewportWatcher {
 
     int cfgScale = Math.Max(90, Math.Min(100, configuredUiScale));
     bool cornerSeen = false;
-    int cfgSlots = Math.Max(1, Math.Min(6, configuredTotalSlots));
-    int[] baseSlots = new int[] { cfgSlots, 5, 6, 4 };
-    int[] slotCandidates = new int[4];
-    int slotCandidateCount = 0;
-    for (int i = 0; i < baseSlots.Length; i++) {
-      int tot = baseSlots[i];
-      bool dup = false;
-      for (int j = 0; j < slotCandidateCount; j++) {
-        if (slotCandidates[j] == tot) {
-          dup = true;
-          break;
-        }
-      }
-      if (!dup) slotCandidates[slotCandidateCount++] = tot;
-    }
-
+    int cfgSlots = Math.Max(4, Math.Min(6, configuredTotalSlots));
     double baseScale = Math.Min(effectiveW / 1920.0, fullH / 1080.0);
 
     for (int si = -1; si < GridScales.Length; si++) {
@@ -2260,7 +2117,7 @@ public static class PrtsGameViewportWatcher {
       double s5w = 210.0 * scale;
       double s5h = 262.0 * scale + 36.0 * anchor;
 
-      if (fine && !HasFineShopGrid(bgra, stripW, stripH, s5x, s5y, scale, pitch)) continue;
+      if (fine && !HasFineShopGrid(bgra, stripW, stripH, s5x, s5y, scale, pitch, cfgSlots)) continue;
 
       // Anchor 1: Coin badge
       double coinX = s5x + s5w + 18.0 * scale;
@@ -2307,9 +2164,8 @@ public static class PrtsGameViewportWatcher {
 
       // Anchor 3: LEVEL button
       bool levelOk = false, keyedLevel = false;
-      for (int li = 0; li < slotCandidateCount; li++) {
-        int tot = slotCandidates[li];
-        int firstSlot = Math.Max(0, Math.Min(5, 6 - tot));
+      {
+        int firstSlot = 6 - cfgSlots;
         double fcX = s5x - (5-firstSlot)*pitch;
         double upW = 150.0 * scale;
         double upX = (fcX - 85.0 * scale) - upW / 2.0;
@@ -2332,13 +2188,12 @@ public static class PrtsGameViewportWatcher {
           && lower.MeanLum <= 175.0
           && (upper.MeanLum - lower.MeanLum) >= 22.0) {
           levelOk = true;
-          break;
         }
       }
 
-      // Anchor 4: Shop cards (slots 2, 3, 4, 5)
+      // Right-aligned protocol slots only. Never count the adjacent LEVEL tile.
       int cardHits = 0, priceHits = 0, legacyPriceHits = 0, keyedHits = 0;
-      for (int slot = 2; slot <= 5; slot++) {
+      for (int slot = 6 - cfgSlots; slot <= 5; slot++) {
         double cx = s5x - (5-slot)*pitch;
         double cy = s5y;
         double cw = 210.0 * scale;
@@ -2380,7 +2235,7 @@ public static class PrtsGameViewportWatcher {
       if (!cardsOk || (!rightCornerBlockedByPrts && !coinOk && !collapseOk && keyedHits < 3)) continue;
       if (keyedHits >= 3) { levelOk |= keyedLevel; collapseOk |= keyedCollapse; }
       bool greyPrices = !fine && !rightCornerBlockedByPrts && levelOk && keyedHits<3
-        && GreyPriceGrid(bgra, stripW, stripH, s5x, s5y, scale, pitch);
+        && GreyPriceGrid(bgra, stripW, stripH, s5x, s5y, scale, pitch, cfgSlots);
       bool goldRow = priceHits >= 3 || legacyPriceHits >= 3;
       bool alignedPrices = goldRow || keyedHits >= 3 || greyPrices;
       if (alignedPrices && tintedCollapse) collapseOk = true;
@@ -2390,7 +2245,7 @@ public static class PrtsGameViewportWatcher {
       // Prefer the best supported grid, not the first plausible configured scale.
       // Within one anchor count, a verified price row beats one extra card hit.
       int quality = 1000 * score + (alignedPrices ? 200 : 0) + 100 * cardHits + (int)Math.Round(16.0 * fit);
-      bool exact = fine || greyPrices || (!rightCornerBlockedByPrts && HasFineShopGrid(bgra, stripW, stripH, s5x, s5y, scale, pitch));
+      bool exact = fine || greyPrices || (!rightCornerBlockedByPrts && HasFineShopGrid(bgra, stripW, stripH, s5x, s5y, scale, pitch, cfgSlots));
       // 雪地砖缝也会命中置灰角标。缺少 LEVEL 时必须另有独立价格或精细网格。
       if (!levelOk && !exact && !goldRow) continue;
       if (exact) quality += 300;
@@ -2473,14 +2328,18 @@ public static class PrtsGameViewportWatcher {
 
     IntPtr lastTrimHwnd = IntPtr.Zero;
     RECT lastTrimRawRect = new RECT();
-    RECT lastTrimmedRect = new RECT();
     TrimGate trim = new TrimGate();
     long lastTrimCheckMs = -10000;
     bool prevExitCovered = false;
     bool prevForegroundClear = false;
     long focusSettleUntilMs = -10000;
 
-    IntPtr lastTargetRenderHwnd = IntPtr.Zero;
+    TargetInfo lastTarget = null;
+    IntPtr lastForeground = IntPtr.Zero;
+    int generation = 0, lastGeneration = -1;
+    long lastGoodFrameMs = -10000;
+    bool companionArmed = false;
+    string lastBackend = "", lastAvoid = "", lastBlocker = "";
     bool shopUiVisible = false;
     int shopCheckSeq = 0;
     int lastCheckedSeq = -1;
@@ -2516,13 +2375,13 @@ public static class PrtsGameViewportWatcher {
     int sceneMask = 0;
     string lightMap = "";
     long lastMapMs = -10000;
-    using (ShopStripCapture stripCapture = new ShopStripCapture())
-    using (ShopStripCapture barCapture = new ShopStripCapture())
-    using (ShopStripCapture cornerCapture = new ShopStripCapture())
-    using (ShopStripCapture sceneCapture = new ShopStripCapture())
-    using (ShopStripCapture detailCapture = new ShopStripCapture()) {
+    byte[] stripBuf=null, detailBuf=null, thumb=null, cornerBuf=null;
+    using (GameFrame frame = new GameFrame()) {
       while (true) {
         long nowMs = sw.ElapsedMilliseconds;
+        FrameRequest request = Interlocked.Exchange(ref _pendingFrame,null);
+        frame.Idle(nowMs);
+        string avoid = "[]", blockedBy = "";
         int seenCfgSeq = _cfgSeq;
         bool checkShopUi = _checkShopUi;
         bool checkCompanionUi = _checkCompanionUi;
@@ -2547,7 +2406,11 @@ public static class PrtsGameViewportWatcher {
           lastPreferredClient = prefClient;
         }
 
+        IntPtr fg = GetForegroundWindow();
+        bool focusChanged = lastForeground != fg;
+        lastForeground = fg;
         bool needDiscovery = (current == null)
+          || focusChanged
           || prefChanged
           || !IsWindow(current.TopHwnd)
           || !IsWindowVisible(current.TopHwnd)
@@ -2572,7 +2435,6 @@ public static class PrtsGameViewportWatcher {
         bool prtsOccluded = false;
         bool dragging = false;
 
-        IntPtr fg = GetForegroundWindow();
         uint fgPid = 0;
         if (fg != IntPtr.Zero) {
           GetWindowThreadProcessId(fg, out fgPid);
@@ -2593,8 +2455,17 @@ public static class PrtsGameViewportWatcher {
             client = current.Client;
             rawW = cr.Right - cr.Left;
             rawH = cr.Bottom - cr.Top;
-            if (current.RenderHwnd != lastTargetRenderHwnd) {
-              lastTargetRenderHwnd = current.RenderHwnd;
+            bool newSource = !SameTarget(lastTarget,current) || rawW!=lastRawW || rawH!=lastRawH;
+            if (newSource) {
+              lastTarget = current;
+              generation++;
+              frame.Dispose();
+              lastGoodFrameMs = -10000;
+              lastTrimHwnd = IntPtr.Zero;
+              prevForegroundClear = false;
+              companionUiVisible = false;
+              lightMap = "";
+              sceneMask = sceneGate.Reset();
               shopUiVisible = false;
               shopNegStreak = 0;
               shopSteadyTicks = 0;
@@ -2611,8 +2482,6 @@ public static class PrtsGameViewportWatcher {
               fg == current.TopHwnd
               || fg == current.RenderHwnd
               || GetAncestor(fg, GA_ROOT) == current.TopHwnd
-              || fgPid == current.GamePid
-              || (current.RenderPid != 0 && fgPid == current.RenderPid)
             );
             foreground = gameFocused || prtsFocused;
 
@@ -2625,24 +2494,16 @@ public static class PrtsGameViewportWatcher {
             }
             bool shelfInMotion = nowMs < shelfSettleUntilMs;
 
-            RECT occRect = cr;
-            if (string.Equals(client, "pc", StringComparison.Ordinal)) {
-              if (current.RenderHwnd != lastTrimHwnd || !RectEquals(cr, lastTrimRawRect)) {
-                lastTrimHwnd = current.RenderHwnd;
-                lastTrimRawRect = cr;
-                trim.Reset();
-                lastTrimCheckMs = -10000;
-              } else if (trim.Active) {
-                occRect = lastTrimmedRect;
-              }
-            } else {
+            // Window movement changes the origin only. Reuse a confirmed physical
+            // crop until a new size, source or measured border invalidates it.
+            if (current.RenderHwnd != lastTrimHwnd || rawW!=lastTrimRawRect.Right-lastTrimRawRect.Left
+                || rawH!=lastTrimRawRect.Bottom-lastTrimRawRect.Top) {
+              lastTrimHwnd = current.RenderHwnd;
               trim.Reset();
-              lastTrimHwnd = IntPtr.Zero;
+              lastTrimCheckMs = -10000;
             }
-
-            occluded = IsOccluded(current.TopHwnd, current.GamePid, current.RenderPid, prtsPid, occRect, out prtsOccluded);
-
-            bool foregroundClear = (foreground || _allowUnfocused) && !occluded;
+            lastTrimRawRect = cr;
+            bool foregroundClear = foreground || _allowUnfocused;
             if (foregroundClear && !prevForegroundClear) {
               // Give DirectX / DWM a short settle window after Alt+Tab return so unsettled black frames
               // never flash companionUiVisible false or trigger false black-bar trimming.
@@ -2653,19 +2514,44 @@ public static class PrtsGameViewportWatcher {
             prevForegroundClear = foregroundClear;
             bool inFocusSettle = foregroundClear && (nowMs < focusSettleUntilMs);
 
-            if (string.Equals(client, "pc", StringComparison.Ordinal)) {
-              if (ShouldCheckPcBlackBars(rawW, rawH)) {
-                if (foregroundClear && !inFocusSettle && !shelfInMotion && (nowMs - lastTrimCheckMs >= BLACK_BAR_CHECK_INTERVAL_MS)) {
-                  RECT trimmed;
-                  bool detectedTrim = TryTrimPcBlackBars(cr, barCapture, out trimmed);
-                  trim.Observe(detectedTrim);
-                  if (detectedTrim && trim.Active) lastTrimmedRect = trimmed;
-                  lastTrimCheckMs = nowMs;
-                }
-                if (trim.Active) cr = lastTrimmedRect;
-              } else {
-                trim.Reset();
+            bool probeBoard = checkCompanionUi || checkShopUi;
+            bool canSample = foregroundClear && !inFocusSettle && probeBoard && SceneConfirm>0;
+            bool checkBars = client=="pc" && ShouldCheckPcBlackBars(rawW,rawH) && !shelfInMotion
+              && nowMs-lastTrimCheckMs >= (trim.Active ? BLACK_BAR_CHECK_INTERVAL_MS : 600);
+            int interval = CompanionInterval(nowMs < burstUntil, companionGate.SteadyTicks, board.Locked, sceneMask);
+            if (!canSample || !checkCompanionUi || newSource) companionArmed = false;
+            bool sceneDue = canSample && (nowMs-lastCompanionCheckMs>=interval || checkBars
+              || (checkCompanionUi && !companionArmed)
+              || (checkShopUi && seenCfgSeq != lastCheckedSeq && sceneGate.ProbeShop));
+            bool ocrDue = request != null && generation==request.Generation && (request.Manual || gameFocused);
+            bool fresh = (sceneDue || ocrDue) && frame.Acquire(current,cr,nowMs,ocrDue);
+            if (sceneDue && fresh) {
+              lastGoodFrameMs = nowMs;
+              gdiFailStreak = 0;
+              if (checkBars) {
+                trim.Measure(MeasureBlackBars(frame.Pixels,rawW,rawH));
+                lastTrimCheckMs = nowMs;
               }
+            }
+            if (!canSample) {
+              lastGoodFrameMs = -10000;
+              companionGate.Reset();
+            }
+            bool validScene = canSample && nowMs-lastGoodFrameMs<=950;
+            if (sceneDue && !fresh && !validScene) {
+              gdiFailStreak = 3;
+              companionArmed = false;
+              shopUiVisible = companionUiVisible = false;
+              sceneMask = sceneGate.Reset();
+              companionGate.Reset();
+              shelf.Freeze();
+              board.Freeze();
+            }
+            if (trim.Active) cr = TryTrimPcBlackBars(cr,trim.Margin);
+            occluded = IsOccluded(current.TopHwnd,current.GamePid,current.RenderPid,prtsPid,cr,out prtsOccluded,out blockedBy,out avoid);
+            if (request != null) {
+              request.Reply(prtsPid,ocrDue && fresh ? frame : null,cr);
+              request = null;
             }
 
             x = cr.Left;
@@ -2693,50 +2579,38 @@ public static class PrtsGameViewportWatcher {
             }
 
             int naturalInset = ResolveUltraWideHorizontalInset(width, height);
-            int shelfInset = shelf.Inset >= 0 ? shelf.Inset : naturalInset;
-
-            // Never learn coordinates from an idle desktop, an obscured/dragged window,
-            // a calibration preview, or a partially opened operator drawer.
-            bool probeBoard = checkCompanionUi || checkShopUi;
-            if (occluded || prtsOccluded || !foregroundClear || inFocusSettle || shelfInMotion || !probeBoard) {
+            // Desktop windows can mask drawing, never alter evidence in the game frame.
+            bool windowClear = foregroundClear && !inFocusSettle;
+            if (!windowClear || shelfInMotion || !probeBoard || (sceneDue && !validScene)) {
               board.Freeze();
               shelf.Freeze();
               freezeShelfFit = true;
             }
-            bool windowClear = !occluded && !prtsOccluded && foregroundClear && !inFocusSettle;
             if (!probeBoard || !windowClear) sceneMask = sceneGate.Reset();
-            if (!checkCompanionUi) sceneGate.ObserveExit(false, false);
-            bool sampledCompanion = false, attemptedScene = false, exitBlocked = false;
+            bool sampledCompanion = false, attemptedScene = false;
             if (probeBoard && windowClear) {
-              int compIntervalMs = CompanionInterval(nowMs < burstUntil, companionGate.SteadyTicks, board.Locked, sceneMask);
-              if (nowMs - lastCompanionCheckMs >= compIntervalMs) {
+              if (sceneDue && fresh) {
                 attemptedScene = true;
                 lastCompanionCheckMs = nowMs;
                 int insetX = board.Locked ? board.Left : naturalInset;
                 double bScale = Math.Min(width / 1920.0, height / 1080.0);
                 int cornerW = Math.Min(width, Math.Max(64, (int)Math.Round(width * 0.16 + 210.0 * bScale)));
                 int cornerH = Math.Min(height, Math.Max(48, (int)Math.Round(150.0 * bScale)));
-                RECT exitRoi = new RECT();
-                exitRoi.Left = cr.Left + insetX + (int)Math.Round(42.0 * bScale);
-                exitRoi.Top = cr.Top + (int)Math.Round(34.0 * bScale);
-                exitRoi.Right = cr.Left + insetX + (int)Math.Round(144.0 * bScale);
-                exitRoi.Bottom = cr.Top + (int)Math.Round(120.0 * bScale);
-                exitBlocked = IsRoiCoveredByOwnPrtsWindow(current.TopHwnd, prtsPid, cr, exitRoi);
                 int detL = -1, detR = -1, detUi = 0;
                 // Reuse a single left-side strip for the detail check and portrait fit.
                 int stripTop = Math.Max(0, (int)Math.Round(height * 165.0 / 1080));
                 int stripBot = Math.Min(height, (int)Math.Round(height * 805.0 / 1080));
                 int dStripH = stripBot - stripTop;
                 int dStripW = Math.Min(width, Math.Max(160, (int)Math.Round(width * 0.14 + 740.0 * bScale)));
-                byte[] detailBuf;
-                if (detailCapture.Capture(cr.Left, cr.Top + stripTop, dStripW, dStripH, out detailBuf)) {
-                  byte[] thumb = null;
+                if (frame.Crop(cr.Left, cr.Top + stripTop, dStripW, dStripH, ref detailBuf)) {
                   int right = board.Locked ? board.Right : naturalInset;
-                  bool hasThumb = !exitBlocked && sceneCapture.Thumbnail(cr.Left + insetX, cr.Top, width-insetX-right, height, out thumb);
+                  bool hasThumb = frame.Scale(cr.Left + insetX, cr.Top, width-insetX-right, height, 384, 216, ref thumb);
+                  if (!hasThumb) thumb=null;
                   bool blue = EvaluateOperatorDetailBlueBar(detailBuf, dStripW, dStripH, width, height, stripTop, insetX)
                     || (insetX > 0 && EvaluateOperatorDetailBlueBar(detailBuf, dStripW, dStripH, width, height, stripTop, 0));
                   Cover texture = TextureCover(detailBuf, dStripW, dStripH, width, height, stripTop, insetX, thumb);
-                  sampledCompanion = hasThumb || exitBlocked;
+                  sampledCompanion = hasThumb;
+                  companionArmed = hasThumb && checkCompanionUi;
                   sceneMask = sceneGate.Sample(thumb,blue,texture);
                   if (hasThumb && sceneMask != 0 && (lightMap.Length == 0 || nowMs - lastMapMs >= 1000)) {
                     lightMap = LightMap(thumb);
@@ -2746,9 +2620,8 @@ public static class PrtsGameViewportWatcher {
                   if (hasThumb && !sceneGate.FreezeBoard && foregroundClear && !shelfInMotion) {
                     if (DetectPortraitAnchor(detailBuf, dStripW, dStripH, stripTop, width, height, naturalInset, out detL, out detUi)) {
                       detR = naturalInset;
-                    } else if (!exitBlocked) {
-                      byte[] cornerBuf;
-                      if (cornerCapture.Capture(cr.Left, cr.Top, cornerW, cornerH, out cornerBuf)) {
+                    } else {
+                      if (frame.Crop(cr.Left, cr.Top, cornerW, cornerH, ref cornerBuf)) {
                         if (!DetectPcHorizontalAnchor(cornerBuf, cornerW, cornerH, width, height, out detL, out detR)) detL = -1;
                       }
                     }
@@ -2756,18 +2629,17 @@ public static class PrtsGameViewportWatcher {
                   board.Observe(width, naturalInset, detL, detR, detUi, !hasThumb || sceneGate.Obstruction != Cover.Clear
                     || shelfInMotion || !foregroundClear, sceneGate.FreezeBoard);
                 } else {
-                  sampledCompanion = exitBlocked;
+                  sampledCompanion = false;
                   board.Freeze();
                   freezeShelfFit = true;
                   sceneMask = sceneGate.Sample(null,false,Cover.Clear);
                 }
-                sceneGate.ObserveExit(checkCompanionUi, exitBlocked);
               }
             } else {
               lastCompanionCheckMs = -10000;
             }
 
-            companionUiVisible = companionGate.CompanionVisible(checkCompanionUi, windowClear, sampledCompanion, exitBlocked,
+            companionUiVisible = validScene && companionGate.CompanionVisible(companionArmed, windowClear, sampledCompanion, false,
               sceneGate.BlocksCompanion);
             if (checkCompanionUi && sampledCompanion && companionGate.SteadyTicks == 0)
               burstUntil = nowMs + BurstMs;
@@ -2776,8 +2648,8 @@ public static class PrtsGameViewportWatcher {
               bool seqChanged = (seenCfgSeq != lastCheckedSeq);
               int shopIntervalMs = nowMs < burstUntil || shelf.Pending || shopNegStreak > 0 ? FastMs
                 : shopSteadyTicks >= 2 ? SHOP_STEADY_INTERVAL_MS : SHOP_CHECK_INTERVAL_MS;
-              if (seqChanged || nowMs - lastShopCheckMs >= shopIntervalMs
-                  || (sampledCompanion && sceneGate.Obstruction == Cover.Detail)) {
+              if (sampledCompanion && (seqChanged || nowMs - lastShopCheckMs >= shopIntervalMs
+                  || sceneGate.Obstruction == Cover.Detail)) {
                 lastShopCheckMs = nowMs;
                 int stripTopOffset = (int)(height * 0.66);
                 int stripH = height - stripTopOffset;
@@ -2790,22 +2662,11 @@ public static class PrtsGameViewportWatcher {
                   lastCheckedSeq = seenCfgSeq;
                   shopCheckSeq = seenCfgSeq;
                 } else {
-                  int effW = Math.Max(1, width - 2 * shelfInset);
-                  double sBase = Math.Min(effW / 1920.0, height / 1080.0);
-                  double sRight = Math.Max(1.0, (double)(width - shelfInset));
-                  RECT rightCornerRoi = new RECT();
-                  rightCornerRoi.Left = cr.Left + Math.Max(0, (int)Math.Round(sRight - 220.0 * sBase));
-                  rightCornerRoi.Top = cr.Top + stripTopOffset;
-                  rightCornerRoi.Right = cr.Left + (int)Math.Round(sRight);
-                  rightCornerRoi.Bottom = cr.Bottom;
-                  bool rightCornerBlocked = IsRoiCoveredByOwnPrtsWindow(current.TopHwnd, prtsPid, cr, rightCornerRoi);
-
-                  byte[] stripBuf;
-                  if (stripCapture.Capture(cr.Left, cr.Top + stripTopOffset, stripW, stripH, out stripBuf)) {
+                  if (frame.Crop(cr.Left, cr.Top + stripTopOffset, stripW, stripH, ref stripBuf)) {
                     gdiFailStreak = 0;
                     bool prevShopVisible = shopUiVisible;
                     bool rawVisible = shelf.Observe(stripBuf, width, stripH, height, stripTopOffset, uiScale,
-                      totalSlots, minAnchorsRequired, board.Ui > 0 ? board.Left : -1, rightCornerBlocked, freezeShelfFit || shelfInMotion,
+                      totalSlots, minAnchorsRequired, board.Ui > 0 ? board.Left : -1, false, freezeShelfFit || shelfInMotion,
                       sceneGate.Obstruction == Cover.Detail, prevShopVisible);
                     // On a cold start do not paint one frame at the configured
                     // scale while the first detected grid is still unconfirmed.
@@ -2833,7 +2694,7 @@ public static class PrtsGameViewportWatcher {
               shopUiVisible = false;
               shopNegStreak = 0;
               shopSteadyTicks = 0;
-              gdiFailStreak = 0;
+              if (!checkCompanionUi) gdiFailStreak = 0;
               lastShopCheckMs = -10000;
               lastCheckedSeq = seenCfgSeq;
               shopCheckSeq = seenCfgSeq;
@@ -2844,7 +2705,9 @@ public static class PrtsGameViewportWatcher {
             }
           }
         } else {
-          lastTargetRenderHwnd = IntPtr.Zero;
+          lastTarget = null;
+          frame.Dispose();
+          lastGoodFrameMs = -10000;
           trim.Reset();
           lastTrimHwnd = IntPtr.Zero;
           prevForegroundClear = false;
@@ -2865,7 +2728,10 @@ public static class PrtsGameViewportWatcher {
           }
         }
 
-        if (current == null || minimizedTarget || occluded || prtsOccluded) {
+        if (request != null) request.Reply(prtsPid,null,new RECT());
+        if (current == null) {
+          lastTarget = null;
+          frame.Dispose();
           sceneMask = sceneGate.Reset();
           companionGate.Reset();
           companionUiVisible = shopUiVisible = false;
@@ -2878,7 +2744,8 @@ public static class PrtsGameViewportWatcher {
         bool shopColdPause = checkShopUi && current != null && !shelf.Ready
           && (nowMs < shelfSettleUntilMs || nowMs < focusSettleUntilMs);
 
-        bool changed = !hasEmitted || exitCovered != prevExitCovered || (lightMap.Length > 0 && lastMapMs == nowMs)
+        bool changed = !hasEmitted || generation!=lastGeneration || frame.Backend!=lastBackend
+          || avoid!=lastAvoid || blockedBy!=lastBlocker || exitCovered != prevExitCovered || (lightMap.Length > 0 && lastMapMs == nowMs)
           || !string.Equals(client, lastClient, StringComparison.Ordinal)
           || Math.Abs(x - lastX) >= 1
           || Math.Abs(y - lastY) >= 1
@@ -2902,6 +2769,7 @@ public static class PrtsGameViewportWatcher {
 
         if (changed) {
           hasEmitted = true;
+          lastGeneration=generation; lastBackend=frame.Backend; lastAvoid=avoid; lastBlocker=blockedBy;
           lastClient = client;
           lastX = x;
           lastY = y;
@@ -2927,7 +2795,7 @@ public static class PrtsGameViewportWatcher {
           try {
             Console.Out.WriteLine(string.Format(
               CultureInfo.InvariantCulture,
-              "{{\"client\":\"{0}\",\"x\":{1},\"y\":{2},\"width\":{3},\"height\":{4},\"foreground\":{5},\"prtsFocused\":{6},\"occluded\":{7},\"prtsOccluded\":{8},\"dragging\":{9},\"shopUiVisible\":{10},\"companionUiVisible\":{11},\"shopCheckSeq\":{12},\"hwnd\":{13},\"minimized\":{14},\"autoInsetLeft\":{15},\"autoInsetRight\":{16},\"autoAnchorLocked\":{17},\"boardUiScale\":{18},\"shopUiScale\":{19},\"shopInset\":{20},\"shopCaptureFailed\":{21},\"shopColdPause\":{22},\"sceneGuard\":true,\"scenePaused\":{24},\"exitCovered\":{25},\"lightMap\":\"{23}\",\"rawWidth\":{26},\"rawHeight\":{27},\"trimActive\":{28}}}",
+              "{{\"client\":\"{0}\",\"x\":{1},\"y\":{2},\"width\":{3},\"height\":{4},\"foreground\":{5},\"prtsFocused\":{6},\"occluded\":{7},\"prtsOccluded\":{8},\"dragging\":{9},\"shopUiVisible\":{10},\"companionUiVisible\":{11},\"shopCheckSeq\":{12},\"hwnd\":{13},\"minimized\":{14},\"autoInsetLeft\":{15},\"autoInsetRight\":{16},\"autoAnchorLocked\":{17},\"boardUiScale\":{18},\"shopUiScale\":{19},\"shopInset\":{20},\"shopCaptureFailed\":{21},\"shopColdPause\":{22},\"sceneGuard\":true,\"scenePaused\":{24},\"exitCovered\":{25},\"lightMap\":\"{23}\",\"rawWidth\":{26},\"rawHeight\":{27},\"trimActive\":{28},\"generation\":{29},\"captureBackend\":\"{30}\",\"avoidRects\":{31},\"blockedBy\":\"{32}\"}}",
               client, x, y, width, height,
               foreground ? "true" : "false",
               prtsFocused ? "true" : "false",
@@ -2942,7 +2810,7 @@ public static class PrtsGameViewportWatcher {
               board.Left, board.Right, board.Locked ? "true" : "false",
               board.Ui, shelf.Ui, shelf.Inset, lastShopCaptureFailed ? "true" : "false",
               shopColdPause ? "true" : "false", sceneMask != 0 ? lightMap : "", SceneConfirm == 0 ? "true" : "false", exitCovered ? "true" : "false",
-              rawW, rawH, trim.Active ? "true" : "false"
+              rawW, rawH, trim.Active ? "true" : "false", generation, frame.Backend, avoid, blockedBy
             ));
             Console.Out.Flush();
           } catch {
@@ -2951,7 +2819,7 @@ public static class PrtsGameViewportWatcher {
         }
 
         _wakeEvent.Reset();
-        if (_cfgSeq == seenCfgSeq) {
+        if (_cfgSeq == seenCfgSeq && _pendingFrame == null) {
           _wakeEvent.Wait(current != null ? ACTIVE_POLL_MS : IDLE_POLL_MS);
         }
       }
@@ -3389,6 +3257,8 @@ function createWin32ViewportWatcher({
   let restartCount = 0;
   let restartTimer = null;
   let lastStderr = '';
+  let pendingFrame = null;
+  let lastSource = 0;
 
   let lastShopCfg = {
     checkShopUi: false,
@@ -3443,7 +3313,7 @@ function createWin32ViewportWatcher({
     if (closed) return;
     failed = false;
     const executable = resolvePowershellExe();
-    let spawnEnv = undefined;
+    const spawnEnv = { ...process.env, PRTS_WINDOW_CAPTURE_DLL: captureLibrary(electron.app) };
     let args;
     if (useScriptFile) {
       args = [
@@ -3465,7 +3335,6 @@ function createWin32ViewportWatcher({
       const inlineScript = watcherScript.replace('param([int]$PrtsPid = 0)', `$PrtsPid = ${pidArg}`);
       const chunkSize = 20_000;
       const chunkVars = [];
-      spawnEnv = { ...process.env };
       for (let i = 0; i * chunkSize < inlineScript.length; i += 1) {
         const key = `PRTS_WS_${i}`;
         spawnEnv[key] = inlineScript.slice(i * chunkSize, (i + 1) * chunkSize);
@@ -3489,7 +3358,7 @@ function createWin32ViewportWatcher({
       proc = spawnFn(executable, args, {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
-        ...(spawnEnv ? { env: spawnEnv } : {}),
+        env: spawnEnv,
       });
     } catch (err) {
       lastStderr = String(err?.message || err || 'spawn failed').slice(-MAX_WATCHER_STDERR_CHARS);
@@ -3515,6 +3384,10 @@ function createWin32ViewportWatcher({
         if (!trimmed) continue;
         try {
           const parsed = JSON.parse(trimmed);
+          if (parsed?.generation !== lastSource) {
+            pendingFrame?.cancel();
+            lastSource = parsed?.generation || 0;
+          }
           if (parsed && typeof parsed === 'object') {
             restartCount = 0;
             failed = false;
@@ -3544,6 +3417,8 @@ function createWin32ViewportWatcher({
       if (exitHandled) return;
       exitHandled = true;
       if (closed || child !== proc) return;
+      pendingFrame?.cancel();
+      lastSource = 0;
       child = null;
       // Input capture must not outlive a watcher, even during a retry delay.
       onUpdate({ client: 'none' });
@@ -3570,6 +3445,17 @@ function createWin32ViewportWatcher({
   startChild();
 
   return {
+    async captureFrame(options) {
+      const proc = child;
+      const isCurrent = () => !closed && proc && child === proc && options.generation === lastSource;
+      if (!isCurrent()) return null;
+      pendingFrame?.cancel();
+      const task = requestWindowFrame(proc, options, isCurrent);
+      pendingFrame = task;
+      try { return await task.promise; }
+      finally { if (task === pendingFrame) pendingFrame = null; }
+    },
+    cancelCapture() { pendingFrame?.cancel(); },
     setShopCheckConfig({
       checkShopUi = false,
       checkCompanionUi = false, allowUnfocused,
@@ -3617,6 +3503,8 @@ function createWin32ViewportWatcher({
         clearTimeout(restartTimer);
         restartTimer = null;
       }
+      pendingFrame?.cancel();
+      lastSource = 0;
       const prevProc = child;
       child = null;
       try { prevProc?.kill(); } catch {}
@@ -3632,6 +3520,7 @@ function createWin32ViewportWatcher({
         clearTimeout(restartTimer);
         restartTimer = null;
       }
+      pendingFrame?.cancel();
       const proc = child;
       child = null;
       try {
@@ -3738,6 +3627,7 @@ function installGameOverlay({
   let watcherLastError = '';
   let hasWatcherSample = false;
   let lastRawHwnd = 0;
+  let watcherEpoch = 0;
   let lastRawMinimized = false;
 
   let latestPayload = null;
@@ -3928,6 +3818,7 @@ function installGameOverlay({
     if (currentViewport.prtsOccluded) return 'prts-occluded';
     if (!currentViewport.foreground && !(pick ? currentViewport.prtsFocused : prefs.keepVisibleWhenUnfocused)) return 'unfocused';
     if (pick) return 'ready';
+    if (currentViewport.frameUnavailable) return 'capture-failed';
     if (!prefs.enabled && !hasCompanionContent) return 'shop-disabled';
     if (prefs.enabled && !hasShopContent && !hasCompanionContent) return 'no-shop-targets';
     if (prefs.enabled && hasShopContent && !isShopUiVisible()) {
@@ -4000,6 +3891,9 @@ function installGameOverlay({
       occluded: Boolean(currentViewport?.occluded),
       prtsOccluded: Boolean(currentViewport?.prtsOccluded),
       sceneGuard: Boolean(currentViewport?.sceneGuard),
+      captureBackend: currentViewport?.captureBackend,
+      blockedBy: currentViewport?.blockedBy,
+      avoidRects: currentViewport?.avoidRects,
       scenePaused: Boolean(currentViewport?.scenePaused), exitCovered: Boolean(currentViewport?.exitCovered),
       shopUiVisible: isShopUiVisible(),
       shopVisualConfirmed: Boolean(shopVisualConfirmed),
@@ -4043,6 +3937,7 @@ function installGameOverlay({
             occluded: Boolean(currentViewport.occluded),
             prtsOccluded: Boolean(currentViewport.prtsOccluded),
             sceneGuard: currentViewport.sceneGuard,
+            avoidRects: currentViewport.avoidRects,
             scenePaused: currentViewport.scenePaused, exitCovered: currentViewport.exitCovered,
             shopUiVisible: isShopUiVisible(),
             companionUiVisible: currentViewport.companionUiVisible !== false,
@@ -4529,6 +4424,7 @@ function installGameOverlay({
   }
 
   function startViewportWatcher() {
+    watcherEpoch++;
     if (disposed || safeGpu) return;
     stopWatcher();
     watcherFailed = false;
@@ -4592,8 +4488,12 @@ function installGameOverlay({
 
   function resolvePositions(viewport) {
     const profile = findProfile(viewport.env);
-    viewport.autoInsets = toDipInsets(viewport, profile?.left.pin ?? viewport.detected.left);
-    viewport.shopInsets = toDipInsets(viewport, profile?.shop.pin ?? viewport.detected.shop);
+    // Do not classify the 2.10 boundary a second time after non-integer DPI rounding.
+    const standard = standardPin(viewport.physicalRect, undefined);
+    const dip = standardPin(viewport.dipRect, undefined);
+    const fallback = (standard.left > 0) !== (dip.left > 0) ? standard : null;
+    viewport.autoInsets = toDipInsets(viewport, profile?.left.pin ?? viewport.detected.left ?? fallback);
+    viewport.shopInsets = toDipInsets(viewport, profile?.shop.pin ?? viewport.detected.shop ?? fallback);
   }
 
   // A group is a single undo unit: its three adjustments AND its physical pin.
@@ -4812,7 +4712,7 @@ function installGameOverlay({
 
   function bindPickFrame(view) {
     if (!view?.env || pick.frame) return;
-    pick.frame = { env: view.env, hwnd: view.hwnd, dipRect: view.dipRect, detected: { ...view.detected } };
+    pick.frame = { env: view.env, hwnd: view.hwnd, generation: view.generation, dipRect: view.dipRect, detected: { ...view.detected } };
   }
 
   function updatePick(patch) {
@@ -4841,7 +4741,8 @@ function installGameOverlay({
       return refreshCalibration();
     }
     if (!currentViewport?.env || currentViewport.dragging || !pick.frame
-        || !sameEnv(pick.frame.env, currentViewport.env) || pick.frame.hwnd !== currentViewport.hwnd) return getState();
+        || !sameEnv(pick.frame.env, currentViewport.env) || pick.frame.hwnd !== currentViewport.hwnd
+        || pick.frame.generation !== currentViewport.generation) return getState();
     if (patch.pickAction === 'draft') {
       const targets = patch.pickTargets ?? [];
       if (pick.phase === 'waiting' || !overlayVisible || !rendererLoaded || !CALIBRATION_TARGETS.includes(patch.pickTarget)
@@ -4926,7 +4827,9 @@ function installGameOverlay({
     const rawShopUiVisible = typeof raw.shopUiVisible === 'boolean' ? raw.shopUiVisible : !raw.sceneGuard;
     const rawCompanionUiVisible = typeof raw.companionUiVisible === 'boolean' ? raw.companionUiVisible : !raw.sceneGuard;
     const seqSatisfied = !supportsShopUiCheck || expectedShopSeq <= 0 || incomingSeq >= expectedShopSeq;
+    const generation = Number.isSafeInteger(raw.generation) && raw.generation > 0 ? raw.generation : 0;
     const targetChanged = prevViewport && (prevViewport.client !== client || lastRawHwnd !== prevViewport.hwnd
+      || prevViewport.generation !== generation
       || prevViewport.physicalRect.width !== Number(raw.width) || prevViewport.physicalRect.height !== Number(raw.height));
     if (targetChanged) resetVisualSession();
     if (seqSatisfied && raw.shopCaptureFailed) shopVisualConfirmed = false;
@@ -4943,7 +4846,14 @@ function installGameOverlay({
       const dipRect = convertPhysicalRectToDip(physicalRect, resolvedScreen);
       if (dipRect) {
         const env = calibrationEnv(client, physicalRect);
+        const avoidRects = Array.isArray(raw.avoidRects) ? raw.avoidRects.slice(0, 12)
+          .filter(row => Array.isArray(row) && row.length === 4 && row.every(Number.isSafeInteger)
+            && row[0] >= 0 && row[1] >= 0 && row[2] > 0 && row[3] > 0
+            && row[0] + row[2] <= physicalRect.width && row[1] + row[3] <= physicalRect.height)
+          .map(([x, y, w, h]) => [x / physicalRect.width, y / physicalRect.height,
+            w / physicalRect.width, h / physicalRect.height]) : [];
         const detected = pick?.frame && env && sameEnv(pick.frame.env, env) && pick.frame.hwnd === lastRawHwnd
+          && pick.frame.generation === generation
           ? { ...pick.frame.detected }
           : !targetChanged && prevViewport ? { ...prevViewport.detected } : { left: null, shop: null };
         const canLearn = !pick && !tempHidden && !raw.dragging && !raw.occluded && !raw.prtsOccluded
@@ -4975,6 +4885,12 @@ function installGameOverlay({
           prtsFocused: Boolean(raw.prtsFocused),
           occluded: Boolean(raw.occluded),
           prtsOccluded: Boolean(raw.prtsOccluded),
+          generation,
+          captureBackend: ['idle', 'wgc', 'printwindow', 'warming', 'resizing', 'unavailable'].includes(raw.captureBackend)
+            ? raw.captureBackend : undefined,
+          frameUnavailable: Boolean(raw.shopCaptureFailed && raw.captureBackend && raw.captureBackend !== 'idle'),
+          blockedBy: raw.occluded && typeof raw.blockedBy === 'string' && /^[\p{L}\p{N} ._-]{1,64}$/u.test(raw.blockedBy) ? raw.blockedBy : '',
+          avoidRects,
           sceneGuard: raw.sceneGuard === true,
           scenePaused: raw.scenePaused === true, exitCovered: raw.exitCovered === true,
           shopUiVisible: resolvedShopUiVisible,
@@ -4999,6 +4915,11 @@ function installGameOverlay({
 
     const changed = (prevViewport?.client || 'none') !== (nextViewport?.client || 'none')
       || prevMinimized !== lastRawMinimized
+      || prevViewport?.generation !== nextViewport?.generation
+      || prevViewport?.captureBackend !== nextViewport?.captureBackend
+      || prevViewport?.frameUnavailable !== nextViewport?.frameUnavailable
+      || prevViewport?.blockedBy !== nextViewport?.blockedBy
+      || JSON.stringify(prevViewport?.avoidRects) !== JSON.stringify(nextViewport?.avoidRects)
       || (prevViewport?.dipRect?.x ?? null) !== (nextViewport?.dipRect?.x ?? null)
       || (prevViewport?.dipRect?.y ?? null) !== (nextViewport?.dipRect?.y ?? null)
       || (prevViewport?.dipRect?.width ?? null) !== (nextViewport?.dipRect?.width ?? null)
@@ -5036,7 +4957,8 @@ function installGameOverlay({
     }
     if (pick && nextViewport?.sceneGuard && !prevViewport?.sceneGuard) syncWatcherShopConfig();
     const cancelled = pick?.frame && nextViewport && (!nextViewport.env || !sameEnv(pick.frame.env, nextViewport.env)
-      || pick.frame.hwnd !== nextViewport.hwnd || pick.frame.dipRect.width !== nextViewport.dipRect.width
+      || pick.frame.hwnd !== nextViewport.hwnd || pick.frame.generation !== nextViewport.generation
+      || pick.frame.dipRect.width !== nextViewport.dipRect.width
       || pick.frame.dipRect.height !== nextViewport.dipRect.height);
     if (cancelled) {
       endCalibration();
@@ -5184,6 +5106,8 @@ function installGameOverlay({
         detected: true,
         client: currentViewport.client,
         ...(currentViewport.hwnd ? { hwnd: currentViewport.hwnd } : {}),
+        ...(currentViewport.generation ? { sourceKey: [watcherEpoch, currentViewport.generation,
+          currentViewport.hwnd, currentViewport.physicalRect.width, currentViewport.physicalRect.height].join('/') } : {}),
         foreground: Boolean(currentViewport.foreground),
         prtsFocused: Boolean(currentViewport.prtsFocused),
         occluded: Boolean(currentViewport.occluded),
@@ -5204,6 +5128,15 @@ function installGameOverlay({
   return {
     getState,
     getTargetWindowInfo,
+    async captureGameFrame({ sourceKey, manual, preview }) {
+      const current = getTargetWindowInfo();
+      if (!sourceKey || current?.sourceKey !== sourceKey || !watcher?.captureFrame) return null;
+      const result = await watcher.captureFrame({ generation: currentViewport.generation, preview, manual });
+      if (!result || getTargetWindowInfo()?.sourceKey !== sourceKey) return null;
+      const image = electron.nativeImage.createFromBitmap(result.bgra, result.size);
+      return image.isEmpty() ? null : { ...result, image, sourceKey, isWindow: true };
+    },
+    cancelGameFrame() { watcher?.cancelCapture?.(); },
     reloadSceneRules() {
       if (disposed || safeGpu) return;
       endCalibration();

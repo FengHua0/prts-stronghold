@@ -13,6 +13,7 @@ import { readBattleReport, type BattleReport } from './battleReportData';
 import type { ShopGood } from './combatTelemetry';
 import {
   computeEffectiveTotalSlots,
+  overlayVisibleClip,
   computeShopSlotRect,
   computeUpgradeBoxRect,
   getShopSlotCounts,
@@ -21,6 +22,16 @@ import {
   computeCompanionSlotGeometry,
 } from './shopOverlayGeometry';
 import type { GameOverlayBridge, GameOverlayBridgeState, ShopTargetEntry } from './shopTargetStore';
+
+test('overlay clips only the union of the HUD and external obstructions', () => {
+  assert.equal(overlayVisibleClip(undefined, 800, 400), undefined);
+  assert.equal(overlayVisibleClip([[0, 0, 1, 1]], 800, 400), 'inset(100%)');
+  assert.equal(overlayVisibleClip([[0, 0, .25, .5], [.125, 0, .25, .5]], 800, 400),
+    'path("M300 0H800V200H300ZM0 200H800V400H0Z")');
+  assert.equal(overlayVisibleClip([[.5, .5, .25, .5]], 800, 400),
+    'path("M0 0H800V200H0ZM0 200H400V400H0ZM600 200H800V400H600Z")');
+  assert.equal(overlayVisibleClip([[NaN, 0, 1, 1], [0, 0, -2, 1]], 800, 400), undefined);
+});
 
 // Register minimal loader hook so .css / image asset imports resolve cleanly in Node tsx tests.
 const assetHook = `

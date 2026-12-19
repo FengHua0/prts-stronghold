@@ -5,7 +5,8 @@ param(
     [string]$Version,
     [ValidateSet('stronghold', 'telemetry')]
     [string]$Product = 'stronghold',
-    [switch]$SkipWebBuild
+    [switch]$SkipWebBuild,
+    [switch]$TestBuild
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,9 +23,13 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "前端构建失败（$LASTEXITCODE）。" }
     }
 
+    & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'build-window-capture.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'Windows 单窗口采集组件编译失败。' }
+
     $workerExe = "$($productConfig.desktop.workerRuntimeDir)/$($productConfig.desktop.workerName).exe"
     $required = @(
         'dist/index.html',
+        'work/windows-capture/window-capture.dll',
         'dist/product.json',
         'node_modules/electron/dist/electron.exe',
         $workerExe,
@@ -70,7 +75,9 @@ try {
         throw "战报运行库未就绪，请先运行 ./scripts/build-windows-worker.ps1 -Product $Product。"
     }
 
-    & node.exe './scripts/package-windows.cjs' $Product $Version
+    $argsForPack = @($Product, $Version)
+    if ($TestBuild) { $argsForPack += '--test-build' }
+    & node.exe './scripts/package-windows.cjs' @argsForPack
     if ($LASTEXITCODE -ne 0) { throw "Windows 打包失败（$LASTEXITCODE）。" }
 } finally {
     $env:PRTS_PRODUCT = $previousProduct

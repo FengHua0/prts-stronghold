@@ -1426,7 +1426,11 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                     : liveBridgeState?.blockingReason === 'no-game-window'
                       ? '请先启动明日方舟（设置画面为「无边框窗口化」或「窗口化」，独占全屏无法叠加）'
                       : liveBridgeState?.blockingReason === 'occluded'
-                        ? '游戏画面正被其他窗口遮挡，切回游戏即刻显示'
+                        ? `请移开${liveBridgeState.blockedBy ? ` ${liveBridgeState.blockedBy} ` : '遮挡游戏的窗口'}或切回游戏`
+                        : liveBridgeState?.blockingReason === 'capture-failed'
+                          ? '暂时读不到游戏窗口。请恢复窗口或切换为无边框模式，将自动重试。'
+                          : liveBridgeState?.blockingReason === 'prts-occluded'
+                            ? '设置窗口遮住了游戏，移开或切回游戏即可恢复描框。'
                         : liveBridgeState?.shopVisualDegraded
                           ? '暂未识别到商店，已按对局数据提示目标（收起商店时仍可能显示）'
                           : '已识别窗口 · 位置按客户端和窗口分辨率分别保存。';
@@ -1434,12 +1438,16 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                 || liveBridgeState?.blockingReason === 'watcher-failed'
                 || liveBridgeState?.blockingReason === 'no-game-window'
                 || liveBridgeState?.blockingReason === 'occluded'
+                || liveBridgeState?.blockingReason === 'capture-failed'
+                || liveBridgeState?.blockingReason === 'prts-occluded'
                 || liveBridgeState?.blockingReason === 'minimized'
                 ? 'warn'
                 : 'ok';
               return (
                 <div className="st-cal-feedback" data-tone={diagTone} data-testid="overlay-diag-banner" role="status">
-                  <strong>{srcLabel}</strong> · {resText} — {diagText}
+                  <strong>{srcLabel}</strong> · {resText}
+                  {liveBridgeState?.captureBackend === 'wgc' ? ' · 窗口捕获' : liveBridgeState?.captureBackend === 'printwindow' ? ' · 兼容捕获' : ''}
+                  {' · '}{diagText}
                 </div>
               );
             })()}

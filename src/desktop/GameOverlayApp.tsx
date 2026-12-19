@@ -20,6 +20,7 @@ import {
   type CompanionCalibration,
   type OverlayAutoInsets,
   resolveOverlayUiScale,
+  overlayVisibleClip,
   type OverlayThemeKey,
   type ShopCalibration,
 } from './shopOverlayGeometry';
@@ -191,6 +192,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   const [companions, setCompanions] = useState<HudCompanionOverlayPayload | null>(() => initialCompanions ?? null);
   const [syncedThemeId, setSyncedThemeId] = useState<string | null>(() => initialCompanions?.themeId ?? null);
   const [sceneGuard, setSceneGuard] = useState(false);
+  const [avoidRects, setAvoidRects] = useState<number[][]>();
   const [shopUiVisible, setShopUiVisible] = useState<boolean>(initialShopUiVisible);
   const [companionUiVisible, setCompanionUiVisible] = useState<boolean>(initialCompanionUiVisible);
   const [shopEnabled, setShopEnabled] = useState<boolean>(initialShopEnabled);
@@ -346,6 +348,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
     const applyBridgeState = (state: GameOverlayBridgeState | null | undefined) => {
       if (!alive || !state) return;
       setSceneGuard(Boolean(state.sceneGuard));
+      setAvoidRects(state.avoidRects);
       syncCalibrationState(state);
       if (typeof state.shopUiVisible === 'boolean') {
         applyShopVisibility(state.shopUiVisible, Boolean(state.sceneGuard) || state.shopInsets === null);
@@ -408,6 +411,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       }
       if (envelope.viewport) {
         setSceneGuard(Boolean(envelope.viewport.sceneGuard));
+        setAvoidRects(envelope.viewport.avoidRects);
       }
       if (typeof envelope.viewport?.shopUiVisible === 'boolean') {
         applyShopVisibility(envelope.viewport.shopUiVisible, Boolean(envelope.viewport.sceneGuard) || envelope.shopInsets === null);
@@ -496,7 +500,9 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       className="go-root"
       data-theme={displayTheme}
       data-demo={isDemo ? '1' : '0'}
-      style={{ '--go-scale': goScale.toFixed(4) } as React.CSSProperties}
+      style={{ '--go-scale': goScale.toFixed(4),
+        clipPath: overlayVisibleClip(avoidRects, viewport.width, viewport.height),
+      } as React.CSSProperties}
     >
       {/* Board & Left 4-Teammate Avatar Frames + Top-Right Streaming Companion Layer (100% click-through) */}
       <div className="go-board-layer" data-layer="board" aria-hidden={!showCompanions || undefined}>

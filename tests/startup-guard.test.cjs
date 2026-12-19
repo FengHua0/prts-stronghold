@@ -586,9 +586,12 @@ test('NSIS reads Unicode picker output and gives saved pointers priority over a 
   const nsh = fs.readFileSync(path.join(__dirname, '../scripts/windows-startup.nsh'), 'utf8');
   assert.match(nsh, /FileWriteWord \$2 0xFEFF\s+FileWriteUTF16LE \$2 "\[storage\]/);
   assert.doesNotMatch(nsh, /WriteINIStr/);
+  assert.match(nsh, /!define PRTS_PORTABLE_INI_NAME "prts-portable\.ini"/);
+  const packager = fs.readFileSync(path.join(__dirname, '../scripts/package-windows.cjs'), 'utf8');
+  assert.match(packager, /testBuild \? 'prts-portable-test\.ini' : 'prts-portable\.ini'/);
   assert.match(nsh, /FileReadWord \$2 \$0[\s\S]+?FileSeek \$2 0 SET[\s\S]+?FileReadUTF16LE \$2 \$prtsDataRoot/);
   const order = [
-    'ReadINIStr $prtsDataRoot "$EXEDIR\\prts-portable.ini"',
+    'ReadINIStr $prtsDataRoot "$EXEDIR\\${PRTS_PORTABLE_INI_NAME}"',
     'ReadINIStr $prtsDataRoot "$prtsPointerIni"',
     '${FileExists} "$prtsDataRoot\\*.*"',
     'StrCpy $prtsPickReason "missing"',
