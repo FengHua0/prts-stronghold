@@ -872,6 +872,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         safeGpu: safeGpuMode,
         userDataDir: app.getPath('userData'),
         getHudWindow: () => hudOverlay?.getWindow?.() || null,
+        isHudOpen: () => Boolean(hudOverlay?.getState()?.open),
         onGameFocusRegained: () => hudOverlay?.reassertTopmost?.({ ensureVisible: true }),
       })
     : null;
@@ -898,14 +899,14 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         ipcMain,
         product,
         getActiveUiDir: () => hotUpdate?.getActiveUiDir?.() ?? null,
-        onPublish: (feed) => {
+        onPublish: (feed, windowTarget) => {
           const prevSource = latestClientSource;
           const prevWin = latestMumuWindow;
           latestClientSource = feed?.clientSource || 'none';
           latestMumuWindow = feed?.mumuWindow || null;
 
           hudOverlay?.updateBattleFeed(feed.reportEnded ? { ...feed, report: null } : feed);
-          gameOverlay?.setPreferredClient?.(latestClientSource);
+          gameOverlay?.setPreferredClient?.(latestClientSource, windowTarget);
           gameOverlay?.updateBattleFeed(feed);
           lanSync?.updateBattleFeed(feed);
 

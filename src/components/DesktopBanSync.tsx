@@ -12,6 +12,7 @@ interface Props {
   onResync(): void;
   onScanWindow?(): void;
   onScanClipboard?(): void;
+  onAcceptOcr?(): void;
 }
 
 const SCAN_STEPS = ['自动监测', '监测新局', '检测Ban位', '检测完毕'] as const;
@@ -26,14 +27,14 @@ const STATUS_HINT: Record<string, string> = {
   failed: '本地战报服务未启动，仍可使用画面 OCR 识别或直接在下方手动点选。',
 };
 
-export function DesktopBanSync({ sync, currentBanned, currentBannedOperators, onResync, onScanWindow, onScanClipboard }: Props) {
+export function DesktopBanSync({ sync, currentBanned, currentBannedOperators, onResync, onScanWindow, onScanClipboard, onAcceptOcr }: Props) {
   const syncedOps = sync.bannedOperators ?? [];
   const syncedOpCount = syncedOps.length || (sync.ocrBannedOperatorCount ?? 0);
   const noDownlinkFallback = Boolean(sync.matchKey && !sync.hasDownlink && sync.npcapInstalled === false && sync.bannedCovenants.length === 0 && syncedOpCount === 0);
   const synced = sync.bannedCovenants.length > 0 || syncedOpCount > 0 || sync.syncSource === 'ocr' || (sync.syncSource === 'packet' && Boolean(sync.matchKey) && !noDownlinkFallback);
   const sameCovAsSynced = currentBanned.length === sync.bannedCovenants.length
     && sync.bannedCovenants.every(name => currentBanned.includes(name));
-  const sameOpsAsSynced = !currentBannedOperators || syncedOps.length === 0
+  const sameOpsAsSynced = !currentBannedOperators
     ? true
     : (
         currentBannedOperators.length === syncedOps.length
@@ -113,7 +114,7 @@ export function DesktopBanSync({ sync, currentBanned, currentBannedOperators, on
   const isPacketSynced = sync.syncSource === 'packet';
   const packetChannelReady = sync.npcapInstalled !== false && ['waiting', 'connecting', 'listening'].includes(sync.status);
   const completeSummaryText = isPacketSynced
-    ? `✓ 协议实时同步 · ${sync.bannedCovenants.length} 盟约${syncedOpCount > 0 ? ` / ${syncedOpCount} 干员` : ''}`
+    ? `✓ ${sync.packetPartial ? '禁选已部分同步' : '协议实时同步'} · ${sync.bannedCovenants.length} 盟约${syncedOpCount > 0 ? ` / ${syncedOpCount} 干员` : ''}`
     : `✓ 画面识别已录入 · ${sync.bannedCovenants.length} 盟约${syncedOpCount > 0 ? ` / ${syncedOpCount} 干员` : ''}`;
 
   return (
@@ -167,7 +168,7 @@ export function DesktopBanSync({ sync, currentBanned, currentBannedOperators, on
         ) : isCompleteSynced ? (
           <>
             <div className="d-scan-complete-row">
-              <span className="d-scan-complete-line" title={sync.bannedCovenants.length > 0 ? `受限盟约：${sync.bannedCovenants.join('、')}` : '本局无受限盟约'}>
+              <span className="d-scan-complete-line" title={sync.bannedCovenants.length > 0 ? `受限盟约：${sync.bannedCovenants.join('、')}` : sync.packetPartial ? '禁选信息尚未收全' : '本局无受限盟约'}>
                 {completeSummaryText}
               </span>
               {scanPill && (
@@ -246,6 +247,10 @@ export function DesktopBanSync({ sync, currentBanned, currentBannedOperators, on
           </>
         )}
 
+        {sync.ocrNotice && <p className="d-warning" role="status">{sync.ocrNotice}</p>}
+        {synced && sync.ocrStatus === 'error' && sync.ocrMessage && (
+          <p className="d-warning" role="status">{sync.ocrMessage} 已保留本局禁选。</p>
+        )}
         {showOcrProgress && (
           <div className={`d-ocr-progress ${progressTone}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressValue} aria-label={progressLabel}>
             <div className="d-ocr-progress-head">
@@ -283,6 +288,9 @@ export function DesktopBanSync({ sync, currentBanned, currentBannedOperators, on
                 <ClipboardPaste size={11} />
                 <span>粘贴截图</span>
               </button>
+            )}
+            {sync.ocrPreviewId && onAcceptOcr && (
+              <button type="button" className="d-scan-mini-btn is-accent" onClick={onAcceptOcr}>采用本次识别</button>
             )}
             {synced && !sameAsSynced && (
               <button type="button" className="d-scan-mini-btn is-accent" onClick={onResync}>

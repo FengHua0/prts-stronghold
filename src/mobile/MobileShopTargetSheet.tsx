@@ -88,6 +88,13 @@ export function cleanAndroidEquipName(raw: string): string {
 }
 
 export interface AndroidShopTargetsPayload {
+  liveRules?: {
+    matchSerial: number;
+    selected: string[];
+    excluded: string[];
+    bannedCovenants: string[];
+    bannedOperators: string[];
+  };
   coreNames: string[];
   transitionNames: string[];
   holdNames: string[];
@@ -101,6 +108,7 @@ export interface AndroidShopTargetsPayload {
 }
 
 export interface BuildAndroidShopTargetsInput {
+  matchSerial?: number;
   comp?: MetaCompGuide | null;
   round: number;
   liveShopLevel?: number | null;
@@ -119,6 +127,9 @@ export function buildAndroidShopTargetsPayload(input: BuildAndroidShopTargetsInp
   const autoTriple = input.prefs?.autoTriple ?? true;
   const autoTrackBoardNonGold = input.prefs?.autoTrackBoardNonGold ?? true;
   const stopOnGold = input.prefs?.stopOnGold ?? true;
+  // The native overlay can see a changed squad before the next WebView poll.
+  // Defer covenant bans until it has the actual bonds of the card on sale.
+  const filterCovenants = input.matchSerial === undefined ? input.bannedCovenants : undefined;
 
   const compTargets = activeComp
     ? deriveCompShopTargets({
@@ -126,7 +137,7 @@ export function buildAndroidShopTargetsPayload(input: BuildAndroidShopTargetsInp
         hasExplicitComp: true,
         round: input.round,
         liveShopLevel: input.liveShopLevel,
-        bannedCovenants: input.bannedCovenants,
+        bannedCovenants: filterCovenants,
         bannedOperators: input.bannedOperators,
         productMode: 'full',
       })
@@ -138,6 +149,7 @@ export function buildAndroidShopTargetsPayload(input: BuildAndroidShopTargetsInp
   });
 
   const bannedCovSet = new Set((input.bannedCovenants ?? []).filter(Boolean));
+  const entryBans = filterCovenants ? bannedCovSet : new Set<string>();
   const bannedOpSet = new Set((input.bannedOperators ?? []).flatMap(name => {
     const clean = normalizeOperatorName(name);
     return clean && clean !== name ? [name, clean] : [name];
@@ -156,7 +168,7 @@ export function buildAndroidShopTargetsPayload(input: BuildAndroidShopTargetsInp
     const name = entry.name.trim();
     if (!name) continue;
     if (entry.kind === 'operator') {
-      if (isOperatorBlockedByBans(entry.id || name, bannedCovSet, bannedOpSet)) continue;
+      if (isOperatorBlockedByBans(entry.id || name, entryBans, bannedOpSet)) continue;
       if (entry.mode === 'key') {
         if (!coreSet.has(name)) {
           coreSet.add(name);
@@ -228,6 +240,15 @@ export function buildAndroidShopTargetsPayload(input: BuildAndroidShopTargetsInp
   }
 
   return {
+    ...(input.matchSerial !== undefined ? {
+      liveRules: {
+        matchSerial: input.matchSerial,
+        selected: [...scopedCovenants],
+        excluded: [...scopedExcludedSet],
+        bannedCovenants: [...bannedCovSet],
+        bannedOperators: [...bannedOpSet],
+      },
+    } : {}),
     coreNames,
     transitionNames: dedupTransition,
     holdNames: dedupHold,

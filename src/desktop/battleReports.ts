@@ -40,6 +40,7 @@ export interface NpcapInstallState {
   canFallbackCompat180?: boolean;
 }
 export interface ReportFeed {
+  overlaySession?: string;
   status: ReportStatus;
   report: unknown;
   reportEnded?: boolean;
@@ -97,6 +98,10 @@ export interface ReportStoreBridge {
 
 export interface CovenantOcrState {
   id: string;
+  /** 新底壳为同一请求的事件及调用回执使用同一个序号。 */
+  requestSeq?: number;
+  pageVerified?: boolean;
+  restored?: boolean;
   status: 'idle' | 'scanning' | 'ready' | 'incomplete' | 'error';
   source: 'none' | 'auto' | 'manual' | 'clipboard';
   message: string;
@@ -133,6 +138,7 @@ export interface HudOverlayAction {
 }
 
 export interface HudOverlayState {
+  overlaySession?: string;
   open: boolean;
   reportEnded?: boolean;
   locked: boolean;

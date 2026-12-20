@@ -110,6 +110,7 @@ import {
   collectBoardTrackableOperators,
   cycleShopTargetMode,
   deriveCompShopTargets,
+  effectiveShopBans,
   setShopTargetCovenants,
   mergeShopTargets,
   readActiveCovenantExcludedIds,
@@ -1971,11 +1972,8 @@ export default function HudStripApp({
   const activeCompPhase = activeRibbonComp?.phases[activeCompPhaseIndex] ?? activeRibbonComp?.phases[0] ?? null;
 
   const ribbonBans = useMemo(
-    () => ({
-      bannedCovenants: state.guide.bannedCovenants ?? [],
-      bannedOperators: state.guide.bannedOperators ?? [],
-    }),
-    [state.guide.bannedCovenants, state.guide.bannedOperators],
+    () => effectiveShopBans(parsed, state.guide.bannedCovenants, state.guide.bannedOperators, !isLiteBrand),
+    [parsed, state.guide.bannedCovenants, state.guide.bannedOperators, isLiteBrand],
   );
 
   const activeCompBrief = useMemo(
@@ -1998,29 +1996,11 @@ export default function HudStripApp({
     return [...new Set([...field, ...bench].map(op => normalizeOpName(op.name)).filter(Boolean))];
   }, [activeCompPhase, activeCompPace, activeRibbonComp, state.guide.paceTip]);
 
-  const effectiveBannedCovs = useMemo(() => {
-    const merged = new Set<string>([
-      ...(parsed?.bannedCovenants ?? []),
-      ...ribbonBans.bannedCovenants,
-    ].filter(Boolean));
-    return [...merged];
-  }, [parsed?.bannedCovenants, ribbonBans.bannedCovenants]);
-
-  const effectiveBannedOps = useMemo(() => {
-    const merged = new Set<string>([
-      ...(parsed?.bannedOperators ?? []),
-      ...ribbonBans.bannedOperators,
-    ].filter(Boolean));
-    return [...merged];
-  }, [parsed?.bannedOperators, ribbonBans.bannedOperators]);
-
+  const { bannedCovenants: effectiveBannedCovs, bannedOperators: effectiveBannedOps, bannedCharIds } = ribbonBans;
   const bannedCovSet = useMemo(() => new Set(effectiveBannedCovs), [effectiveBannedCovs]);
   const bannedOpSet = useMemo(
-    () => new Set([
-      ...effectiveBannedOps.flatMap(n => [n, normalizeOperatorName(n)]),
-      ...(parsed?.bannedCharIds ?? []),
-    ].filter(Boolean)),
-    [effectiveBannedOps, parsed?.bannedCharIds],
+    () => new Set([...effectiveBannedOps.flatMap(n => [n, normalizeOperatorName(n)]), ...bannedCharIds].filter(Boolean)),
+    [effectiveBannedOps, bannedCharIds],
   );
 
   const compShopTargets = useMemo<ShopTargetEntry[]>(() => {
@@ -2111,13 +2091,12 @@ export default function HudStripApp({
   const deckPoolAlerts = useMemo(
     () =>
       computeDeckPoolAlerts({
-        report: parsed,
+        report: parsed ? { ...parsed, ...ribbonBans } : null,
         live: isLiveHudReport,
         targetKeys: poolAlertTargetKeys,
-        bannedCovenants: effectiveBannedCovs,
         isLiteBrand,
       }),
-    [isLiteBrand, isLiveHudReport, parsed, poolAlertTargetKeys, effectiveBannedCovs],
+    [isLiteBrand, isLiveHudReport, parsed, poolAlertTargetKeys, ribbonBans],
   );
 
   const miniSummary = useMemo(() => {
@@ -2502,6 +2481,7 @@ export default function HudStripApp({
     if (!isRibbonV2 || previewState || !gameOverlayApi?.syncCompanions) return;
     const localOverlayPrefs = readLocalShopOverlayPrefs();
     const companionPayload = buildHudCompanionOverlayData({
+      matchKey: state.overlaySession ?? parsed?.continuity ?? String(parsed?.match ?? ''),
       parsed: isLiveHudReport ? parsed : null,
       mode: leftMode,
       style: state.leftStyle ?? 'minimal',
@@ -2520,7 +2500,7 @@ export default function HudStripApp({
       // IPC 暂时失败时让下一份相同快照也能重发；不清掉已经更新的席位。
       if (lastRibbonCompanionSigRef.current === sig) lastRibbonCompanionSigRef.current = '';
     });
-  }, [gameOverlayApi, isLiveHudReport, isRibbonV2, leftMode, parsed, previewState, state.leftStyle, state.open, storageTick, themeId]);
+  }, [gameOverlayApi, isLiveHudReport, isRibbonV2, leftMode, parsed, previewState, state.overlaySession, state.leftStyle, state.open, storageTick, themeId]);
 
   const liveCompanionOverlayPrefs = useMemo<ShopOverlayPrefs>(
     () => normalizeShopOverlayPrefs(gameOverlayState?.activeCalibration, readLocalShopOverlayPrefs()),

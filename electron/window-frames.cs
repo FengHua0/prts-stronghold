@@ -38,7 +38,8 @@
     TargetInfo source;
     RECT bounds;
     byte[] buffer;
-    long retryWgc, lastUsed, lastFresh, nextPrint;
+    long retryWgc, lastUsed, nextPrint, missingSince = -1;
+    int invalidFrames, reopenAttempts;
     static bool CompleteSurface(byte[] bytes, int width, int height) {
       // DWM may return transparent black for only the off-monitor part of
       // a window. A clipped edge must not become a new letterbox calibration.
@@ -53,7 +54,6 @@
       }
       return opaque==0 || transparent<15;
     }
-    int failed;
     System.Threading.Tasks.Task<bool> printing;
     byte[] printBuffer;
     public string Backend = "idle";
@@ -77,12 +77,22 @@
       if (session != IntPtr.Zero) close(session);
       session = IntPtr.Zero;
     }
+    void RetryPool(long now, bool resizing) {
+      ClosePool();
+      missingSince = -1;
+      invalidFrames = 0;
+      // Rebuild once on the next tick after a resize. A broken driver or
+      // repeated size mismatch must not create a D3D device on every poll.
+      retryWgc = now + (resizing && reopenAttempts == 0 ? 0 : 2000 << Math.Min(reopenAttempts,3));
+      reopenAttempts = Math.Min(4,reopenAttempts+1);
+    }
     public void Dispose() {
       ClosePool();
       source = null;
       buffer = printBuffer = null;
-      retryWgc = lastFresh = nextPrint = 0;
-      failed = 0;
+      retryWgc = nextPrint = 0;
+      missingSince = -1;
+      invalidFrames = reopenAttempts = 0;
       Ready = false;
       Backend = "idle";
     }
@@ -104,7 +114,6 @@
       bounds = rect;
       lastUsed = now;
       if (buffer == null) buffer = new byte[w*h*4];
-      bool keepWgc = false;
       if (open != null && now >= retryWgc) {
         bool opening = session == IntPtr.Zero;
         if (opening) session = open(target.TopHwnd,target.GamePid);
@@ -118,27 +127,25 @@
           } while (true);
           if (code == 1 && HasImage(buffer,w,h) && CompleteSurface(buffer,w,h)) {
             if (!MatchesSource(target,rect)) return false;
-            failed = 0;
-            lastFresh = now;
+            invalidFrames = reopenAttempts = 0;
+            missingSince = -1;
             Backend = "wgc";
             return Ready = true;
           }
-          if (code == -2) {
-            // Discard the whole old generation, even if the client size was unchanged.
-            ClosePool();
-            Backend = "resizing";
-            if (++failed < 3 && !requested) return false;
-          } else if (code == 0 && requested && lastFresh != 0 && now-lastFresh < 900) {
-            // A static scene may have no new WGC frame. Use a one-shot print
-            // for OCR, without tearing down a healthy game capture session.
-            keepWgc = true;
-          } else if (code >= 0 && !requested && ++failed < 4 && (lastFresh == 0 || now-lastFresh < 900)) {
-            if (lastFresh == 0) Backend = "warming";
-            return false;
+          if (code == 0 || (code == 1 && ++invalidFrames < 3)) {
+            // WGC publishes changes. An empty mailbox is normal on static
+            // screens. Keep reading the same pool even if PrintWindow fails.
+            if (missingSince < 0) missingSince = now;
+            if (opening) Backend = "warming";
+            if (!requested && now-missingSince < 400) return false;
+          } else {
+            RetryPool(now,code == -2);
+            if (code == -2 && !requested && retryWgc == now) {
+              Backend = "resizing";
+              return false;
+            }
           }
-          if (!keepWgc) ClosePool();
-        }
-        if (!keepWgc) retryWgc = now + 30000;
+        } else RetryPool(now,false);
       }
       // PrintWindow is synchronous and a hung target can block it indefinitely.
       // Allow one background call at most. Never consume a timed-out result.
@@ -148,16 +155,20 @@
       printing = System.Threading.Tasks.Task.Factory.StartNew(delegate {
         try { return PrintClient(target,rect,output); } catch { return false; }
       });
-      if (!printing.Wait(requested ? 320 : 120) || !printing.Result || !HasImage(output,w,h) || !MatchesSource(target,rect)) {
+      if (!printing.Wait(requested ? 320 : 120) || !printing.Result || !HasImage(output,w,h)
+          || !CompleteSurface(output,w,h) || !MatchesSource(target,rect)) {
         nextPrint = now + 600;
+        // Only sustained silence AND a failed fallback justify restarting a
+        // stalled pool. When both backends fail, recheck WGC after 0.5–4 s.
+        if (missingSince >= 0 && now-missingSince >= 2500) RetryPool(now,false);
+        if (retryWgc > now) retryWgc = Math.Min(retryWgc,now + (500 << Math.Max(0,reopenAttempts-1)));
         Backend = "unavailable";
         return false;
       }
       printBuffer = buffer;
       buffer = output;
-      Backend = keepWgc ? "wgc" : "printwindow";
-      failed = 0;
-      lastFresh = now;
+      Backend = "printwindow";
+      missingSince = -1;
       nextPrint = now + 160;
       return Ready = true;
     }

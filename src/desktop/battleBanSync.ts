@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { extractRawBannedOperators } from './battleReportData';
+import { mergePacketBanFields, OcrReceiptGuard, packetBanFields, samePacketSession, type PacketBanFields } from './banSyncEvidence';
 import { mapBannedBondsToCovenants, normalizeOperatorName } from './covenantBonds';
 import type { CovenantOcrState, NpcapInstallState, ReportFeed, ReportStatus } from './battleReports';
 import type { BanPickState } from '../utils/tacticalLogic';
@@ -91,6 +92,7 @@ export interface PacketSyncDecision {
   liveRound: number | null;
   liveRoundConfirmed: boolean;
   shouldPauseAutoPoll: boolean;
+  banFields?: PacketBanFields;
 }
 
 const asObject = (value: unknown): Record<string, unknown> | null =>
@@ -156,6 +158,7 @@ export function readLightBattleSyncMeta(rawReport: unknown): LightBattleSyncMeta
 
   if (
     latestRound === null
+    && config?.bans_confirmed !== true
     && !hasSpawnPlan
     && !mode
     && bannedCovenants.length === 0
@@ -167,7 +170,7 @@ export function readLightBattleSyncMeta(rawReport: unknown): LightBattleSyncMeta
     return null;
   }
 
-  const hasMatchActivity = current !== null
+  const hasMatchActivity = config?.bans_confirmed === true || current !== null
     || latestRound !== null
     || bannedCovenants.length > 0
     || bannedOperators.length > 0
@@ -196,6 +199,7 @@ export function resolvePacketSyncSnapshot(
   let packetBans: string[] = [];
   let packetBannedOperators: string[] = [];
   let hasDownlink = false;
+  let banFields: PacketBanFields = {};
   let liveRound: number | null = null;
   let liveRoundConfirmed = false;
   let hasMatchActivity = false;
@@ -207,7 +211,8 @@ export function resolvePacketSyncSnapshot(
       matchKey = `${feed.reportRun}:${meta.match ?? 'live'}`;
       packetBans = meta.bannedCovenants;
       packetBannedOperators = meta.bannedOperators;
-      hasDownlink = meta.current !== null || Boolean(meta.mode) || packetBans.length > 0 || packetBannedOperators.length > 0;
+      banFields = packetBanFields(asObject(asObject(feed.report)?.battle_config), packetBans, packetBannedOperators);
+      hasDownlink = Boolean(banFields.confirmed) || meta.current !== null || Boolean(meta.mode) || packetBans.length > 0 || packetBannedOperators.length > 0;
       hasMatchActivity = meta.hasMatchActivity;
       matchEnded = Boolean(meta.matchEnded);
       if (meta.current !== null && meta.current >= 1 && meta.current <= 15) {
@@ -222,7 +227,7 @@ export function resolvePacketSyncSnapshot(
     }
   }
 
-  const isLiveMatch = Boolean(matchKey && !matchEnded && feed.status === 'listening');
+  const isLiveMatch = Boolean(matchKey && !matchEnded && !feed.reportEnded && feed.status === 'listening');
   const hasPacketBans = Boolean(isLiveMatch && (packetBans.length > 0 || packetBannedOperators.length > 0));
   const hasLivePacketMatch = Boolean(
     isLiveMatch && (
@@ -231,7 +236,7 @@ export function resolvePacketSyncSnapshot(
       || (hasDownlink && hasMatchActivity)
     ),
   );
-  const sameMatchKeptPaused = Boolean(isLiveMatch && wasAutoPollPaused && previousMatchKey === matchKey);
+  const sameMatchKeptPaused = Boolean(isLiveMatch && wasAutoPollPaused && samePacketSession(previousMatchKey, matchKey));
   const shouldPauseAutoPoll = Boolean(
     hasLivePacketMatch || (isLiveMatch && sameMatchKeptPaused),
   );
@@ -246,6 +251,7 @@ export function resolvePacketSyncSnapshot(
     liveRound: isLiveMatch ? liveRound : null,
     liveRoundConfirmed: isLiveMatch ? liveRoundConfirmed : false,
     shouldPauseAutoPoll,
+    ...(isLiveMatch ? { banFields } : {}),
   };
 }
 
@@ -271,6 +277,9 @@ export interface BattleBanSyncState {
   ocrBannedOperatorCount?: number;
   ocrComplete: boolean;
   ocrVisualStage?: OcrVisualStage;
+  packetPartial?: boolean;
+  ocrNotice?: string;
+  ocrPreviewId?: string;
   npcapInstalled?: boolean;
   npcapInstall?: NpcapInstallState;
 }
@@ -345,6 +354,9 @@ export function deriveBanScanDisplay(sync: BattleBanSyncState): BanScanDisplay {
     };
   }
 
+  if (sync.syncSource === 'packet' && sync.packetPartial) {
+    return { phase: 'partial', stepIndex: 2, pill: { tone: 'is-partial', label: '禁选已部分同步' } };
+  }
   if (sync.syncSource === 'packet' && Boolean(sync.matchKey) && !noDownlinkFallback) {
     return {
       phase: 'verified',
@@ -405,6 +417,10 @@ export interface BanSyncPayload {
   ocrSource?: CovenantOcrState['source'];
   ocrIsSupplement?: boolean;
   ocrSessionId?: string;
+  /** 已按本局的协议与补扫组装完成，空数组也能覆盖旧结果。 */
+  resolved?: boolean;
+  sameMatch?: boolean;
+  newMatch?: boolean;
 }
 
 export interface CurrentGuideSyncState {
@@ -588,6 +604,8 @@ export function decideBanSyncAction(
     }
   }
 
+  if (incoming.sameMatch) isNewMatch = false;
+  if (incoming.newMatch) isNewMatch = true;
   if (isNewMatch) {
     const preserveSelectedComp = Boolean(
       incoming.source === 'packet'
@@ -611,7 +629,9 @@ export function decideBanSyncAction(
   let nextBannedCovenants = normalizedIncomingBans;
   let nextBannedOperators = current.banState.bannedOperators;
 
-  if (incoming.source === 'ocr' && incoming.ocrIsSupplement) {
+  if (incoming.resolved) {
+    nextBannedOperators = normalizedIncomingOps;
+  } else if (incoming.source === 'ocr' && incoming.ocrIsSupplement) {
     const baseCovs = normalizedIncomingBans.length > 0
       ? normalizedIncomingBans
       : current.banState.bannedCovenants;
@@ -629,7 +649,7 @@ export function decideBanSyncAction(
       : current.banState.bannedOperators;
   } else if (incoming.manualResync) {
     nextBannedCovenants = normalizedIncomingBans;
-    nextBannedOperators = hasIncomingOps ? normalizedIncomingOps : current.banState.bannedOperators;
+    nextBannedOperators = incoming.bannedOperators === undefined ? current.banState.bannedOperators : normalizedIncomingOps;
   } else {
     if (
       incoming.source === 'ocr'
@@ -658,6 +678,11 @@ export function decideBanSyncAction(
         );
       }
     }
+  }
+
+  if (!incoming.manualResync) {
+    nextBannedCovenants = applyManualCovenantDiff(nextBannedCovenants, current.manualAddedCovenants, current.manualRemovedCovenants);
+    if (incoming.resolved) nextBannedOperators = applyManualOperatorDiff(nextBannedOperators, current.manualAddedOperators, current.manualRemovedOperators);
   }
 
   return {
@@ -789,29 +814,19 @@ export function reducePacketIntoBanSyncState(
   const keepPreviousOcr = !matchKeySwitched && !matchEndedOrLeft && prev.syncSource === 'ocr';
   const prevBannedOps = prev.bannedOperators ?? [];
   const nextMatchKey = matchKey || (keepPreviousOcr ? prev.matchKey : '');
-  const rawNextBanned = packetConfirmsBans
-    ? packetBans
-    : matchKey
-      ? (keepPreviousOcr && !hasDownlink ? prev.bannedCovenants : [])
-      : (keepPreviousOcr ? prev.bannedCovenants : []);
-  const rawNextBannedOps = packetConfirmsBans
-    ? (packetBannedOperators.length > 0
-      ? packetBannedOperators
-      : (keepPreviousOcr && prevBannedOps.length > 0 ? prevBannedOps : []))
-    : matchKey
-      ? (keepPreviousOcr && !hasDownlink ? prevBannedOps : [])
-      : (keepPreviousOcr ? prevBannedOps : []);
+  const rawNextBanned = packetConfirmsBans ? packetBans : keepPreviousOcr ? prev.bannedCovenants : [];
+  const rawNextBannedOps = packetConfirmsBans ? packetBannedOperators : keepPreviousOcr ? prevBannedOps : [];
   const nextBanned = sameStringList(prev.bannedCovenants, rawNextBanned) ? prev.bannedCovenants : rawNextBanned;
   const nextBannedOps = sameStringList(prevBannedOps, rawNextBannedOps) ? prevBannedOps : rawNextBannedOps;
-  const nextSyncSource: 'packet' | 'ocr' | null = packetConfirmsBans
-    ? 'packet'
-    : matchKey
-      ? (keepPreviousOcr && !hasDownlink ? 'ocr' : null)
-      : (keepPreviousOcr ? 'ocr' : null);
+  const nextSyncSource = packetConfirmsBans ? 'packet' : keepPreviousOcr ? 'ocr' : null;
+  const packetPartial = packetConfirmsBans && !decision.banFields?.confirmed
+    && (decision.banFields?.confirmed === false
+      || decision.banFields?.covenants === undefined || decision.banFields.operators === undefined);
   const ocrMatches = !clearOcrFields || (
     prev.ocrStatus === 'idle'
     && prev.ocrSource === 'none'
     && prev.ocrMessage === ''
+    && !prev.ocrNotice && !prev.ocrPreviewId
     && prev.ocrProgress === 0
     && prev.ocrStageLabel === ''
     && prev.ocrSeenCount === 0
@@ -826,6 +841,7 @@ export function reducePacketIntoBanSyncState(
     && prev.bannedCovenants === nextBanned
     && (prev.bannedOperators ?? prevBannedOps) === nextBannedOps
     && prev.syncSource === nextSyncSource
+    && Boolean(prev.packetPartial) === packetPartial
     && prev.hasDownlink === hasDownlink
     && prev.liveRound === liveRound
     && prev.liveRoundConfirmed === liveRoundConfirmed
@@ -843,6 +859,7 @@ export function reducePacketIntoBanSyncState(
     bannedCovenants: nextBanned,
     bannedOperators: nextBannedOps,
     syncSource: nextSyncSource,
+    packetPartial,
     hasDownlink,
     liveRound,
     liveRoundConfirmed,
@@ -853,6 +870,8 @@ export function reducePacketIntoBanSyncState(
           ocrStatus: 'idle' as const,
           ocrSource: 'none' as const,
           ocrMessage: '',
+          ocrNotice: undefined,
+          ocrPreviewId: undefined,
           ocrProgress: 0,
           ocrStageLabel: '',
           ocrSeenCount: 0,
@@ -906,7 +925,7 @@ export function evaluateOcrSyncTransition(
   const seenCount = Array.isArray(ocr.seenCovenants) ? ocr.seenCovenants.length : 0;
   const canApplyOcr = (ocr.status === 'ready' || ocr.status === 'incomplete')
     && (seenCount > 0 || incomingOps.length > 0)
-    && (!mem.packetActive || ocr.source === 'manual' || ocr.source === 'clipboard');
+    && (!mem.packetActive || ((ocr.source === 'manual' || ocr.source === 'clipboard') && ocr.pageVerified === true));
 
   const hasMatchingSessionId = Boolean(
     ocr.sessionId
@@ -978,6 +997,12 @@ export function useBattleBanSync(
   const onSyncRef = useRef(onSync);
   const mountedRef = useRef(true);
   const resetEpochRef = useRef(0);
+  const guardRef = useRef(new OcrReceiptGuard());
+  const packetFieldsRef = useRef<PacketBanFields>({});
+  const restoredRef = useRef<BanSyncPayload | null>(null);
+  const previewRef = useRef<CovenantOcrState | null>(null);
+  const enteredAfterExitRef = useRef(false);
+  const lastRoundRef = useRef<number | null>(null);
   const appliedPacketRef = useRef('');
   const appliedOcrRef = useRef('');
   const packetActiveRef = useRef(false);
@@ -985,6 +1010,7 @@ export function useBattleBanSync(
   const autoPollPausedRef = useRef(false);
   const lastPacketMatchKeyRef = useRef('');
   const prevOcrStatusRef = useRef<CovenantOcrState['status']>('idle');
+  const lastStableOcrRef = useRef<CovenantOcrState | null>(null);
   const prevSyncSourceRef = useRef<'packet' | 'ocr' | null>(null);
   const prevOcrCompleteRef = useRef(false);
   const prevOcrSessionIdRef = useRef('');
@@ -1007,81 +1033,88 @@ export function useBattleBanSync(
   }, []);
 
   const acceptPacket = useCallback((feed: ReportFeed) => {
-    const decision = resolvePacketSyncSnapshot(feed, autoPollPausedRef.current, lastPacketMatchKeyRef.current);
-    const {
-      matchKey,
-      packetBans,
-      packetBannedOperators,
-      hasLivePacketMatch,
-      hasDownlink,
-      liveRound,
-      shouldPauseAutoPoll,
-    } = decision;
-    const prevMatchKey = lastPacketMatchKeyRef.current;
-    const matchEndedOrLeft = wasLivePacketMatchRef.current && !hasLivePacketMatch;
-    const matchKeySwitched = Boolean(prevMatchKey && matchKey && prevMatchKey !== matchKey);
-    if (matchEndedOrLeft || matchKeySwitched) {
-      appliedOcrRef.current = '';
-      if (!hasLivePacketMatch) {
-        appliedPacketRef.current = '';
-      }
+    const previous = lastPacketMatchKeyRef.current;
+    const decision = resolvePacketSyncSnapshot(feed, autoPollPausedRef.current, previous);
+    const { matchKey, liveRound, shouldPauseAutoPoll } = decision;
+    const sameSession = samePacketSession(previous, matchKey);
+    const active = decision.hasLivePacketMatch || (sameSession && wasLivePacketMatchRef.current);
+    const matchEndedOrLeft = wasLivePacketMatchRef.current && !matchKey;
+    const matchKeySwitched = Boolean(previous && matchKey && !sameSession);
+    const changed = matchEndedOrLeft || matchKeySwitched;
+    const starting = active && !wasLivePacketMatchRef.current;
+    // A worker reconnect in an ongoing round is not a fresh draft. R0 :live/:0
+    // becoming a numbered match must not discard the player's selection either.
+    const freshMatch = active && (matchKeySwitched || enteredAfterExitRef.current)
+      && (liveRound == null || liveRound <= 1);
+    if (changed || starting) {
+      resetEpochRef.current++;
+      guardRef.current.invalidate();
+      previewRef.current = null;
+      if (changed) lastStableOcrRef.current = null;
+    }
+    if (changed) {
+      packetFieldsRef.current = {};
+      restoredRef.current = null;
+      appliedOcrRef.current = appliedPacketRef.current = '';
+      prevSyncSourceRef.current = null;
+      prevBannedRef.current = [];
+      prevBannedOpsRef.current = [];
+      enteredAfterExitRef.current = true;
       void ocrApi?.reset().catch(() => {});
     }
-    wasLivePacketMatchRef.current = hasLivePacketMatch;
-    lastPacketMatchKeyRef.current = matchKey;
-    packetActiveRef.current = hasLivePacketMatch;
+    if (active) enteredAfterExitRef.current = false;
+    wasLivePacketMatchRef.current = packetActiveRef.current = active;
+    lastRoundRef.current = liveRound;
+    // Do not downgrade an already-known numbered match for a transient :live frame.
+    lastPacketMatchKeyRef.current = sameSession && /:(live|0)$/.test(matchKey) ? previous : matchKey;
     if (autoPollPausedRef.current !== shouldPauseAutoPoll) {
       autoPollPausedRef.current = shouldPauseAutoPoll;
-      void ocrApi?.setAutoPoll(!shouldPauseAutoPoll);
+      void ocrApi?.setAutoPoll(!shouldPauseAutoPoll).catch(() => {});
     }
-    const packetConfirmsBans = hasLivePacketMatch && (hasDownlink || feed.npcapInstalled !== false);
-    const clearOcrFields = packetConfirmsBans || matchEndedOrLeft || matchKeySwitched;
+
+    const fields = packetFieldsRef.current = active
+      ? mergePacketBanFields(packetFieldsRef.current, decision.banFields ?? {})
+      : packetFieldsRef.current;
+    const packetConfirmsBans = active && (fields.covenants !== undefined || fields.operators !== undefined);
+    // Keep a legitimate scan for a missing category. Never infer a zero from
+    // the round number, a driver's presence, or a temporarily missing field.
+    const bans = fields.covenants ?? prevBannedRef.current;
+    const operators = fields.operators ?? prevBannedOpsRef.current;
+    const key = lastPacketMatchKeyRef.current;
+    const signature = normalizeBanSignature(key, bans, operators);
+    const publish = packetConfirmsBans
+      && (signature !== appliedPacketRef.current || prevSyncSourceRef.current !== 'packet');
+    const clearOcrFields = changed || publish || (starting && prevSyncSourceRef.current !== 'ocr');
     if (clearOcrFields) {
-      resetEpochRef.current++;
       clearChoreographyTimers();
       prevOcrStatusRef.current = 'idle';
       prevOcrCompleteRef.current = false;
       prevOcrSessionIdRef.current = '';
       lastChoreographedOcrIdRef.current = '';
+      previewRef.current = null;
     }
-    const keepPreviousOcrRef = !matchKeySwitched && !matchEndedOrLeft && prevSyncSourceRef.current === 'ocr';
-    prevSyncSourceRef.current = packetConfirmsBans
-      ? 'packet'
-      : matchKey
-        ? (keepPreviousOcrRef && !hasDownlink ? 'ocr' : null)
-        : (keepPreviousOcrRef ? 'ocr' : null);
-    prevBannedRef.current = packetConfirmsBans
-      ? packetBans
-      : matchKey
-        ? (keepPreviousOcrRef && !hasDownlink ? prevBannedRef.current : [])
-        : (keepPreviousOcrRef ? prevBannedRef.current : []);
-    prevBannedOpsRef.current = packetConfirmsBans
-      ? (packetBannedOperators.length > 0
-        ? packetBannedOperators
-        : (keepPreviousOcrRef && prevBannedOpsRef.current.length > 0 ? prevBannedOpsRef.current : []))
-      : matchKey
-        ? (keepPreviousOcrRef && !hasDownlink ? prevBannedOpsRef.current : [])
-        : (keepPreviousOcrRef ? prevBannedOpsRef.current : []);
-
-    setState(prev => reducePacketIntoBanSyncState(prev, feed, decision, {
-      matchEndedOrLeft,
-      matchKeySwitched,
-      packetConfirmsBans,
-      clearOcrFields,
-    }));
-
     if (packetConfirmsBans) {
-      const signature = normalizeBanSignature(matchKey, packetBans, packetBannedOperators);
-      if (signature !== appliedPacketRef.current) {
+      prevSyncSourceRef.current = 'packet';
+      prevBannedRef.current = bans;
+      prevBannedOpsRef.current = operators;
+    }
+    setState(prev => reducePacketIntoBanSyncState(prev, feed, {
+      ...decision, matchKey: key, packetBans: bans, packetBannedOperators: operators, banFields: fields,
+      hasDownlink: decision.hasDownlink || packetConfirmsBans,
+    }, { matchEndedOrLeft, matchKeySwitched, packetConfirmsBans, clearOcrFields }));
+
+    if (publish || freshMatch) {
+      const payload: BanSyncPayload = {
+        matchKey: key, bannedCovenants: bans, bannedOperators: operators,
+        source: 'packet', liveRound, resolved: true,
+        sameMatch: sameSession || (matchKeySwitched && !freshMatch),
+        newMatch: freshMatch,
+      };
+      if (packetConfirmsBans) {
         appliedPacketRef.current = signature;
-        onSyncRef.current({
-          matchKey,
-          bannedCovenants: packetBans,
-          bannedOperators: packetBannedOperators,
-          source: 'packet',
-          liveRound,
-        });
+        restoredRef.current = payload;
       }
+      onSyncRef.current(payload);
     }
   }, [clearChoreographyTimers, ocrApi]);
 
@@ -1090,18 +1123,72 @@ export function useBattleBanSync(
     acceptPacket(externalFeed);
   }, [acceptPacket, externalFeed, hasExternalFeed]);
 
-  const acceptOcrRef = useRef<((ocr: CovenantOcrState, opts?: { fromHydrate?: boolean }) => void) | null>(null);
+  type ReceiptOptions = { fromHydrate?: boolean; reply?: boolean; confirmedPreview?: boolean };
+  const acceptOcrRef = useRef<((ocr: CovenantOcrState, opts?: ReceiptOptions) => void) | null>(null);
   useEffect(() => {
     let mounted = true;
     mountedRef.current = true;
     let changed = false;
 
-    const acceptOcr = (rawOcr: CovenantOcrState, opts?: { fromHydrate?: boolean }) => {
-      if (!mounted) return;
-      const ocr = upgradeLegacySoloOcrState(rawOcr);
-      if (isUnverifiedAutoScanningState(ocr)) {
+    let ocrChanged = false;
+    const acceptOcr = (rawOcr: CovenantOcrState, opts?: ReceiptOptions) => {
+      if (!mounted || !rawOcr) return;
+      const active = packetActiveRef.current;
+      const fields = packetFieldsRef.current;
+      const known = fields.covenants !== undefined || fields.operators !== undefined;
+      const manual = rawOcr.source === 'manual' || rawOcr.source === 'clipboard';
+      const origin = opts?.reply ? 'reply' : opts?.fromHydrate ? 'hydrate' : 'event';
+      if (active && (rawOcr.source === 'auto' || opts?.fromHydrate)) return;
+      const stable = lastStableOcrRef.current;
+      // A cancelled or duplicate automatic supplement restores the previous
+      // status only. Its old id must never become a fresh guide transaction.
+      if (rawOcr.restored || (stable?.id && stable.id === rawOcr.id && rawOcr.status !== 'scanning')) {
+        if (!guardRef.current.finishAutoProbe(rawOcr)) return;
+        const display = stable?.id === rawOcr.id ? stable : null;
+        prevOcrStatusRef.current = display?.status ?? 'idle';
+        clearChoreographyTimers();
+        setState(prev => ({
+          ...prev, ocrStatus: display?.status ?? 'idle', ocrSource: display?.source ?? 'none',
+          ocrVisualStage: 'none', ocrMessage: display?.message ?? '', ocrStageLabel: display?.stageLabel ?? '',
+          ocrProgress: display?.progress ?? 0, ocrComplete: Boolean(display?.complete),
+          ocrSeenCount: display?.seenCovenants?.length ?? 0, ocrBannedOperatorCount: display?.bannedOperators?.length ?? 0,
+        }));
         return;
       }
+      if (isUnverifiedAutoScanningState(rawOcr)) return;
+      if (!opts?.confirmedPreview && !guardRef.current.accept(rawOcr, origin)) return;
+      const terminal = rawOcr.status === 'ready' || rawOcr.status === 'incomplete';
+      const invalid = rawOcr.pageVerified === false;
+      const protectedField = known && (fields.confirmed ||
+        (rawOcr.scanMode === 'banned_operators' ? fields.operators !== undefined : fields.covenants !== undefined));
+      const incompleteRescan = manual && !rawOcr.pageVerified && !rawOcr.complete
+        && rawOcr.scanMode !== 'banned_operators' && prevOcrCompleteRef.current;
+      if (terminal && (invalid || incompleteRescan || (active && (!manual || protectedField || !rawOcr.pageVerified)))) {
+        const hasPreviewData = rawOcr.scanMode === 'banned_operators'
+          ? Boolean(rawOcr.bannedOperators?.length)
+          : Boolean(rawOcr.seenCovenants?.length);
+        const preview = !invalid && !incompleteRescan && manual && !protectedField && hasPreviewData && rawOcr.id;
+        const prior = !known && stable ? upgradeLegacySoloOcrState(stable) : null;
+        prevOcrStatusRef.current = prior?.status ?? 'idle';
+        previewRef.current = preview ? rawOcr : null;
+        clearChoreographyTimers();
+        setState(prev => ({
+          ...prev, ocrStatus: prior?.status ?? 'idle', ocrSource: prior?.source ?? 'none', ocrVisualStage: 'none',
+          ocrMessage: prior?.message ?? '', ocrStageLabel: prior?.stageLabel ?? '', ocrProgress: prior?.progress ?? 0,
+          ocrSeenCount: prior?.seenCovenants.length ?? 0, ocrComplete: Boolean(prior?.complete),
+          ocrBannedOperatorCount: prior?.bannedOperators?.length ?? 0,
+          ocrPreviewId: preview || undefined,
+          ocrNotice: preview
+            ? rawOcr.scanMode === 'banned_operators'
+              ? `请核对本次识别的禁选干员（${rawOcr.bannedOperators?.length ?? 0} 名）。已同步的盟约会保留。`
+              : `请核对本次识别的受限盟约（${rawOcr.bannedCovenants?.join('、') || '无'}）。已同步的干员会保留。`
+            : known || prior ? '已保留本局同步的禁选，识别结果未覆盖。' : '未能确认禁选页面，请在开局信息页重新识别。',
+        }));
+        return;
+      }
+      if (terminal && (!rawOcr.id && !rawOcr.sessionId)) return;
+      previewRef.current = null;
+      const ocr = upgradeLegacySoloOcrState(rawOcr);
       const prevOcrStatus = prevOcrStatusRef.current;
       prevOcrStatusRef.current = ocr.status;
       const transition = evaluateOcrSyncTransition(ocr, {
@@ -1115,13 +1202,19 @@ export function useBattleBanSync(
       const {
         canApplyOcr,
         ocrIsSupplement,
-        effectiveBannedCovenants,
-        effectiveBannedOperators,
+        effectiveBannedCovenants: scannedCovs,
+        effectiveBannedOperators: scannedOps,
         nextOcrComplete,
         nextOcrSessionId,
         applySignature,
       } = transition;
 
+      const effectiveBannedCovenants = fields.covenants ?? (active && ocr.scanMode === 'banned_operators'
+        ? prevBannedRef.current : scannedCovs);
+      const effectiveBannedOperators = fields.operators ?? (active && !scannedOps.length
+        ? prevBannedOpsRef.current : scannedOps);
+      const effectiveSource = known ? 'packet' as const : 'ocr' as const;
+      const effectiveMatch = active ? lastPacketMatchKeyRef.current : (ocr.id || nextOcrSessionId);
       const seenCount = Array.isArray(ocr.seenCovenants) ? ocr.seenCovenants.length : 0;
       const nextBannedOpCount = effectiveBannedOperators.length;
       const derivedProgress = typeof ocr.progress === 'number' && Number.isFinite(ocr.progress)
@@ -1140,7 +1233,8 @@ export function useBattleBanSync(
         && sameStringList(prevBannedOpsRef.current, effectiveBannedOperators);
 
       if (canApplyOcr) {
-        prevSyncSourceRef.current = 'ocr';
+        lastStableOcrRef.current = rawOcr;
+        prevSyncSourceRef.current = effectiveSource;
         prevOcrCompleteRef.current = nextOcrComplete;
         prevOcrSessionIdRef.current = nextOcrSessionId;
         prevBannedRef.current = effectiveBannedCovenants;
@@ -1198,7 +1292,7 @@ export function useBattleBanSync(
 
       setState(prev => {
         const nextMatchKey = canApplyOcr
-          ? (ocr.id || nextOcrSessionId || `ocr:${effectiveBannedCovenants.join(',')}`)
+          ? effectiveMatch
           : prev.matchKey;
         const nextBanned = canApplyOcr
           ? (sameStringList(prev.bannedCovenants, effectiveBannedCovenants) ? prev.bannedCovenants : effectiveBannedCovenants)
@@ -1207,11 +1301,11 @@ export function useBattleBanSync(
         const nextBannedOps = canApplyOcr
           ? (sameStringList(prevOps, effectiveBannedOperators) ? prevOps : effectiveBannedOperators)
           : prevOps;
-        const nextSyncSource = canApplyOcr ? ('ocr' as const) : prev.syncSource;
+        const nextSyncSource = canApplyOcr ? effectiveSource : prev.syncSource;
         const resolvedVisualStage: OcrVisualStage = nextVisualStage ?? prev.ocrVisualStage ?? 'none';
         const effectiveSeenCount = ocrIsSupplement ? Math.max(prev.ocrSeenCount, seenCount) : seenCount;
         if (
-          prev.ocrAvailable === true
+          prev.ocrAvailable === true && !prev.ocrNotice && !prev.ocrPreviewId
           && prev.ocrStatus === ocr.status
           && prev.ocrSource === nextOcrSource
           && prev.ocrMessage === nextOcrMessage
@@ -1231,6 +1325,8 @@ export function useBattleBanSync(
         return {
           ...prev,
           ocrAvailable: true,
+          ocrNotice: undefined,
+          ocrPreviewId: undefined,
           ocrStatus: ocr.status,
           ocrSource: nextOcrSource,
           ocrMessage: nextOcrMessage,
@@ -1251,16 +1347,22 @@ export function useBattleBanSync(
 
       if (canApplyOcr && (ocr.id || nextOcrSessionId) && applySignature !== appliedOcrRef.current) {
         appliedOcrRef.current = applySignature;
-        onSyncRef.current({
-          matchKey: ocr.id || nextOcrSessionId,
+        const payload: BanSyncPayload = {
+          matchKey: effectiveMatch,
           bannedCovenants: effectiveBannedCovenants,
           bannedOperators: effectiveBannedOperators,
-          source: 'ocr',
-          liveRound: null,
+          source: effectiveSource,
+          liveRound: active ? lastRoundRef.current : null,
           ocrSource: nextOcrSource,
           ocrIsSupplement,
+          sameMatch: active,
+          resolved: true,
           ...(nextOcrSessionId ? { ocrSessionId: nextOcrSessionId } : {}),
-        });
+        };
+        restoredRef.current = payload;
+        if (known) appliedPacketRef.current = normalizeBanSignature(effectiveMatch, effectiveBannedCovenants, effectiveBannedOperators);
+        if (!active) enteredAfterExitRef.current = false;
+        onSyncRef.current(payload);
       }
     };
     acceptOcrRef.current = acceptOcr;
@@ -1277,9 +1379,11 @@ export function useBattleBanSync(
     }
     if (ocrApi) {
       const hydrateEpoch = resetEpochRef.current;
-      unsubs.push(ocrApi.onState(ocr => acceptOcr(ocr)));
+      const hydrateRevision = guardRef.current.version;
+      unsubs.push(ocrApi.onState(ocr => { ocrChanged = true; acceptOcr(ocr); }));
       void ocrApi.getState().then(ocr => {
-        if (mounted && hydrateEpoch === resetEpochRef.current && ocr.status !== 'idle') {
+        if (mounted && !ocrChanged && hydrateRevision === guardRef.current.version
+          && hydrateEpoch === resetEpochRef.current && ocr.status !== 'idle') {
           acceptOcr(ocr, { fromHydrate: true });
         }
       }).catch(() => {});
@@ -1297,24 +1401,25 @@ export function useBattleBanSync(
   }, [acceptPacket, api, clearChoreographyTimers, hasExternalFeed, ocrApi]);
 
   const resync = useCallback(() => {
-    const syncOps = state.bannedOperators ?? [];
-    if (
-      state.matchKey
-      && (state.bannedCovenants.length > 0 || syncOps.length > 0 || state.syncSource === 'ocr' || state.syncSource === 'packet')
-    ) {
-      onSyncRef.current({
-        matchKey: state.matchKey,
-        bannedCovenants: state.bannedCovenants,
-        bannedOperators: syncOps,
-        source: state.syncSource ?? 'packet',
-        liveRound: state.liveRound,
-        manualResync: true,
-      });
-    }
-  }, [state.bannedCovenants, state.bannedOperators, state.liveRound, state.matchKey, state.syncSource]);
+    const saved = restoredRef.current;
+    if (saved) onSyncRef.current({ ...saved, manualResync: true, sameMatch: true, newMatch: false });
+  }, []);
+
+  const acceptPreview = useCallback(() => {
+    const preview = previewRef.current;
+    if (!preview || !packetActiveRef.current || state.ocrPreviewId !== preview.id) return;
+    previewRef.current = null;
+    acceptOcrRef.current?.({ ...preview, pageVerified: true }, { confirmedPreview: true });
+  }, [state.ocrPreviewId]);
 
   const reset = useCallback(() => {
     resetEpochRef.current++;
+    guardRef.current.invalidate();
+    restoredRef.current = previewRef.current = null;
+    lastStableOcrRef.current = null;
+    packetFieldsRef.current = {};
+    enteredAfterExitRef.current = false;
+    lastRoundRef.current = null;
     clearChoreographyTimers();
     appliedPacketRef.current = '';
     appliedOcrRef.current = '';
@@ -1337,6 +1442,9 @@ export function useBattleBanSync(
       bannedCovenants: [],
       bannedOperators: [],
       syncSource: null,
+      packetPartial: false,
+      ocrNotice: undefined,
+      ocrPreviewId: undefined,
       ocrStatus: 'idle',
       ocrSource: 'none',
       ocrMessage: '',
@@ -1349,71 +1457,36 @@ export function useBattleBanSync(
     }));
   }, [clearChoreographyTimers, ocrApi]);
 
-  const scanWindow = useCallback(async () => {
+  const scan = useCallback(async (clipboard: boolean) => {
     if (!ocrApi) return;
-    const epochAtStart = resetEpochRef.current;
+    const epoch = resetEpochRef.current;
+    const revision = guardRef.current.beginManual();
+    const current = () => mountedRef.current && epoch === resetEpochRef.current && revision === guardRef.current.version;
+    previewRef.current = null;
     clearChoreographyTimers();
     prevOcrStatusRef.current = 'scanning';
     setState(prev => ({
-      ...prev,
-      ocrStatus: 'scanning',
-      ocrSource: 'manual',
-      ocrProgress: 20,
-      ocrStageLabel: '监测画面中…',
-      ocrMessage: '正在捕获游戏画面并定位开局盟约区…',
-      ocrVisualStage: 'none',
+      ...prev, ocrNotice: undefined, ocrPreviewId: undefined,
+      ocrStatus: 'scanning', ocrSource: clipboard ? 'clipboard' : 'manual',
+      ocrProgress: clipboard ? 12 : 20, ocrVisualStage: 'none',
+      ocrStageLabel: clipboard ? '读取剪贴板截图' : '监测画面中…',
+      ocrMessage: clipboard ? '正在识别剪贴板截图中的盟约…' : '正在捕获游戏画面并定位开局盟约区…',
     }));
     try {
-      const next = await ocrApi.scanWindow();
-      if (!mountedRef.current || epochAtStart !== resetEpochRef.current) return;
-      if (next) acceptOcrRef.current?.(next);
+      const next = await (clipboard ? ocrApi.scanClipboard() : ocrApi.scanWindow());
+      if (current() && next) acceptOcrRef.current?.(next, { reply: true });
     } catch {
-      if (!mountedRef.current || epochAtStart !== resetEpochRef.current) return;
+      if (!current()) return;
       prevOcrStatusRef.current = 'error';
-      setState(prev => ({
-        ...prev,
-        ocrStatus: 'error',
-        ocrSource: 'manual',
-        ocrProgress: 0,
-        ocrStageLabel: '识别未完成',
-        ocrMessage: 'OCR 识别调用失败，请重试。',
+      setState(prev => prev.ocrStatus !== 'scanning' ? prev : {
+        ...prev, ocrStatus: 'error', ocrProgress: 0, ocrStageLabel: '识别未完成',
+        ocrMessage: clipboard ? '剪贴板截图识别失败，请重试。' : 'OCR 识别调用失败，请重试。',
         ocrVisualStage: 'none',
-      }));
+      });
     }
   }, [clearChoreographyTimers, ocrApi]);
+  const scanWindow = useCallback(() => scan(false), [scan]);
+  const scanClipboard = useCallback(() => scan(true), [scan]);
 
-  const scanClipboard = useCallback(async () => {
-    if (!ocrApi) return;
-    const epochAtStart = resetEpochRef.current;
-    clearChoreographyTimers();
-    prevOcrStatusRef.current = 'scanning';
-    setState(prev => ({
-      ...prev,
-      ocrStatus: 'scanning',
-      ocrSource: 'clipboard',
-      ocrProgress: 12,
-      ocrStageLabel: '读取剪贴板截图',
-      ocrMessage: '正在识别剪贴板截图中的盟约…',
-      ocrVisualStage: 'none',
-    }));
-    try {
-      const next = await ocrApi.scanClipboard();
-      if (!mountedRef.current || epochAtStart !== resetEpochRef.current) return;
-      if (next) acceptOcrRef.current?.(next);
-    } catch {
-      if (!mountedRef.current || epochAtStart !== resetEpochRef.current) return;
-      prevOcrStatusRef.current = 'error';
-      setState(prev => ({
-        ...prev,
-        ocrStatus: 'error',
-        ocrSource: 'clipboard',
-        ocrProgress: 0,
-        ocrStageLabel: '识别未完成',
-        ocrMessage: '剪贴板截图识别失败，请重试。',
-        ocrVisualStage: 'none',
-      }));
-    }
-  }, [clearChoreographyTimers, ocrApi]);
-
-  return { sync: state, resync, reset, scanWindow, scanClipboard };
+  return { sync: state, resync, reset, scanWindow, scanClipboard, acceptPreview };
 }

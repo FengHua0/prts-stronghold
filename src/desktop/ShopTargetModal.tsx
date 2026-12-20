@@ -48,6 +48,8 @@ import {
   cycleShopTargetMode,
   deleteShopTargetPreset,
   deriveCompShopTargets,
+  describeOverlayLayers,
+  effectiveShopBans,
   getGameOverlayBridge,
   hasDesktopAdjustment,
   isOperatorBlockedByBans,
@@ -591,29 +593,14 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
     }
   }, [savingPreset]);
 
-  const effectiveBannedCovenants = useMemo(() => {
-    const merged = new Set<string>([
-      ...(report?.bannedCovenants ?? []),
-      ...(bannedCovenantsProp ?? []),
-    ].filter(Boolean));
-    return [...merged];
-  }, [report?.bannedCovenants, bannedCovenantsProp]);
-
-  const effectiveBannedOperators = useMemo(() => {
-    const merged = new Set<string>([
-      ...(report?.bannedOperators ?? []),
-      ...(bannedOperatorsProp ?? []),
-    ].filter(Boolean));
-    return [...merged];
-  }, [report?.bannedOperators, bannedOperatorsProp]);
-
+  const { bannedCovenants: effectiveBannedCovenants, bannedOperators: effectiveBannedOperators, bannedCharIds } = useMemo(
+    () => effectiveShopBans(report, bannedCovenantsProp, bannedOperatorsProp, isFullMode),
+    [report, bannedCovenantsProp, bannedOperatorsProp, isFullMode],
+  );
   const bannedCovSet = useMemo(() => new Set(effectiveBannedCovenants), [effectiveBannedCovenants]);
   const bannedOpSet = useMemo(
-    () => new Set([
-      ...effectiveBannedOperators.flatMap(n => [n, normalizeOperatorName(n)]),
-      ...(report?.bannedCharIds ?? []),
-    ].filter(Boolean)),
-    [effectiveBannedOperators, report?.bannedCharIds],
+    () => new Set([...effectiveBannedOperators.flatMap(n => [n, normalizeOperatorName(n)]), ...bannedCharIds].filter(Boolean)),
+    [effectiveBannedOperators, bannedCharIds],
   );
 
   const selfSeat = report ? (report.self ?? (report.deckPool?.isSingle ? 1 : null)) : null;
@@ -1399,7 +1386,9 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                 && liveBridgeState?.blockingReason !== 'minimized') {
                 return (
                   <div className="st-cal-feedback" data-tone="warn" data-testid="overlay-diag-banner" role="status">
-                    等待游戏窗口 · 打开游戏后自动识别，建议使用无边框窗口或窗口模式。
+                    {liveBridgeState?.waitingForTarget
+                      ? '正在等待本局对应的窗口。多开时请切回正在对局的实例并恢复窗口。'
+                      : '等待游戏窗口 · 打开游戏后自动识别，建议使用无边框窗口或窗口模式。'}
                   </div>
                 );
               }
@@ -1433,7 +1422,8 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                             ? '设置窗口遮住了游戏，移开或切回游戏即可恢复描框。'
                         : liveBridgeState?.shopVisualDegraded
                           ? '暂未识别到商店，已按对局数据提示目标（收起商店时仍可能显示）'
-                          : '已识别窗口 · 位置按客户端和窗口分辨率分别保存。';
+                          : liveBridgeState?.shopStage ? describeOverlayLayers(liveBridgeState)
+                            : '已识别窗口 · 位置按客户端和窗口分辨率分别保存。';
               const diagTone = liveBridgeState?.safeGpu
                 || liveBridgeState?.blockingReason === 'watcher-failed'
                 || liveBridgeState?.blockingReason === 'no-game-window'
@@ -1543,14 +1533,16 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                     </div>
                     <FrameSliders group="companion" prefs={effectivePrefs} apply={applyPrefPatch} />
                   </fieldset>
-                  <label className="st-check-item st-cal-antiflicker" data-testid="companion-lock-visible-toggle">
+                  {liveBridgeState?.sceneGuard ? (
+                    <p className="st-cal-feedback">左标会自动忽略短暂暗场。弹窗遮住游戏时会让出对应区域。</p>
+                  ) : <label className="st-check-item st-cal-antiflicker" data-testid="companion-lock-visible-toggle">
                     <input
                       type="checkbox"
                       checked={Boolean(effectivePrefs.companionLockVisible)}
                       onChange={e => applyPrefPatch({ companionLockVisible: e.target.checked })}
                     />
                     <span>左框防闪（忽略短暂暗场，不锁定位置）</span>
-                  </label>
+                  </label>}
                 </section>
               </div>
             </details>
@@ -1572,14 +1564,16 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                   </header>
 
                   <div className="st-check-list">
-                    <label className="st-check-item" data-testid="shop-protocol-priority-toggle">
+                    {liveBridgeState?.sceneGuard ? (
+                      <p className="st-cal-feedback">自动核对游戏窗口和货架位置，收起商店后暂停描框。</p>
+                    ) : <label className="st-check-item" data-testid="shop-protocol-priority-toggle">
                       <input
                         type="checkbox"
                         checked={Boolean(effectivePrefs.shopProtocolPriority)}
                         onChange={e => applyPrefPatch({ shopProtocolPriority: e.target.checked })}
                       />
                       <span>商店识别失败时按对局数据描框（适用于 HDR 或色彩滤镜，收起商店后也可能显示）</span>
-                    </label>
+                    </label>}
 
                     <label className="st-check-item" data-testid="keep-visible-unfocused-toggle">
                       <input

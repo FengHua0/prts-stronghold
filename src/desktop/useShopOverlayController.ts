@@ -9,6 +9,7 @@ import type { GuideFeaturedLoadoutItem } from './compGuideTacticalBrief';
 import {
   buildGameOverlayPayload,
   deriveCompShopTargets,
+  effectiveShopBans,
   getGameOverlayBridge,
   frameAdjustments,
   mergeShopTargets,
@@ -238,19 +239,10 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
     });
   }, [bridge]);
 
-  const effectiveBannedCovenants = useMemo(() => {
-    const merged = new Set<string>(
-      [...(liveReport?.bannedCovenants ?? []), ...(bannedCovenants ?? [])].filter(Boolean),
-    );
-    return [...merged];
-  }, [liveReport?.bannedCovenants, bannedCovenants]);
-
-  const effectiveBannedOperators = useMemo(() => {
-    const merged = new Set<string>(
-      [...(liveReport?.bannedOperators ?? []), ...(bannedOperators ?? [])].filter(Boolean),
-    );
-    return [...merged];
-  }, [liveReport?.bannedOperators, bannedOperators]);
+  const { bannedCovenants: effectiveBannedCovenants, bannedOperators: effectiveBannedOperators } = useMemo(
+    () => effectiveShopBans(liveReport, bannedCovenants, bannedOperators, effectiveMode === 'full'),
+    [liveReport, bannedCovenants, bannedOperators, effectiveMode],
+  );
 
   const matchKey = useMemo(() => buildDeckMatchKey(liveReport), [liveReport]);
   const selfSeat = liveReport ? (liveReport.self ?? (liveReport.deckPool?.isSingle ? 1 : null)) : null;

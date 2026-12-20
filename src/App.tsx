@@ -82,7 +82,7 @@ import { buildSlimCompSnapshot } from './mobile/webCompanionModel';
 import { ShopTargetModal } from './desktop/ShopTargetModal';
 import { buildDeckMatchKey, readPersistedWishlist } from './desktop/deckWishlistStorage';
 import { buildLanPoolTargets, shopAlertExclusions } from './desktop/deckPoolAlerts';
-import { extractCanonicalEquipNamesFromTexts } from './desktop/shopTargetStore';
+import { effectiveShopBans, extractCanonicalEquipNamesFromTexts } from './desktop/shopTargetStore';
 import { buildHudCompanionOverlayData } from './desktop/hudTelemetryViewModel';
 import { useShopOverlayController } from './desktop/useShopOverlayController';
 import { getActiveSeasonCatalog, subscribeSeasonCatalog } from './data/seasonCatalog';
@@ -775,7 +775,7 @@ export default function App() {
     };
   }, []);
 
-  const { sync: banSync, resync: resyncBans, reset: resetBanSync, scanWindow, scanClipboard } = useBattleBanSync(value => {
+  const { sync: banSync, resync: resyncBans, reset: resetBanSync, scanWindow, scanClipboard, acceptPreview } = useBattleBanSync(value => {
     const diff = manualBanDiffRef.current;
     const action = decideBanSyncAction(value, {
       ...guideSyncRef.current,
@@ -1182,8 +1182,9 @@ export default function App() {
   const overlayEffectiveRound = liveMatchRound ?? currentRound;
 
   const hasShopOverlayUi = Boolean(desktopAPI?.gameOverlay || isMumuDemo || isShopDemo);
+  const overlaySession = latestFeed?.overlaySession ?? records.live?.key;
   const shopOverlay = useShopOverlayController({
-    sessionKey: records.live?.key,
+    sessionKey: overlaySession,
     liveReport: liveReportWithNames,
     isLive: isLiveMatch,
     hasExplicitComp: guideStage === 'detail',
@@ -1246,8 +1247,12 @@ export default function App() {
     return keys;
   }, [banState.bannedCovenants, banState.bannedOperators, guideStage, hudSuggestedOperators, liveReportWithNames, shopOverlay.resolvedTargets]);
 
+  // Keep the archived report and wishlist identity untouched. Alerts use the same bans as the shop.
+  const alertReport = useMemo(() => liveReportWithNames ? {
+    ...liveReportWithNames, ...effectiveShopBans(liveReportWithNames, banState.bannedCovenants, banState.bannedOperators),
+  } : null, [liveReportWithNames, banState.bannedCovenants, banState.bannedOperators]);
   const tacticalRadio = useTacticalRadio({
-    report: liveReportWithNames,
+    report: alertReport,
     banSync,
     poolTargetKeys: radioPoolTargetKeys,
     isLiveReport: isLiveMatch,
@@ -1322,6 +1327,7 @@ export default function App() {
       return;
     }
     const payload = buildHudCompanionOverlayData({
+      matchKey: overlaySession,
       parsed: isLiveMatch ? liveReportWithNames : null,
       mode: hudState?.leftMode ?? 'auto',
       style: hudState?.leftStyle ?? 'minimal',
@@ -1345,6 +1351,7 @@ export default function App() {
     hudState?.leftMode,
     hudState?.leftStyle,
     isLiveMatch,
+    overlaySession,
     liveReportWithNames,
     shopOverlay.prefs.companionOffsetX,
     shopOverlay.prefs.companionOffsetY,
@@ -1387,11 +1394,13 @@ export default function App() {
         ? `Ban 位检测完毕 · ${banSync.bannedCovenants.length} 禁选`
         : preMatchPhase === 'verified'
           ? `Ban 位已复核 · ${banSync.bannedCovenants.length} 禁选`
-          : preMatchPhase === 'partial'
-            ? (banSync.ocrSeenCount === 0 && (banSync.ocrBannedOperatorCount ?? 0) > 0
-              ? `已识 ${banSync.ocrBannedOperatorCount} 禁选干员`
-              : `待补齐 Ban 位 · ${banSync.ocrSeenCount}/26`)
-            : null;
+          : preMatchPhase === 'partial' && banSync.packetPartial
+            ? '禁选已部分同步'
+            : preMatchPhase === 'partial'
+              ? (banSync.ocrSeenCount === 0 && (banSync.ocrBannedOperatorCount ?? 0) > 0
+                ? `已识 ${banSync.ocrBannedOperatorCount} 禁选干员`
+                : `待补齐 Ban 位 · ${banSync.ocrSeenCount}/26`)
+              : null;
   const telemetryLabel = banSync.npcapInstalled === false ? '未装 Npcap'
     : latestFeed?.restarting ? '自动重连中…'
       : banSync.status === 'listening' && banSync.liveRound !== null
@@ -1435,6 +1444,7 @@ export default function App() {
               banSync={banSync}
               onResyncBans={resyncBans}
               onScanWindow={scanWindow}
+              onAcceptOcr={acceptPreview}
               onClearBans={clearBans}
               selectedCompId={selectedCompId}
               onSelectCompId={id => {
@@ -1853,6 +1863,7 @@ export default function App() {
         onResyncBans={resyncBans}
         onScanWindow={scanWindow}
         onScanClipboard={scanClipboard}
+        onAcceptOcr={acceptPreview}
         onClearBans={clearBans}
         selectedCompId={selectedCompId}
         onSelectCompId={handleSelectCompId}

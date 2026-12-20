@@ -182,6 +182,30 @@ public final class OverlayOcclusionTest {
         check(!gate.leftHidden() && !gate.shopHidden(), "revocation fails open");
     }
 
+    private static void testPartialShelf() {
+        for (int sdk : new int[]{30, 31}) {
+            OverlayOcclusion gate = new OverlayOcclusion(sdk);
+            int gap = sdk == 30 ? 1050 : 360;
+            gate.review(0);
+            shot(gate, 60, OverlayOcclusion.WEAK_SHOP);
+            shot(gate, 60 + gap, OverlayOcclusion.WEAK_SHOP);
+            check(!gate.shopHidden(), "two partial shots wait for the bounded deciding frame");
+            shot(gate, 60 + gap * 2, OverlayOcclusion.CLEAR);
+            check(!gate.shopHidden() && gate.remaining(5000) == -1, "a purchase animation ends without flicker or polling");
+            gate.review(5000);
+            for (int i = 0; i < 3; i++) shot(gate, 5060 + gap * i, OverlayOcclusion.WEAK_SHOP);
+            check(gate.shopHidden() && gate.remaining(9000) == -1, "sustained partial evidence hides then stops");
+            gate.observe(OverlayOcclusion.CLEAR);
+            gate.observe(OverlayOcclusion.WEAK_SHOP);
+            check(gate.shopHidden(), "a partial reading cannot reopen a hidden shelf");
+            gate.reset();
+            gate.observe(OverlayOcclusion.HARD_LEFT | OverlayOcclusion.WEAK_SHOP);
+            check(gate.leftHidden() && !gate.shopHidden(), "detail cannot promote a partial shelf to a hard veto");
+            gate.observe(OverlayOcclusion.HARD_BOTH);
+            check(gate.leftHidden() && gate.shopHidden(), "popup still hides both immediately");
+        }
+    }
+
     private static void testTouchWindow() {
         OverlayOcclusion gate = new OverlayOcclusion(31);
         check(gate.remaining(0) == -1 && !gate.begin(0), "no idle shots");
@@ -353,6 +377,7 @@ public final class OverlayOcclusionTest {
         testRomWindows();
         testAuthorization();
         testMasks();
+        testPartialShelf();
         testTouchWindow();
         testFastHideAndStableRestore();
         testReviewRestore();

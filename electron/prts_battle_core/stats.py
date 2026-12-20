@@ -314,6 +314,9 @@ class MatchStats:
         self.stage_id: str = ""
         self.battle_config = {}
         self.banned_bonds: tuple[str, ...] = ()
+        # A roster explicitly carries one array per seat, even when no bans
+        # apply. A partial scene without that field must not clear a live round.
+        self.ban_roster_seats: set[int] = set()
         self.defeated_boss_rounds: set[int] = set()
         self.observed_boss_rounds: set[int] = set()
         self.squads: dict[int, list[dict]] = {}
@@ -601,7 +604,10 @@ class MatchStats:
                     self.squads[seat] = cleaned_slots
         if banned_units:
             for seat, items in banned_units.items():
-                if seat in range(1, 5) and items:
+                if seat not in range(1, 5) or not isinstance(items, (list, tuple)):
+                    continue
+                self.ban_roster_seats.add(seat)
+                if items:
                     self.banned_units[seat] = [dict(item) for item in items]
 
     def record_prep_trace(self, seat: int, timestamp: float | None = None, round_hint: int | None = None) -> bool:
@@ -992,6 +998,7 @@ class MatchStats:
             self.stage_id = observed.stage_id
         if observed.banned_bonds and not self.banned_bonds:
             self.banned_bonds = observed.banned_bonds
+        self.ban_roster_seats.update(observed.ban_roster_seats)
         self.defeated_boss_rounds.update(observed.defeated_boss_rounds)
         self.observed_boss_rounds.update(observed.observed_boss_rounds)
         for p, v in observed.hp.items():
@@ -1557,6 +1564,14 @@ class MatchStats:
                     )
                 ):
                     data.note_boss_pre_combat_seq(seq)
+    def _ban_seats_for(self, self_seat: int | None) -> list[int]:
+        if self_seat in range(1, 5):
+            if self.banned_units.get(self_seat):
+                return [self_seat]
+            # 802 is global. A teammate's private roster cannot stand in for ours.
+            return [0] if 0 in self.banned_units else []
+        return sorted(self.banned_units)
+
     def _resolve_banned_operators(self, self_seat: int | None = None) -> tuple[list[str], list[str], dict[str, list[str]]]:
         seen_char_ids: set[str] = set()
         banned_operators: list[str] = []
@@ -1564,11 +1579,7 @@ class MatchStats:
         banned_operators_by_bond: dict[str, list[str]] = {}
 
         if self.banned_units:
-            if self_seat in range(1, 5) and self_seat in self.banned_units and self.banned_units[self_seat]:
-                seat_keys = [self_seat]
-            else:
-                seat_keys = sorted(self.banned_units.keys())
-            for seat in seat_keys:
+            for seat in self._ban_seats_for(self_seat):
                 for item in self.banned_units.get(seat) or ():
                     bond_id = str(item.get("bond_id") or "").strip()
                     for ident in item.get("chess_identifiers") or ():
@@ -1618,10 +1629,7 @@ class MatchStats:
     def _extract_raw_banned_units(self, self_seat: int | None = None) -> list[dict]:
         if not self.banned_units:
             return []
-        if self_seat in range(1, 5) and self_seat in self.banned_units and self.banned_units[self_seat]:
-            seat_keys = [self_seat]
-        else:
-            seat_keys = sorted(self.banned_units.keys())
+        seat_keys = self._ban_seats_for(self_seat)
         raw_items: list[dict] = []
         seen: set[tuple[str, tuple[int, ...]]] = set()
         for seat in seat_keys:
@@ -2269,17 +2277,20 @@ class MatchStats:
             battle_config["mode_name"] = mode_info["name"]
         if mode_info.get("max_round"):
             battle_config["max_round"] = int(mode_info["max_round"])
-        if self.banned_bonds or 0 in self.banned_units:
+        bans_confirmed = 0 in self.banned_units or self_seat in self.ban_roster_seats
+        if battle_config or self.banned_bonds or self.banned_units or bans_confirmed:
+            battle_config["bans_confirmed"] = bans_confirmed
+        if self.banned_bonds or bans_confirmed:
             battle_config["banned_bonds"] = list(self.banned_bonds)
         banned_operators, banned_char_ids, banned_operators_by_bond = self._resolve_banned_operators(self_seat=self_seat)
-        if banned_operators or 0 in self.banned_units:
+        if banned_operators or bans_confirmed:
             battle_config["banned_operators"] = banned_operators
-        if banned_char_ids or 0 in self.banned_units:
+        if banned_char_ids or bans_confirmed:
             battle_config["banned_char_ids"] = banned_char_ids
-        if banned_operators_by_bond or 0 in self.banned_units:
+        if banned_operators_by_bond or bans_confirmed:
             battle_config["banned_operators_by_bond"] = banned_operators_by_bond
         raw_banned_units = self._extract_raw_banned_units(self_seat=self_seat)
-        if raw_banned_units or 0 in self.banned_units:
+        if raw_banned_units or bans_confirmed:
             battle_config["raw_banned_units"] = raw_banned_units
         self_operator_peaks, peaks_by_char, peaks_by_name, peaks_by_inst = self._compute_self_operator_peaks(self_seat)
         lineups = {}

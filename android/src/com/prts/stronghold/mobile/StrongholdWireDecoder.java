@@ -254,6 +254,7 @@ final class StrongholdWireDecoder {
         int reqSeq;
         final List<int[]> stackUpdates = new ArrayList<>();
         final Map<String, List<Integer>> bannedUnits = new LinkedHashMap<>();
+        boolean ownBansReceived;
         final Map<Integer, Integer> connStateBySeat = new HashMap<>();
         final Map<Integer, Integer> gameStateBySeat = new HashMap<>();
         final Map<Integer, Boolean> finishedBySeat = new HashMap<>();
@@ -721,12 +722,10 @@ final class StrongholdWireDecoder {
                         if (!charId.isEmpty()) seatBonds.put(charId, bList);
                     }
                 }
-                if (!seatBonds.isEmpty()) {
-                    partial.squadBondsBySeat.put(uid, seatBonds);
-                }
-                if (!seatSlots.isEmpty()) {
-                    partial.squadSlotsBySeat.put(uid, seatSlots);
-                }
+                // Presence of a fully decoded empty squad clears a prior roster.
+                // A truncated slot list never reaches this point.
+                partial.squadBondsBySeat.put(uid, seatBonds);
+                partial.squadSlotsBySeat.put(uid, seatSlots);
                 r.skipStr();
                 String nickname = r.str();
                 partial.players.put(uid, nickname);
@@ -736,14 +735,20 @@ final class StrongholdWireDecoder {
                 r.skipStr();
                 r.skip(1);
                 r.skipStr();
-                // banned_units list: 顺带提取 bond_id 兜底
+                // Read the whole row before accepting it. Other seats can have
+                // different DIY bans, and a truncated row is not an empty row.
                 int buCnt = r.count();
+                Map<String, List<Integer>> seatBans = new LinkedHashMap<>();
                 for (int u = 0; u < buCnt; u++) {
-                    readBannedUnit(r, partial.bannedUnits);
+                    readBannedUnit(r, seatBans);
+                }
+                if (uid == partial.selfUid) {
+                    partial.ownBansReceived = true;
+                    partial.bannedUnits.putAll(seatBans);
+                    partial.bannedUnitBonds.addAll(seatBans.keySet());
                 }
             }
 
-            partial.bannedUnitBonds.addAll(partial.bannedUnits.keySet());
             long[] header = parseSceneHeader(r);
             Event scene = parseScene(r, (int)header[0], (int)header[1], header[2]);
             // trailing enemy_types list(str)
@@ -758,6 +763,7 @@ final class StrongholdWireDecoder {
             scene.selfUid = partial.selfUid;
             scene.bannedBonds.addAll(partial.bannedBonds);
             scene.bannedUnits.putAll(partial.bannedUnits);
+            scene.ownBansReceived = partial.ownBansReceived;
             scene.bannedUnitBonds.addAll(partial.bannedUnitBonds);
             scene.players.putAll(partial.players);
             scene.squadBondsBySeat.putAll(partial.squadBondsBySeat);

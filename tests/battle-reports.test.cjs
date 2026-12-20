@@ -617,6 +617,36 @@ test('LAN server auto-prunes silent browser peers after TTL and scopes Windows F
   }
 });
 
+test('drawing sessions survive provisional IDs, mode and bans, then rotate on real match or instance changes', () => {
+  const session = require('../electron/battle-reports.cjs').createOverlaySessionTracker();
+  const feed = { status: 'listening', reportRun: 1, report: { capture: { match: 0 } } };
+  const first = session(feed);
+  feed.report.battle_config = { banned_bonds: ['a'], mode_id: 'synthetic' };
+  feed.report.capture = { match: 2, continuity: 'first' };
+  const owner = { pid: 12, hwnd: 44 };
+  assert.equal(session(feed, owner), first);
+  feed.reportRun++;
+  assert.equal(session(feed, owner), first, 'same continuity across worker handoff');
+  feed.report.capture = { match: 2, continuity: 'second' };
+  const second = session(feed, owner);
+  assert.notEqual(first, second);
+  assert.equal(session(feed, null), second, 'temporarily missing window is not a new match');
+  const nextOwner = { pid: 14, hwnd: 44 };
+  assert.equal(session(feed, nextOwner), '', 'no old shop in another process');
+  assert.equal(session(feed, nextOwner), '', 'position events are not fresh snapshots');
+  assert.equal(session(feed, null), '', 'temporary loss cannot re-arm the last report');
+  feed.report = { ...feed.report };
+  const third = session(feed, nextOwner);
+  assert.ok(third && third !== second);
+  assert.equal(session(feed, { pid: 14, hwnd: 45 }), '', 'same PID with a new window waits too');
+  feed.report = { ...feed.report };
+  assert.ok(session(feed, { pid: 14, hwnd: 45 }));
+  assert.equal(session({ ...feed, reportEnded: true }), '');
+  assert.notEqual(session(feed, owner), second);
+  const numbered = session({ ...feed, report: { capture: { match: 3 } } });
+  assert.notEqual(session({ ...feed, report: { capture: { match: 4 } } }), numbered);
+});
+
 test('parseSourceMessage validates client source and converts MuMu coordinates to DIP with fallback', () => {
   assert.equal(parseSourceMessage({ kind: 'source', client: 'bad' }), null);
   assert.deepEqual(parseSourceMessage({ kind: 'source', client: 'pc', mumuWindow: { x: 1, y: 1, width: 800, height: 600 } }), {
@@ -727,6 +757,46 @@ test('boss HP coalesces for 100ms while structural board and leak changes publis
   }
 });
 
+test('window handoff flushes pending telemetry to its owner and waits for a new snapshot', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {},
+  });
+  const win = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    webContents: Object.assign(new EventEmitter(), { mainFrame: { url: 'prts://app/' }, send() {} }),
+  });
+  const published = [];
+  const br = installBattleReports({
+    app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
+    mainWindow: win, ipcMain: { handle() {}, removeHandler() {} }, product: loadProduct('stronghold'),
+    hasNpcapFn: () => true, spawnFn: () => child, telemetryCoalesceMs: 400,
+    onPublish: (state, target) => published.push([target?.pid, state.overlaySession, state.report?.tick]),
+  });
+  try {
+    br.start();
+    const emit = message => child.stdout.write(JSON.stringify(message) + '\n');
+    const source = pid => emit({ kind: 'source', client: 'pc', windowTarget: { pid } });
+    const report = tick => emit({ kind: 'report', report: { tick, capture: { match: 1 }, rounds: {} } });
+    emit({ kind: 'status', status: 'listening' });
+    source(11);
+    report(1);
+    const key = published.at(-1)[1];
+    assert.ok(key);
+    report(2);
+    assert.deepEqual(published.at(-1), [11, key, 1]);
+    source(22);
+    assert.deepEqual(published.slice(-2), [[11, key, 2], [22, '', 2]]);
+    t.mock.timers.tick(450);
+    source(22);
+    assert.deepEqual(published.at(-1), [22, '', 2]);
+    report(3);
+    const next = published.at(-1);
+    assert.ok(next[1] && next[1] !== key);
+    assert.deepEqual(next, [22, next[1], 3]);
+  } finally { br.dispose(); }
+});
+
 test('installBattleReports syncs worker source events and resets clientSource on pause', async () => {
   const published = [];
   const sentStates = [];
@@ -750,7 +820,7 @@ test('installBattleReports syncs worker source events and resets clientSource on
       removeHandler: (name) => handlers.delete(name),
     },
     product: loadProduct('stronghold'),
-    onPublish: (state) => published.push(state),
+    onPublish: (state, target) => { published.push(state); lastTarget = target; },
     screenApi: null,
     spawnFn: () => {
       fakeChild = Object.assign(new EventEmitter(), {
@@ -763,12 +833,14 @@ test('installBattleReports syncs worker source events and resets clientSource on
     },
   });
 
+  let lastTarget;
   try {
     br.start();
     fakeChild.stdout.write(JSON.stringify({ kind: 'status', status: 'connecting' }) + '\n');
     fakeChild.stdout.write(JSON.stringify({
       kind: 'source',
       client: 'mumu',
+      windowTarget: { pid: 12, hwnd: 44 },
       mumuWindow: { title: '明日方舟 - MuMu模拟器12', x: 10, y: 20, width: 1280, height: 720 },
     }) + '\n');
     await new Promise(r => setTimeout(r, 20));
@@ -777,6 +849,9 @@ test('installBattleReports syncs worker source events and resets clientSource on
     assert.equal(latest.clientSource, 'mumu');
     assert.deepEqual(latest.mumuWindow, { title: '明日方舟 - MuMu模拟器12', x: 10, y: 20, width: 1280, height: 720 });
     assert.equal(sentStates.at(-1).clientSource, 'mumu');
+    assert.deepEqual(lastTarget, { pid: 12, hwnd: 44 });
+    assert.equal('windowTarget' in sentStates.at(-1), false);
+    assert.equal('windowTarget' in latest, false);
 
     const senderEvent = { sender: fakeMain.webContents, senderFrame: fakeMain.webContents.mainFrame };
     const paused = handlers.get('battle-reports-enable')(senderEvent, false);
@@ -911,7 +986,8 @@ test('windows portable launcher patches away CopyFiles double-copy and uses vers
   assert.ok(hudSource.includes('readyShowTimer') && hudSource.includes('did-finish-load') && hudSource.includes('revealHudWindow'), 'HUD overlay has fallback reveal guard when ready-to-show is delayed');
 });
 
-test('worker supervisor auto-restarts on startup timeout and crash, then recovers cleanly via 1-click restart', async () => {
+test('worker supervisor auto-restarts on startup timeout and crash, then recovers cleanly via 1-click restart', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
   const published = [];
   const handlers = new Map();
   const children = [];
@@ -950,33 +1026,31 @@ test('worker supervisor auto-restarts on startup timeout and crash, then recover
     },
   });
 
-  const waitFor = async (predicate, timeoutMs = 500) => {
-    const deadline = Date.now() + timeoutMs;
-    while (!predicate() && Date.now() < deadline) {
-      await new Promise(r => setTimeout(r, 15));
-    }
-  };
-
   try {
     // 1. Child #1 hangs during startup -> startupTimeoutMs triggers auto-restart #1
     br.start();
     assert.equal(children.length, 1);
-    await waitFor(() => children.length >= 2);
+    t.mock.timers.tick(34);
+    assert.equal(children[0].killed, false);
+    t.mock.timers.tick(1);
     assert.equal(children[0].killed, true, 'hung child #1 should be terminated');
+    t.mock.timers.tick(15);
     assert.equal(children.length, 2, 'supervisor should spawn child #2');
     assert.ok(published.some(s => s.restarting === true && s.autoRestartCount === 1));
 
     // 2. Child #2 logs a stderr error and crashes -> triggers auto-restart #2
     children[1].stderr.write('RuntimeError: raw socket bind failed\n');
-    await new Promise(r => setTimeout(r, 15));
+    t.mock.timers.tick(15);
     children[1].emit('close', 1);
-    await waitFor(() => children.length >= 3);
+    t.mock.timers.tick(29);
+    assert.equal(children.length, 2, 'second retry uses exponential backoff');
+    t.mock.timers.tick(1);
     assert.equal(children.length, 3, 'supervisor should spawn child #3');
     assert.ok(published.some(s => s.restarting === true && s.autoRestartCount === 2));
 
     // 3. Child #3 also crashes -> exhausts maxAutoRestarts (2) -> enters failed with clear Chinese prompt
     children[2].stderr.write('WinError 10013 socket conflict\n');
-    await new Promise(r => setTimeout(r, 15));
+    t.mock.timers.tick(15);
     children[2].emit('close', 1);
     const failedState = published.at(-1);
     assert.equal(failedState.status, 'failed');
@@ -993,7 +1067,7 @@ test('worker supervisor auto-restarts on startup timeout and crash, then recover
     assert.equal(restarted.failureReason, '');
 
     children[3].stdout.write(JSON.stringify({ kind: 'status', status: 'listening' }) + '\n');
-    await waitFor(() => published.at(-1)?.status === 'listening' && published.at(-1)?.autoRestartCount === 0);
+    t.mock.timers.tick(40);
     const healthy = published.at(-1);
     assert.equal(healthy.status, 'listening');
     assert.equal(healthy.autoRestartCount, 0);
@@ -1009,18 +1083,20 @@ test('worker supervisor auto-restarts on startup timeout and crash, then recover
         players: { 1: 'P1' },
       },
     }) + '\n');
-    await waitFor(() => published.at(-1)?.report?.capture?.match === 7);
+    assert.equal(published.at(-1).report.capture.match, 7);
     assert.equal(published.at(-1).report.capture.round, 5);
 
     const beforeCrashLen = published.length;
     children[3].emit('close', 1);
-    await waitFor(() => children.length >= 5);
+    t.mock.timers.tick(15);
+    assert.equal(children.length, 5);
     const restartEntries = published.slice(beforeCrashLen).filter(s => s.restarting === true && s.status === 'starting');
     assert.ok(restartEntries.length >= 1, 'should publish restarting state on crash');
     assert.equal(restartEntries.at(-1).report, null, 'auto-restart start(true) must clear stale state.report to null');
 
     children[4].stdout.write(JSON.stringify({ kind: 'status', status: 'listening' }) + '\n');
-    await waitFor(() => published.at(-1)?.status === 'listening' && published.at(-1)?.restarting === false);
+    assert.equal(published.at(-1).status, 'listening');
+    assert.equal(published.at(-1).restarting, false);
     assert.equal(published.at(-1).report, null, 'restarted worker in lobby must stay at report: null');
   } finally {
     br.dispose();

@@ -143,7 +143,7 @@ public static class PrtsGameViewportWatcher {
   const int COMPANION_CHECK_INTERVAL_MS = 160;
   const int COMPANION_STEADY_INTERVAL_MS = 240;
   const int FOCUS_SETTLE_GRACE_MS = 450;
-  const int BLACK_BAR_CHECK_INTERVAL_MS = 3500;
+  const int BLACK_BAR_CHECK_INTERVAL_MS = 800;
   const double BLACK_BAR_WIDE_ASPECT_MIN = 1.98;
   const double BLACK_BAR_TALL_ASPECT_MAX = 1.74;
   const int MAX_CAPTURE_W = 8192;
@@ -151,10 +151,11 @@ public static class PrtsGameViewportWatcher {
 
   static volatile bool _checkShopUi = false;
   static volatile bool _allowUnfocused;
+  static volatile bool _freezeLearning;
   static volatile bool _checkCompanionUi = false;
   static volatile int _uiScale = 100;
   static volatile int _totalSlots = 5;
-  static volatile string _preferredClient = "none";
+  static volatile WindowBinding _binding = new WindowBinding("none",0,0);
   static volatile int _minAnchorsRequired = 3;
   static volatile int _hideConfirmTicks = 2;
   static volatile int _cfgSeq = 0;
@@ -266,6 +267,37 @@ public static class PrtsGameViewportWatcher {
     public uint GamePid;
     public uint RenderPid;
     public RECT Rect;
+  }
+
+  // Publish the client and both source IDs together. Never combine the PID
+  // from a new config with the HWND of the preceding emulator instance.
+  sealed class WindowBinding {
+    public readonly string Client;
+    public readonly long Pid, Hwnd;
+    public WindowBinding(string client, long pid, long hwnd) { Client=client; Pid=pid; Hwnd=hwnd; }
+    static long ReadId(string line,string key) {
+      int start=FindJsonValueStart(line,key);
+      if (start<0) return 0;
+      int end=start;
+      while (end<line.Length && line[end]!=',' && line[end]!='}') end++;
+      long value;
+      return long.TryParse(line.Substring(start,end-start),NumberStyles.AllowTrailingWhite,CultureInfo.InvariantCulture,out value)
+        ? value : -1;
+    }
+    public WindowBinding Update(string line) {
+      string name;
+      if (!TryParseJsonString(line,"preferredClient",out name)) {
+        if (FindJsonValueStart(line,"targetPid")<0 && FindJsonValueStart(line,"targetHwnd")<0) return this;
+        name=Client;
+      }
+      name=name.ToLowerInvariant();
+      if (name!="pc" && name!="mumu" && name!="ldplayer" && name!="emulator") name="none";
+      long pid=ReadId(line,"targetPid"), hwnd=ReadId(line,"targetHwnd");
+      return name==Client && pid==Pid && hwnd==Hwnd ? this : new WindowBinding(name,pid,hwnd);
+    }
+    public bool Accepts(IntPtr hwnd,uint pid,string exe) {
+      return (Hwnd==0 || Hwnd==hwnd.ToInt64()) && (Pid==0 || Pid==pid) && MatchesClient(Client,exe);
+    }
   }
 
   struct RoiStats {
@@ -492,6 +524,8 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
           bool parsedCompanionCheck;
           bool unfocused;
           if (TryParseJsonBool(line, "allowUnfocused", out unfocused)) _allowUnfocused = unfocused;
+          bool freezeLearning;
+          if (TryParseJsonBool(line, "freezeLearning", out freezeLearning)) _freezeLearning = freezeLearning;
           if (TryParseJsonBool(line, "checkCompanionUi", out parsedCompanionCheck)) {
             _checkCompanionUi = parsedCompanionCheck;
           }
@@ -510,14 +544,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
             _totalSlots = parsedSlots;
           }
 
-          string parsedPref;
-          if (TryParseJsonString(line, "preferredClient", out parsedPref)) {
-            if (string.Equals(parsedPref, "pc", StringComparison.OrdinalIgnoreCase)) _preferredClient = "pc";
-            else if (string.Equals(parsedPref, "mumu", StringComparison.OrdinalIgnoreCase)) _preferredClient = "mumu";
-            else if (string.Equals(parsedPref, "ldplayer", StringComparison.OrdinalIgnoreCase)) _preferredClient = "ldplayer";
-            else if (string.Equals(parsedPref, "emulator", StringComparison.OrdinalIgnoreCase)) _preferredClient = "emulator";
-            else _preferredClient = "none";
-          }
+          _binding = _binding.Update(line);
 
           int parsedMinAnchors;
           if (TryParseJsonInt(line, "minAnchorsRequired", out parsedMinAnchors)) {
@@ -831,7 +858,8 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
     return preferred=="none";
   }
 
-  static TargetInfo DiscoverTarget(Dictionary<uint, string> procMap, string preferredClient, out bool minimizedFound, out IntPtr minimizedHwnd) {
+  static TargetInfo DiscoverTarget(Dictionary<uint, string> procMap, WindowBinding binding, TargetInfo previous,
+      out bool minimizedFound, out IntPtr minimizedHwnd) {
     minimizedFound = false;
     minimizedHwnd = IntPtr.Zero;
     if (procMap.Count == 0) return null;
@@ -865,11 +893,12 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
     IntPtr active = GetForegroundWindow();
 
     EnumWindowsProc cb = delegate(IntPtr hwnd, IntPtr lp) {
+      if (binding.Hwnd!=0 && hwnd.ToInt64()!=binding.Hwnd) return true;
       if (!IsWindowVisible(hwnd) || IsCloaked(hwnd)) return true;
       uint pid;
       GetWindowThreadProcessId(hwnd, out pid);
       string exe;
-      if (!procMap.TryGetValue(pid, out exe) || !MatchesClient(preferredClient,exe)) return true;
+      if (!procMap.TryGetValue(pid, out exe) || !binding.Accepts(hwnd,pid,exe)) return true;
 
       long exStyle = GetExStyle(hwnd);
       if ((exStyle & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT)) != 0) return true;
@@ -893,9 +922,12 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
 
       long area = (long)w * (long)h;
 
+      // Prefer an actual game title to a launcher. Within the same tier keep
+      // the validated top-level owner; focus alone is not an instance switch.
+      int priority = previous!=null && previous.TopHwnd==hwnd && previous.GamePid==pid ? 2 : hwnd==active ? 1 : 0;
       if (PcExes.Contains(exe)) {
         int tier = IsArknightsTitle(title) ? 2 : (string.IsNullOrEmpty(title) ? 0 : 1);
-        tier = tier*2 + (hwnd == active ? 1 : 0);
+        tier = tier*3 + priority;
         if (tier > pcTier || (tier == pcTier && area > pcArea)) {
           pcTier = tier;
           pcArea = area;
@@ -906,7 +938,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
       } else if (MumuExes.Contains(exe)) {
         if (string.IsNullOrEmpty(title)) return true;
         int tier = IsArknightsTitle(title) ? 2 : 1;
-        tier = tier*2 + (hwnd == active ? 1 : 0);
+        tier = tier*3 + priority;
         if (tier > mumuTier || (tier == mumuTier && area > mumuArea)) {
           mumuTier = tier;
           mumuArea = area;
@@ -917,7 +949,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
       } else if (LdExes.Contains(exe)) {
         if (string.IsNullOrEmpty(title)) return true;
         int tier = IsArknightsTitle(title) ? 2 : 1;
-        tier = tier*2 + (hwnd == active ? 1 : 0);
+        tier = tier*3 + priority;
         if (tier > ldTier || (tier == ldTier && area > ldArea)) {
           ldTier = tier;
           ldArea = area;
@@ -928,7 +960,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
       } else if (OtherEmulatorExes.Contains(exe) || (TitleGatedEmulatorExes.Contains(exe) && IsArknightsTitle(title))) {
         if (string.IsNullOrEmpty(title)) return true;
         int tier = IsArknightsTitle(title) ? 2 : 1;
-        tier = tier*2 + (hwnd == active ? 1 : 0);
+        tier = tier*3 + priority;
         if (tier > emuTier || (tier == emuTier && area > emuArea)) {
           emuTier = tier;
           emuArea = area;
@@ -1770,7 +1802,9 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
     public int Left = -1, Right = -1, Ui;
     public bool Locked { get { return Left >= 0; } }
     int candL, candR, candUi, streak;
-    public void Reset() { Left = Right = -1; Ui = streak = 0; }
+    public bool Conflicting { get; private set; }
+    public bool Pending { get { return Conflicting && streak>0; } }
+    public void Reset() { Left = Right = -1; Ui = streak = 0; Conflicting = false; }
     public void Freeze() { streak = 0; }
     public void Observe(int width, int natural, int left, int right, int ui, bool blocked, bool spectating = false) {
       // Unknown frames only break a pending streak. A red title may bootstrap
@@ -1785,7 +1819,12 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
       if (streak == 0 || Math.Abs(candL - left) > 6 || Math.Abs(candR - right) > 6 || ui != candUi) {
         candL = left; candR = right; candUi = ui; streak = 1;
       } else if (streak < 3) streak++;
+      // An uncertain frame can break a streak but cannot reinstate a grid
+      // contradicted by multiple portrait edges. A title alone never vetoes it.
+      Conflicting = Locked && portraits && (Math.Abs(candL-Left)>6 || Math.Abs(candR-Right)>6
+        || (Ui>0 && Math.Abs(candUi-Ui)>1));
       if (streak < 3) return;
+      Conflicting = false;
       if (!Locked || Math.Abs(candL - Left) > 3 || Math.Abs(candR - Right) > 3 || Ui != ui) {
         Left = candL; Right = candR; Ui = ui;
       }
@@ -1830,6 +1869,8 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
     public bool Active { get; private set; }
     int trimConfirmStreak, trimExitStreak, pendingMargin, pendingFrames;
     public int Margin { get; private set; }
+    public int IntervalMs { get { return trimExitStreak > 0 || pendingFrames == 1 ? FastMs
+      : Active ? BLACK_BAR_CHECK_INTERVAL_MS : 600; } }
     public void Freeze() { trimConfirmStreak = trimExitStreak = pendingFrames = 0; }
     public void Reset() { Active = false; Margin = 0; Freeze(); }
     public void Measure(int value) {
@@ -1849,7 +1890,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
         if (!Active && ++trimConfirmStreak >= 2) Active = true;
       } else {
         trimConfirmStreak = 0;
-        if (Active && ++trimExitStreak >= 3) Active = false;
+        if (Active && ++trimExitStreak >= 3) { Active = false; trimExitStreak = 0; }
       }
     }
   }
@@ -2031,7 +2072,20 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
     return false;
   }
 
-  static bool HasFineShopGrid(byte[] pixels, int w, int h, double x, double y, double scale, double pitch, int slots) {
+  // V3.1 的价格右移，阶数贴左上角。两处必须在同一张卡同时命中。
+  static bool PairedCardHeader(byte[] pixels, int w, int h, double x, double y, double scale, double cardHeight) {
+    double cardWidth = 210.0 * scale;
+    RoiStats badge = SampleRoi(pixels, w, h, x + (PriceOffsetV31-12)*scale, y,
+      x + (PriceOffsetV31+12)*scale, y + 24*scale, 8, 8);
+    bool price = (badge.GoldPct >= 0.05 && badge.DarkPct >= 0.20)
+      || (badge.MinLum < 85 && badge.MaxLum >= 160 && badge.GreyPct >= 0.55);
+    if (!price) return false;
+    RoiStats corner = SampleRoi(pixels, w, h, x + .02*cardWidth, y + .02*cardHeight,
+      x + .22*cardWidth, y + .14*cardHeight, 8, 8);
+    return corner.DarkPct >= 0.15 && corner.MaxLum >= 150;
+  }
+
+  static bool HasFineShopGrid(byte[] pixels, int w, int h, double x, double y, double scale, double pitch, int slots, double cardHeight) {
     int prices = 0, legacyPrices = 0, gaps = 0;
     for (int i = 0; i < slots; i++) {
       double start = x - i * pitch;
@@ -2064,19 +2118,25 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
     // During the opening slide all four edges move together, unlike a scale change.
     int delta = Math.Max(1,(int)Math.Round(2*scale));
     for (int shift=0; shift<=8; shift+=2) {
-      int edges = 0;
+      int edges = 0, alignedHeaders = 0;
       for (int i=0; i<slots; i++) {
         int border = (int)Math.Round(x-i*pitch+shift*scale);
         if (border<delta || border+delta>=w) break;
-        int hits=0;
+        int hits=0, rising=0;
         for (int dy=50; dy<=210; dy+=10) {
           int py = (int)Math.Round(y+dy*scale);
           if (py<0 || py>=h) continue;
           int p=(py*w+border)*4+1;
-          if (Math.Abs(pixels[p-delta*4]-pixels[p+delta*4]) >= 30) hits++;
+          int contrast = pixels[p+delta*4]-pixels[p-delta*4];
+          if (Math.Abs(contrast)>=30) hits++;
+          if (contrast>=30) rising++;
         }
         edges = hits<12 ? 0 : edges+1;
         if (edges>=4) return true;
+        // Three separated cards can each verify a header and a left edge.
+        // A neighbouring scale may hit the opposite side of the same gap.
+        if (shift==0 && rising>=12 && PairedCardHeader(pixels,w,h,x-i*pitch,y,scale,cardHeight)
+          && ++alignedHeaders>=3) return true;
       }
     }
     return false;
@@ -2117,7 +2177,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
       double s5w = 210.0 * scale;
       double s5h = 262.0 * scale + 36.0 * anchor;
 
-      if (fine && !HasFineShopGrid(bgra, stripW, stripH, s5x, s5y, scale, pitch, cfgSlots)) continue;
+      if (fine && !HasFineShopGrid(bgra, stripW, stripH, s5x, s5y, scale, pitch, cfgSlots, s5h)) continue;
 
       // Anchor 1: Coin badge
       double coinX = s5x + s5w + 18.0 * scale;
@@ -2199,13 +2259,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
         double cw = 210.0 * scale;
         double ch = s5h;
 
-        // V3.1 的价格右移，阶数贴左上角。两处必须在同一张卡同时命中。
-        RoiStats badge = SampleRoi(bgra, stripW, stripH, cx + (PriceOffsetV31-12)*scale, cy,
-          cx + (PriceOffsetV31+12)*scale, cy + 24*scale, 8, 8);
-        RoiStats corner = SampleRoi(bgra, stripW, stripH, cx + .02*cw, cy + .02*ch, cx + .22*cw, cy + .14*ch, 8, 8);
-        bool priceVisible = (badge.GoldPct >= 0.05 && badge.DarkPct >= 0.20)
-          || (badge.MinLum < 85 && badge.MaxLum >= 160 && badge.GreyPct >= 0.55);
-        bool keyed = priceVisible && corner.DarkPct >= 0.15 && corner.MaxLum >= 150;
+        bool keyed = PairedCardHeader(bgra,stripW,stripH,cx,cy,scale,ch);
         if (keyed) keyedHits++;
         if (coinOk) {
           // 新旧价格行各自成排，不能把两个位置的零散金色拼成一行。
@@ -2245,7 +2299,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
       // Prefer the best supported grid, not the first plausible configured scale.
       // Within one anchor count, a verified price row beats one extra card hit.
       int quality = 1000 * score + (alignedPrices ? 200 : 0) + 100 * cardHits + (int)Math.Round(16.0 * fit);
-      bool exact = fine || greyPrices || (!rightCornerBlockedByPrts && HasFineShopGrid(bgra, stripW, stripH, s5x, s5y, scale, pitch, cfgSlots));
+      bool exact = fine || greyPrices || (!rightCornerBlockedByPrts && HasFineShopGrid(bgra, stripW, stripH, s5x, s5y, scale, pitch, cfgSlots, s5h));
       // 雪地砖缝也会命中置灰角标。缺少 LEVEL 时必须另有独立价格或精细网格。
       if (!levelOk && !exact && !goldRow) continue;
       if (exact) quality += 300;
@@ -2260,9 +2314,10 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
     public int Inset = -1, Ui;
     public bool Ready { get { return Inset >= 0; } }
     public bool Pending { get { return hits > 0; } }
+    public bool Conflicting { get; private set; }
     int nextInset, nextUi, hits;
     public void Freeze() { hits = 0; }
-    public void Reset() { Inset = -1; Ui = hits = 0; }
+    public void Reset() { Inset = -1; Ui = hits = 0; Conflicting = false; }
     public bool Observe(byte[] pixels, int w, int stripH, int h, int top, int configured, int slots,
         int required, int leftHint, bool blocked, bool freezeFit = false, bool detailOnly = false, bool previousVisible = false) {
       int natural = ResolveUltraWideHorizontalInset(w, h);
@@ -2289,9 +2344,13 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
         return false;
       }
       bool baseline = scale == configured && inset == natural;
+      bool same = scale == Ui && Math.Abs(inset-Inset) <= 4;
+      bool strong = precise || (baseline && confirmedPrices);
+      // Suppress only a contradicted grid. Keep its fit until the replacement
+      // is confirmed, and allow a matching sample to restore it immediately.
+      if (Ready && strong && !blocked && !detailOnly && !freezeFit) Conflicting = !same;
       // 自然边距冷启动可凭独立价格行累计四票；已就绪后的非基准改位仍需精细网格。
-      if (freezeFit || blocked || (Ready && (detailOnly || (!precise && (!baseline || !confirmedPrices))
-        || (scale == Ui && Math.Abs(inset - Inset) <= 4)))) {
+      if (freezeFit || blocked || (Ready && (detailOnly || !strong || same))) {
         Freeze();
         // 旧坐标只能维持已显示的货架，不能让展开动画提前亮框。
         return confirmedPrices || precise || blocked || (previousVisible && Ready && scale == Ui);
@@ -2300,9 +2359,13 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
       if (hits == 0 || scale != nextUi || Math.Abs(inset - nextInset) > 4) {
         nextInset = inset; nextUi = scale; hits = 1;
       } else hits++;
-      if (hits >= requiredHits) { Inset = nextInset; Ui = nextUi; Freeze(); }
+      if (hits >= requiredHits) { Inset = nextInset; Ui = nextUi; Conflicting = false; Freeze(); }
       return true;
     }
+  }
+
+  public static bool CanLearn(bool gameFocused, bool settling, bool moving, bool picking, bool occluded, bool prtsOccluded) {
+    return gameFocused && !settling && !moving && !picking && !occluded && !prtsOccluded;
   }
 
   public static bool ShelfVisible(bool previous, bool ready, bool raw, bool immediate, int limit, ref int misses) {
@@ -2324,7 +2387,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
     IntPtr minimizedHwnd = IntPtr.Zero;
     long lastDiscoveryMs = -10000;
     long shelfSettleUntilMs = -1;
-    string lastPreferredClient = _preferredClient;
+    WindowBinding lastBinding = null;
 
     IntPtr lastTrimHwnd = IntPtr.Zero;
     RECT lastTrimRawRect = new RECT();
@@ -2387,7 +2450,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
         bool checkCompanionUi = _checkCompanionUi;
         int uiScale = _uiScale;
         int totalSlots = _totalSlots;
-        string prefClient = _preferredClient;
+        WindowBinding binding = _binding;
         int minAnchorsRequired = _minAnchorsRequired;
         int hideConfirmTicks = _hideConfirmTicks;
 
@@ -2401,17 +2464,12 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
           lastShopCheckMs = -10000;
         }
 
-        bool prefChanged = !string.Equals(prefClient, lastPreferredClient, StringComparison.Ordinal);
-        if (prefChanged) {
-          lastPreferredClient = prefClient;
-        }
-
         IntPtr fg = GetForegroundWindow();
         bool focusChanged = lastForeground != fg;
         lastForeground = fg;
         bool needDiscovery = (current == null)
           || focusChanged
-          || prefChanged
+          || binding != lastBinding
           || !IsWindow(current.TopHwnd)
           || !IsWindowVisible(current.TopHwnd)
           || IsIconic(current.TopHwnd)
@@ -2423,7 +2481,8 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
           bool prtsAlive;
           Dictionary<uint, string> procMap = SnapshotProcesses(prtsPid, out prtsAlive);
           if (prtsPid != 0 && !prtsAlive) break;
-          current = DiscoverTarget(procMap, prefClient, out minimizedTarget, out minimizedHwnd);
+          current = DiscoverTarget(procMap, binding, current, out minimizedTarget, out minimizedHwnd);
+          lastBinding = binding;
           lastDiscoveryMs = nowMs;
         }
 
@@ -2516,9 +2575,18 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
 
             bool probeBoard = checkCompanionUi || checkShopUi;
             bool canSample = foregroundClear && !inFocusSettle && probeBoard && SceneConfirm>0;
-            bool checkBars = client=="pc" && ShouldCheckPcBlackBars(rawW,rawH) && !shelfInMotion
-              && nowMs-lastTrimCheckMs >= (trim.Active ? BLACK_BAR_CHECK_INTERVAL_MS : 600);
-            int interval = CompanionInterval(nowMs < burstUntil, companionGate.SteadyTicks, board.Locked, sceneMask);
+            RECT visibleRect = trim.Active ? TryTrimPcBlackBars(cr,trim.Margin) : cr;
+            occluded = IsOccluded(current.TopHwnd,current.GamePid,current.RenderPid,prtsPid,visibleRect,out prtsOccluded,out blockedBy,out avoid);
+            // Background visibility is a display preference, never permission
+            // to fit coordinates. A small clipped ribbon does not hide the game.
+            bool canLearn = CanLearn(gameFocused,inFocusSettle,shelfInMotion,_freezeLearning,occluded,prtsOccluded);
+            if (!canLearn) trim.Freeze();
+            bool checkBars = canLearn && client=="pc" && ShouldCheckPcBlackBars(rawW,rawH)
+              && nowMs-lastTrimCheckMs >= trim.IntervalMs;
+            // The shelf runs inside the scene probe. Accelerating only its
+            // inner timer would still leave a changed grid waiting on SteadyMs.
+            bool verifyFit = shelf.Pending || board.Pending || shopNegStreak > 0;
+            int interval = CompanionInterval(nowMs < burstUntil || verifyFit, companionGate.SteadyTicks, board.Locked, sceneMask);
             if (!canSample || !checkCompanionUi || newSource) companionArmed = false;
             bool sceneDue = canSample && (nowMs-lastCompanionCheckMs>=interval || checkBars
               || (checkCompanionUi && !companionArmed)
@@ -2548,9 +2616,12 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
               board.Freeze();
             }
             if (trim.Active) cr = TryTrimPcBlackBars(cr,trim.Margin);
-            occluded = IsOccluded(current.TopHwnd,current.GamePid,current.RenderPid,prtsPid,cr,out prtsOccluded,out blockedBy,out avoid);
+            if (!RectEquals(visibleRect,cr)) {
+              occluded = IsOccluded(current.TopHwnd,current.GamePid,current.RenderPid,prtsPid,cr,out prtsOccluded,out blockedBy,out avoid);
+              canLearn = canLearn && !occluded && !prtsOccluded;
+            }
             if (request != null) {
-              request.Reply(prtsPid,ocrDue && fresh ? frame : null,cr);
+              request.Reply(prtsPid,ocrDue && fresh && binding==_binding ? frame : null,cr);
               request = null;
             }
 
@@ -2581,7 +2652,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
             int naturalInset = ResolveUltraWideHorizontalInset(width, height);
             // Desktop windows can mask drawing, never alter evidence in the game frame.
             bool windowClear = foregroundClear && !inFocusSettle;
-            if (!windowClear || shelfInMotion || !probeBoard || (sceneDue && !validScene)) {
+            if (!canLearn || !probeBoard || (sceneDue && !validScene)) {
               board.Freeze();
               shelf.Freeze();
               freezeShelfFit = true;
@@ -2616,8 +2687,8 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
                     lightMap = LightMap(thumb);
                     lastMapMs = nowMs;
                   }
-                  freezeShelfFit = !foregroundClear || !sceneGate.ProbeShop;
-                  if (hasThumb && !sceneGate.FreezeBoard && foregroundClear && !shelfInMotion) {
+                  freezeShelfFit = !canLearn || !sceneGate.ProbeShop;
+                  if (hasThumb && !sceneGate.FreezeBoard && canLearn) {
                     if (DetectPortraitAnchor(detailBuf, dStripW, dStripH, stripTop, width, height, naturalInset, out detL, out detUi)) {
                       detR = naturalInset;
                     } else {
@@ -2627,7 +2698,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
                     }
                   }
                   board.Observe(width, naturalInset, detL, detR, detUi, !hasThumb || sceneGate.Obstruction != Cover.Clear
-                    || shelfInMotion || !foregroundClear, sceneGate.FreezeBoard);
+                    || !canLearn, sceneGate.FreezeBoard);
                 } else {
                   sampledCompanion = false;
                   board.Freeze();
@@ -2640,7 +2711,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
             }
 
             companionUiVisible = validScene && companionGate.CompanionVisible(companionArmed, windowClear, sampledCompanion, false,
-              sceneGate.BlocksCompanion);
+              sceneGate.BlocksCompanion) && !board.Conflicting;
             if (checkCompanionUi && sampledCompanion && companionGate.SteadyTicks == 0)
               burstUntil = nowMs + BurstMs;
             if (!checkShopUi || shelfInMotion || freezeShelfFit) shelf.Freeze();
@@ -2670,7 +2741,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
                       sceneGate.Obstruction == Cover.Detail, prevShopVisible);
                     // On a cold start do not paint one frame at the configured
                     // scale while the first detected grid is still unconfirmed.
-                    shopUiVisible = ShelfVisible(prevShopVisible, shelf.Ready, rawVisible,
+                    shopUiVisible = ShelfVisible(prevShopVisible, shelf.Ready && !shelf.Conflicting, rawVisible,
                       sceneGate.Obstruction == Cover.Detail, hideConfirmTicks, ref shopNegStreak);
                     if (!shopUiVisible) shopNegStreak = 0;
                     shopSteadyTicks = prevShopVisible == shopUiVisible ? Math.Min(10, shopSteadyTicks + 1) : 0;
@@ -2736,6 +2807,9 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
           companionGate.Reset();
           companionUiVisible = shopUiVisible = false;
         }
+        // A new binding may arrive while WGC or PrintWindow is in flight.
+        // Rediscover immediately instead of publishing a superseded viewport.
+        if (binding!=_binding) continue;
         bool exitCovered = sceneGate.ExitCovered;
         if (sceneMask == 0) lightMap = "";
         long hwndVal = current != null ? current.TopHwnd.ToInt64() : (minimizedTarget ? minimizedHwnd.ToInt64() : 0L);
@@ -3263,6 +3337,8 @@ function createWin32ViewportWatcher({
   let lastShopCfg = {
     checkShopUi: false,
     checkCompanionUi: false,
+    freezeLearning: false,
+    targetPid: 0, targetHwnd: 0,
     uiScale: 100,
     totalSlots: 5,
     preferredClient: 'none',
@@ -3270,6 +3346,8 @@ function createWin32ViewportWatcher({
     hideConfirmTicks: undefined,
   };
   let hasSentCompanionCheck = false;
+  let hasSentTarget = false;
+  let hasSentFreeze = false;
   let hasSentDetectorOverrides = false;
   let cfgSeq = 0;
 
@@ -3289,6 +3367,15 @@ function createWin32ViewportWatcher({
       seq: cfgSeq,
     };
     if (lastShopCfg.allowUnfocused !== undefined) payload.allowUnfocused = lastShopCfg.allowUnfocused;
+    if (hasSentFreeze || lastShopCfg.freezeLearning) {
+      hasSentFreeze = true;
+      payload.freezeLearning = lastShopCfg.freezeLearning;
+    }
+    if (hasSentTarget || lastShopCfg.targetPid || lastShopCfg.targetHwnd) {
+      hasSentTarget = true;
+      payload.targetPid = lastShopCfg.targetPid;
+      payload.targetHwnd = lastShopCfg.targetHwnd;
+    }
     if (hasSentCompanionCheck || lastShopCfg.checkCompanionUi) {
       hasSentCompanionCheck = true;
       payload.checkCompanionUi = Boolean(lastShopCfg.checkCompanionUi);
@@ -3459,6 +3546,7 @@ function createWin32ViewportWatcher({
     setShopCheckConfig({
       checkShopUi = false,
       checkCompanionUi = false, allowUnfocused,
+      freezeLearning = false, targetPid = 0, targetHwnd = 0,
       uiScale = 100,
       totalSlots = 5,
       preferredClient = 'none',
@@ -3470,6 +3558,7 @@ function createWin32ViewportWatcher({
       const nextCfg = {
         checkShopUi: Boolean(checkShopUi),
         checkCompanionUi: Boolean(checkCompanionUi), allowUnfocused,
+        freezeLearning: Boolean(freezeLearning), targetPid, targetHwnd,
         uiScale: clampUiScale(uiScale, 100),
         totalSlots: Math.max(1, Math.min(6, Number.isFinite(Number(totalSlots)) ? Math.trunc(Number(totalSlots)) : 5)),
         preferredClient: normalizeClientSource(preferredClient),
@@ -3479,6 +3568,8 @@ function createWin32ViewportWatcher({
       const prevCheck = lastShopCfg.checkShopUi;
       const changed = nextCfg.checkShopUi !== lastShopCfg.checkShopUi
         || nextCfg.checkCompanionUi !== lastShopCfg.checkCompanionUi
+        || nextCfg.freezeLearning !== lastShopCfg.freezeLearning
+        || nextCfg.targetPid !== lastShopCfg.targetPid || nextCfg.targetHwnd !== lastShopCfg.targetHwnd
         || nextCfg.allowUnfocused !== lastShopCfg.allowUnfocused
         || nextCfg.uiScale !== lastShopCfg.uiScale
         || nextCfg.totalSlots !== lastShopCfg.totalSlots
@@ -3549,6 +3640,7 @@ function installGameOverlay({
   userDataDir,
   getActiveUiDir,
   getHudWindow,
+  isHudOpen,
   onGameFocusRegained,
   createViewportWatcher,
   Window = BrowserWindow,
@@ -3633,6 +3725,9 @@ function installGameOverlay({
   let latestPayload = null;
   let latestCompanions = null;
   let battleInactive = false;
+  let overlaySession = '';
+  let drawSeq = 0, drawSentAt = 0, drawMs;
+  let drawn;
   let lastCompanionsJson = '';
   let payloadUpdatedAt = 0;
   let hasShopContent = false;
@@ -3642,6 +3737,7 @@ function installGameOverlay({
   const recentScenes = [];
   let lastMap = '', lastMapAt = 0;
   let preferredClient = 'none';
+  let targetPid = 0, targetHwnd = 0;
   let lastCheckShopUi = false;
   let lastMatchKey = '';
   let expectedShopSeq = 0;
@@ -3787,10 +3883,11 @@ function installGameOverlay({
     const result = watcher.setShopCheckConfig({
       checkShopUi: nextCheckShopUi,
       checkCompanionUi: nextCheckCompanionUi,
+      freezeLearning: Boolean(pick),
       allowUnfocused: Boolean(prefs.keepVisibleWhenUnfocused && !pick),
       uiScale: prefs.uiScale,
       totalSlots: extractPayloadTotalSlots(latestPayload),
-      preferredClient,
+      preferredClient, targetPid, targetHwnd,
       ...(effectiveOverrides ? { detectorOverrides: effectiveOverrides } : {}),
       forceSeqBump: activating,
       resetShopUi: activating || !nextCheckShopUi,
@@ -3877,6 +3974,10 @@ function installGameOverlay({
       available,
       reason,
       blockingReason: computeBlockingReason(),
+      waitingForTarget: Boolean(targetPid && !currentViewport && !lastRawMinimized && hasWatcherSample),
+      shopStage: battleInactive ? 'no-battle' : latestPayload?.shopStage,
+      filteredCount: latestPayload?.filteredCount || 0,
+      drawn: overlayVisible && !pick ? drawn : undefined,
       safeGpu: Boolean(safeGpu),
       ...calibration.prefs,
       ...calibration,
@@ -3960,7 +4061,16 @@ function installGameOverlay({
   function pushPayloadToOverlay() {
     if (!overlayWindow || overlayWindow.isDestroyed()) return;
     try {
-      overlayWindow.webContents.send('game-overlay-payload-push', buildPayloadPush());
+      const push = buildPayloadPush();
+      drawSeq++;
+      if (overlayVisible && !pick && !currentViewport?.dragging) {
+        push.drawSeq = drawSeq;
+        drawSentAt = Date.now();
+      } else {
+        drawSentAt = 0;
+        drawn = drawMs = undefined;
+      }
+      overlayWindow.webContents.send('game-overlay-payload-push', push);
     } catch {
       // A clickable overlay without its pick UI would block the whole game.
       if (pick?.phase === 'interactive') cancelCalibration();
@@ -4585,23 +4695,31 @@ function installGameOverlay({
 
   function updateBattleFeed(feed) {
     if (disposed) return;
-    if (feed.report && !feed.reportEnded && feed.status === 'listening') {
-      battleInactive = false;
-      observeRoundFinish(feed.report.capture);
-      return;
+    // An explicit empty session disarms both writers during a window handoff.
+    // Older feeds omit the field entirely.
+    const live = feed.report && !feed.reportEnded && feed.status === 'listening' && feed.overlaySession !== '';
+    const session = live ? feed.overlaySession || '' : '';
+    const changed = Boolean(overlaySession && session && session !== overlaySession);
+    if (changed || (!live && !battleInactive)) {
+      overlaySession = '';
+      drawn = drawMs = undefined;
+      if (finishTimer) clearTimeout(finishTimer);
+      finishTimer = null;
+      finishedKey = lastMatchKey = '';
+      syncPayload({ active: false, shopMarkers: [], companions: null });
     }
-    if (battleInactive) return;
-    battleInactive = true;
-    if (finishTimer) clearTimeout(finishTimer);
-    finishTimer = null;
-    finishedKey = lastMatchKey = '';
-    // Clear both renderer channels in the same push, including the closed-HUD path.
-    syncPayload({ active: false, shopMarkers: [], companions: null });
+    overlaySession = session;
+    battleInactive = !live;
+    if (live) {
+      observeRoundFinish(feed.report.capture);
+    }
   }
 
   function syncPayload(payload) {
     if (disposed) return getState();
+    if (overlaySession && payload?.matchKey !== overlaySession) return getState();
     if (battleInactive && hasVisibleOverlayPayload(payload)) return getState();
+    const previous = latestPayload;
     latestPayload = payload && typeof payload === 'object' ? payload : null;
     if (latestPayload && Object.prototype.hasOwnProperty.call(latestPayload, 'companions')) {
       latestCompanions = latestPayload.companions && typeof latestPayload.companions === 'object'
@@ -4633,7 +4751,8 @@ function installGameOverlay({
     syncWatcherShopConfig({ forceGate: matchChanged });
     reconcileWindow();
     pushPayloadToOverlay();
-    if (prevVisible !== overlayVisible) {
+    if (prevVisible !== overlayVisible || previous?.shopStage !== latestPayload?.shopStage
+        || previous?.filteredCount !== latestPayload?.filteredCount) {
       broadcastState();
     }
     return getState();
@@ -4641,6 +4760,7 @@ function installGameOverlay({
 
   function syncCompanions(companions) {
     if (disposed) return getState();
+    if (overlaySession && companions?.matchKey !== overlaySession) return getState();
     if (battleInactive && hasVisibleCompanionPayload(companions)) return getState();
     const nextCompanions = companions && typeof companions === 'object' ? companions : null;
     let nextJson = '';
@@ -4786,11 +4906,15 @@ function installGameOverlay({
     }
   }
 
-  function setPreferredClient(client) {
+  function setPreferredClient(client, target) {
     if (disposed) return preferredClient;
     const normalized = normalizeClientSource(client);
-    if (normalized === preferredClient) return preferredClient;
+    const pid = normalized !== 'none' && Number.isSafeInteger(target?.pid) && target.pid > 0 ? target.pid : 0;
+    const hwnd = pid && Number.isSafeInteger(target?.hwnd) && target.hwnd > 0 ? target.hwnd : 0;
+    if (normalized === preferredClient && pid === targetPid && hwnd === targetHwnd) return preferredClient;
     preferredClient = normalized;
+    targetPid = pid;
+    targetHwnd = hwnd;
     syncWatcherShopConfig();
     return preferredClient;
   }
@@ -5047,6 +5171,19 @@ function installGameOverlay({
   }
 
   const ipcHandlers = {
+    'game-overlay-drawn': (event, receipt) => {
+      if (event.sender !== overlayWindow?.webContents || !overlayVisible || pick || !drawSentAt
+          || receipt?.seq !== drawSeq) return false;
+      const { left, shop } = receipt;
+      if (!Number.isInteger(left) || left < 0 || left > 4 || !Number.isInteger(shop) || shop < 0 || shop > 6) return false;
+      drawMs = Math.max(0, Date.now() - drawSentAt);
+      drawSentAt = 0;
+      if (drawn?.left !== left || drawn?.shop !== shop) {
+        drawn = { left, shop };
+        broadcastState();
+      }
+      return true;
+    },
     'game-overlay-diagnostic': () => {
       const view = currentViewport;
       const state = getState();
@@ -5072,6 +5209,11 @@ function installGameOverlay({
         shopCal: cal('shop', latestPayload?.shopCalibration),
         lightMap: view && Date.now() - lastMapAt < 1800 ? lastMap : '',
         events: recentScenes.slice(),
+        session: Number(overlaySession.replace(/^overlay-/, '')) || 0,
+        client: state.clientSource, backend: state.captureBackend,
+        stage: state.shopStage, blocked: state.blockingReason, filtered: state.filteredCount,
+        targets: latestPayload?.shopMarkers?.length || 0, avoided: state.avoidRects?.length || 0,
+        leftDrawn: state.drawn?.left, shopDrawn: state.drawn?.shop, drawMs: state.drawn ? drawMs : undefined,
       };
     },
     'game-overlay-get': (event) => {
@@ -5085,7 +5227,13 @@ function installGameOverlay({
       return updatePrefs(patch);
     },
     'game-overlay-payload': (_event, payload) => syncPayload(payload),
-    'game-overlay-companions': (_event, companions) => syncCompanions(companions),
+    'game-overlay-companions': (event, companions) => {
+      if (isHudOpen) {
+        const writer = isHudOpen() ? getHudWindow?.() : mainWindow;
+        if (event.sender !== writer?.webContents) return getState();
+      }
+      return syncCompanions(companions);
+    },
   };
 
   if (ipcMain && typeof ipcMain.handle === 'function') {

@@ -353,6 +353,7 @@ export default function TelemetryMobileApp() {
   }, [capture]);
   const liteShopTargetsJson = useMemo(() => {
     return JSON.stringify(buildAndroidShopTargetsPayload({
+      matchSerial: capture?.matchSerial ?? 0,
       comp: null,
       round: curRound,
       liveShopLevel: liteSelfShopLevel,
@@ -366,6 +367,7 @@ export default function TelemetryMobileApp() {
   }, [
     curRound,
     liteSelfShopLevel,
+    capture?.matchSerial,
     capture?.bannedCovenants,
     capture?.bannedOperators,
     liteHudPrefs.shopHighlight,

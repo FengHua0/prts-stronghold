@@ -1031,6 +1031,7 @@ export interface HudCompanionSeatRow {
 }
 
 export interface HudCompanionOverlayPayload {
+  matchKey?: string;
   visible: boolean;
   view: HudEffectiveCompanionView;
   mode: HudLeftCompanionMode;
@@ -1225,6 +1226,7 @@ export function resolveWinStreakTier(winStreak: number): 0 | 1 | 2 | 3 | 4 {
  * 确保与 HUD 面板及离线导出战报 100% 数值一致。
  */
 export function buildHudCompanionOverlayData({
+  matchKey,
   parsed,
   mode = 'auto',
   style = 'minimal',
@@ -1233,6 +1235,7 @@ export function buildHudCompanionOverlayData({
   calibration,
   lockVisible,
 }: {
+  matchKey?: string;
   parsed: BattleReport | null | undefined;
   mode?: HudLeftCompanionMode;
   style?: HudLeftCompanionStyle;
@@ -1267,6 +1270,7 @@ export function buildHudCompanionOverlayData({
     || activeSeats.length < 2
   ) {
     return {
+      ...(matchKey ? { matchKey } : {}),
       visible: false,
       view: 'off',
       mode,
@@ -1499,6 +1503,7 @@ export function buildHudCompanionOverlayData({
   });
 
   return {
+    ...(matchKey ? { matchKey } : {}),
     visible: true,
     view,
     mode,

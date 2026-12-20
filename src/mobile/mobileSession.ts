@@ -22,6 +22,8 @@ export interface MobileSession {
   scanComplete?: boolean;
   confirmedCovenants?: string[];
   captureMatchSerial?: number;
+  /** Only these per-item choices override a later packet of the same match. */
+  manualBans?: Partial<BanPickState>;
   captureRound?: number;
   liveRound?: number;
 }
@@ -126,6 +128,10 @@ export function restoreSession(raw: string | null): MobileSession {
       rounds,
       ownedOperators,
       ...(captureMatchSerial ? { captureMatchSerial } : {}),
+      ...(captureMatchSerial && value.manualBans ? { manualBans: {
+        bannedCovenants: filterNames(value.manualBans.bannedCovenants, covenantNames),
+        bannedOperators: filterOperatorNames(value.manualBans.bannedOperators),
+      } } : {}),
       ...(captureRound ? { captureRound } : {}),
       ...(liveRound ? { liveRound } : {}),
       ...(typeof value.ignoredScanId === 'string' ? { ignoredScanId: value.ignoredScanId } : {}),
@@ -147,7 +153,7 @@ export function restoreSession(raw: string | null): MobileSession {
 }
 
 export type MobileAction =
-  | { type: 'applyScan'; scan: CovenantScan }
+  | { type: 'applyScan'; scan: CovenantScan; capture?: 'active' | 'confirmed' }
   | { type: 'applyCaptureSync'; matchSerial: number; bansConfirmed: boolean; bannedCovenants: string[]; bannedOperators?: string[]; round: number }
   | { type: 'ban'; group: keyof BanPickState; name: string }
   | { type: 'step'; step: MobileStep }
@@ -167,20 +173,29 @@ function sameStringArray(a: readonly string[] | undefined, b: readonly string[])
   return true;
 }
 
+function applyManualBans(state: MobileSession, group: keyof BanPickState, incoming: string[]) {
+  const edits = state.manualBans?.[group];
+  if (!edits?.length) return incoming;
+  const touched = new Set(edits.map(normalizeBanOperatorName));
+  return [...incoming.filter(item => !touched.has(normalizeBanOperatorName(item))),
+    ...state.bans[group].filter(item => touched.has(normalizeBanOperatorName(item)))];
+}
+
 export function mobileReducer(state: MobileSession, action: MobileAction): MobileSession {
   switch (action.type) {
     case 'applyScan': {
       const scan = parseCovenantScan(JSON.stringify(action.scan));
       if (!scan?.id || scan.id === state.scanId || scan.id === state.ignoredScanId
           || !['ready', 'incomplete'].includes(scan.status) || !scan.seenCovenants.length) return state;
-      const next = scan.status === 'ready' ? emptySession() : state;
+      if (action.capture === 'confirmed') return { ...state, ignoredScanId: scan.id };
+      const next = scan.status === 'ready' && !action.capture ? emptySession() : state;
       return {
         ...next,
-        step: 'ban',
+        step: action.capture ? next.step : 'ban',
         scanId: scan.id,
         scanComplete: scan.complete,
         confirmedCovenants: [...covenantNames].filter(name => scan.seenCovenants.includes(name)),
-        bans: { ...next.bans, bannedCovenants: scan.bannedCovenants },
+        bans: { ...next.bans, bannedCovenants: applyManualBans(next, 'bannedCovenants', scan.bannedCovenants) },
       };
     }
     case 'applyCaptureSync': {
@@ -204,8 +219,10 @@ export function mobileReducer(state: MobileSession, action: MobileAction): Mobil
       const nextRounds = roundChanged && base.compId
         ? { ...seedRounds, [base.compId]: clampedRound }
         : seedRounds;
-      const nextBannedCovenants = action.bansConfirmed ? cleanBans : base.bans.bannedCovenants;
-      const nextBannedOperators = cleanOps.length > 0 ? cleanOps : base.bans.bannedOperators;
+      const nextBannedCovenants = action.bansConfirmed
+        ? applyManualBans(base, 'bannedCovenants', cleanBans) : base.bans.bannedCovenants;
+      const nextBannedOperators = hasExplicitOps && (cleanOps.length > 0 || action.bansConfirmed)
+        ? applyManualBans(base, 'bannedOperators', cleanOps) : base.bans.bannedOperators;
       const bansSame = sameStringArray(base.bans.bannedCovenants, nextBannedCovenants);
       const opsSame = sameStringArray(base.bans.bannedOperators, nextBannedOperators);
       const scanSame = !action.bansConfirmed || (
@@ -248,6 +265,10 @@ export function mobileReducer(state: MobileSession, action: MobileAction): Mobil
     }
     case 'ban': {
       const list = state.bans[action.group];
+      const markEdited = (name: string) => state.captureMatchSerial ? { manualBans: {
+        ...state.manualBans,
+        [action.group]: [...new Set([...(state.manualBans?.[action.group] ?? []), name])],
+      } } : {};
       if (action.group === 'bannedOperators') {
         const trimmed = action.name.trim();
         const clean = normalizeBanOperatorName(trimmed);
@@ -258,6 +279,7 @@ export function mobileReducer(state: MobileSession, action: MobileAction): Mobil
         const canonical = ALL_BANNABLE_OPERATOR_NAMES.has(trimmed) ? trimmed : clean;
         return {
           ...state,
+          ...markEdited(canonical),
           bans: {
             ...state.bans,
             bannedOperators: exists
@@ -271,6 +293,7 @@ export function mobileReducer(state: MobileSession, action: MobileAction): Mobil
         ? [...new Set([...(state.confirmedCovenants || []), action.name])] : state.confirmedCovenants;
       return {
         ...state,
+        ...markEdited(action.name),
         ...(confirmed ? { confirmedCovenants: confirmed, scanComplete: confirmed.length === covenantNames.size } : {}),
         bans: { ...state.bans, bannedCovenants: list.includes(action.name) ? list.filter(name => name !== action.name) : [...list, action.name] },
       };
@@ -326,6 +349,7 @@ export function mobileReducer(state: MobileSession, action: MobileAction): Mobil
     }
     case 'clearBans': return {
       ...state, ignoredScanId: action.ignoredScanId || state.ignoredScanId || state.scanId,
+      manualBans: undefined,
       scanId: undefined, scanComplete: undefined, confirmedCovenants: undefined, bans: emptySession().bans,
     };
   }

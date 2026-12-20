@@ -162,6 +162,7 @@ export interface MumuDrawerAppProps {
   banSync: BattleBanSyncState;
   onResyncBans(): void;
   onScanWindow?(): void;
+  onAcceptOcr?(): void;
   onClearBans(): Promise<void>;
   selectedCompId: string;
   onSelectCompId(id: string): void;
@@ -210,6 +211,7 @@ export default function MumuDrawerApp({
   banSync,
   onResyncBans,
   onScanWindow,
+  onAcceptOcr,
   onClearBans,
   selectedCompId,
   onSelectCompId,
@@ -734,12 +736,8 @@ export default function MumuDrawerApp({
     || (banSync.syncSource === 'packet' && Boolean(banSync.matchKey) && !noDownlinkFallback);
   const sameCovAsSynced = banState.bannedCovenants.length === banSync.bannedCovenants.length
     && banSync.bannedCovenants.every(name => banState.bannedCovenants.includes(name));
-  const sameOpsAsSynced = syncedOps.length === 0
-    ? true
-    : (
-        banState.bannedOperators.length === syncedOps.length
-        && syncedOps.every(op => bannedOpNormSet.has(normalizeBanOperatorName(op) || op))
-      );
+  const sameOpsAsSynced = banState.bannedOperators.length === syncedOps.length
+    && syncedOps.every(op => bannedOpNormSet.has(normalizeBanOperatorName(op) || op));
   const sameAsSynced = hasSyncedResult && sameCovAsSynced && sameOpsAsSynced;
   const showDrawerProgress = busyAnyScan || (banSync.syncSource === 'ocr' && (banSync.ocrProgress > 0 || banSync.ocrSeenCount > 0));
   let drawerProgressTone: 'is-detected' | 'is-scanning' | 'is-complete' | 'is-partial';
@@ -1171,14 +1169,14 @@ export default function MumuDrawerApp({
                     <>
                       <Check size={12} className="mumu-ban-ok-icon" />
                       <span>
-                        已同步 {banState.bannedCovenants.length}受限
+                        {banSync.packetPartial ? '部分同步' : '已同步'} {banState.bannedCovenants.length}受限
                         {classifiedBannedOps.all.length > 0 ? ` · ${classifiedBannedOps.all.length}禁干员` : ''}
                       </span>
                     </>
                   ) : (
                     <>
                       <Check size={12} className="mumu-ban-ok-icon" />
-                      <span>自动禁选监测就绪</span>
+                      <span>{banSync.packetPartial ? '禁选已部分同步' : hasSyncedResult ? '已同步 · 无禁选' : '自动禁选监测就绪'}</span>
                     </>
                   )}
                 </span>
@@ -1207,6 +1205,15 @@ export default function MumuDrawerApp({
                 </div>
               </div>
 
+              {banSync.ocrNotice && (
+                <div className="mumu-ban-actions" role="status">
+                  <span>{banSync.ocrNotice}</span>
+                  {banSync.ocrPreviewId && onAcceptOcr && (
+                    <button type="button" className="mumu-btn" onClick={onAcceptOcr}>采用本次识别</button>
+                  )}
+                </div>
+              )}
+              {banSync.ocrStatus === 'error' && banSync.ocrMessage && <div role="status">{banSync.ocrMessage}</div>}
               {showDrawerProgress && (
                 <div
                   className={`d-ocr-progress ${drawerProgressTone}`}

@@ -63,6 +63,7 @@ const {
 const {
   applyShopTargetPreset,
   buildGameOverlayPayload,
+  effectiveShopBans,
   clearAllShopTargets,
   cycleShopTargetMode,
   DEFAULT_SHOP_OVERLAY_PREFS,
@@ -1167,6 +1168,23 @@ test('Full 跟打下目标外、目标内和盟约对子均优先差1精锐', ()
   assert.equal(byName.get('幽灵鲨')?.badge, '★ 差1精锐');
 });
 
+test('Full 手动移除的禁选不会被战报名称、ID 或旧盟约加回，Lite 与真实队伍锁定仍受限', () => {
+  const unit = { char_id: 'char_237_gravel', name: '砾', tier: 2, bonds: ['yanShip'] };
+  const shopGoods = [{ ...unit, kind: 'operator', slot: 0, price: 2, frozen: false }];
+  const report = { ...makeLiveReport({ shopGoods, deployed: [unit], bench: [unit] }),
+    bannedCovenants: ['炎'], bannedOperators: [unit.name], bannedCharIds: [unit.char_id] };
+  const params = { report, live: true, prefs: { ...DEFAULT_SHOP_OVERLAY_PREFS, enabled: true },
+    targets: [], productMode: 'full' as const, bannedCovenants: [], bannedOperators: [] };
+  assert.deepEqual(effectiveShopBans(report, [], []), { bannedCovenants: [], bannedOperators: [], bannedCharIds: [] });
+  assert.equal(buildGameOverlayPayload(params).shopMarkers[0]?.tier, 'triple');
+  assert.equal(buildGameOverlayPayload({ ...params, productMode: 'telemetry' }).active, false);
+  assert.equal(buildGameOverlayPayload({ ...params, bannedOperators: undefined }).active, false);
+  const unavailable = makeLiveReport({ shopGoods, bench: [unit],
+    squad: [{ ...unit, chess_id: 'sq_1', is_banned: true }] });
+  assert.equal(buildGameOverlayPayload({ ...params, report: unavailable }).active, false);
+  assert.deepEqual(report.bannedCharIds, [unit.char_id]);
+});
+
 test('Full / Lite 场上和整备区动态追踪，独立开关不改自选，禁选、勿合、升金和卖出优先', () => {
   const unit = { char_id: 'char_237_gravel', name: '砾', tier: 2 };
   const golden = { ...unit, is_golden: true };
@@ -1188,6 +1206,9 @@ test('Full / Lite 场上和整备区动态追踪，独立开关不改自选，�
         prefs, report: single,
       };
       const first = buildGameOverlayPayload(base).shopMarkers[0];
+      assert.equal(buildGameOverlayPayload(base).matchKey, base.sessionKey);
+      assert.equal(buildGameOverlayPayload({ ...base, report: { ...single, bannedCovenants: ['炎'] },
+        prefs: { ...prefs, enabled: false } }).matchKey, base.sessionKey);
       assert.equal(first.tier, 'track');
       assert.equal(first.badge, '场上追金');
       assert.match(first.subtag, /^已有1 · 余8\/14/);
@@ -3562,6 +3583,14 @@ test('常驻双框校准保留手动锁定、重置、取消和无窗口提示�
 test('脱敏诊断只保留边界内的数值、亮度块与最近 16 条状态', async () => {
   const { diagnosticDocument } = await import('../shared/OverlayDiagnosticButton');
   const attack = '<script>private-id</script>';
+  const receipt = diagnosticDocument({ session: 3, client: 'mumu', backend: 'wgc', stage: 'matched',
+    blocked: attack, leftDrawn: 4, shopDrawn: 3, drawMs: 42, targets: 3, filtered: 2, avoided: 1 }, false);
+  assert.match(receipt, /会话 3 · mumu · wgc/);
+  assert.match(receipt, /左标 4 行 · 商店 3 格 · 下发至回执 42 ms/);
+  assert.doesNotMatch(receipt, /private-id/);
+  const malicious = diagnosticDocument({ session: 3, client: attack, backend: attack, stage: attack,
+    leftDrawn: 7, shopDrawn: 16, drawMs: 90000, filtered: -1, blockedBy: attack }, false);
+  assert.doesNotMatch(malicious, /private-id|左标 7 行|商店 16 格|90000 ms/);
   const doc = diagnosticDocument({ width: 2670, height: 1200, density: 384, left: -1, right: attack,
     player: attack, lightMap: 'a'.repeat(288), events: Array(21).fill([1, 0, 0, 1, 0, 1]) }, true);
   assert.match(doc, /2670 × 1200 · DPI 384/);

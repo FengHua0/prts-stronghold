@@ -781,20 +781,6 @@ export default function MobileApp(props: MobileAppProps) {
   }, []);
   const handleGuideBack = useCallback(() => dispatch({ type: 'step', step: 'plans' }), []);
   const handleRequireAuth = useCallback((hint?: string) => setAuthModalState({ open: true, hint }), []);
-  const applyScan = useCallback((scan: CovenantScan) => {
-    if (scan.status === 'ready') {
-      resetRoundSync(roundSyncProgress, false);
-      setHelp(false);
-      setImage(null);
-      if (overlay) {
-        setOvPickerPool('s1');
-        setOvPickerOpen(true);
-      }
-    }
-    dispatch({ type: 'applyScan', scan });
-    setCorrecting(false);
-  }, [overlay]);
-  const scanner = useCovenantScanner(session.scanId, applyScan, overlay ? ovPickerOpen : session.step === 'ban', session.ignoredScanId);
   const handleCaptureSync = useCallback((data: {
     matchSerial: number;
     bansConfirmed: boolean;
@@ -806,6 +792,23 @@ export default function MobileApp(props: MobileAppProps) {
     dispatch({ type: 'applyCaptureSync', ...data });
   }, []);
   const captureSync = useMobileCaptureSync(handleCaptureSync);
+  const scanCapture = !shouldEmitMobileAutoSync(captureSync.capture) ? undefined
+    : captureSync.capture?.bansConfirmed ? 'confirmed' : 'active';
+  const applyScan = useCallback((scan: CovenantScan) => {
+    dispatch({ type: 'applyScan', scan, capture: scanCapture });
+    if (scanCapture === 'confirmed') return;
+    if (scan.status === 'ready' && !scanCapture) {
+      resetRoundSync(roundSyncProgress, false);
+      setHelp(false);
+      setImage(null);
+      if (overlay) {
+        setOvPickerPool('s1');
+        setOvPickerOpen(true);
+      }
+    }
+    setCorrecting(false);
+  }, [overlay, scanCapture]);
+  const scanner = useCovenantScanner(session.scanId, applyScan, overlay ? ovPickerOpen : session.step === 'ban', session.ignoredScanId);
   const roundSync = useRoundScannerSync(round, roundSyncProgress, handleRoundSync, Boolean(comp), comp?.id, captureSync.capture);
   useEffect(() => {
     if (bootRoundCaughtUpRef.current || !comp) return;
@@ -911,6 +914,7 @@ export default function MobileApp(props: MobileAppProps) {
   }, [captureSync.capture]);
   const androidShopTargetsJson = useMemo(() => {
     return JSON.stringify(buildAndroidShopTargetsPayload({
+      matchSerial: captureSync.capture?.matchSerial ?? 0,
       comp,
       round,
       liveShopLevel,
@@ -925,6 +929,7 @@ export default function MobileApp(props: MobileAppProps) {
     comp,
     round,
     liveShopLevel,
+    captureSync.capture?.matchSerial,
     session.bans.bannedCovenants,
     session.bans.bannedOperators,
     hudPrefs.shopHighlight,
@@ -985,26 +990,6 @@ export default function MobileApp(props: MobileAppProps) {
     () => (currentCaptureMatchKey ? new Set([currentCaptureMatchKey]) : new Set<string>()),
     [currentCaptureMatchKey],
   );
-  const lastCaptureOpsSigRef = useRef<string>('');
-  useEffect(() => {
-    const cap = captureSync.capture;
-    if (!cap || !shouldEmitMobileAutoSync(cap)) return;
-    const rawOps = (cap as { bannedOperators?: unknown }).bannedOperators;
-    if (!Array.isArray(rawOps)) return;
-    const ops = rawOps.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, 160);
-    if (ops.length === 0) return;
-    const sig = `${cap.matchSerial}|${ops.join(',')}`;
-    if (sig === lastCaptureOpsSigRef.current) return;
-    lastCaptureOpsSigRef.current = sig;
-    dispatch({
-      type: 'applyCaptureSync',
-      matchSerial: cap.matchSerial || 1,
-      bansConfirmed: Boolean(cap.bansConfirmed),
-      bannedCovenants: cap.bannedCovenants ?? [],
-      bannedOperators: ops,
-      round: cap.round || 0,
-    });
-  }, [captureSync.capture]);
   useEffect(() => {
     if (!lanHost.hostState?.enabled) return;
     const activeGuideRound = comp ? round : (session.liveRound || session.captureRound || 1);

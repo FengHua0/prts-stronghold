@@ -33,6 +33,7 @@ public final class OverlayVisibilityRulesTest {
         testHotReadRulesAndClamping();
         testOcclusionLimits();
         testShopStructure();
+        testKnownShelfGrid();
         testClockCandidatesAndAsymmetricSelector();
         testFramePositiveAnchorsAndVetoes();
         testRepeatedScrimTransitions();
@@ -45,6 +46,11 @@ public final class OverlayVisibilityRulesTest {
     }
 
     private static void testCaptureRecoveryAndPicking() {
+        check(CovenantScanService.optionalFitDue("round", true, false, 300)
+                && !CovenantScanService.optionalFitDue("round", true, false, 299), "optional measurement is throttled");
+        check(!CovenantScanService.optionalFitDue("covenant", true, false, 900)
+                && !CovenantScanService.optionalFitDue("round", false, false, 900)
+                && !CovenantScanService.optionalFitDue("round", true, true, 900), "no measurement outside visible round scanning");
         OverlayVisibilityController.FrameHealth health = new OverlayVisibilityController.FrameHealth();
         health.reset(1000);
         check(!health.needsRebind(4999, 0, 4000, true), "first-frame grace");
@@ -397,6 +403,62 @@ public final class OverlayVisibilityRulesTest {
                 // Dark navy NO-INFO empty slot
                 fillRect(buf, stride, w, h, sx, Math.round(y), sx + Math.round(210 * sc), Math.round(y + 248 * sc), 28, 44, 86, bgra);
             }
+        }
+    }
+
+    private static void paintPairedCard(ByteBuffer image, int stride, int w, int h, float x, float y, float sc) {
+        // Grey price and separate tier glyph, drawn independently of the native grid calculator.
+        for (int[] box : new int[][]{{0,0,210,248,120}, {4,3,56,63,20}, {13,10,28,23,230},
+                {140,0,170,24,20}, {151,6,161,22,215}}) {
+            fillRect(image, stride, w, h, Math.round(x + box[0] * sc), Math.round(y + box[1] * sc),
+                    Math.round(x + box[2] * sc), Math.round(y + box[3] * sc), box[4], box[4], box[4], false);
+        }
+    }
+
+    private static void testKnownShelfGrid() throws Exception {
+        OverlayVisibilityRules rules = OverlayVisibilityRules.loadFromFile(new File("public/" + OverlayVisibilityRules.ASSET_PATH));
+        for (int w : new int[]{960, 1920}) {
+            int h = w * 9 / 16, stride = w * 4 + 32;
+            float base = w / 1920f;
+            ByteBuffer image = ByteBuffer.allocate(stride * h);
+            paintCheckerTextures(image, stride, w, h, 120, 120, 120, 32, false);
+            paintExitDoor(image, stride, w, h, 0, base, false);
+            for (int slots = 4; slots <= 6; slots++) for (int pct = 90; pct <= 100; pct++) {
+                float sc = base * pct / 90f;
+                float end = w - (459 + 5.5f * (pct - 90)) * base, pitch = (220 + 2.3f * (pct - 90)) * base;
+                float y = h - (272 + 308 * (pct - 90) / 90f) * base;
+                fillRect(image, stride, w, h, 0, Math.round(h - 320 * base), w, h, 79, 79, 79, false);
+                paintShopShelf(image, stride, w, h, 0, base, pct, 0, 0, false);
+                // Empty middle positions have no texture. Do not collapse them after a purchase.
+                for (int i : new int[]{0, slots - 2, slots - 1}) paintPairedCard(image, stride, w, h, end - pitch * i, y, sc);
+                OverlayFrameVisibility.FrameVerdict found = OverlayFrameVisibility.evaluateRgbaFrame(image, image.limit(),
+                        w, h, stride, 4, 0, 0, 0, 0, false, false, 100, slots, rules);
+                String sample = w + " / " + slots + " cards / " + pct;
+                check(found.shopAllowed && found.shopAlignedPrices && found.shopAnchor.uiScale == pct
+                        && found.shopAnchor.rightInset == 0, "sparse shelf position " + sample);
+                check(OverlayFrameVisibility.occlusion(image, w, h, stride, 0, 0, 0, 0, false, false, 100, slots, rules)
+                        == OverlayOcclusion.CLEAR, "accessibility can see the same sparse shelf " + sample);
+                if (slots > 4) {
+                    OverlayFrameVisibility.FrameVerdict unknown = OverlayFrameVisibility.evaluateRgbaFrame(image, image.limit(),
+                            w, h, stride, 4, 0, 0, 0, 0, false, false, 100, 0, rules);
+                    check(!unknown.shopAllowed && unknown.shopAnchor == null, "do not assume a fifth/sixth slot " + sample);
+                }
+            }
+            // A third card-shaped patch in the upgrade position cannot complete a four-slot shelf.
+            fillRect(image, stride, w, h, 0, Math.round(h - 320 * base), w, h, 79, 79, 79, false);
+            paintShopShelf(image, stride, w, h, 0, base, 90, 0, 0, false);
+            for (int i : new int[]{0, 3, 4}) paintPairedCard(image, stride, w, h, w - (459 + 220 * i) * base, h - 272 * base, base);
+            OverlayFrameVisibility.FrameVerdict partial = OverlayFrameVisibility.evaluateRgbaFrame(image, image.limit(),
+                    w, h, stride, 4, 0, 0, 0, 0, false, false, 90, 4, rules);
+            check(partial.partialShelf() && partial.shopAnchor == null, "upgrade patch is outside the shop");
+            check(OverlayFrameVisibility.occlusion(image, w, h, stride, 0, 0, 0, 0, false, false, 90, 4, rules)
+                    == OverlayOcclusion.WEAK_SHOP, "two matched cards are partial evidence");
+            OverlayVisibilityController controller = new OverlayVisibilityController();
+            controller.onProjectionStarted(1, 1000);
+            controller.observeVerdict(1, verdict(true, true, false, ""), 1100, rules);
+            controller.observeVerdict(1, verdict(true, true, false, ""), 1200, rules);
+            check(controller.observeVerdict(1, partial, 1300, rules).shopVisible
+                    && !controller.observeVerdict(1, partial, 1400, rules).shopVisible, "single weak sample cannot blink the shop");
         }
     }
 

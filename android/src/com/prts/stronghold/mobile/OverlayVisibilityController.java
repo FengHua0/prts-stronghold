@@ -249,7 +249,8 @@ final class OverlayVisibilityController {
                 }
             } else {
                 shopShowStreak = 0;
-                if (++shopHideStreak >= cfg.shopHideFrames) {
+                int required = verdict.partialShelf() ? Math.max(2, cfg.shopHideFrames) : cfg.shopHideFrames;
+                if (++shopHideStreak >= required) {
                     shopVisible = false;
                 }
             }

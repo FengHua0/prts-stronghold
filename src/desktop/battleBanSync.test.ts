@@ -1,6 +1,12 @@
 // 青逝痕 Tenkinoko 制作
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join, resolve } from 'node:path';
+import { buildSync } from 'esbuild';
+import { mergePacketBanFields, OcrReceiptGuard, packetBanFields, samePacketSession } from './banSyncEvidence';
 import {
   applyManualGuideRound,
   catchUpGuideRoundOnExpand,
@@ -22,6 +28,212 @@ import { readBattleReport } from './battleReportData';
 import type { CovenantOcrState, HotUpdateState } from './battleReports';
 import { demoReport } from './demo/battleReportFixture';
 import { shouldAutoPromptHotUpdate } from '../utils/hotUpdatePrompt';
+
+test('同局禁选的缺项、局部回填、明确零禁选和未知字段分开处理', () => {
+  const absent = packetBanFields(null, [], []);
+  assert.deepEqual(absent, {});
+  assert.deepEqual(packetBanFields({ banned_bonds: ['unknown'], banned_operators: [null] }, [], []), {});
+  const zero = packetBanFields({ banned_bonds: [], banned_operators: [] }, [], []);
+  assert.deepEqual(zero, { covenants: [], operators: [] });
+  assert.deepEqual(packetBanFields({ bans_confirmed: false, banned_bonds: [], banned_operators: [] }, [], []), {});
+  const first = packetBanFields({ bans_confirmed: false }, ['炎'], []);
+  const second = mergePacketBanFields(first, packetBanFields({ bans_confirmed: false }, [], ['拜松']));
+  assert.deepEqual(second, { covenants: ['炎'], operators: ['拜松'], confirmed: false });
+  assert.deepEqual(mergePacketBanFields(second, zero), second);
+  const authoritative = packetBanFields({ bans_confirmed: true, banned_bonds: [], banned_operators: [] }, [], []);
+  assert.deepEqual(mergePacketBanFields(second, authoritative), { confirmed: true, ...zero });
+  assert.deepEqual(mergePacketBanFields(authoritative, first), authoritative);
+  assert.ok(samePacketSession('1:live', '1:99') && samePacketSession('1:0', '1:99'));
+  assert.ok(!samePacketSession('1:99', '2:99') && !samePacketSession('1:99', '1:100'));
+  const report = { players: {}, rounds: {}, battle_config: { bans_confirmed: true, banned_bonds: [], banned_operators: [] } };
+  const r0 = resolvePacketSyncSnapshot({ report, status: 'listening', reportRun: 2 });
+  assert.ok(r0.hasLivePacketMatch && r0.banFields?.confirmed);
+  assert.equal(resolvePacketSyncSnapshot({ report, status: 'listening', reportRun: 2, reportEnded: true }).matchKey, '');
+});
+
+test('同局补包保留人工增删，恢复可信空结果可清空两类，恢复不触发换阵', () => {
+  const guide: CurrentGuideSyncState = {
+    stage: 'detail', currentRound: 6, matchSyncId: '3:0', matchSyncSource: 'packet',
+    banState: { bannedCovenants: ['炎'], bannedOperators: ['拜松'] },
+    manualAddedCovenants: ['不屈'], manualRemovedCovenants: ['炎'],
+    manualAddedOperators: ['霜叶'], manualRemovedOperators: ['拜松'],
+  };
+  const packet = { matchKey: '3:9', source: 'packet' as const, liveRound: 1, sameMatch: true, resolved: true,
+    bannedCovenants: ['炎', '精准'], bannedOperators: ['拜松', '砾'] };
+  const updated = decideBanSyncAction(packet, guide);
+  assert.equal(updated.resetCompAndRound, false);
+  assert.deepEqual(updated.nextBanState, { bannedCovenants: ['精准', '不屈'], bannedOperators: ['砾', '霜叶'] });
+  const restored = decideBanSyncAction({ ...packet, manualResync: true, bannedCovenants: [], bannedOperators: [] }, guide);
+  assert.deepEqual(restored.nextBanState, { bannedCovenants: [], bannedOperators: [] });
+  assert.equal(restored.nextStage, 'detail');
+});
+
+test('同一识别请求的通知与回执只消费一次，重置、抢占与过期推送不回灌', () => {
+  const guard = new OcrReceiptGuard();
+  const scan: CovenantOcrState = { id: '1', status: 'scanning', source: 'manual', requestSeq: 42,
+    complete: false, bannedCovenants: [], seenCovenants: [], missingCovenants: [], message: '' };
+  assert.ok(guard.accept(scan, 'event'));
+  assert.ok(guard.accept({ ...scan, status: 'ready' }, 'event'));
+  assert.ok(!guard.accept({ ...scan, status: 'ready' }, 'reply'));
+  const seq = guard.beginManual();
+  assert.ok(guard.accept({ ...scan, id: '2', requestSeq: 43 }, 'event'));
+  guard.invalidate();
+  assert.notEqual(seq, guard.version);
+  assert.ok(!guard.accept({ ...scan, id: '2', status: 'ready', requestSeq: 43 }, 'event'));
+  assert.ok(!guard.accept({ ...scan, id: '3', status: 'ready', requestSeq: 41 }, 'event'));
+  assert.ok(guard.accept({ ...scan, id: '4', source: 'clipboard', requestSeq: 44 }, 'event'));
+  assert.ok(guard.accept({ ...scan, id: '4', status: 'ready', source: 'clipboard', requestSeq: 44 }, 'reply'));
+});
+
+// 离屏真实 React。仅注入合成协议和 OCR 桥，不访问系统剪贴板、游戏窗口或真实战报。
+test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态下保持同一生效结果', () => {
+  const renderer = String.raw`
+    import React, { act } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { useBattleBanSync, decideBanSyncAction } from './battleBanSync';
+    import { DesktopBanSync } from '../components/DesktopBanSync';
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    window.run = async () => {
+      let pending, hydrate, listener, hook, feed = null, replies = 0;
+      const history = [];
+      const root = createRoot(document.getElementById('app'));
+      const check = (ok, name) => { if (!ok) throw Error(name); };
+      const clean = { id:'', status:'idle', source:'none', seenCovenants:[], bannedCovenants:[],
+        bannedOperators:[], complete:false, message:'', missingCovenants:[] };
+      const scan = (id, source='manual', props={}) => ({ ...clean, id, source, status:'incomplete',
+        scanMode:'covenant_overview', bannedCovenants:['炎','坚守','不屈'], seenCovenants:['炎','坚守','不屈'], ...props });
+      const packet = (match, round, config) => ({status:'listening', reportRun:1, npcapInstalled:true, report:{
+        capture:{match, round, self:1}, players:{}, rounds:{[round]:{phase:'prep'}}, battle_config:config }});
+      const known = { bans_confirmed:true, banned_bonds:['preciShip'], banned_operators:['砾'] };
+      const read = async () => { replies++; return pending; };
+      window.electronAPI = { covenantOcr: {
+        onState: fn => { listener=fn; return () => { listener=null; }; },
+        getState: () => new Promise(done => { hydrate=done; }),
+        scanWindow: read, scanClipboard: read, setAutoPoll: async()=>clean, reset: async()=>clean,
+      }};
+      let guide = { matchSyncId:'', matchSyncSource:null, currentRound:1, stage:'detail',
+        banState:{bannedCovenants:[], bannedOperators:[]} };
+      const apply = value => {
+        const action=decideBanSyncAction(value,guide);
+        guide={...guide,matchSyncId:action.nextMatchSyncId,matchSyncSource:action.nextMatchSyncSource,
+          banState:action.nextBanState,stage:action.nextStage};
+        history.push(value);
+      };
+      function Probe() {
+        hook=useBattleBanSync(apply,{externalFeed:feed});
+        return <DesktopBanSync sync={hook.sync} currentBanned={guide.banState.bannedCovenants}
+          currentBannedOperators={guide.banState.bannedOperators} onResync={hook.resync}
+          onScanWindow={hook.scanWindow} onScanClipboard={hook.scanClipboard} onAcceptOcr={hook.acceptPreview}/>;
+      }
+      const render = next => act(async()=>{ feed=next; root.render(<Probe/>); });
+      const emit = value => act(async()=>{ listener(value); });
+      const send = value => act(async()=>{ pending=value; await (value.source==='clipboard' ? hook.scanClipboard() : hook.scanWindow()); });
+      const names = () => guide.banState.bannedCovenants.join('/');
+      const ops = () => guide.banState.bannedOperators.join('/');
+      await render(null);
+      await emit(scan('a','auto',{seenCovenants:['炎'],bannedCovenants:['炎'],requestSeq:1}));
+      await act(async()=>{ hydrate(scan('old','manual')); });
+      check(names()==='炎' && history.length===1,'late initial state');
+      await emit(scan('b','auto',{status:'scanning',stageLabel:'补扫',requestSeq:2}));
+      await emit(scan('a','auto',{restored:true,requestSeq:2,seenCovenants:['炎'],bannedCovenants:['炎']}));
+      check(hook.sync.ocrStatus==='incomplete' && history.length===1,'probe rollback');
+      await render(packet(0,1,known));
+      check(names()==='精准' && ops()==='砾','authoritative snapshot');
+      await render(packet(42,2,{}));
+      guide.currentRound=2;
+      const count=history.length;
+      await send(scan('window'));
+      await send(scan('clip','clipboard',{pageVerified:true}));
+      await emit(scan('key','manual',{requestSeq:3,status:'scanning'}));
+      await emit(scan('key','manual',{requestSeq:3,pageVerified:true}));
+      await emit(scan('background','auto'));
+      await render(packet(42,2,known));
+      check(names()==='精准' && ops()==='砾' && hook.sync.syncSource==='packet' && guide.stage==='detail'
+        && history.length===count,'shop false positive replaced protocol or cleared lineup');
+      await render(packet(42,2,{bans_confirmed:true,banned_bonds:[],banned_operators:[]}));
+      await send(scan('zero'));
+      check(!names() && !ops() && hook.sync.syncSource==='packet','authoritative empty');
+      guide.banState.bannedOperators=['砾'];
+      await render(packet(42,2,{}));
+      check(document.body.innerText.includes('恢复自动结果'),'restore empty hidden');
+      await act(async()=>{ hook.resync(); });
+      check(!names() && !ops(),'restore empty');
+      await render(packet(43,1,{}));
+      check(hook.sync.syncSource===null,'missing fields treated as confirmed');
+      await send(scan('legacy','clipboard'));
+      check(!names() && document.body.innerText.includes('采用本次识别'),'ambiguous old shell');
+      await act(async()=>{ hook.acceptPreview(); });
+      check(names()==='炎/坚守/不屈','manual approval');
+      await render(packet(43,2,{bans_confirmed:false,banned_bonds:['preciShip']}));
+      await send(scan('legacy-ops','manual',{scanMode:'banned_operators',seenCovenants:[],
+        bannedCovenants:[],bannedOperators:['拜松']}));
+      check(names()==='精准' && !ops() && hook.sync.ocrPreviewId==='legacy-ops','legacy operator preview');
+      await act(async()=>{hook.acceptPreview();});
+      check(names()==='精准' && ops()==='拜松','legacy operator approval changed protocol covenants');
+      await send(scan('supplement','manual',{scanMode:'banned_operators',pageVerified:true,seenCovenants:[],
+        bannedCovenants:[], bannedOperators:['砾']}));
+      check(names()==='精准' && ops()==='砾','valid supplement');
+      await render(packet(43,2,{...known,bans_confirmed:false}));
+      check(hook.sync.packetPartial && document.body.innerText.includes('部分同步'),'partial packet was marked verified');
+      await render(packet(43,2,known));
+      check(!hook.sync.packetPartial && !document.body.innerText.includes('部分同步'),'full packet did not clear partial status');
+      let finish;
+      pending=new Promise(done=>{finish=done});
+      let job;
+      await act(async()=>{ job=hook.scanWindow(); });
+      await emit(scan('late','manual',{requestSeq:4,status:'scanning'}));
+      await render(packet(44,1,{}));
+      const delayed=scan('late','manual',{requestSeq:4,pageVerified:true});
+      await emit(delayed);
+      await act(async()=>{finish(delayed); await job;});
+      check(!names() && !ops() && hook.sync.syncSource===null,'previous match receipt');
+      await render({status:'listening',report:null,reportRun:1});
+      await send(scan('fallback','manual',{requestSeq:5}));
+      check(names()==='炎/坚守/不屈' && hook.sync.syncSource==='ocr','no packet fallback');
+      const n=history.length;
+      await emit(scan('fallback','manual',{requestSeq:5}));
+      check(history.length===n && replies>=6,'reply and event applied twice');
+      await act(async()=>root.unmount());
+      return 'ban-sync-ok';
+    };
+  `;
+  const work = resolve('work');
+  mkdirSync(work, { recursive: true });
+  const dir = mkdtempSync(join(work, 'ban-sync-'));
+  try {
+    buildSync({
+      stdin: { contents: renderer, loader: 'tsx', resolveDir: import.meta.dirname },
+      bundle: true, outfile: join(dir, 'ui.js'), format: 'iife', jsx: 'automatic',
+      define: { 'process.env.NODE_ENV': '"development"', 'import.meta.env': '{}' },
+    });
+    writeFileSync(join(dir, 'index.html'), '<meta charset="utf-8"><div id="app"></div><script src="ui.js"></script>');
+    const main = join(dir, 'run.cjs');
+    writeFileSync(main, `
+      const {app, BrowserWindow, session}=require('electron');
+      const path=require('node:path');
+      app.setPath('userData',path.join(__dirname,'profile'));
+      app.disableHardwareAcceleration();
+      setTimeout(()=>app.exit(2),30000);
+      app.whenReady().then(async()=>{
+        session.defaultSession.webRequest.onBeforeRequest((d,cb)=>cb({cancel:!d.url.startsWith('file:')}));
+        const win=new BrowserWindow({show:false,width:900,height:740,
+          webPreferences:{offscreen:true,backgroundThrottling:false}});
+        win.webContents.on('console-message',(_,d)=>{ if(d.level==='error') console.error(d.message); });
+        await win.loadFile(path.join(__dirname,'index.html'));
+        console.log(await win.webContents.executeJavaScript('window.run()'));
+        app.exit(0);
+      }).catch(error=>{ console.error(error);app.exit(1); });
+    `);
+    const { ELECTRON_RUN_AS_NODE, ...env } = process.env;
+    const result = spawnSync(createRequire(import.meta.url)('electron'), [main], {
+      env, timeout: 40000, encoding: 'utf8', windowsHide: true,
+    });
+    assert.equal(result.status, 0, String(result.error ?? '') + result.stderr + result.stdout);
+    assert.match(result.stdout, /ban-sync-ok/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
 
 test('readLightBattleSyncMeta matches readBattleReport metadata across valid and invalid snapshots', () => {
   assert.equal(readLightBattleSyncMeta(null), null);

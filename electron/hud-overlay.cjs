@@ -1410,6 +1410,7 @@ function installHudOverlay({ app, mainWindow, ipcMain, globalShortcut, product, 
     state = {
       ...state,
       status: feed.status || state.status,
+      overlaySession: feed.overlaySession,
       clientSource: feed.clientSource !== undefined ? feed.clientSource : state.clientSource,
       report: feed.report !== undefined ? feed.report : state.report,
     };
@@ -1445,7 +1446,7 @@ function installHudOverlay({ app, mainWindow, ipcMain, globalShortcut, product, 
           .filter(x => typeof x === 'string')
           .map(x => x.trim().slice(0, 32))
           .filter(Boolean)
-          .slice(0, 64)
+          .slice(0, 160)
       : state.guide.bannedOperators;
     state = {
       ...state,

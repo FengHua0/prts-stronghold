@@ -3275,6 +3275,8 @@ test('game-overlay-diagnostic 区分原始尺寸、锁档及当前检测，不�
       dipWidth: 960, dipHeight: 540, trimActive: 1, uiScale: 100, leftLocked: 0, shopLocked: 1,
       leftUiScale: 97, shopUiScale: 93, shopLeft: 60, shopRight: 60, detectedLeftUiScale: 97, detectedShopUiScale: 100,
       leftCal: [-25, 4, 95], shopCal: [8, -6, 101], lightMap: '', events: [[1, 0, 1, 1, 0, 0]],
+      session: 0, client: 'pc', backend: undefined, stage: undefined, blocked: 'no-shop-targets',
+      targets: 0, filtered: 0, avoided: 0, leftDrawn: undefined, shopDrawn: undefined, drawMs: undefined,
     });
     f.emitViewport({ ...sample, rawWidth: 'PRIVATE', rawHeight: 1, trimActive: 'true' });
     const invalid = f.invoke('game-overlay-diagnostic');
@@ -3568,6 +3570,170 @@ test('native OCR uses a bounded one-use binary channel and leaves JSON events un
     assert.equal(exit, 0, err);
   });
 
+function runSyntheticWatcher(source, harness, method) {
+  const src = source.slice(0, source.lastIndexOf('}')) + harness + '}';
+  execFileSync('powershell.exe', ['-NoProfile', '-Command',
+    "$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.Encoding]::UTF8; " +
+    `Add-Type -TypeDefinition ([Console]::In.ReadToEnd()); [PrtsGameViewportWatcher]::${method}()`],
+  { input: src, windowsHide: true, timeout: 15000 });
+}
+
+test('native discovery binds the reported owner and HWND without focus stealing or stale target fallback',
+  { skip: process.platform !== 'win32' }, () => {
+    // Replace the OS boundary of DiscoverTarget only. Never enumerate desktop windows.
+    const original = PS_VIEWPORT_WATCHER_SCRIPT.match(/\$cs = @'\r?\n([\s\S]*?)\r?\n'@/)[1];
+    const start = original.indexOf('static TargetInfo DiscoverTarget(');
+    const end = original.indexOf('public static bool BlocksWholeOverlay(', start);
+    assert.ok(start > 0 && end > start);
+    const discovery = original.slice(start, end).replace(
+      /\b(GetForegroundWindow|EnumWindows|IsWindowVisible|IsCloaked|GetWindowThreadProcessId|GetExStyle|GetWindowTitle|IsIconic|GetClientRectScreen|BuildTargetInfo)\(/g,
+      'FakeWindows.$1(');
+    assert.match(discovery, /FakeWindows\.EnumWindows\(cb,/);
+    const source = original.slice(0, start) + discovery + original.slice(end);
+    runSyntheticWatcher(source, `
+      static class FakeWindows {
+        public static IntPtr a=new IntPtr(4026531841L), b=new IntPtr(200), active=a;
+        public static bool hidden, cloaked, minimized, tool;
+        public static string title="Arknights";
+        public static uint owner=11;
+        public static IntPtr GetForegroundWindow() { return active; }
+        public static void EnumWindows(EnumWindowsProc cb,IntPtr p) { cb(b,p); cb(a,p); }
+        public static bool IsWindowVisible(IntPtr h) { return h!=a || !hidden; }
+        public static bool IsCloaked(IntPtr h) { return h==a && cloaked; }
+        public static void GetWindowThreadProcessId(IntPtr h,out uint pid) { pid=h==a ? owner : 22u; }
+        public static long GetExStyle(IntPtr h) { return h==a && tool ? WS_EX_TOOLWINDOW : 0; }
+        public static string GetWindowTitle(IntPtr h) { return h==a ? title : "Arknights"; }
+        public static bool IsIconic(IntPtr h) { return h==a && minimized; }
+        public static bool GetClientRectScreen(IntPtr h,out RECT r) {
+          r=new RECT { Right=h==a ? 800 : 1600, Bottom=600 }; return true;
+        }
+        public static TargetInfo BuildTargetInfo(string client,IntPtr h,uint pid,RECT rect,bool emulator,bool mumu) {
+          return new TargetInfo { Client=client,TopHwnd=h,GamePid=pid,RenderHwnd=h,RenderPid=pid,Rect=rect };
+        }
+      }
+      static void Require(bool ok,string message) { if (!ok) throw new Exception(message); }
+      public static void CheckDiscovery() {
+        var map=new Dictionary<uint,string> { {11,"Arknights.exe"}, {22,"Arknights.exe"} };
+        var a=FakeWindows.a; var b=FakeWindows.b;
+        bool mini; IntPtr iconic;
+        var none=new WindowBinding("none",0,0);
+        var pc=none.Update(@"{""preferredClient"":""pc""}");
+        var first=DiscoverTarget(map,pc,null,out mini,out iconic);
+        Require(first.TopHwnd==a,"foreground game on initial discovery");
+        FakeWindows.active=b;
+        Require(SameTarget(first,DiscoverTarget(map,pc,first,out mini,out iconic)),"focus and larger area cannot steal a game");
+        FakeWindows.title="launcher";
+        Require(DiscoverTarget(map,pc,first,out mini,out iconic).TopHwnd==b,"real game title still outranks an old launcher");
+        FakeWindows.title="Arknights";
+        var pid=pc.Update(@"{""preferredClient"":""pc"",""targetPid"":22,""targetHwnd"":0}");
+        Require(pid!=pc && pid==pid.Update(@"{""preferredClient"":""pc"",""targetPid"":22,""targetHwnd"":0}"),"only changed bindings rediscover");
+        var second=DiscoverTarget(map,pid,first,out mini,out iconic);
+        Require(second.TopHwnd==b && !SameTarget(first,second),"a new PID switches the capture generation");
+        map[11]="MuMuPlayer.exe"; map[22]="MuMuPlayer.exe";
+        Require(DiscoverTarget(map,pid,second,out mini,out iconic)==null,"valid PID cannot bypass the preferred client");
+        var exact=pid.Update(@"{""preferredClient"":""mumu"",""targetPid"":11,""targetHwnd"":4026531841}");
+        Require(DiscoverTarget(map,exact,second,out mini,out iconic).TopHwnd==a,"unsigned HWND remains exact");
+        Require(exact.Update(@"{""checkShopUi"":true}")==exact,"an unrelated partial configuration keeps the current owner");
+        var invalid=exact.Update(@"{""preferredClient"":""mumu"",""targetPid"":11.5}");
+        Require(DiscoverTarget(map,invalid,null,out mini,out iconic)==null,"invalid IDs cannot match by their integer prefix");
+        FakeWindows.owner=22;
+        Require(DiscoverTarget(map,exact,null,out mini,out iconic)==null,"reused HWND must retain its owner");
+        var sibling=exact.Update(@"{""targetPid"":22,""targetHwnd"":4026531841}");
+        Require(DiscoverTarget(map,sibling,second,out mini,out iconic).TopHwnd==a,"HWND separates windows sharing the same PID");
+        FakeWindows.owner=11;
+        FakeWindows.minimized=true;
+        Require(DiscoverTarget(map,exact,null,out mini,out iconic)==null && mini && iconic==a,"bound minimized game cannot fall through to a sibling");
+        FakeWindows.minimized=false;
+        Require(DiscoverTarget(map,exact,null,out mini,out iconic).TopHwnd==a && !mini,"restore the same owner");
+        for (int i=0;i<=4;i++) {
+          FakeWindows.hidden=i==0; FakeWindows.cloaked=i==1; FakeWindows.tool=i==2;
+          FakeWindows.title=i==3 ? "Multi-instance manager" : "Arknights";
+          if (i==4) map.Remove(11);
+          Require(DiscoverTarget(map,exact,null,out mini,out iconic)==null && !mini,"bound target still needs normal window checks "+i);
+        }
+        var clear=exact.Update(@"{""preferredClient"":""mumu"",""targetPid"":0,""targetHwnd"":0}");
+        Require(DiscoverTarget(map,clear,null,out mini,out iconic).TopHwnd==b,"explicit clear releases a vanished instance");
+        map[11]="dnplayer.exe";
+        var legacy=exact.Update(@"{""preferredClient"":""ldplayer""}");
+        Require(legacy.Pid==0 && legacy.Hwnd==0 && DiscoverTarget(map,legacy,second,out mini,out iconic).TopHwnd==a,
+          "legacy category-only switch cannot retain stale IDs");
+      }
+    `, 'CheckDiscovery');
+  });
+
+test('native capture keeps a quiet pool, recovers from bad frames and bounds retries without a real HWND',
+  { skip: process.platform !== 'win32' }, () => {
+    // Exercise the production Acquire loop. Stub its three native boundaries,
+    // with a fake clock and a single in-memory BGRA checkerboard.
+    const source = PS_VIEWPORT_WATCHER_SCRIPT.match(/\$cs = @'\r?\n([\s\S]*?)\r?\n'@/)[1]
+      .replace('static bool MatchesSource(', 'static bool NativeMatchesSource(')
+      .replace('static bool PrintClient(', 'static bool NativePrintClient(')
+      .replace('public GameFrame() {', `
+        public GameFrame() {
+          open = delegate { opens++; return new IntPtr(opens); };
+          close = delegate { closes++; };
+          read = delegate(IntPtr handle,int x,int y,int w,int h,byte[] data,int bytes) {
+            if (result==1) Paint(data,good);
+            return result;
+          };
+        }
+        void NativeStartup() {`);
+    const harness = `
+      static int opens, closes, prints, result;
+      static bool good, printable;
+      static bool MatchesSource(TargetInfo target,RECT rect) { return true; }
+      static void Paint(byte[] data,bool image) {
+        Array.Clear(data,0,data.Length);
+        if (image) for (int i=0;i<data.Length/2;i+=4) data[i+1]=200;
+      }
+      static bool PrintClient(TargetInfo target,RECT rect,byte[] data) {
+        prints++;
+        Paint(data,printable);
+        return true;
+      }
+      static void Require(bool ok,string message) { if (!ok) throw new Exception(message); }
+      public static void CheckCapture() {
+        var target=new TargetInfo { GamePid=5, TopHwnd=new IntPtr(111) };
+        var rect=new RECT { Right=320, Bottom=180 };
+        using (var f=new GameFrame()) {
+          result=1; good=true;
+          Require(f.Acquire(target,rect,0,false),"first frame");
+          result=0;
+          for (int i=1;i<=8;i++) {
+            Require(!f.Acquire(target,rect,i*100,false) && f.Pixels==null,"empty or black frame cannot vote");
+            if (i<=4) Require(prints==0,"no fallback churn on four short misses");
+          }
+          Require(opens==1 && closes==0 && prints==1,"bad fallback must keep a quiet WGC pool");
+          result=1;
+          Require(f.Acquire(target,rect,900,false) && opens==1,"fresh frame recovers on next poll");
+          result=0; printable=true;
+          Require(f.Acquire(target,rect,1000,true) && f.Backend=="printwindow" && closes==0,"OCR does not evict WGC");
+          for (int t=1100;t<=6100;t+=100) f.Acquire(target,rect,t,false);
+          Require(opens==1 && prints>5 && prints<16,"static window uses bounded fallback and retains pool");
+          result=-2;
+          Require(!f.Acquire(target,rect,6200,false) && closes==1,"size mismatch discards old pool");
+          result=1;
+          Require(f.Acquire(target,rect,6300,false) && opens==2,"geometry reopens on next poll");
+          good=false; printable=false;
+          Require(!f.Acquire(target,rect,6400,false) && !f.Acquire(target,rect,6500,false)
+            && closes==1,"transient black WGC frames are not device failure");
+          Require(!f.Acquire(target,rect,6600,false) && closes==2,"persistent black WGC resets the pool");
+          good=true;
+          Require(!f.Acquire(target,rect,6800,false) && f.Acquire(target,rect,7100,false)
+            && opens==3,"dual failure retries early, never busy waits");
+          result=-1;
+          int before=prints;
+          for (int t=7200;t<27200;t+=100) Require(!f.Acquire(target,rect,t,false),"no stale fallback");
+          Require(opens>=7 && opens<=13 && prints-before<=34,"prolonged failure has bounded retry rates");
+          result=1;
+          var replacement=new TargetInfo { GamePid=6, TopHwnd=target.TopHwnd };
+          Require(f.Acquire(replacement,rect,27200,false),"new owner bypasses old backoff");
+        }
+      }
+    `;
+    runSyntheticWatcher(source, harness, 'CheckCapture');
+  });
+
 test('native watcher: 2/3/4-seat portrait grids, scale selection, red title, detail, evidence retention and independent shelf',
   { skip: process.platform !== 'win32' }, () => {
     const { withSceneRules } = require('../electron/game-overlay.cjs');
@@ -3683,10 +3849,16 @@ public static class OverlayRegression {
     Require(shelf.Ui==pct && shelf.Inset==0,"shop grid "+pct+" got "+shelf.Ui+"/"+shelf.Inset);
     var wrong=new PrtsGameViewportWatcher.ShopAnchor();
     wrong.Ui=pct==95?100:95; wrong.Inset=0;
-    for(int i=0;i<4;i++) wrong.Observe(b,w,h-top,h,top,100,5,3,0,false);
+    int misses=0;
+    for(int i=0;i<4;i++) {
+      bool raw=wrong.Observe(b,w,h-top,h,top,100,5,3,0,false,false,false,true);
+      Require(wrong.Pending && wrong.Conflicting &&
+        !PrtsGameViewportWatcher.ShelfVisible(true,wrong.Ready && !wrong.Conflicting,raw,false,2,ref misses),
+        "never paint a shifted shelf while refitting "+pct+"/"+i);
+    }
     Require(wrong.Ui!=pct,"precise grid needs sustained evidence");
     wrong.Observe(b,w,h-top,h,top,100,5,3,0,false);
-    Require(wrong.Ui==pct,"precise card edges repair a wrong lock without prices");
+    Require(wrong.Ui==pct && !wrong.Conflicting && !wrong.Pending,"fifth precise vote changes grid and restores drawing");
     var coldDetail=new PrtsGameViewportWatcher.ShopAnchor();
     for(int i=0;i<3;i++) coldDetail.Observe(b,w,h-top,h,top,100,5,3,0,false,false,true);
     Require(!coldDetail.Ready,"card edges without prices cannot bootstrap under a drawer");
@@ -3815,7 +3987,7 @@ public static class OverlayRegression {
       Require(PrtsGameViewportWatcher.ShelfVisible(false,shelf.Ready,raw,false,2,ref misses)==(i>=4),
         "only show a confirmed shelf");
       held.Observe(cards,1280,245,720,475,100,6,3,0,false);
-      Require(!held.Pending && held.Ui==100,"prices without precise edges cannot refit a ready grid");
+      Require(!held.Pending && !held.Conflicting && held.Ui==100,"weak prices neither move nor hide a ready grid");
       Require(!detail.Observe(cards,1280,245,720,475,100,6,3,0,false,false,true),
         "prices without precise edges cannot bootstrap under detail");
     }
@@ -3894,10 +4066,13 @@ public static class OverlayRegression {
     Require(drawer.Ready && drawer.Ui==pct,"independent prices and precise grid bootstrap under detail");
     int previous=pct==90 ? 100 : 90;
     held.Inset=0; held.Ui=previous;
+    held.Observe(b,w,h-top,h,top,100,4,3,0,false,true);
+    Require(!held.Pending && !held.Conflicting,"drag cannot start or invalidate a fit");
     for(int i=0;i<6;i++) held.Observe(b,w,h-top,h,top,100,4,3,0,false,false,true);
     Require(held.Ui==previous && !held.Pending,"drawer never refits an existing lock");
     for (int i=0;i<4;i++) held.Observe(b,w,h-top,h,top,100,4,3,0,false);
     held.Observe(b,w,h-top,h,top,100,4,3,0,false,true);
+    Require(held.Conflicting && !held.Pending,"drag does not restore the stale grid or keep requesting fast probes");
     for (int i=0;i<4;i++) held.Observe(b,w,h-top,h,top,100,4,3,0,false);
     Require(held.Ui==previous,"short bursts interrupted by drag cannot change fit");
     held.Observe(b,w,h-top,h,top,100,4,3,0,false);
@@ -3941,7 +4116,58 @@ public static class OverlayRegression {
     if (slots>4) Require(!PrtsGameViewportWatcher.EvaluateShopUi(b,w,h-top,w,h,top,90,slots-1),
       "do not count a card beyond the declared slots "+slots);
   }
+  static byte[] ShelfStrip(int w,int h,int n,int pct,int layout) {
+    // Render only the lower strip. No dark purchased-card texture in empty slots.
+    int top=(int)(h*.66), inset=PrtsGameViewportWatcher.ResolveUltraWideHorizontalInset(w,h);
+    double unit=Math.Min((w-2*inset)/1920.0,h/1080.0), sc=unit*pct/90.0;
+    double end=w-inset-(459+5.5*(pct-90))*unit, pitch=(220+2.3*(pct-90))*unit;
+    double y=h-(272+308*(pct-90)/90.0)*unit-top, up=end-(n-1)*pitch-85*sc;
+    byte[] strip=new byte[w*(h-top)*4];
+    Fill(strip,w,0,0,w,h-top,79,79,79);
+    Action<double,double,double,double,int,int,int> box=(x0,y0,width,height,r,g,b)=>{
+      int left=(int)Math.Floor(x0+.5),row=(int)Math.Floor(y0+.5);
+      Fill(strip,w,left,row,(int)Math.Floor(x0+width+.5)-left,(int)Math.Floor(y0+height+.5)-row,r,g,b);
+    };
+    box(up-60*sc,y+55*sc,90*sc,115*sc,220,220,220);
+    box(up-60*sc,y+180*sc,120*sc,78*sc,78,78,78);
+    box(up-12*sc,y+55*sc,22*sc,115*sc,20,20,20);
+    box(end+228*sc,y,183*sc,42*sc,12,14,18);
+    box(end+258*sc,y+2*sc,25*sc,32*sc,238,176,32);
+    box(end+228*sc,h-top-78*sc,183*sc,46*sc,28,28,28);
+    box(end+248*sc,h-top-70*sc,90*sc,19*sc,238,238,238);
+    for(int j=0;j<n;j++) {
+      if((layout==1 && j!=0 && j<n-2) || (layout==2 && j>=3)) continue;
+      double x=end-j*pitch;
+      box(x,y,210*sc,248*sc,120,120,120);
+      box(x+4*sc,y+3*sc,52*sc,60*sc,20,20,20);
+      box(x+13*sc,y+10*sc,15*sc,13*sc,230,230,230);
+      box(x+140*sc,y,30*sc,24*sc,20,20,20);
+      box(x+151*sc,y+6*sc,10*sc,16*sc,215,215,215);
+    }
+    return strip;
+  }
+  static void SparseTransitions() {
+    foreach (int[] size in new[]{new[]{960,540},new[]{1600,900},new[]{1680,1001},new[]{2560,1080}}) {
+      int w=size[0],h=size[1],top=(int)(h*.66);
+      foreach(int n in new[]{4,5,6}) for(int layout=0;layout<=2;layout++) {
+        var held=new PrtsGameViewportWatcher.ShopAnchor();
+        foreach(int pct in new[]{100,90,93,95,97,99,100}) {
+          byte[] strip=ShelfStrip(w,h,n,pct,layout);
+          string label=w+"/"+n+"/"+layout+"/"+pct;
+          int count=held.Ready ? 5 : 2;
+          for(int i=1;i<=count;i++) {
+            bool raw=held.Observe(strip,w,h-top,h,top,100,n,3,0,false);
+            Require(raw && (i==count ? held.Ui==pct && !held.Conflicting : held.Pending && (!held.Ready || held.Conflicting)),
+              "separated card headers must pause and replace only the old grid "+label+" vote "+i);
+          }
+          Require(held.Observe(strip,w,h-top,h,top,100,n,3,0,false) && !held.Conflicting && !held.Pending,
+            "confirmed sparse grid remains stable "+label);
+        }
+      }
+    }
+  }
   static void WindowEvidence() {
+    SparseTransitions();
     foreach (int n in new[]{4,5,6}) SparseShelf(n);
     Require(PrtsGameViewportWatcher.MatchesClient("pc","Arknights.exe"),"PC identity");
     Require(!PrtsGameViewportWatcher.MatchesClient("pc","MuMuPlayer.exe"),"PC must not fall through to MuMu");
@@ -3959,10 +4185,19 @@ public static class OverlayRegression {
     Fill(wide,w,0,0,180,h,105,80,70);
     Require(PrtsGameViewportWatcher.MeasureBlackBars(wide,w,h)==0,"asymmetric content");
     var measured=new PrtsGameViewportWatcher.TrimGate();
-    measured.Measure(180); measured.Measure(180); measured.Measure(315);
+    measured.Measure(180);
+    Require(measured.IntervalMs<=200 && !measured.Active,"second black-bar vote uses a quick probe");
+    measured.Measure(180);
+    Require(measured.Active && measured.IntervalMs<=800 && measured.IntervalMs>=500,"confirmed bars use steady probes");
+    measured.Measure(315);
     Require(measured.Active && measured.Margin==180,"one noisy edge never moves the lock");
-    measured.Measure(0); measured.Measure(0); measured.Measure(0);
+    measured.Measure(0);
+    Require(measured.Active && measured.IntervalMs<=200,"first lost edge schedules a quick probe");
+    measured.Measure(0);
+    Require(measured.Active && measured.IntervalMs<=200,"second lost edge retains the measured crop");
+    measured.Measure(0);
     Require(measured.Margin==0 && !measured.Active,"drop confirmed stale bar geometry");
+    Require(measured.IntervalMs>=500,"exit does not stay at burst frequency");
     byte[] tall=new byte[1680*1050*4];
     Fill(tall,1680,0,52,1680,946,150,100,70);
     Require(PrtsGameViewportWatcher.MeasureBlackBars(tall,1680,1050)==52,"vertical letterbox");
@@ -3970,6 +4205,11 @@ public static class OverlayRegression {
   public static void Run() {
     WindowEvidence();
     ColdShop90();
+    for (int flags=0;flags<64;flags++) {
+      bool allowed=PrtsGameViewportWatcher.CanLearn((flags&1)!=0,(flags&2)!=0,(flags&4)!=0,
+        (flags&8)!=0,(flags&16)!=0,(flags&32)!=0);
+      Require(allowed==(flags==1),"background, settling, drag, picking or obstruction must freeze geometry "+flags);
+    }
     var trim=new PrtsGameViewportWatcher.TrimGate();
     trim.Observe(true);
     Require(!trim.Active,"single dark flash cannot trim");
@@ -4148,11 +4388,19 @@ public static class OverlayRegression {
     for(int i=0;i<30;i++) board.Observe(1920,0,-1,-1,0,false);
     for(int i=0;i<8;i++) board.Observe(1920,0,15,0,0,false);
     Require(board.Locked && board.Left==0 && board.Ui==100,"even a plausible title must not replace a verified fit");
+    Require(!board.Conflicting,"unverified title cannot pause a portrait column");
+    board.Observe(1920,0,34,0,97,false);
+    Require(board.Conflicting && board.Pending && board.Left==0 && board.Ui==100,"first precise contradiction pauses the old portrait grid");
+    board.Observe(1920,0,-1,-1,0,false);
+    Require(board.Conflicting && !board.Pending,"a weak sample neither restores a contradicted grid nor requests endless rapid probes");
+    board.Observe(1920,0,0,0,100,false);
+    Require(!board.Conflicting,"correct grid can return on the next confirmed sample");
     for(int i=0;i<2;i++) board.Observe(1920,0,34,0,97,false);
     board.Freeze();
     for(int i=0;i<2;i++) board.Observe(1920,0,34,0,97,false);
     Require(board.Left==0 && board.Ui==100,"drag breaks the pending streak");
     board.Observe(1920,0,34,0,97,false);
+    Require(!board.Conflicting,"the replacement portrait column is ready after three consecutive votes");
     Require(board.Left==34 && board.Right==0 && board.Ui==97,"a sustained portrait grid can replace the fit");
     board.Reset();
     Require(!board.Locked && board.Ui==0,"real geometry change invalidates left fit");
@@ -4302,6 +4550,59 @@ test('scene guard: locks and protocol timeout cannot override a rejected area', 
   viewport.companionUiVisible = true;
   assert.equal(computeGameOverlayShouldShow(request), true);
   assert.equal(computeGameOverlayShouldShow({ ...request, picking: true }), false);
+});
+
+test('left rail and shop accept independent writes only for the active draw session, including an empty shelf', () => {
+  const f = createFixture({ withShopCheckWatcher: true });
+  try {
+    const feed = { status: 'listening', overlaySession: 'overlay-1', report: { capture: { match: 0, round: 1 } } };
+    const rail = { visible: true, matchKey: feed.overlaySession, view: 'bonds', round: 1, rows: [{ seat: 1 }, { seat: 2 }] };
+    const shop = { matchKey: feed.overlaySession, active: true, totalSlots: 5, shopMarkers: [{ visualSlot: 0, tier: 'key' }] };
+    f.overlay.updateBattleFeed(feed);
+    f.overlay.syncCompanions(rail);
+    f.overlay.syncPayload(shop);
+    const tick = () => f.emitViewport({ ...fittedFrame, sceneGuard: true, shopUiVisible: true,
+      companionUiVisible: true, shopCheckSeq: f.shopConfigWrites.at(-1).seq });
+    tick();
+    const last = () => f.instances[0].sent.filter(m => m.channel === 'game-overlay-payload-push').at(-1).payload;
+    const renderer = f.instances[0].webContents;
+    const draw = { seq: last().drawSeq, left: 2, shop: 1 };
+    assert.ok(draw.seq > 0);
+    assert.equal(f.invoke('game-overlay-drawn', draw), false, 'only the overlay window can acknowledge drawing');
+    assert.equal(f.invoke('game-overlay-drawn', { ...draw, shop: 7 }, renderer), false);
+    assert.equal(f.invoke('game-overlay-drawn', draw, renderer), true);
+    assert.equal(f.invoke('game-overlay-drawn', draw, renderer), false, 'deduplicate receipts');
+    assert.deepEqual(f.overlay.getState().drawn, { left: 2, shop: 1 });
+    assert.ok(f.invoke('game-overlay-diagnostic').drawMs >= 0);
+    f.overlay.updateBattleFeed({ ...feed, report: { capture: { match: 1, round: 1 }, battle_config: { banned_bonds: ['a'] } } });
+    f.overlay.syncPayload({ ...shop, active: false, shopMarkers: [] });
+    assert.deepEqual(last().companions, rail);
+    f.overlay.updateBattleFeed({ ...feed, overlaySession: 'overlay-2' });
+    assert.equal(last().companions, null);
+    assert.equal(f.invoke('game-overlay-drawn', draw, renderer), false);
+    assert.equal(f.overlay.getState().drawn, undefined);
+    f.overlay.syncPayload(shop);
+    f.overlay.syncCompanions(rail);
+    tick();
+    assert.equal(f.overlay.isVisible(), false);
+    f.overlay.syncCompanions({ ...rail, matchKey: 'overlay-2' });
+    f.overlay.syncPayload({ ...shop, matchKey: 'overlay-2' });
+    tick();
+    assert.equal(f.overlay.isVisible(), true);
+    f.overlay.syncCompanions({ ...rail, visible: false });
+    f.overlay.syncPayload({ ...shop, active: false, shopMarkers: [] });
+    assert.equal(last().companions.matchKey, 'overlay-2');
+    assert.equal(last().payload.active, true);
+    f.overlay.updateBattleFeed({ ...feed, overlaySession: '' });
+    f.overlay.syncCompanions({ ...rail, matchKey: 'overlay-2' });
+    f.overlay.syncPayload({ ...shop, matchKey: '' });
+    tick();
+    assert.equal(f.overlay.isVisible(), false, 'no stale drawings during window handoff');
+    f.overlay.updateBattleFeed({ ...feed, overlaySession: 'overlay-3' });
+    f.overlay.syncPayload({ ...shop, matchKey: 'overlay-3' });
+    tick();
+    assert.equal(f.overlay.isVisible(), true);
+  } finally { f.cleanup(); }
 });
 
 test('live feed clears both layers, rejects late payloads and resumes after a new game', () => {

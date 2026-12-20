@@ -3287,6 +3287,61 @@ test('real screenshot regression: a0f1f438 achieves 18/18 exact operator match &
   }
 });
 
+test('shop words cannot replace a verified overview via shortcut, window or clipboard or poison a scroll supplement', async () => {
+  const first = buildStandardScreen(new Set(['萨尔贡']), { includeBottomSix: false });
+  const last = buildStandardScreen(new Set(['奇迹']), { subset: SUB_COVENANTS.slice(10) });
+  const names = ['炎', '坚守', '不屈'];
+  const shop = buildStandardScreen(new Set(names), { header: '商店 极速模拟', subset: names });
+  const raw = evaluateOcrLines(shop.lines, shop.bgra, shop.width, shop.height);
+  assert.deepEqual(new Set(raw.bannedCovenants), new Set(names), 'recognizable text alone is not evidence of the opening page');
+  let screen = first, shortcut;
+  const events = [], handlers = new Map();
+  const senderFrame = { url: 'prts://app/' };
+  const sender = { mainFrame: senderFrame, send: (_, value) => events.push(value) };
+  const event = { sender, senderFrame };
+  const image = { isEmpty: () => false, getSize: () => ({ width: screen.width, height: screen.height }),
+    toBitmap: () => screen.bgra, toPNG: () => Buffer.from('page') };
+  const ocr = installCovenantOcr({
+    mainWindow: { webContents: sender, isDestroyed: () => false },
+    ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), removeHandler: ch => handlers.delete(ch) },
+    clipboard: { readImage: () => image },
+    globalShortcut: { register: (_, fn) => { shortcut = fn; return true; }, unregister() {} },
+    getGameWindowState: () => ({ detected: true, minimized: false, foreground: true, sourceKey: '1/1/1' }),
+    captureGameFrame: async req => ({ image, bgra: screen.bgra, sourceKey: req.sourceKey, isWindow: true }),
+    ocrRunner: { recognizePng: async () => ({ lines: screen.lines }), stop() {} },
+    autoPollMs: 100000,
+  });
+  try {
+    const scan = await handlers.get('covenant-ocr-window')(event);
+    assert.equal(scan.status, 'incomplete');
+    assert.equal(scan.pageVerified, true);
+    let previous = scan.requestSeq;
+    screen = shop;
+    for (const entry of ['window', 'clipboard', 'shortcut']) {
+      events.length = 0;
+      if (entry === 'shortcut') { shortcut(); await new Promise(resolve => setImmediate(resolve)); }
+      else await handlers.get('covenant-ocr-' + entry)(event);
+      const rejected = events.at(-1);
+      assert.equal(rejected.status, 'error');
+      assert.match(rejected.message, /本次未修改禁选/);
+      assert.equal(rejected.sessionId, scan.sessionId);
+      assert.deepEqual(rejected.bannedCovenants, scan.bannedCovenants);
+      assert.ok(rejected.requestSeq > previous);
+      assert.ok(events.every(e => e.requestSeq === rejected.requestSeq && !e.pageVerified));
+      previous = rejected.requestSeq;
+    }
+    screen = last;
+    const done = await handlers.get('covenant-ocr-clipboard')(event);
+    assert.equal(done.status, 'ready');
+    assert.equal(done.sessionId, scan.sessionId);
+    assert.deepEqual(done.bannedCovenants, ['萨尔贡', '奇迹']);
+    assert.equal(done.pageVerified, true);
+    const reset = handlers.get('covenant-ocr-reset')(event);
+    assert.ok(reset.requestSeq > done.requestSeq);
+    assert.equal(reset.pageVerified, false);
+  } finally { ocr.dispose(); }
+});
+
 test('strict game provider keeps the HUD visible and rejects cross-instance frames', async () => {
   const std = buildStandardScreen(new Set(['炎', '聚合']));
   const thumb = downsampleBgra(std.bgra, std.width, std.height, 320, 180);

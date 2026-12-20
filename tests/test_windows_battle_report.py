@@ -1350,6 +1350,21 @@ class BossCaptureTests(unittest.TestCase):
         self.assertEqual(report['battle_config']['banned_bonds'], ['yanShip', 'preciShip'])
         self.assertEqual(report['defeated_boss_rounds'], [14])
 
+    def test_roster_distinguishes_explicit_zero_from_missing_and_other_seat_bans(self):
+        self.down(roster_frame(1, {1: 'A', 2: 'B'}, banned_units={2: [('yanShip', (254,))]}))
+        config = self.analyzer.snapshot()['battle_config']
+        self.assertIs(config.get('bans_confirmed'), True)
+        for field in ('banned_bonds', 'banned_operators', 'raw_banned_units', 'banned_char_ids'):
+            self.assertEqual([], config[field], field)
+        from electron.prts_battle_core.stats import MatchStats
+        stats = MatchStats()
+        stats.set_roster_squads({}, {2: [{'bond_id': 'yanShip', 'chess_identifiers': [254]}]})
+        unknown = stats.snapshot(self_seat=1)['battle_config']
+        self.assertIs(unknown.get('bans_confirmed'), False)
+        self.assertNotIn('banned_operators', unknown)
+        self.assertNotIn('raw_banned_units', unknown)
+        self.assertTrue(stats.snapshot(self_seat=2)['battle_config']['bans_confirmed'])
+
     def test_partial_opening_300_with_banned_units_aligns_and_keeps_bans(self):
         partial = roster_frame(
             1, {1: 'Self'}, banned_bonds=('sargonShip', 'arcaneShip'),
@@ -1360,6 +1375,7 @@ class BossCaptureTests(unittest.TestCase):
         self.assertEqual(self.analyzer.parse_errors, 0)
         self.assertEqual(report['players'], {1: 'Self'})
         self.assertEqual(report['battle_config']['banned_bonds'], ['sargonShip', 'arcaneShip'])
+        self.assertTrue(report['battle_config']['bans_confirmed'])
 
     def test_partial_opening_300_with_only_banned_bonds_aligns(self):
         from electron.prts_battle_core.wire import WireDecoder
@@ -2198,6 +2214,13 @@ class MumuCaptureDetectionTests(unittest.TestCase):
 
     def test_select_best_mumu_window_prefers_arknights_title_and_falls_back_to_instance_window(self):
         from electron.prts_battle_core.windows_capture import _select_best_mumu_window
+
+        candidates = [
+            ('mumuplayer.exe', '明日方舟', 0, 0, 1600, 900, 20, 400),
+            ('mumuplayer.exe', '明日方舟', 0, 0, 1280, 720, 22, 440),
+        ]
+        self.assertEqual(_select_best_mumu_window(candidates, 440)['target'], {'pid': 22, 'hwnd': 440})
+        self.assertEqual(_select_best_mumu_window(candidates, 404)['target'], {'pid': 20, 'hwnd': 400})
 
         # 1. MuMu 12 v5 tab-bar UI keeps Win32 title as `MuMu安卓设备-1` -> must match device window, not launcher hub
         picked = _select_best_mumu_window([

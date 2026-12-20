@@ -343,6 +343,7 @@ export default function TelemetryApp({
 
   const lanMenu = getLanSyncMenuPresentation(lanState);
   const [reportEnded, setReportEnded] = useState(false);
+  const [feedSession, setFeedSession] = useState<string>();
 
   useEffect(() => {
     if (!reportsApi) return;
@@ -353,6 +354,7 @@ export default function TelemetryApp({
     const accept = (feed: ReportFeed) => {
       setStatus(feed.status);
       setReportEnded(Boolean(feed.reportEnded));
+      setFeedSession(feed.overlaySession);
       setFailureReason(feed.failureReason ?? '');
       setRestarting(Boolean(feed.restarting));
       if (feed.clientSource !== undefined) setClientSource(feed.clientSource);
@@ -443,8 +445,9 @@ export default function TelemetryApp({
   const isLiveMatch = status === 'listening' && !reportEnded && Boolean(records.live?.report);
   const hudIsOpen = Boolean(hudState?.open);
   const hasShopOverlayUi = Boolean(desktopAPI?.gameOverlay || previewApi);
+  const overlaySession = feedSession ?? records.live?.key;
   const shopOverlay = useShopOverlayController({
-    sessionKey: records.live?.key,
+    sessionKey: overlaySession,
     liveReport,
     isLive: isLiveMatch,
     hasExplicitComp: false,
@@ -464,6 +467,7 @@ export default function TelemetryApp({
       return;
     }
     const payload = buildHudCompanionOverlayData({
+      matchKey: overlaySession,
       parsed: isLiveMatch ? liveReport : null,
       mode: hudState?.leftMode ?? 'auto',
       style: hudState?.leftStyle ?? 'minimal',
@@ -487,6 +491,7 @@ export default function TelemetryApp({
     hudState?.leftMode,
     hudState?.leftStyle,
     isLiveMatch,
+    overlaySession,
     liveReport,
     shopOverlay.prefs.companionOffsetX,
     shopOverlay.prefs.companionOffsetY,

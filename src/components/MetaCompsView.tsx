@@ -54,6 +54,7 @@ interface MetaCompsViewProps {
   onResyncBans(): void;
   onScanWindow?(): void;
   onScanClipboard?(): void;
+  onAcceptOcr?(): void;
   onClearBans(): Promise<void>;
   selectedCompId: string;
   onSelectCompId(id: string): void;
@@ -470,7 +471,7 @@ export const MetaCompsView = React.memo(function MetaCompsView(props: MetaCompsV
           <button className="d-button d-small" data-testid="clear-bans" onClick={() => { setResetError(''); setDialog('reset'); }}><RotateCcw size={13} />新局</button>
         </div></div>
         <DesktopBanSync sync={banSync} currentBanned={banState.bannedCovenants} currentBannedOperators={banState.bannedOperators} onResync={onResyncBans}
-          onScanWindow={props.onScanWindow} onScanClipboard={props.onScanClipboard} />
+          onScanWindow={props.onScanWindow} onScanClipboard={props.onScanClipboard} onAcceptOcr={props.onAcceptOcr} />
         {props.shopOverlay && (
           <ShopTargetInlineBar
             variant="picker"

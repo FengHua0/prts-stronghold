@@ -7,7 +7,6 @@ import type { BattleReport } from './battleReportData';
 import type { DeckPoolOperator } from './combatTelemetry';
 import { computeOperatorOdds, getOperatorUpgradeNum } from './deckPoolMath';
 import {
-  buildDeckMatchKey,
   hasPersistedWishlist,
   readPersistedWishlist,
   seedWishlistFromShopTargets,
@@ -113,8 +112,12 @@ export interface ShopOverlayCardMarker {
   subtag: string;
 }
 
+export type ShopStage = 'no-battle' | 'disabled' | 'not-prep' | 'no-shelf' | 'no-hit' | 'filtered' | 'matched';
+
 export interface GameOverlayRenderPayload {
   matchKey: string;
+  shopStage?: ShopStage;
+  filteredCount?: number;
   active: boolean;
   shopMarkers: ShopOverlayCardMarker[];
   upgradeTargetLevel: number | null;
@@ -209,6 +212,10 @@ export type GameOverlayPrefsPatch = Partial<ShopOverlayPrefs> & Pick<Calibration
   };
 
 export interface GameOverlayBridgeState extends CalibrationState {
+  waitingForTarget?: boolean;
+  shopStage?: ShopStage;
+  filteredCount?: number;
+  drawn?: { left: number; shop: number };
   available: boolean;
   reason?: string;
   blockingReason?: GameOverlayBlockingReason;
@@ -259,7 +266,24 @@ export interface GameOverlayBridgeState extends CalibrationState {
   watcherError?: string;
 }
 
+export function describeOverlayLayers(state: GameOverlayBridgeState): string {
+  const left = !state.hasCompanionContent ? '左标暂无数据'
+    : !state.companionUiVisible ? '左标已避让'
+    : state.drawn?.left ? `左标已绘制 ${state.drawn.left} 行` : '左标等待绘制';
+  const shop = state.shopStage === 'disabled' ? '商店描框已关闭'
+    : state.shopStage === 'no-battle' ? '等待本局对战数据'
+    : state.shopStage === 'not-prep' ? '非备战阶段'
+    : state.shopStage === 'no-shelf' ? '等待本局货架'
+    : state.shopStage === 'no-hit' ? '货架暂无目标商品'
+    : state.shopStage === 'filtered' ? `禁选已过滤 ${state.filteredCount ?? 0} 张，其余商品未命中`
+    : !state.shopUiVisible ? '已命中目标，等待商店画面确认'
+    : state.drawn?.shop ? `商店已绘制 ${state.drawn.shop} 格` : '已命中目标，等待绘制';
+  if (state.pickTarget) return state.calibrationPending ? '等待游戏窗口稳定后开始校准' : '正在校准，请按提示取点';
+  return [left, shop, ...(state.avoidRects?.length ? ['已避让局部遮挡'] : [])].join(' · ');
+}
+
 export interface GameOverlayPayloadPush extends CalibrationState {
+  drawSeq?: number;
   payload: GameOverlayRenderPayload | null;
   viewport?: GameOverlayViewportState | null;
   clientSource?: OverlayClientSource;
@@ -275,6 +299,7 @@ export interface GameOverlayPayloadPush extends CalibrationState {
 }
 
 export interface GameOverlayBridge {
+  reportDraw?(receipt: { seq: number; left: number; shop: number }): Promise<boolean>;
   getState(): Promise<GameOverlayBridgeState>;
   updatePrefs(patch: GameOverlayPrefsPatch): Promise<GameOverlayBridgeState>;
   syncPayload(payload: GameOverlayRenderPayload | null): Promise<GameOverlayBridgeState>;
@@ -1764,6 +1789,28 @@ export function resolveCompRecommendedTier(
   return null;
 }
 
+/** Full 的界面已处理协议、补扫和人工增删，不能把移除项从战报合并回来。
+ * 未接管的字段和 Lite 沿用协议。不可解析的 ID、本人队伍 isBanned 仍是硬限制。 */
+export function effectiveShopBans(
+  report: Pick<BattleReport, 'bannedCovenants' | 'bannedOperators' | 'bannedCharIds'> | null | undefined,
+  covenants?: readonly string[],
+  operators?: readonly string[],
+  full = true,
+) {
+  const names = (raw: readonly string[] | undefined, selected?: readonly string[]) =>
+    [...new Set([...(full && selected !== undefined ? [] : raw ?? []), ...selected ?? []].filter(Boolean))];
+  const bannedCovenants = names(report?.bannedCovenants, covenants);
+  const bannedOperators = names(report?.bannedOperators, operators);
+  const active = new Set(bannedOperators.map(normalizeOperatorName));
+  const fromReport = new Set((report?.bannedOperators ?? []).map(normalizeOperatorName));
+  const bannedCharIds = (report?.bannedCharIds ?? []).filter(id => {
+    if (!full || operators === undefined) return true;
+    const name = normalizeOperatorName(resolveCatalogOperator(id)?.name ?? '');
+    return !name || !fromReport.has(name) || active.has(name);
+  });
+  return { bannedCovenants, bannedOperators, bannedCharIds };
+}
+
 export function isOperatorBlockedByBans(
   nameOrId: string,
   bannedCovSet: ReadonlySet<string>,
@@ -2430,7 +2477,8 @@ export interface BuildGameOverlayPayloadInput {
 
 export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): GameOverlayRenderPayload {
   const { report, live, prefs, targets } = input;
-  const matchKey = buildDeckMatchKey(report);
+  // The wishlist includes bans and mode. Drawing and slot history must survive both changing.
+  const matchKey = input.sessionKey || report?.continuity || String(report?.match ?? 'none');
   const uiScale = clampUiScalePercent(prefs.uiScale);
   const companionCalibration = normalizeCompanionCalibration({
     offsetX: prefs.companionOffsetX,
@@ -2450,7 +2498,7 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
   const slotCounts = getShopSlotCounts(report?.mode, liveShopLevel);
   const liveRound = report?.current ?? selfLineup?.round ?? 1;
   const goodsType = selfLineup?.goodsType ?? 0;
-  const refreshKey = `${input.sessionKey ?? ''}|${matchKey}|${selfSeat}|${liveRound}|${liveShopLevel}|${selfLineup?.refreshSeq ?? 0}|${goodsType}`;
+  const refreshKey = `${matchKey}|${selfSeat}|${liveRound}|${liveShopLevel}|${selfLineup?.refreshSeq ?? 0}|${goodsType}`;
   const prevObserved = maxObservedSlotsByRefresh.get(refreshKey) ?? 0;
   const effectiveTotalSlots = computeEffectiveTotalSlots(selfShopGoods, slotCounts, prevObserved);
 
@@ -2467,6 +2515,7 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
   if (!prefs.enabled || !report || !liveShelf) {
     return {
       matchKey,
+      shopStage: !prefs.enabled ? 'disabled' : !live || !report ? 'no-battle' : !isPrepPhase ? 'not-prep' : 'no-shelf',
       active: false,
       shopMarkers: [],
       upgradeTargetLevel: null,
@@ -2549,15 +2598,10 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
     if (norm) squadByName.set(norm, info);
   }
 
-  const bannedCovSet = new Set<string>([
-    ...(report.bannedCovenants ?? []),
-    ...(input.bannedCovenants ?? []),
-  ].filter(Boolean));
-  const bannedOpSet = new Set<string>(
-    [...report.bannedCharIds, ...report.bannedOperators, ...(input.bannedOperators ?? [])].flatMap(raw => {
-      const norm = normalizeOperatorName(raw);
-      return norm && norm !== raw ? [raw, norm] : [raw];
-    }).filter(Boolean),
+  const bans = effectiveShopBans(report, input.bannedCovenants, input.bannedOperators, input.productMode === 'full');
+  const bannedCovSet = new Set(bans.bannedCovenants);
+  const bannedOpSet = new Set(
+    [...bans.bannedCharIds, ...bans.bannedOperators].flatMap(raw => [raw, normalizeOperatorName(raw)]).filter(Boolean),
   );
   const selectedCovenants = (input.covenants ?? []).filter(c => Boolean(c) && !bannedCovSet.has(c));
   const covExcludedSet = new Set<string>(
@@ -2603,6 +2647,7 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
 
   const trackBadge = '拿牌';
   const shopMarkers: ShopOverlayCardMarker[] = [];
+  let filteredCount = 0;
 
   for (const { good, visualSlot } of visualGoods) {
     if (good.kind === 'equip') {
@@ -2663,7 +2708,10 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
     // Guard banned operators BEFORE target matching so manually banned operators in Freestyle/Lite are never highlighted
     const isBanned = Boolean(squadInfo?.isBanned)
       || isOperatorBlockedByBans(good.charId || good.name, bannedCovSet, bannedOpSet, opCovenants);
-    if (isBanned) continue;
+    if (isBanned) {
+      filteredCount++;
+      continue;
+    }
 
     const target = targets.find(t =>
       t.kind === 'operator'
@@ -2703,6 +2751,8 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
 
   return {
     matchKey,
+    shopStage: shopMarkers.length ? 'matched' : filteredCount ? 'filtered' : 'no-hit',
+    filteredCount,
     active: shopMarkers.length > 0,
     shopMarkers,
     upgradeTargetLevel,

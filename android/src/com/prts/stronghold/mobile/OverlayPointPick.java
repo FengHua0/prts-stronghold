@@ -13,7 +13,7 @@ final class OverlayPointPick {
     final boolean pulledBack;
     private int count;
     private float x1, y1;
-    private boolean first, failed;
+    private boolean first, failed, countSelected;
     private String error = "";
     private AndroidOverlayGeometry.OverlayCalibration preview;
 
@@ -40,13 +40,31 @@ final class OverlayPointPick {
         if (!error.isEmpty()) return error;
         if (!first && preview != null) return "已套准，可重新点选";
         return left ? (first ? "2/2 · 点最下方头像中心" : "1/2 · 点最上方头像中心")
-                : (first ? "2/2 · 点卡槽" + count + "右下角" : "1/2 · 点卡槽1左上角");
+                : (first ? "2/2 · 点最右侧卡槽" + count + "右下角，靠近底边可稍往上"
+                        : "1/2 · 点最左侧卡槽1左上角，空位也算，不含升级");
     }
     void retry() { first = false; }
     void cycleCount() {
+        countSelected = true;
         count = count == (left ? 4 : 6) ? (left ? 2 : 4) : count + 1;
         if (edited()) reject("数量已变");
         else retry();
+    }
+
+    boolean acceptsShopCount(int measured) {
+        return countSelected || measured == count || (measured == 0 && edited());
+    }
+
+    // Leave the top portrait reachable even on short landscape displays.
+    static AndroidOverlayGeometry.RectInt toolbarBounds(OverlayCalibrationState.Screen screen,
+            AndroidOverlayGeometry.RectInt portrait) {
+        int gap = Math.round(4 * screen.density);
+        int left = Math.max(screen.left, portrait.x + portrait.width) + gap;
+        int right = screen.w - screen.right - gap;
+        int width = Math.max(1, Math.min(Math.round(448 * screen.density), right - left));
+        int x = Math.max(left, (screen.left + screen.w - screen.right - width) / 2);
+        return new AndroidOverlayGeometry.RectInt(x, Math.max(screen.top + gap, Math.round(12 * screen.density)),
+                width, Math.round(54 * screen.density));
     }
 
     private AndroidOverlayGeometry.RectInt rect(boolean last, AndroidOverlayGeometry.OverlayCalibration cal) {

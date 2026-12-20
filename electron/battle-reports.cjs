@@ -208,6 +208,7 @@ function buildReportStructuralSignature(report, status) {
     reportEnded(report),
     bc.mode_id ?? null,
     bc.stage_id ?? report.stage_id ?? null,
+    bc.bans_confirmed ?? null,
     bc.banned_bonds || null,
     bc.banned_operators || null,
     bc.raw_banned_units || null,
@@ -229,6 +230,46 @@ function buildReportStructuralSignature(report, status) {
     Array.isArray(report.prep_trace) ? report.prep_trace.length : 0,
     report.prep_trace_truncated ? 1 : 0,
   ]);
+}
+
+// One draw session for the shop and the left rail. A roster arriving late,
+// a provisional match becoming numbered or a change of mode is not a new game.
+function createOverlaySessionTracker() {
+  let serial = 0;
+  let current = null;
+  let staleReport = null;
+  return (feed, target) => {
+    if (feed.report !== staleReport) staleReport = null;
+    if (!feed.report || staleReport || feed.reportEnded || feed.status !== 'listening') {
+      current = null;
+      return '';
+    }
+    const capture = feed.report.capture || {};
+    const match = Number(capture.match) > 0 ? String(capture.match) : '';
+    const continuity = capture.continuity || '';
+    const client = feed.clientSource !== 'none' ? feed.clientSource : '';
+    const binding = target ? [target.pid, target.hwnd].join('/') : '';
+    const different = (a, b) => a && b && a !== b;
+    const switched = current && (different(client, current.client) || different(binding, current.binding));
+    // Source notifications reuse the last report. A different game window
+    // must wait for a fresh worker snapshot before either layer can draw.
+    if (switched && current.report === feed.report) {
+      staleReport = feed.report;
+      current = null;
+      return '';
+    }
+    const changed = !current || switched
+      || (continuity && current.continuity ? continuity !== current.continuity
+        : feed.reportRun !== current.run || different(match, current.match));
+    if (changed) current = { key: 'overlay-' + ++serial };
+    current.report = feed.report;
+    current.run = feed.reportRun;
+    if (match) current.match = match;
+    if (continuity) current.continuity = continuity;
+    if (client) current.client = client;
+    if (binding) current.binding = binding;
+    return current.key;
+  };
 }
 
 function installBattleReports({
@@ -258,6 +299,10 @@ function installBattleReports({
   const spawnWorker = spawnFn || spawn;
   const checkNpcap = typeof hasNpcapFn === 'function' ? hasNpcapFn : hasNpcap;
   const launchNpcapInstaller = typeof runNpcapInstallerFn === 'function' ? runNpcapInstallerFn : runNpcapInstaller;
+  // Process/window handles stay on the worker-to-main path. Never attach them
+  // to renderer state, archived reports, LAN payloads or diagnostics.
+  let windowTarget = null;
+  const getOverlaySession = createOverlaySessionTracker();
   let state = {
     status: 'starting',
     report: null,
@@ -397,11 +442,13 @@ function installBattleReports({
 
   function publish(patch) {
     state = { ...state, ...patch };
+    if (state.clientSource === 'none') windowTarget = null;
     // A source/status change during worker restart must not reopen a retained report.
     if ('report' in patch) state.reportEnded = Boolean(pendingLeave) || reportEnded(state.report);
+    state.overlaySession = getOverlaySession(state, windowTarget);
     if (!mainWindow.isDestroyed()) mainWindow.webContents.send('battle-reports-state', state);
     if (typeof onPublish === 'function') {
-      try { onPublish(state); } catch {}
+      try { onPublish(state, windowTarget); } catch {}
     }
     return state;
   }
@@ -678,7 +725,16 @@ function installBattleReports({
           });
         } else if (message?.kind === 'source') {
           const parsedSource = parseSourceMessage(message, screenApi);
-          if (parsedSource) publish(parsedSource);
+          if (parsedSource) {
+            // Publish any buffered snapshot against its original window.
+            flushTelemetryCoalesce();
+            const hint = message.windowTarget;
+            const valid = Number.isSafeInteger(hint?.pid) && hint.pid > 0 && hint.pid <= 0xffffffff;
+            const pc = parsedSource.clientSource === 'pc';
+            windowTarget = valid && (pc || (Number.isSafeInteger(hint.hwnd) && hint.hwnd > 0))
+              ? { pid: hint.pid, hwnd: pc ? 0 : hint.hwnd } : null;
+            publish(parsedSource);
+          }
         } else if (message?.kind === 'report'
           && (message.report === null || (message.report?.rounds && message.report?.capture))) {
           const ended = message.reportEnded === true;
@@ -924,6 +980,7 @@ function installBattleReports({
 }
 
 module.exports = {
+  createOverlaySessionTracker,
   DEFAULT_TELEMETRY_COALESCE_MS,
   buildReportStructuralSignature,
   installBattleReports,

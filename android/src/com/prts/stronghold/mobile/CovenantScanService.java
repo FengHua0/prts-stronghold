@@ -112,6 +112,7 @@ public class CovenantScanService extends Service {
     private int previousMask = -1;
     private long fastUntil;
     private long lastDetailProbeMs = 0L;
+    private long lastOptionalCheckMs;
 
     private final Runnable covenantTimeout = () -> {
         if (!finished && "covenant".equals(activeMode)) {
@@ -451,7 +452,13 @@ public class CovenantScanService extends Service {
         return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888);
     }
 
-    private void probeBoardHudFromImage(Image frame, long now, long generation) {
+    // The optional fit reuses an authorised round frame. It cannot start a
+    // projection, activate a visibility gate, or run while selecting the OCR area.
+    static boolean optionalFitDue(String mode, boolean scanning, boolean appVisible, long elapsedMs) {
+        return "round".equals(mode) && scanning && !appVisible && elapsedMs >= 300L;
+    }
+
+    private void probeBoardHudFromImage(Image frame, long now, long generation, boolean monitorVisibility) {
         if (!captureVisible || finished || generation != OverlayService.currentFitGeneration()) return;
         if (lastFitGeneration != generation) {
             boardHudProbe.reset();
@@ -464,7 +471,6 @@ public class CovenantScanService extends Service {
             boardHudProbe.reset();
             lastDetailProbeGeneration = detailGen;
         }
-        boolean monitorVisibility = OverlayService.shouldMonitorVisualVisibility();
         boolean monitorInset = OverlayService.shouldAutoDetectHorizontalInsets();
         boolean monitorShelf = OverlayService.shouldProbeShelf();
         if (!monitorInset) insetStabilizer.reset();
@@ -473,6 +479,7 @@ public class CovenantScanService extends Service {
             return;
         }
         OverlayVisibilityRules rules = OverlayVisibilityRules.loadActive(this);
+        if (!rules.enabled) return;
         OverlayTextures textures = rules.textures;
         long interval = textures == OverlayTextures.EMPTY ? rules.probeIntervalMs
                 : now < fastUntil ? textures.fastMs : textures.steadyMs;
@@ -496,7 +503,7 @@ public class CovenantScanService extends Service {
                 // Projection resize can trail the display rotation. Never commit that frame.
                 insetStabilizer.reset();
                 boardHudProbe.reset();
-                OverlayService.onUnmappableProjection(generation);
+                if (monitorVisibility) OverlayService.onUnmappableProjection(generation);
                 return;
             }
             int insetX = OverlayService.currentGameLeftInset(w, h);
@@ -506,12 +513,15 @@ public class CovenantScanService extends Service {
             boolean exitBlocked = OverlayService.isRibbonDockedLeft();
             boolean rightClockBlocked = OverlayService.isRibbonDockedRight();
             int expectedUiScale = OverlayService.currentExpectedUiScalePct();
+            int slots = OverlayService.currentShopSlots();
 
             OverlayFrameVisibility.FrameVerdict verdict = OverlayFrameVisibility.evaluateRgbaFrame(
                 buf, limit, w, h, rowStride, pixelStride,
                 insetX, rightInsetX, cutLeft, cutRight,
-                exitBlocked, rightClockBlocked, expectedUiScale, rules
+                exitBlocked, rightClockBlocked, expectedUiScale, slots, rules
             );
+            if (finished || !captureVisible || !"round".equals(activeMode) || generation != OverlayService.currentFitGeneration()
+                    || (!monitorVisibility && !RoundScanState.is("scanning"))) return;
             int mask = (verdict.leftAllowed ? 1 : 0) | (verdict.shopAllowed ? 2 : 0) | (verdict.globalVeto ? 4 : 0);
             if (mask != previousMask) fastUntil = now + textures.burstMs;
             previousMask = mask;
@@ -527,7 +537,7 @@ public class CovenantScanService extends Service {
                 return;
             }
             AndroidOverlayGeometry.HorizontalInsets board = verdict.boardAnchor;
-            if (board == null && verdict.leftAllowed && (monitorInset || monitorShelf)) {
+            if (board == null && verdict.leftAllowed && monitorInset) {
                 board = AndroidOverlayGeometry.detectHorizontalUiInsets(
                     buf, limit, w, h, rowStride, pixelStride, cutLeft, cutRight, exitBlocked
                 );
@@ -537,12 +547,12 @@ public class CovenantScanService extends Service {
             } else {
                 OverlayService.applyBoardFit(generation, w, h, insetStabilizer.update(w, h, board), now);
             }
-            if (monitorShelf) {
+            if (monitorShelf && slots != 0) {
                 AndroidOverlayGeometry.ShopProbe probe = new AndroidOverlayGeometry.ShopProbe();
                 probe.controls = verdict.shopControlsPresent && verdict.shopAllowed;
                 probe.alignedPrices = verdict.shopAlignedPrices;
                 probe.anchor = verdict.shopAnchor;
-                OverlayService.applyShopProbe(generation, w, h, probe, verdict.leftAllowed, !verdict.shopAllowed && !verdict.leftAllowed, now);
+                OverlayService.applyShopProbe(generation, w, h, slots, probe, verdict.leftAllowed, !verdict.shopAllowed && !verdict.leftAllowed, now);
             }
         } catch (RuntimeException ignored) {
             insetStabilizer.freeze();
@@ -587,8 +597,13 @@ public class CovenantScanService extends Service {
             if (frame == null || reader != source || !captureVisible) return;
             long now = SystemClock.elapsedRealtime();
             lastReceived = now;
-            if ("round".equals(mode) && OverlayService.shouldMonitorVisualVisibility()) {
-                probeBoardHudFromImage(frame, now, generation);
+            if ("round".equals(mode)) {
+                boolean monitorVisibility = OverlayService.shouldMonitorVisualVisibility();
+                if (monitorVisibility || optionalFitDue(mode, RoundScanState.is("scanning"),
+                        MainActivity.isVisible(), now - lastOptionalCheckMs)) {
+                    if (!monitorVisibility) lastOptionalCheckMs = now;
+                    probeBoardHudFromImage(frame, now, generation, monitorVisibility);
+                }
             }
             if (busy) return;
             long minInterval = "round".equals(mode) ? 900 : 260;

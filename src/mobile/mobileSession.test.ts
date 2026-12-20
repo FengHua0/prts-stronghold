@@ -165,6 +165,33 @@ test('本机 VPN 抓包自动同步 26 项 Ban 选、回合推进与新局自动
   assert.deepEqual({}, session.rounds);
 });
 
+test('局内误扫不清阵容，明确零可替换旧禁选，缺字段与本局人工增删仍保留', () => {
+  const cid = META_COMPS[0].id;
+  const packet = { type: 'applyCaptureSync' as const, matchSerial: 4, round: 3, bansConfirmed: true,
+    bannedCovenants: ['阿戈尔', '炎'], bannedOperators: ['灰喉', '卡达'] };
+  let state = mobileReducer(emptySession(), packet);
+  state = mobileReducer(state, { type: 'choose', id: cid });
+  const scan = { id: 'misclick', status: 'ready' as const, message: '', complete: true,
+    bannedCovenants: ['炎', '坚守', '不屈'], seenCovenants: COVENANT_NAMES, missingCovenants: [] };
+  state = mobileReducer(state, { type: 'applyScan', capture: 'confirmed', scan });
+  assert.equal(state.compId, cid);
+  assert.equal(state.rounds[cid], 3);
+  assert.deepEqual(state.bans.bannedCovenants, packet.bannedCovenants);
+  state = mobileReducer(state, { type: 'ban', group: 'bannedOperators', name: '灰喉' });
+  state = mobileReducer(state, { type: 'ban', group: 'bannedOperators', name: '空弦' });
+  state = mobileReducer(state, { type: 'ban', group: 'bannedCovenants', name: '炎' });
+  state = mobileReducer(restoreSession(JSON.stringify(state)), { ...packet, round: 4 });
+  assert.deepEqual(state.bans, { bannedCovenants: ['阿戈尔'], bannedOperators: ['卡达', '空弦'] });
+  state = mobileReducer(state, { ...packet, bannedOperators: undefined });
+  assert.deepEqual(state.bans.bannedOperators, ['卡达', '空弦']);
+  state = mobileReducer(state, { ...packet, bannedCovenants: [], bannedOperators: [] });
+  assert.deepEqual(state.bans, { bannedCovenants: [], bannedOperators: ['空弦'] });
+  state = mobileReducer(state, { ...packet, matchSerial: 5 });
+  assert.deepEqual(state.bans.bannedOperators, packet.bannedOperators);
+  assert.deepEqual(state.bans.bannedCovenants, packet.bannedCovenants);
+  assert.equal(state.compId, null);
+});
+
 test('重置只清当前阵容和本套打卡，局内保留两类 Ban 与回合，局外不再应用旧 OCR', () => {
   const a = META_COMPS[0].id, b = META_COMPS[1].id;
   const scan = {
@@ -877,6 +904,27 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
     assert.doesNotMatch(html, /重置阵容|上局已结束|准备新局/);
   }
   assert.match(normalGuideHtml, /打开终端菜单/);
+});
+
+test('Android 两版发送本局自选、单张排除与显式禁选，静态盟约不能先行删掉动态卡', async () => {
+  const { buildAndroidShopTargetsPayload } = await import('./MobileShopTargetSheet');
+  const { createEmptyShopTargetUserState } = await import('../desktop/shopTargetStore');
+  for (const productMode of ['full', 'telemetry'] as const) {
+    const userState = createEmptyShopTargetUserState();
+    userState.covenants = ['精准', '炎'];
+    userState.covenantExcludedIds = ['char_193_frostl'];
+    userState.customEntries = [{ id: 'char_143_ghost', kind: 'operator', name: '幽灵鲨', tier: 3, mode: 'key' }];
+    const payload = buildAndroidShopTargetsPayload({
+      productMode, userState, round: 3, matchSerial: 8, enabled: true,
+      bannedCovenants: ['阿戈尔', '炎', '坚守', '不屈'], bannedOperators: ['卡达'],
+    });
+    assert.deepEqual(payload.coreNames, ['幽灵鲨']);
+    assert.deepEqual(payload.liveRules, {
+      matchSerial: 8, selected: ['精准', '炎'], excluded: ['char_193_frostl'],
+      bannedCovenants: ['阿戈尔', '炎', '坚守', '不屈'], bannedOperators: ['卡达'],
+    });
+    assert.ok(payload.bannedNames.includes('卡达'));
+  }
 });
 
 test('resolveCompScoreTier 与 buildAndroidShopTargetsPayload 校验', async () => {

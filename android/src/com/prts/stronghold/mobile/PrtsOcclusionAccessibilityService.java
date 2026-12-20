@@ -45,7 +45,7 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
         node = null;
     }
 
-    private int probe(Bitmap source, int left, int right, int cutL, int cutR, boolean exit, boolean clock, int scale) {
+    private int probe(Bitmap source, int left, int right, int cutL, int cutR, boolean exit, boolean clock, int scale, int slots) {
         int w = source.getWidth(), h = source.getHeight();
         float ratio = Math.min(1f, 960f / Math.max(w, h));
         int width = Math.round(w * ratio), height = Math.round(h * ratio);
@@ -72,7 +72,7 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
                 if (rgba.getPixelStride() != 4) return OverlayOcclusion.UNKNOWN;
                 return OverlayFrameVisibility.occlusion(rgba.getBuffer(), width, height, rgba.getRowStride(),
                     Math.round(left*ratio), Math.round(right*ratio), Math.round(cutL*ratio), Math.round(cutR*ratio),
-                    exit, clock, scale, OverlayVisibilityRules.loadActive(this));
+                    exit, clock, scale, slots, OverlayVisibilityRules.loadActive(this));
             }
         } finally { node.discardDisplayList(); }
     }
@@ -249,6 +249,7 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
         int cutL = OverlayService.captureCutout(w, false), cutR = OverlayService.captureCutout(w, true);
         boolean exit = OverlayService.isRibbonDockedLeft(), clock = OverlayService.isRibbonDockedRight();
         int scale = OverlayService.currentExpectedUiScalePct();
+        int slots = OverlayService.currentShopSlots();
         try {
             takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
                 @Override public void onFailure(int code) {
@@ -268,14 +269,15 @@ public final class PrtsOcclusionAccessibilityService extends AccessibilityServic
                             if (epoch != ticket || owned.getWidth() != w || owned.getHeight() != h) return;
                             hardware = Bitmap.wrapHardwareBuffer(owned, result.getColorSpace());
                             if (hardware == null) return;
-                            vote = probe(hardware, left, right, cutL, cutR, exit, clock, scale);
+                            vote = probe(hardware, left, right, cutL, cutR, exit, clock, scale, slots);
                         } catch (RuntimeException | OutOfMemoryError error) {
                             Log.w(TAG, "Screenshot conversion unavailable");
                             releaseTarget();
                         } finally {
                             if (hardware != null) hardware.recycle();
                             final int outcome = vote;
-                            main.post(() -> complete(ticket, outcome, false));
+                            main.post(() -> complete(ticket, slots == OverlayService.currentShopSlots()
+                                    ? outcome : OverlayOcclusion.UNKNOWN, false));
                         }
                     });
                 }

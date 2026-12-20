@@ -247,6 +247,158 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.resetMatch();
     }
 
+    private static void testOwnShopRoster() throws Exception {
+        // Seat 2 bans a card that seat 1 is free to buy. Decode through the real 300 reader.
+        ByteArrayOutputStream frame = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(frame);
+        for (String text : Arrays.asList("mode_multi_hard", "synthetic", "", "")) writeStr(out, text);
+        out.writeInt(3302); out.writeByte(1); out.writeShort(0); out.writeShort(2);
+        for (int seat = 2; seat >= 1; seat--) {
+            writeStr(out, ""); out.writeByte(seat); out.writeShort(0); writeStr(out, "");
+            writeStr(out, "test"); out.write(new byte[20]);
+            out.writeShort(seat == 2 ? 1 : 0);
+            if (seat == 2) { writeStr(out, "yanShip"); out.writeShort(1); out.writeShort(9201); }
+        }
+        byte[] bytes = frame.toByteArray();
+        StrongholdWireDecoder.Event roster = StrongholdWireDecoder.decodeSafe(1, 300, bytes, 0, bytes.length);
+        check(roster.ownBansReceived && roster.bannedUnits.isEmpty() && roster.bannedUnitBonds.isEmpty(), "own empty ban row wins");
+        StrongholdWireDecoder.Event truncated = StrongholdWireDecoder.decodeSafe(1, 300, bytes, 0, bytes.length - 1);
+        check(!truncated.ownBansReceived && truncated.bannedUnits.isEmpty(), "truncated own row stays unknown");
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.setStatus(true, "running", "");
+        BattleCaptureState.accept(truncated);
+        check(!snapshot().getBoolean("bansConfirmed"), "missing bans are not an authoritative zero");
+        StrongholdEnemyCatalog.registerCatalogForTest(9201, "chess_demo_a", "char_demo");
+        StrongholdEnemyCatalog.registerOperatorCovenantsForTest(9201, "测试卡", Collections.singletonList("阿戈尔"));
+        roster.round = 1; roster.phase = "prep";
+        roster.shopGoodsBySeat.put(1, Collections.singletonList(new int[]{0, 3, 9201, 0}));
+        StrongholdWireDecoder.SquadSlot alternate = new StrongholdWireDecoder.SquadSlot(
+                "chess_demo_a", "char_demo", "", "", "", "", 0, 1, 1, Collections.singletonList("preciShip"), false);
+        roster.squadSlotsBySeat.put(2, Collections.singletonList(alternate));
+        BattleCaptureState.accept(roster);
+        BattleCaptureState.TelemetrySnapshot snap = BattleCaptureState.buildTelemetrySnapshot();
+        check(snap.banCount == 0 && snap.selfShopGoods.get(0).covenants.equals(Collections.singletonList("阿戈尔")),
+                "static fallback does not borrow another seat's squad");
+        roster.shopGoodsBySeat.clear();
+        roster.squadSlotsBySeat.put(1, Collections.singletonList(alternate));
+        BattleCaptureState.accept(roster);
+        snap = BattleCaptureState.buildTelemetrySnapshot();
+        check(snap.selfShopGoods.get(0).covenants.equals(Collections.singletonList("精准")), "late self roster updates this shelf");
+        java.util.Set<String> empty = Collections.emptySet(), card = Collections.singleton("测试卡");
+        JSONObject config = new JSONObject().put("matchSerial", snap.matchId).put("selected", new JSONArray().put("精准"))
+                .put("bannedCovenants", new JSONArray().put("阿戈尔"));
+        check("凑盟约".equals(OverlayService.computeShopHighlights(snap, empty, empty, empty, empty, empty, true, true, true,
+                card, new OverlayService.ShopRules(config)).get(5)), "dynamic covenant overrides stale static ban");
+        config.put("selected", new JSONArray().put("阿戈尔"));
+        check(OverlayService.computeShopHighlights(snap, empty, empty, empty, empty, card, true, true, true,
+                empty, new OverlayService.ShopRules(config)).isEmpty(), "old bond cannot match");
+        config.put("selected", new JSONArray().put("精准")).put("excluded", new JSONArray().put("char_demo"));
+        check(OverlayService.computeShopHighlights(snap, empty, empty, empty, empty, card, true, true, true,
+                empty, new OverlayService.ShopRules(config)).isEmpty(), "per-card exclusion");
+        check(OverlayService.computeShopHighlights(snap, card, empty, empty, empty, card, true, true, true,
+                empty, new OverlayService.ShopRules(config)).size() == 1, "exclusion is only for covenant matching");
+        config.put("bannedOperators", new JSONArray().put("测试卡"));
+        check(OverlayService.computeShopHighlights(snap, card, empty, empty, empty, card, true, true, true,
+                empty, new OverlayService.ShopRules(config)).isEmpty(), "explicit ban precedes manual selection");
+        config.put("matchSerial", snap.matchId + 1);
+        check(OverlayService.computeShopHighlights(snap, card, empty, empty, empty, card, true, true, true,
+                card, new OverlayService.ShopRules(config)).size() == 1, "stale ban cannot cross matches");
+        roster.squadSlotsBySeat.put(1, Collections.singletonList(new StrongholdWireDecoder.SquadSlot(
+                "chess_demo_a", "char_demo", "", "", "", "", 0, 1, 1, Collections.singletonList("preciShip"), true)));
+        BattleCaptureState.accept(roster);
+        check(OverlayService.computeShopHighlights(BattleCaptureState.buildTelemetrySnapshot(), card, empty, empty, empty,
+                card, true, true, true, empty, new OverlayService.ShopRules(config)).isEmpty(), "unavailable card is never painted");
+        StrongholdWireDecoder.SquadSlot wrongTier = new StrongholdWireDecoder.SquadSlot(
+                "chess_other_tier_a", "char_demo", "", "", "", "", 0, 1, 1, Collections.singletonList("yanShip"), true);
+        for (List<StrongholdWireDecoder.SquadSlot> rows : Arrays.asList(
+                Arrays.asList(wrongTier, alternate), Arrays.asList(alternate, wrongTier))) {
+            roster.squadSlotsBySeat.put(1, rows);
+            BattleCaptureState.accept(roster);
+            BattleCaptureState.ShopGoodSnapshot current = BattleCaptureState.buildTelemetrySnapshot().selfShopGoods.get(0);
+            check(!current.unavailable && current.covenants.equals(Collections.singletonList("精准")),
+                    "chess ID takes precedence over another tier of the same operator, independent of order");
+        }
+        StrongholdWireDecoder.SquadSlot sameTier = new StrongholdWireDecoder.SquadSlot(
+                "chess_demo_b", "char_demo", "", "", "", "", 0, 1, 1, Collections.singletonList("preciShip"), false);
+        roster.squadSlotsBySeat.put(1, Arrays.asList(wrongTier, sameTier));
+        BattleCaptureState.accept(roster);
+        check(!BattleCaptureState.buildTelemetrySnapshot().selfShopGoods.get(0).unavailable,
+                "the alternate grade of this tier still beats another tier");
+        StrongholdWireDecoder.Event cleared = StrongholdWireDecoder.decodeSafe(1, 300, bytes, 0, bytes.length);
+        cleared.phase = "prep"; cleared.round = 1;
+        BattleCaptureState.accept(cleared);
+        check(BattleCaptureState.buildTelemetrySnapshot().selfShopGoods.get(0).covenants.equals(Collections.singletonList("阿戈尔")),
+                "a complete empty squad removes the old roster and returns to static data");
+
+        roster.squadSlotsBySeat.clear();
+        roster.bannedUnits.put("yanShip", Collections.singletonList(9201));
+        roster.bannedUnitBonds.add("yanShip");
+        BattleCaptureState.accept(roster);
+        BattleCaptureState.TelemetrySnapshot before = BattleCaptureState.buildTelemetrySnapshot();
+        check(before.selfShopGoods.get(0).unavailable && before.bannedCovenants.contains("炎"), "own nonempty ban row");
+        truncated.phase = "prep"; truncated.round = 1;
+        BattleCaptureState.accept(truncated);
+        check(BattleCaptureState.buildTelemetrySnapshot().selfShopGoods.get(0).unavailable,
+                "a truncated own ban row does not replace previously confirmed bans");
+        BattleCaptureState.accept(cleared);
+        snap = BattleCaptureState.buildTelemetrySnapshot();
+        check(snap.banCount == 0 && snap.bannedCovenants.isEmpty() && !snap.selfShopGoods.get(0).unavailable
+                && snapshot().getJSONArray("bannedOperators").length() == 0 && before.bannedCovenants.contains("炎"),
+                "explicit own zero removes previous private bans without mutating older snapshots");
+        BattleCaptureState.accept(roster);
+        StrongholdWireDecoder.Event nextSeat = new StrongholdWireDecoder.Event("phase");
+        nextSeat.messageId = 300; nextSeat.selfUid = 2; nextSeat.round = 1; nextSeat.phase = "prep"; nextSeat.stageSeed = 3302;
+        nextSeat.shopGoodsBySeat.put(2, Collections.singletonList(new int[]{0, 3, 9201, 0}));
+        BattleCaptureState.accept(nextSeat);
+        snap = BattleCaptureState.buildTelemetrySnapshot();
+        check(snap.selfSeat == 2 && snap.banCount == -1 && !snap.selfShopGoods.get(0).unavailable
+                && snapshot().getJSONArray("rawBannedUnits").length() == 0, "seat change discards the last seat's private data");
+        nextSeat.ownBansReceived = true;
+        nextSeat.bannedBonds.add("egirShip");
+        BattleCaptureState.accept(nextSeat);
+        snap = BattleCaptureState.buildTelemetrySnapshot();
+        check(snap.bannedCovenants.contains("阿戈尔") && snap.standby().bannedCovenants.isEmpty(),
+                "only live telemetry carries the captured covenant bans");
+        config = new JSONObject().put("matchSerial", 0);
+        check(OverlayService.computeShopHighlights(snap, card, empty, empty, empty, empty, false, false, true,
+                empty, new OverlayService.ShopRules(config)).isEmpty(), "collapsed drawer uses native bans before its next poll");
+        check(OverlayService.computeShopHighlights(snap, card, empty, empty, empty, empty, false, false, true,
+                empty).isEmpty(), "no rules yet still respects captured covenant bans");
+        config.put("matchSerial", snap.matchId);
+        check(OverlayService.computeShopHighlights(snap, card, empty, empty, empty, empty, false, false, true,
+                empty, new OverlayService.ShopRules(config)).size() == 1, "same-match manual correction takes priority");
+        BattleCaptureState.setStatus(false, "idle", "");
+        BattleCaptureState.setStatus(true, "running", "");
+        BattleCaptureState.accept(nextSeat, false);
+        nextSeat.shopGoodsBySeat.clear();
+        BattleCaptureState.accept(nextSeat);
+        BattleCaptureState.onCatalogReloaded();
+        check(BattleCaptureState.buildTelemetrySnapshot().selfShopGoods.equals(snap.selfShopGoods),
+                "tail packets, roster and dictionary refresh cannot revive a pre-restart shelf");
+        nextSeat.shopGoodsBySeat.put(2, Collections.singletonList(new int[]{0, 3, 9201, 0}));
+        BattleCaptureState.accept(nextSeat);
+        check(!BattleCaptureState.buildTelemetrySnapshot().selfShopGoods.equals(snap.selfShopGoods), "fresh shelf resumes after restart");
+        // Real DIY catalog entries have neither a static name nor a char ID.
+        StrongholdEnemyCatalog.loadStrongholdCatalogJson("{\"operators\":{\"char_9300_demo\":\"自选测试\"},\"chess_by_id\":{"
+                + "\"9300\":{\"chess_id\":\"chess_char_5_diy1_a\"},\"9301\":{\"chess_id\":\"chess_char_5_diy1_b\"}}}");
+        StrongholdWireDecoder.SquadSlot diy = new StrongholdWireDecoder.SquadSlot("chess_char_5_diy1_a", "char_9300_demo",
+                "", "", "", "", 0, 1, 1, Collections.singletonList("preciShip"), false);
+        nextSeat.squadSlotsBySeat.put(1, Collections.singletonList(diy));
+        nextSeat.shopGoodsBySeat.put(2, Collections.singletonList(new int[]{0, 3, 9300, 0}));
+        nextSeat.pieceIds.put(2, Collections.singletonMap(51, 9301));
+        BattleCaptureState.accept(nextSeat);
+        snap = BattleCaptureState.buildTelemetrySnapshot();
+        check(snap.selfShopGoods.get(0).charId.isEmpty() && snap.selfGoldenNames.isEmpty(),
+                "a teammate cannot supply the DIY identity for either the local shelf or the local golden count");
+        nextSeat.squadSlotsBySeat.put(2, Collections.singletonList(diy));
+        nextSeat.shopGoodsBySeat.clear();
+        BattleCaptureState.accept(nextSeat);
+        snap = BattleCaptureState.buildTelemetrySnapshot();
+        check(snap.selfShopGoods.get(0).covenants.equals(Collections.singletonList("精准"))
+                && snap.selfGoldenNames.contains("自选测试"), "late own DIY row resolves both normal and golden pieces");
+        BattleCaptureState.resetMatch();
+    }
+
     private static void testShopSnapshotDelivery() throws Exception {
         // JVM 的 android.jar 不运行主线程；核实真实入口在节流前已接收该帧，不能只检查手动取出的快照。
         java.lang.reflect.Field frames = OverlayService.class.getDeclaredField("frames");
@@ -605,6 +757,7 @@ public final class VpnCodecAndWireTest {
     public static void main(String[] args) throws Exception {
         testSelfShopTelemetry();
         testShopSnapshotDelivery();
+        testOwnShopRoster();
         testOverlayMatchExit();
         testFlyingWaveAlert();
         testCaptureRestart();
@@ -1437,8 +1590,22 @@ public final class VpnCodecAndWireTest {
         check(snapshot().getJSONArray("bannedOperators").length() == 1, "empty team does not clear bans");
         BattleCaptureState.accept(singleFrame(1, buildFrame300(77, new String[]{"swiftShip"},3,1,null,0,0)));
         check(snapshot().getInt("matchSerial") == serial, "300 adopts team serial");
+        check(snapshot().getJSONArray("bannedOperators").getString(0).equals("砾"), "empty private row preserves team units");
+        StrongholdWireDecoder.Event own = singleFrame(1, buildFrame300(77, new String[0],3,1,null,0,0));
+        own.bannedUnits.put("yanShip", Collections.singletonList(9201)); own.bannedUnitBonds.add("yanShip");
+        BattleCaptureState.accept(own);
+        check(snapshot().getJSONArray("banned_bonds").getString(0).equals("yanShip")
+                && snapshot().getJSONArray("rawBannedUnits").getJSONObject(0).getJSONArray("chess_identifiers").getInt(0) == 9201,
+                "private row takes priority over the shared team fallback");
+        BattleCaptureState.accept(singleFrame(1, buildFrame300(77, new String[0],3,1,null,0,0)));
+        check(snapshot().getJSONArray("bannedOperators").getString(0).equals("砾")
+                && snapshot().getJSONArray("banned_bonds").getString(0).equals("swiftShip"), "explicit private zero restores this match's 802 only");
         BattleCaptureState.accept(team);
         check(snapshot().getInt("matchSerial") == serial+1 && snapshot().getInt("round") == 0, "subsequent team opens next match");
+        BattleCaptureState.accept(singleFrame(1, buildFrame300(78, new String[0],3,1,null,0,0)));
+        BattleCaptureState.accept(singleFrame(1, buildFrame300(79, new String[0],3,1,null,0,0)));
+        check(snapshot().getJSONArray("rawBannedUnits").length() == 0 && snapshot().getJSONArray("banned_bonds").length() == 0,
+                "a new seed cannot inherit any previous 802 fallback");
     }
 
     private static void testPrepReminder() throws Exception {

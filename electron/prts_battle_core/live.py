@@ -88,6 +88,8 @@ def serve() -> None:
             "client": payload.get("client", "none"),
             "mumuWindow": payload.get("mumuWindow"),
         }
+        if payload.get("windowTarget"):
+            event["windowTarget"] = payload["windowTarget"]
         if event != last_source:
             print_event(event)
             last_source = event
@@ -181,7 +183,8 @@ def collect_reports(results, stopped: Event, status, *, inspector: PcBattleInspe
                                      (model.defeated_boss_rounds and model.expected_boss_rounds()[-1] in model.defeated_boss_rounds))
         progress = (conn.generation, conn.closed, conn.serial, conn.player, model.current_round, is_terminal_for_trace,
                     conn.last_phase, conn.provisional_phase, conn.last_state, len(model.rounds), model.banned_bonds,
-                    banned_units_sig, tuple(sorted(model.shop_levels.items())), tuple(sorted(model.streaks.items())),
+                    banned_units_sig, conn.player in model.ban_roster_seats,
+                    tuple(sorted(model.shop_levels.items())), tuple(sorted(model.streaks.items())),
                     len(active.realtime_self_escapes) if active else 0,
                     len(active.realtime_help_escapes) if active else 0, bool(active and active.boss_ended),
                     tuple(sorted(model.defeated_boss_rounds)), len(model.broadcast_milestones),

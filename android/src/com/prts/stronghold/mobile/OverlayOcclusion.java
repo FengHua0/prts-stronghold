@@ -13,6 +13,7 @@ final class OverlayOcclusion {
     // 高位只描述本次证据，不能进入 hidden / pending 或参与清位投票。
     private static final int HARD = 4;
     static final int HARD_LEFT = HARD | LEFT, HARD_BOTH = HARD | BOTH;
+    static final int WEAK_SHOP = 8 | SHOP;
     static final int GAME = 1, OTHER = 2, COVERED = 3;
     private static final long ANDROID_11_INTERVAL_MS = 1050;
     private static final long[] OPEN_MS = {120, 620, 1370, 2370, 3570, 4870, 6270, 8100, 9270, 10270};
@@ -46,6 +47,7 @@ final class OverlayOcclusion {
     private Shot nextKind, inFlight;
     private boolean busy, retried;
     private int pending = UNKNOWN, hidden;
+    private boolean previousPartial;
     private int matchId = -1, round, shopRound, boardVersion;
     private String phase, shopPhase;
     private boolean suspect;
@@ -265,7 +267,13 @@ final class OverlayOcclusion {
         int mask = vote & BOTH;
         int before = hidden;
         ShopState prior = shopState();
-        if ((vote & HARD) != 0 && rules.get().fastHideEnabled) hidden |= mask;
+        boolean partial = (vote & WEAK_SHOP) == WEAK_SHOP;
+        // Buying a card can briefly erase the whole price row. Keep the current
+        // shelf on the first partial sample. The existing deciding shot bounds
+        // confirmation, and a detail panel can still hide the left side at once.
+        if (partial && (!previousPartial || pending == UNKNOWN)) mask = (mask & LEFT) | (hidden & SHOP);
+        previousPartial = partial;
+        if ((vote & HARD) != 0 && rules.get().fastHideEnabled) hidden |= partial ? mask & LEFT : mask;
         // 相邻有效帧中相同的位各自生效；另一位变化不抵消本位。
         if (pending != UNKNOWN) {
             int agreed = BOTH & ~(pending ^ mask);
@@ -273,7 +281,7 @@ final class OverlayOcclusion {
         }
         pending = mask;
         if (openStart >= 0 && lastShot >= openStart) {
-            boolean visible = (mask & SHOP) == 0;
+            boolean visible = (vote & SHOP) == 0;
             if (visible && seenShelf) closeWait();
             else if (visible) openAt = earlier(openAt, lastShot + minInterval);
             seenShelf = visible;

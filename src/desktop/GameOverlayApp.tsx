@@ -192,6 +192,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   const [companions, setCompanions] = useState<HudCompanionOverlayPayload | null>(() => initialCompanions ?? null);
   const [syncedThemeId, setSyncedThemeId] = useState<string | null>(() => initialCompanions?.themeId ?? null);
   const [sceneGuard, setSceneGuard] = useState(false);
+  const [drawSeq, setDrawSeq] = useState(0);
   const [avoidRects, setAvoidRects] = useState<number[][]>();
   const [shopUiVisible, setShopUiVisible] = useState<boolean>(initialShopUiVisible);
   const [companionUiVisible, setCompanionUiVisible] = useState<boolean>(initialCompanionUiVisible);
@@ -385,6 +386,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
         return;
       }
       const envelope = raw as GameOverlayExtendedPush;
+      setDrawSeq(envelope.drawSeq ?? 0);
       syncCalibrationState(envelope);
       if ('payload' in envelope) {
         setPayload(envelope.payload ?? null);
@@ -484,6 +486,21 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
     count: payload && Number.isInteger(totalSlots) && totalSlots >= 4 && totalSlots <= 6 ? totalSlots : 6,
     uiScale: pickReset ? 100 : shopUiScale, insets: pickReset ? pickStandardInsets : shopInsets ?? pickStandardInsets,
   };
+
+  // Acknowledge a committed change without polling or forcing a layout read.
+  useEffect(() => {
+    if (!drawSeq || isDemo || pickTarget) return;
+    const report = getGameOverlayBridge()?.reportDraw;
+    if (!report) return;
+    const frame = requestAnimationFrame(() => {
+      void report({
+        seq: drawSeq,
+        left: document.getElementsByClassName('go-avatar-frame').length,
+        shop: document.getElementsByClassName('go-card-frame').length,
+      }).catch(() => {});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [drawSeq, isDemo, pickTarget]);
 
   if (pickTarget && pickId !== undefined) {
     if (!visible && !pickDraft) return null;

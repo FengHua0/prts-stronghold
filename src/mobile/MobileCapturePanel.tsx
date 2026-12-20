@@ -271,7 +271,7 @@ export function shouldResetBans(cap: MobileCaptureState | null, supported: boole
 }
 
 export function buildMobileAutoSyncKey(next: MobileCaptureState): string {
-  return `${next.matchSerial}|${next.bansConfirmed ? 1 : 0}|${next.round}|${(next.bannedCovenants || []).join(',')}|${(next.bannedOperators || []).join(',')}`;
+  return `${next.matchSerial}|${next.bansConfirmed ? 1 : 0}|${next.round}|${(next.bannedCovenants || []).join(',')}|${next.bannedOperators?.join(',') ?? '-'}`;
 }
 
 export function shouldEmitMobileAutoSync(next: MobileCaptureState | null | undefined): boolean {
@@ -285,7 +285,7 @@ export function useMobileCaptureSync(
     matchSerial: number;
     bansConfirmed: boolean;
     bannedCovenants: string[];
-    bannedOperators: string[];
+    bannedOperators?: string[];
     round: number;
   }) => void,
 ) {
@@ -319,7 +319,7 @@ export function useMobileCaptureSync(
         matchSerial: next.matchSerial || 1,
         bansConfirmed: Boolean(next.bansConfirmed),
         bannedCovenants: next.bannedCovenants || [],
-        bannedOperators: next.bannedOperators || [],
+        bannedOperators: next.bannedOperators,
         round: next.round || 0,
       });
     }

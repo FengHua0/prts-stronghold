@@ -17,6 +17,7 @@ from .npcap_input import NpcapReceiver
 Endpoint = tuple[str, int]
 Direction = Literal["up", "down"]
 Connection = tuple[Endpoint, Endpoint]
+WindowCandidate = tuple[str, str, int, int, int, int] | tuple[str, str, int, int, int, int, int, int]
 _CONNECTION_INTERVAL = 0.08
 _MAX_DEFERRED = 64
 _DWMWA_EXTENDED_FRAME_BOUNDS = 9
@@ -141,19 +142,20 @@ def _is_mumu_hub_title(title: str) -> bool:
 
 
 def _select_best_emulator_window(
-    candidates: list[tuple[str, str, int, int, int, int]],
+    candidates: list[WindowCandidate],
     *,
     process_names: frozenset[str],
     window_process_names: frozenset[str],
+    previous_hwnd: int = 0,
 ) -> dict | None:
     """Pick the best emulator window from (exe, title, x, y, width, height) in Z-order.
 
     Prefer explicit Arknights/明日方舟 titles when present, and otherwise dock to the
     largest visible emulator instance window (excluding launcher/hub windows).
     """
-    best_rank: tuple[int, int] | None = None
+    best_rank: tuple[int, bool, int] | None = None
     best_window: dict | None = None
-    for exe, raw_title, x, y, width, height in candidates:
+    for exe, raw_title, x, y, width, height, *owner in candidates:
         exe_key = exe.casefold()
         title = raw_title.strip()
         if not title or width < 300 or height < 200:
@@ -164,7 +166,8 @@ def _select_best_emulator_window(
             tier = 1
         else:
             continue
-        rank = (tier, int(width) * int(height))
+        # Resizing or focusing a second emulator must not retarget this match.
+        rank = (tier, bool(owner and owner[1] == previous_hwnd), int(width) * int(height))
         if best_rank is None or rank > best_rank:
             best_rank = rank
             best_window = {
@@ -174,31 +177,36 @@ def _select_best_emulator_window(
                 "width": int(width),
                 "height": int(height),
             }
+            if owner:
+                best_window["target"] = {"pid": owner[0], "hwnd": owner[1]}
     return best_window
 
 
-def _select_best_mumu_window(candidates: list[tuple[str, str, int, int, int, int]]) -> dict | None:
+def _select_best_mumu_window(candidates: list[WindowCandidate], previous_hwnd: int = 0) -> dict | None:
     """Pick the best MuMu emulator window from (exe, title, x, y, width, height) in Z-order."""
     return _select_best_emulator_window(
         candidates,
         process_names=MUMU_PROCESS_NAMES,
         window_process_names=MUMU_WINDOW_PROCESS_NAMES,
+        previous_hwnd=previous_hwnd,
     )
 
 
-def _select_best_ldplayer_window(candidates: list[tuple[str, str, int, int, int, int]]) -> dict | None:
+def _select_best_ldplayer_window(candidates: list[WindowCandidate], previous_hwnd: int = 0) -> dict | None:
     """Pick the best LDPlayer emulator window from (exe, title, x, y, width, height) in Z-order."""
     return _select_best_emulator_window(
         candidates,
         process_names=LDPLAYER_PROCESS_NAMES,
         window_process_names=LDPLAYER_WINDOW_PROCESS_NAMES,
+        previous_hwnd=previous_hwnd,
     )
 
 
 def _find_emulator_window(
     process_map: dict[int, str],
     process_names: frozenset[str],
-    selector: Callable[[list[tuple[str, str, int, int, int, int]]], dict | None],
+    selector: Callable[[list[WindowCandidate], int], dict | None],
+    previous_hwnd: int,
 ) -> dict | None:
     target_pids = {pid: exe.casefold() for pid, exe in process_map.items() if exe.casefold() in process_names}
     if not target_pids or not hasattr(ct, "windll"):
@@ -224,7 +232,7 @@ def _find_emulator_window(
         dwmapi.DwmGetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, ct.c_void_p, wt.DWORD]
         dwmapi.DwmGetWindowAttribute.restype = ct.c_long
 
-    candidates: list[tuple[str, str, int, int, int, int]] = []
+    candidates: list[WindowCandidate] = []
 
     def callback(hwnd: int, _lparam: int) -> bool:
         if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
@@ -257,22 +265,22 @@ def _find_emulator_window(
         height = int(rect.bottom - rect.top)
         if width < 300 or height < 200:
             return True
-        candidates.append((exe, title, int(rect.left), int(rect.top), width, height))
+        candidates.append((exe, title, int(rect.left), int(rect.top), width, height, pid.value, int(hwnd)))
         return True
 
     user32.EnumWindows(enum_proc(callback), 0)
-    return selector(candidates)
+    return selector(candidates, previous_hwnd)
 
 
-def find_mumu_arknights_window(process_map: dict[int, str]) -> dict | None:
-    return _find_emulator_window(process_map, MUMU_PROCESS_NAMES, _select_best_mumu_window)
+def find_mumu_arknights_window(process_map: dict[int, str], previous_hwnd: int = 0) -> dict | None:
+    return _find_emulator_window(process_map, MUMU_PROCESS_NAMES, _select_best_mumu_window, previous_hwnd)
 
 
 find_mumu_window = find_mumu_arknights_window
 
 
-def find_ldplayer_arknights_window(process_map: dict[int, str]) -> dict | None:
-    return _find_emulator_window(process_map, LDPLAYER_PROCESS_NAMES, _select_best_ldplayer_window)
+def find_ldplayer_arknights_window(process_map: dict[int, str], previous_hwnd: int = 0) -> dict | None:
+    return _find_emulator_window(process_map, LDPLAYER_PROCESS_NAMES, _select_best_ldplayer_window, previous_hwnd)
 
 
 def resolve_capture_target(
@@ -478,6 +486,7 @@ def segments(
     last_backend = ''
     last_client: str | None = None
     last_window: dict | None = None
+    last_target: dict | None = None
     client = 'none'
     mumu_window: dict | None = None
     game_servers = set()
@@ -515,8 +524,9 @@ def segments(
                 else:
                     process_map = list_process_map()
                 has_pc_pid = any(exe.casefold() in PC_PROCESS_NAMES for exe in process_map.values())
-                detected_mumu_window = None if has_pc_pid else find_mumu_arknights_window(process_map)
-                detected_ldplayer_window = None if has_pc_pid else find_ldplayer_arknights_window(process_map)
+                previous_hwnd = (last_target or {}).get("hwnd", 0)
+                detected_mumu_window = None if has_pc_pid else find_mumu_arknights_window(process_map, previous_hwnd)
+                detected_ldplayer_window = None if has_pc_pid else find_ldplayer_arknights_window(process_map, previous_hwnd)
                 has_mumu_traffic = client == "mumu" and any(
                     _is_likely_stronghold_port(server[1]) for _, server in connections
                 )
@@ -560,9 +570,20 @@ def segments(
                         del missing_since[key]
                     yield RetiredConnections(frozenset(retired))
             if refresh_receivers:
-                if on_source is not None and (client != last_client or _window_shifted(mumu_window, last_window)):
-                    on_source({"client": client, "mumuWindow": mumu_window})
+                # Only the local overlay may use this hint. The emulator's
+                # networking process is often different from its window owner.
+                target = (mumu_window or {}).get("target")
+                if client == "pc" and len(pids) == 1:
+                    target = {"pid": next(iter(pids))}
+                if on_source is not None and (client != last_client or target != last_target or _window_shifted(mumu_window, last_window)):
+                    event = {"client": client, "mumuWindow": dict(mumu_window) if mumu_window else None}
+                    if event["mumuWindow"]:
+                        event["mumuWindow"].pop("target", None)
+                    if target:
+                        event["windowTarget"] = target
+                    on_source(event)
                     last_client = client
+                    last_target = target
                     last_window = dict(mumu_window) if mumu_window is not None else None
                 connected = {client_ep[0] for client_ep, _ in connections}
                 effective_connected = connected

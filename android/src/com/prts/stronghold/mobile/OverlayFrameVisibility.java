@@ -89,6 +89,10 @@ final class OverlayFrameVisibility {
             this.boardAnchor = boardAnchor;
             this.shopAnchor = shopAnchor;
         }
+
+        boolean partialShelf() {
+            return !globalVeto && !shopAllowed && !teammateOverviewLikely && shopControlsPresent && matchedShopSlots > 0;
+        }
     }
 
     private static final class ClockResult {
@@ -115,11 +119,17 @@ final class OverlayFrameVisibility {
     static int occlusion(ByteBuffer pixels, int w, int h, int stride, int left, int right,
             int cutLeft, int cutRight, boolean exitBlocked, boolean clockBlocked,
             int scale, OverlayVisibilityRules rules) {
+        return occlusion(pixels, w, h, stride, left, right, cutLeft, cutRight, exitBlocked, clockBlocked, scale, 0, rules);
+    }
+
+    static int occlusion(ByteBuffer pixels, int w, int h, int stride, int left, int right,
+            int cutLeft, int cutRight, boolean exitBlocked, boolean clockBlocked,
+            int scale, int slots, OverlayVisibilityRules rules) {
         if (!rules.enabled) return OverlayOcclusion.CLEAR;
         if (pixels == null || w < 320 || h < 180 || stride < 4L * w
                 || (h - 1L) * stride + 4L * w > pixels.limit()) return OverlayOcclusion.UNKNOWN;
         FrameVerdict v = evaluateRgbaFrame(pixels, pixels.limit(), w, h, stride, 4,
-                left, right, cutLeft, cutRight, exitBlocked, clockBlocked, scale, rules);
+                left, right, cutLeft, cutRight, exitBlocked, clockBlocked, scale, slots, rules);
         if (v.globalVeto) {
             if ("all_black".equals(v.vetoReason)) return OverlayOcclusion.UNKNOWN;
             if ("settlement_banner".equals(v.vetoReason)) return OverlayOcclusion.SHOP;
@@ -143,7 +153,8 @@ final class OverlayFrameVisibility {
         // 确认退出时自身顶栏仍很锐利；中央与下方的大面积暗幕独立于边缘密度。
         if (v.teammateOverviewLikely || (v.centerDarkRatio >= rules.boardCenterDarkMax
                 && v.lowerDarkRatio >= rules.boardLowerDarkMax)) return OverlayOcclusion.HARD_BOTH;
-        int mask = v.shopAllowed ? OverlayOcclusion.CLEAR : OverlayOcclusion.SHOP;
+        int mask = v.shopAllowed ? OverlayOcclusion.CLEAR
+                : v.partialShelf() ? OverlayOcclusion.WEAK_SHOP : OverlayOcclusion.SHOP;
         if ("detail".equals(v.leftReason)) return mask | OverlayOcclusion.HARD_LEFT;
         int natural = AndroidOverlayGeometry.resolveHorizontalInset(w, h, 0, 0, -1);
         for (int origin : uniqueInts(left, natural, cutLeft, 0)) {
@@ -199,10 +210,17 @@ final class OverlayFrameVisibility {
         int expectedUiScalePct,
         OverlayVisibilityRules rules
     ) {
+        return evaluateRgbaFrame(buf, limit, w, h, rowStride, pixelStride, gameLeftInset, gameRightInset,
+                cutLeft, cutRight, exitBlocked, rightClockBlocked, expectedUiScalePct, 0, rules);
+    }
+
+    static FrameVerdict evaluateRgbaFrame(ByteBuffer buf, int limit, int w, int h, int rowStride, int pixelStride,
+            int gameLeftInset, int gameRightInset, int cutLeft, int cutRight, boolean exitBlocked,
+            boolean rightClockBlocked, int expectedUiScalePct, int slots, OverlayVisibilityRules rules) {
         return evaluateFrame(
             buf, limit, w, h, rowStride, pixelStride, PixelOrder.RGBA,
             gameLeftInset, gameRightInset, cutLeft, cutRight,
-            exitBlocked, rightClockBlocked, expectedUiScalePct, rules
+            exitBlocked, rightClockBlocked, expectedUiScalePct, slots, rules
         );
     }
 
@@ -223,6 +241,13 @@ final class OverlayFrameVisibility {
         int expectedUiScalePct,
         OverlayVisibilityRules rules
     ) {
+        return evaluateFrame(buf, limit, w, h, rowStride, pixelStride, order, gameLeftInset, gameRightInset,
+                cutLeft, cutRight, exitBlocked, rightClockBlocked, expectedUiScalePct, 0, rules);
+    }
+
+    private static FrameVerdict evaluateFrame(ByteBuffer buf, int limit, int w, int h, int rowStride, int pixelStride,
+            PixelOrder order, int gameLeftInset, int gameRightInset, int cutLeft, int cutRight, boolean exitBlocked,
+            boolean rightClockBlocked, int expectedUiScalePct, int slots, OverlayVisibilityRules rules) {
         OverlayVisibilityRules cfg = rules != null ? rules : OverlayVisibilityRules.defaults();
         if (buf == null || w < 320 || h < 180 || pixelStride < 3 || rowStride < (long) w * pixelStride) {
             return veto("invalid_buffer", 0f, 0f, 0f, 0f, 0f, 0f);
@@ -349,7 +374,7 @@ final class OverlayFrameVisibility {
         ShopAnchorResult shop = evaluateShopAnchors(
             buf, safeLimit, w, h, rowStride, pixelStride, rOff, bOff,
             blackLeft, blackRight, effLeft, uniqueInts(effRight, blackRight, naturalInset, Math.max(0, cutRight), 0),
-            maxInset, cfg
+            maxInset, slots >= 4 && slots <= 6 ? slots : 0, cfg
         );
         boolean rawShopPositive = shop.controls && shop.matchedSlots >= cfg.shopMinSlots;
         if (rawShopPositive && centerDark > 0.3f && shopPopup(buf, safeLimit, w, h, rowStride, pixelStride,
@@ -853,8 +878,8 @@ final class OverlayFrameVisibility {
             variance = squares / n - mean * mean;
         }
 
-        boolean level(float x, float y, float sc, float pitch, float height, int left, int contrast) {
-            for (int slots = 4; slots <= 6; slots++) {
+        boolean level(float x, float y, float sc, float pitch, float height, int left, int contrast, int knownSlots) {
+            for (int slots = knownSlots == 0 ? 4 : knownSlots; slots <= (knownSlots == 0 ? 6 : knownSlots); slots++) {
                 float start = Math.max(left + 6, x - (slots - 1) * pitch - 160 * sc) + 24 * sc;
                 sample(start, y + .22f * height, 102 * sc, .42f * height, 12, 10);
                 if (bright < 27 || saturation > 34 || min > 80 || max < 160 || variance < 400) continue;
@@ -864,15 +889,40 @@ final class OverlayFrameVisibility {
             }
             return false;
         }
+
+        // Wallet and price regions overlap at neighbouring 1% scales. Only refine a
+        // previously accepted grid, using repeated vertical edges across its span.
+        int gridEdges(float x, float y, float sc, float pitch, int slots) {
+            int edges = 0;
+            int pad = Math.max(1, Math.round(sc * 2));
+            for (int slot = 0; slot < slots; slot++) {
+                int border = Math.round(x - slot * pitch);
+                if (border < pad || border + pad * 2 >= w) continue;
+                int hits = 0;
+                for (int dy = 85; dy <= 205; dy += 30) {
+                    int row = Math.round(y + dy * sc);
+                    if (row < 0 || row >= h) continue;
+                    int at = row * stride + border * pixel + 1;
+                    int inner = pixels.get(at + pad * pixel) & 255;
+                    if (Math.abs((pixels.get(at - pad * pixel) & 255) - inner) >= 30
+                            && Math.abs((pixels.get(at + pad * 2 * pixel) & 255) - inner) <= 20) hits++;
+                }
+                if (hits >= 4) edges++;
+            }
+            return edges >= 3 ? edges : 0;
+        }
     }
 
     private static ShopAnchorResult evaluateShopAnchors(
         ByteBuffer buf, int limit, int w, int h, int stride, int pixelStride, int rOff, int bOff,
-        int blackLeft, int blackRight, int effLeft, int[] rightCandidates, int maxInset, OverlayVisibilityRules cfg
+        int blackLeft, int blackRight, int effLeft, int[] rightCandidates, int maxInset, int knownSlots, OverlayVisibilityRules cfg
     ) {
         ShopAnchorResult res = new ShopAnchorResult();
         ShopRegion region = new ShopRegion(buf, w, h, stride, pixelStride, rOff, bOff);
         int bestScore = 0;
+        // Protocol slot zero is the rightmost card. Unknown widths may decide
+        // occlusion from the four shared slots but must not learn a position.
+        int slots = knownSlots == 0 ? 4 : knownSlots;
         int natural = AndroidOverlayGeometry.resolveHorizontalInset(w, h, 0, 0, -1);
         int slack = Math.max(2, Math.round(w * .012f));
         int preferred = rightCandidates[0];
@@ -927,9 +977,9 @@ final class OverlayFrameVisibility {
                 boolean illustrated = grey < cfg.collapseGreyMin;
                 if (illustrated && (grey * 4 < cfg.collapseGreyMin * 3 || gold < cfg.walletGoldMin * 4)) continue;
 
-                boolean level = region.level(x, y, sc, pitch, 262 * sc + 36 * anchor, left, cfg.levelContrastMin);
+                boolean level = region.level(x, y, sc, pitch, 262 * sc + 36 * anchor, left, cfg.levelContrastMin, knownSlots);
                 int visSlots = 0, keyed = 0, prices = 0, free = 0, strongSlots = 0;
-                for (int slot = 0; slot < 4; slot++) {
+                for (int slot = 0; slot < slots; slot++) {
                     float cx = x - slot * pitch;
                     // V3.1 双角配对；免费青色 0 缺左上阶数时须另有卡头或升级按钮。
                     region.sample(cx + (cfg.priceOffsetV31 - 12) * sc, y, 24 * sc, 24 * sc, 8, 8);
@@ -957,15 +1007,20 @@ final class OverlayFrameVisibility {
                 }
                 if (illustrated && free < 3) continue;
                 res.controls = true;
-                if (visSlots < cfg.shopMinSlots) continue;
+                if (visSlots < cfg.shopMinSlots) {
+                    // Partial evidence may delay a hide. It must never open or move the shelf.
+                    if (trusted && res.anchor == null && (strongSlots > 0 || keyed > 0 || free > 0))
+                        res.matchedSlots = Math.max(res.matchedSlots, visSlots);
+                    continue;
+                }
                 boolean aligned = keyed >= 3 || prices >= 3 || free >= 3;
                 // 错位的右边缘也能扫到钱包、收起键和三块地砖。每个候选必须独立自证。
                 // 无价格或买空时，只认整排四格重复的深色格头与亮卡身 / 深蓝空槽。
-                boolean structured = strongSlots == 4 || keyed >= 3 || (aligned && level);
+                boolean structured = strongSlots >= 4 || keyed >= 3 || (aligned && level);
                 if (!structured && !(trusted && (aligned || level))) continue;
                 int score = (trusted ? 2000 : 0) + (aligned ? 800 : 0) + (level ? 400 : 0)
                         + visSlots * 100 + keyed * 50 + Math.min(gold, 24) + Math.min(bright, 24)
-                        + (pct % 5 == 0 ? 12 : 0);
+                        + region.gridEdges(x, y, sc, pitch, slots) * 72;
                 if (score > bestScore) {
                     bestScore = score;
                     res.matchedSlots = visSlots;

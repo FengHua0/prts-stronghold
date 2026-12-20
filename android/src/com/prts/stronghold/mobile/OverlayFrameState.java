@@ -90,7 +90,16 @@ final class OverlayFrameState {
     }
 
     synchronized boolean knownSlots(BattleCaptureState.TelemetrySnapshot snap) {
-        return live(snap) && (shopLevel(snap) > 0 || widestSlot == 6);
+        return shopLive(snap) && (shopLevel(snap) > 0 || widestSlot == 6);
+    }
+
+    // A five-slot preview is useful before the first packet, but is not evidence for a fit.
+    synchronized int measuredSlots(BattleCaptureState.TelemetrySnapshot snap) {
+        return knownSlots(snap) ? slots(snap) : 0;
+    }
+
+    synchronized int previewSlots(BattleCaptureState.TelemetrySnapshot snap, int previous) {
+        return knownSlots(snap) || previous < 4 || previous > 6 ? slots(snap) : previous;
     }
 
     private int shopLevel(BattleCaptureState.TelemetrySnapshot snap) {

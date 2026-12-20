@@ -225,6 +225,7 @@ final class BattleCaptureState {
 
     private static volatile long stateVersion;
     private static List<ShopGoodSnapshot> selfShopGoods = Collections.emptyList();
+    private static boolean awaitingFreshShelf;
 
     static long getStateVersion() { return stateVersion; }
 
@@ -232,8 +233,15 @@ final class BattleCaptureState {
         final int slot, price, identifier;
         final boolean purchased, isEquip;
         final String charId, chessId, name;
+        final List<String> covenants;
+        final boolean unavailable;
 
         ShopGoodSnapshot(int slot, int price, int identifier, boolean purchased, String charId, String chessId, String name, boolean isEquip) {
+            this(slot, price, identifier, purchased, charId, chessId, name, isEquip, Collections.emptyList(), false);
+        }
+
+        ShopGoodSnapshot(int slot, int price, int identifier, boolean purchased, String charId, String chessId,
+                String name, boolean isEquip, List<String> covenants, boolean unavailable) {
             this.slot = slot;
             this.price = price;
             this.identifier = identifier;
@@ -242,6 +250,8 @@ final class BattleCaptureState {
             this.chessId = chessId;
             this.name = name;
             this.isEquip = isEquip;
+            this.covenants = covenants;
+            this.unavailable = unavailable;
         }
     }
 
@@ -292,6 +302,7 @@ final class BattleCaptureState {
     static final class TelemetrySnapshot extends OverlayFrame {
         final Map<String, Integer> selfOwnedCounts;
         final Set<String> selfGoldenNames;
+        final Set<String> bannedCovenants;
         final int banCount;
         final int forecastRound;
         final List<EnemyCount> forecastEnemies;
@@ -323,20 +334,22 @@ final class BattleCaptureState {
             this(new OverlayFrame(vpnRunning, currentRound, phase, selfSeat, selfHp, modeId, goods,
                     recentLogs == null || recentLogs.isEmpty() ? null : recentLogs.get(0), stateVersion, 0, OverlayPresence.NORMAL, 0),
                 banCount, forecastRound, forecastEnemies, nextTwoWaves, allWaves, activeRoundHasLeaks,
-                cumulativeLeak, currentRoundLeak, boss, recentLogs, owned, golden);
+                cumulativeLeak, currentRoundLeak, boss, recentLogs, owned, golden, Collections.emptyList());
         }
 
         private TelemetrySnapshot(
             OverlayFrame frame, int banCount, int forecastRound, List<EnemyCount> forecastEnemies,
             List<RoundWave> nextTwoWaves, List<RoundWave> allWaves, boolean activeRoundHasLeaks,
             LeakSnapshot cumulativeLeak, LeakSnapshot currentRoundLeak, BossSnapshot boss,
-            List<EventLogEntry> recentLogs, Map<String, Integer> owned, Set<String> golden
+            List<EventLogEntry> recentLogs, Map<String, Integer> owned, Set<String> golden, List<String> bannedCovenants
         ) {
             super(frame.vpnRunning, frame.currentRound, frame.phase, frame.selfSeat, frame.selfHp, frame.modeId,
                 Collections.unmodifiableList(new ArrayList<>(frame.selfShopGoods)), frame.latestLog,
                 frame.stateVersion, frame.matchId, frame.presence, frame.selfBoardVersion);
             this.selfOwnedCounts = Collections.unmodifiableMap(new HashMap<>(owned));
             this.selfGoldenNames = Collections.unmodifiableSet(new HashSet<>(golden));
+            this.bannedCovenants = bannedCovenants.isEmpty() ? Collections.emptySet()
+                    : Collections.unmodifiableSet(new HashSet<>(bannedCovenants));
             this.banCount = banCount;
             this.forecastRound = forecastRound;
             this.forecastEnemies = forecastEnemies;
@@ -788,7 +801,11 @@ final class BattleCaptureState {
 
     static synchronized void setStatus(boolean active, String nextStatus, String detail) {
         stateVersion++;
-        if (!active || !running) sessionFresh = false;
+        if (!active || !running) {
+            sessionFresh = false;
+            // OverlayFrameState retains these exact entries until a new live shelf arrives.
+            awaitingFreshShelf = true;
+        }
         running = active;
         status = nextStatus;
         message = detail != null ? detail : "";
@@ -804,6 +821,9 @@ final class BattleCaptureState {
     private static final Map<Integer, String> reminderSkills = new HashMap<>();
     private static final Map<String, List<Integer>> rawBans = new LinkedHashMap<>();
     private static final List<String> bannedIds = new ArrayList<>();
+    // 802 is shared by the team. Only this source can outlive a change of the local seat.
+    private static final Map<String, List<Integer>> teamBans = new LinkedHashMap<>();
+    private static final List<String> teamBanIds = new ArrayList<>();
     private static String modeId = "";
     private static long prepForceEndTs;
     private static int prepRound, validRounds;
@@ -1072,6 +1092,8 @@ final class BattleCaptureState {
         reminderSkills.clear();
         rawBans.clear();
         bannedIds.clear();
+        teamBans.clear();
+        teamBanIds.clear();
         modeId = "";
         prepForceEndTs = 0;
         prepRound = validRounds = 0;
@@ -1193,9 +1215,25 @@ final class BattleCaptureState {
         accept(ev, now, now, true);
     }
 
+    private static void replaceCovenantBans(List<String> ids, boolean confirmed) {
+        bannedIds.clear();
+        bannedIds.addAll(ids);
+        bannedCovenants.clear();
+        for (String id : ids) {
+            String name = StrongholdEnemyCatalog.covenantName(id);
+            if (name != null && !bannedCovenants.contains(name)) bannedCovenants.add(name);
+        }
+        bansConfirmed = confirmed;
+    }
+
     private static void assignSelfSeat(int seat) {
         if (seat < 1 || seat > 4) return;
         if (selfSeat == seat) return;
+        if (selfSeat != 0) {
+            rawBans.clear();
+            rawBans.putAll(teamBans);
+            replaceCovenantBans(teamBanIds, !teamBanIds.isEmpty() || !teamBans.isEmpty());
+        }
         selfSeat = seat;
         for (RoundLeakRecord rec : leaksByRound.values()) {
             for (String key : rec.selfEscapes) rec.escapeOwners.putIfAbsent(key, selfSeat);
@@ -1261,9 +1299,11 @@ final class BattleCaptureState {
             }
 
             if (!ev.modeId.isEmpty()) modeId = ev.modeId;
-            if (!ev.bannedUnits.isEmpty()) {
-                rawBans.clear();
-                rawBans.putAll(ev.bannedUnits);
+            if (team) {
+                teamBans.clear();
+                teamBans.putAll(ev.bannedUnits);
+                teamBanIds.clear();
+                teamBanIds.addAll(ev.bannedBonds);
             }
             if ("phase".equals(ev.kind)) {
                 prepForceEndTs = ev.forceEndTs;
@@ -1285,28 +1325,26 @@ final class BattleCaptureState {
                 }
             }
             for (Map.Entry<Integer, Map<String, List<String>>> sb : ev.squadBondsBySeat.entrySet()) {
-                if (sb.getKey() >= 1 && sb.getKey() <= 4 && sb.getValue() != null && !sb.getValue().isEmpty()) {
-                    squadBondsBySeat.put(sb.getKey(), sb.getValue());
+                if (sb.getKey() >= 1 && sb.getKey() <= 4 && sb.getValue() != null) {
+                    if (sb.getValue().isEmpty()) squadBondsBySeat.remove(sb.getKey());
+                    else squadBondsBySeat.put(sb.getKey(), sb.getValue());
                 }
             }
             for (Map.Entry<Integer, List<StrongholdWireDecoder.SquadSlot>> ss : ev.squadSlotsBySeat.entrySet()) {
-                if (ss.getKey() >= 1 && ss.getKey() <= 4 && ss.getValue() != null && !ss.getValue().isEmpty()) {
-                    squadSlotsBySeat.put(ss.getKey(), new ArrayList<>(ss.getValue()));
+                if (ss.getKey() >= 1 && ss.getKey() <= 4 && ss.getValue() != null) {
+                    if (ss.getValue().isEmpty()) squadSlotsBySeat.remove(ss.getKey());
+                    else squadSlotsBySeat.put(ss.getKey(), new ArrayList<>(ss.getValue()));
                 }
             }
 
-            if (team || ev.messageId == 300 || !ev.bannedBonds.isEmpty() || !ev.bannedUnitBonds.isEmpty()) {
-                List<String> srcBonds = !ev.bannedBonds.isEmpty() ? ev.bannedBonds : ev.bannedUnitBonds;
-                if (!srcBonds.isEmpty() || bannedIds.isEmpty()) {
-                    bannedIds.clear();
-                    bannedIds.addAll(srcBonds);
-                    bannedCovenants.clear();
-                }
-                for (String bond : srcBonds) {
-                    String cn = StrongholdEnemyCatalog.covenantName(bond);
-                    if (cn != null && !bannedCovenants.contains(cn)) bannedCovenants.add(cn);
-                }
-                bansConfirmed = true;
+            if (team || ev.ownBansReceived || !ev.bannedUnits.isEmpty()) {
+                rawBans.clear();
+                rawBans.putAll(ev.bannedUnits.isEmpty() ? teamBans : ev.bannedUnits);
+            }
+            if (team || ev.ownBansReceived || !ev.bannedBonds.isEmpty() || !ev.bannedUnitBonds.isEmpty()) {
+                List<String> srcBonds = !ev.bannedBonds.isEmpty() ? ev.bannedBonds
+                        : !ev.bannedUnitBonds.isEmpty() ? ev.bannedUnitBonds : teamBanIds;
+                replaceCovenantBans(srcBonds, true);
                 if (matchSerial == 0) matchSerial = ++lastMatchSerial;
             }
 
@@ -1641,21 +1679,19 @@ final class BattleCaptureState {
                 reminderSkills.put(s, ev.skillIdBySeat.getOrDefault(s, ""));
             }
         }
-        if (currentRound != prevRound) selfShopGoods = Collections.emptyList();
-        if (selfSeat >= 1 && selfSeat <= 4 && ev.shopGoodsBySeat.containsKey(selfSeat)
+        if (currentRound != prevRound || selfSeat != prevSeat) selfShopGoods = Collections.emptyList();
+        if (liveStream && selfSeat >= 1 && selfSeat <= 4 && ev.shopGoodsBySeat.containsKey(selfSeat)
                 && (ev.round <= 0 || ev.round >= currentRound)) {
             List<ShopGoodSnapshot> goods = new ArrayList<>();
             for (int[] row : ev.shopGoodsBySeat.get(selfSeat)) {
-                int ident = row[2];
-                String[] meta = resolvePieceMeta(selfSeat, ident);
-                boolean equip = "EQUIP".equals(StrongholdEnemyCatalog.itemTypeForIdent(ident))
-                    || meta[0].startsWith("chess_equip_") || meta[0].startsWith("chess_item_")
-                    || !StrongholdEnemyCatalog.trapIdForIdent(ident).isEmpty();
                 // 协议末位为冻结标记，购买后的槽位随完整货架替换移除。
-                goods.add(new ShopGoodSnapshot(row[0], row[1], ident, false, meta[1], meta[0], meta[2], equip));
+                goods.add(shopGood(row[0], row[1], row[2]));
             }
             selfShopGoods = goods;
+            awaitingFreshShelf = false;
             shouldPushOverlay = true;
+        } else if (liveStream && (ev.squadSlotsBySeat.containsKey(selfSeat) || ev.ownBansReceived)) {
+            refreshShopGoods();
         }
         if ("end".equals(phase)) selfShopGoods = Collections.emptyList();
         if (liveStream && currentRound > 0 && currentRound != prevRound && !"end".equals(phase)
@@ -1758,7 +1794,7 @@ final class BattleCaptureState {
         roundLineupSnapshots.computeIfAbsent(roundNo, k -> new LinkedHashMap<>()).put(seat, snap);
     }
 
-    private static String lookupDiyCharIdForChess(int seat, String chessId) {
+    private static String lookupDiyCharIdForChess(int seat, String chessId, boolean ownOnly) {
         if (chessId == null || chessId.isEmpty()) return "";
         String base = stripChessGrade(chessId);
         List<StrongholdWireDecoder.SquadSlot> own = squadSlotsBySeat.get(seat);
@@ -1772,6 +1808,7 @@ final class BattleCaptureState {
             }
             if (!bannedFallback.isEmpty()) return bannedFallback;
         }
+        if (ownOnly) return "";
         for (Map.Entry<Integer, List<StrongholdWireDecoder.SquadSlot>> entry : squadSlotsBySeat.entrySet()) {
             if (entry.getKey() == seat || entry.getValue() == null) continue;
             for (StrongholdWireDecoder.SquadSlot s : entry.getValue()) {
@@ -1784,6 +1821,33 @@ final class BattleCaptureState {
         return bannedFallback;
     }
 
+    // Resolve the few actual cards on shelf/roster updates, never in the draw loop.
+    private static ShopGoodSnapshot shopGood(int slot, int price, int ident) {
+        String[] meta = resolvePieceMeta(selfSeat, ident, true);
+        boolean equip = "EQUIP".equals(StrongholdEnemyCatalog.itemTypeForIdent(ident))
+            || meta[0].startsWith("chess_equip_") || meta[0].startsWith("chess_item_")
+            || !StrongholdEnemyCatalog.trapIdForIdent(ident).isEmpty();
+        if (equip) return new ShopGoodSnapshot(slot, price, ident, false, meta[1], meta[0], meta[2], true);
+        StrongholdWireDecoder.SquadSlot own = matchOwnSquadSlot(selfSeat, meta[1], meta[0], meta[2]);
+        List<String> covenants = new ArrayList<>();
+        if (own != null) for (String id : own.bonds) {
+            String name = StrongholdEnemyCatalog.covenantName(id);
+            if (name != null && !covenants.contains(name)) covenants.add(name);
+        }
+        if (covenants.isEmpty()) covenants.addAll(StrongholdEnemyCatalog.covenantsForIdent(ident));
+        boolean unavailable = own != null && own.isBanned;
+        for (List<Integer> ids : rawBans.values()) if (ids.contains(ident)) { unavailable = true; break; }
+        return new ShopGoodSnapshot(slot, price, ident, false, meta[1], meta[0], meta[2], false,
+            Collections.unmodifiableList(covenants), unavailable);
+    }
+
+    private static void refreshShopGoods() {
+        if (awaitingFreshShelf || selfShopGoods.isEmpty()) return;
+        List<ShopGoodSnapshot> next = new ArrayList<>(selfShopGoods.size());
+        for (ShopGoodSnapshot good : selfShopGoods) next.add(shopGood(good.slot, good.price, good.identifier));
+        selfShopGoods = next;
+    }
+
     private static StrongholdWireDecoder.SquadSlot matchOwnSquadSlot(int seat, String charId, String chessId, String name) {
         List<StrongholdWireDecoder.SquadSlot> own = squadSlotsBySeat.get(seat);
         if (own == null || own.isEmpty()) return null;
@@ -1793,18 +1857,19 @@ final class BattleCaptureState {
         String baseChess = !cleanChess.isEmpty() ? stripChessGrade(cleanChess) : "";
         String cleanName = name != null ? name.trim() : "";
 
-        if (hasRealChar) {
-            for (StrongholdWireDecoder.SquadSlot s : own) {
-                if (cleanChar.equals(s.charId)) return s;
-            }
-        }
+        // DIY operators may occupy several tiers with different bonds and ban flags.
+        // Prefer the actual chess ID, then its normal/golden counterpart, then the operator.
         if (!cleanChess.isEmpty()) {
+            StrongholdWireDecoder.SquadSlot grade = null;
             for (StrongholdWireDecoder.SquadSlot s : own) {
                 if (hasRealChar && !s.charId.isEmpty() && !cleanChar.equals(s.charId)) continue;
-                if (!s.chessId.isEmpty() && (cleanChess.equals(s.chessId) || baseChess.equals(stripChessGrade(s.chessId)))) {
-                    return s;
-                }
+                if (cleanChess.equals(s.chessId)) return s;
+                if (grade == null && !s.chessId.isEmpty() && baseChess.equals(stripChessGrade(s.chessId))) grade = s;
             }
+            if (grade != null) return grade;
+        }
+        if (hasRealChar) {
+            for (StrongholdWireDecoder.SquadSlot s : own) if (cleanChar.equals(s.charId)) return s;
         }
         if (!cleanName.isEmpty()) {
             String normTarget = StrongholdEnemyCatalog.normalizeOperatorName(cleanName);
@@ -1841,11 +1906,15 @@ final class BattleCaptureState {
     }
 
     private static String[] resolvePieceMeta(int seat, int ident) {
+        return resolvePieceMeta(seat, ident, false);
+    }
+
+    private static String[] resolvePieceMeta(int seat, int ident, boolean ownOnly) {
         String chessId = StrongholdEnemyCatalog.chessIdForIdent(ident);
         String charId = StrongholdEnemyCatalog.charIdForIdent(ident);
         String name = StrongholdEnemyCatalog.nameForIdent(ident);
         if (charId.isEmpty() && !chessId.isEmpty()) {
-            charId = lookupDiyCharIdForChess(seat, chessId);
+            charId = lookupDiyCharIdForChess(seat, chessId, ownOnly);
         }
         if (name.isEmpty() && !charId.isEmpty()) {
             name = resolveNameByCharId(charId);
@@ -2966,7 +3035,7 @@ final class BattleCaptureState {
         Map<String, Integer> owned = new HashMap<>();
         Set<String> golden = new HashSet<>();
         for (int ident : pieceIds.getOrDefault(selfSeat, Collections.emptyMap()).values()) {
-            String[] meta = resolvePieceMeta(selfSeat, ident);
+            String[] meta = resolvePieceMeta(selfSeat, ident, true);
             String name = StrongholdEnemyCatalog.normalizeOperatorName(meta[2]);
             if (name.isEmpty()) continue;
             if ("1".equals(meta[4])) golden.add(name);
@@ -2975,7 +3044,7 @@ final class BattleCaptureState {
         return new TelemetrySnapshot(
             overlayFrame(), bansConfirmed ? bannedCovenants.size() : -1,
             fcRound, fcList, nextTwo, allWaves, activeHasLeaks, cumLeak, curLeak, buildBossSnapshot(),
-            getRecentLogs(12), owned, golden
+            getRecentLogs(12), owned, golden, bannedCovenants
         );
     }
 
@@ -3001,13 +3070,15 @@ final class BattleCaptureState {
         for (int i = 0; i < a.size(); i++) {
             ShopGoodSnapshot x = a.get(i), y = b.get(i);
             if (x.slot != y.slot || x.identifier != y.identifier || x.purchased != y.purchased || x.price != y.price
-                    || x.isEquip != y.isEquip || !java.util.Objects.equals(x.name, y.name)) return false;
+                    || x.isEquip != y.isEquip || !java.util.Objects.equals(x.name, y.name)
+                    || x.unavailable != y.unavailable || !x.covenants.equals(y.covenants)) return false;
         }
         return true;
     }
 
     static synchronized void onCatalogReloaded() {
         if (!running) return;
+        refreshShopGoods();
         stateVersion++;
         pushToOverlay();
     }

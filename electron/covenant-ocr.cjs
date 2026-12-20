@@ -1017,8 +1017,19 @@ function evaluateOcrLines(lines, bgra, width, height, options = {}) {
     stateByName[name] = states.get(name).has(-1) ? -1 : 1;
   }
 
+  // A shop card also has one or two perfectly legible covenant badges. A
+  // cropped/scrolled list can lack its title, but still has a row of badges.
+  const grid = [...gridHits.values()].filter(hit => states.get(hit.name)?.size === 1);
+  const overviewTitle = /确认.?局信息|核心盟约|附加盟约|激活的盟约|未被选择的盟约/.test(compactText);
+  const alignedRow = grid.some(a => {
+    const xs = grid.filter(b => Math.abs(a.top - b.top) <= Math.max(3, a.th * 0.65))
+      .map(b => b.cx).sort((x, y) => x - y);
+    return xs.length >= 4 && xs.at(-1) - xs[0] > a.th * 8;
+  });
   return {
     headerConfirmed,
+    overviewTitle,
+    alignedRow,
     isQuickMode,
     isSoloMode,
     isSoloGroupChoice,
@@ -2418,7 +2429,7 @@ function installCovenantOcr({
   let manualBusy = false;
   let pollPromise = null;
   let manualRequestSeq = 0;
-  let autoPublishSeq = 0;
+  let requestSeq = 0;
   let autoPollEnabled = true;
   const lastAutoFingerprintBySource = new Map();
   const missStateBySource = new Map();
@@ -2628,6 +2639,8 @@ function installCovenantOcr({
 
   let state = {
     id: '',
+    requestSeq: 0,
+    pageVerified: false,
     status: 'idle',
     source: 'none',
     message: '',
@@ -2646,7 +2659,7 @@ function installCovenantOcr({
   };
 
   function publish(patch) {
-    state = { ...state, ...patch };
+    state = { ...state, restored: false, ...patch };
     if (!mainWindow.isDestroyed()) mainWindow.webContents.send('covenant-ocr-state', state);
     return state;
   }
@@ -2966,7 +2979,7 @@ function installCovenantOcr({
       triedBanEval = true;
       const banRes = evaluateBannedOperatorsScreen(lines, bgra, width, height, { knownStates: accumulatedStates, activeUiDir });
       if (banRes.isBannedOperatorsScreen && !banRes.routeToOverview) {
-        return { scanMode: 'banned_operators', ...banRes };
+        return { scanMode: 'banned_operators', pageVerified: true, ...banRes };
       }
     }
 
@@ -2974,10 +2987,12 @@ function installCovenantOcr({
     if (!triedBanEval && ovRes.seenCovenants.length === 0 && !hasOverviewHeader) {
       const banRes = evaluateBannedOperatorsScreen(lines, bgra, width, height, { knownStates: accumulatedStates, activeUiDir });
       if (banRes.isBannedOperatorsScreen && banRes.sectionsSeen.length > 0) {
-        return { scanMode: 'banned_operators', ...banRes };
+        return { scanMode: 'banned_operators', pageVerified: true, ...banRes };
       }
     }
-    return { scanMode: 'covenant_overview', ...ovRes };
+    const pageVerified = ovRes.seenCovenants.length > 0 && (ovRes.overviewTitle
+      || (ovRes.alignedRow && (ovRes.headerConfirmed || gateMode === 'covenant_overview' || ovRes.complete)));
+    return { scanMode: 'covenant_overview', pageVerified, ...ovRes };
   }
 
   async function recognizeNativeImage(nativeImg, options = {}) {
@@ -3020,6 +3035,7 @@ function installCovenantOcr({
     let emittedAutoScanning = false;
     let publishedFinal = false;
     let prevStableState = null;
+    let autoSeq;
     let finishedSync = false;
     let run = null;
     run = (async () => {
@@ -3081,10 +3097,13 @@ function installCovenantOcr({
 
         // 仅在已确认处于部分「1/3」画面且正在滚动补扫时发送 scanning 进度；
         // 未经 OCR 验证的新局探测保持完全静默，确认 validOpening 后由前端串联四段视觉过渡，杜绝主界面误触发闪烁。
+        autoSeq = ++requestSeq;
         if (isAutoSupplement && gate.mode !== 'banned_operators') {
           prevStableState = { ...state };
           emittedAutoScanning = true;
           publish({
+            id: 'ocr-' + autoSeq,
+            requestSeq: autoSeq, pageVerified: false,
             status: 'scanning',
             source: 'auto',
             progress: 34,
@@ -3114,10 +3133,12 @@ function installCovenantOcr({
         }
 
         const evalOpts = {
-          gateMode: gate.mode,
+          // Stage 1 and Stage 2 may straddle a transition. Verify the OCR frame itself.
+          gateMode: looksLikeCovenantScreen(bgra, size.width, size.height, ocrConfig).mode,
           allowPartialQuickComplete: isFastRetry || autoIncompleteCount >= 1,
         };
         const checkOpening = (res) => {
+          if (!res.pageVerified) return { canMergePartial: false, validOpening: false };
           if (res.scanMode === 'banned_operators') {
             return {
               canMergePartial: true,
@@ -3153,7 +3174,7 @@ function installCovenantOcr({
               if (disposed || !autoPollEnabled || mainWindow.isDestroyed() || seqAtStart !== manualRequestSeq) return;
               const winResult = evaluateRecognizedFrame(winOcr.lines, winBgra, winSize.width, winSize.height, {
                 ...evalOpts,
-                gateMode: winGate.mode !== 'none' ? winGate.mode : evalOpts.gateMode,
+                gateMode: winGate.mode,
               });
               const winCheck = checkOpening(winResult);
               if (winCheck.validOpening) {
@@ -3216,7 +3237,7 @@ function installCovenantOcr({
           publishedFinal = true;
           rearmedAfterLeave = false;
           publish({
-            id: `ocr-${++autoPublishSeq}`,
+            id: 'ocr-' + autoSeq, requestSeq: autoSeq, pageVerified: true,
             sessionId,
             scanMode: 'banned_operators',
             status: merged.complete ? 'ready' : 'incomplete',
@@ -3276,7 +3297,7 @@ function installCovenantOcr({
         publishedFinal = true;
         rearmedAfterLeave = false;
         publish({
-          id: `ocr-${++autoPublishSeq}`,
+          id: 'ocr-' + autoSeq, requestSeq: autoSeq, pageVerified: true,
           sessionId,
           scanMode: 'covenant_overview',
           status: merged.complete ? 'ready' : 'incomplete',
@@ -3303,7 +3324,7 @@ function installCovenantOcr({
       } finally {
         finishedSync = true;
         if (emittedAutoScanning && !publishedFinal && !disposed && seqAtStart === manualRequestSeq) {
-          publish(prevStableState);
+          publish({ ...prevStableState, requestSeq: autoSeq, restored: true });
         }
         if (pollPromise === run) pollPromise = null;
         if (shouldFastRetry && seqAtStart === manualRequestSeq) {
@@ -3326,18 +3347,12 @@ function installCovenantOcr({
     manualBusy = true;
     cancelGameFrame?.();
     const seqAtStart = ++manualRequestSeq;
-    rearmedAfterLeave = false;
-    pendingManualBaseline = null;
     clearFastRetry();
-    clearSourceFingerprints();
-    autoIncompleteCount = 0;
-    lastIncompleteFingerprint = '';
-    nonGateStreak = 0;
-    lastGameWindowIdle = false;
     const id = randomUUID();
     const singleScreen = mode !== 'clipboard' && typeof isSingleDisplay === 'function' && Boolean(isSingleDisplay());
     publish({
       id,
+      requestSeq: ++requestSeq, pageVerified: false,
       status: 'scanning',
       source: mode === 'clipboard' ? 'clipboard' : 'manual',
       progress: 18,
@@ -3382,10 +3397,21 @@ function installCovenantOcr({
         throw new Error('游戏窗口已切换，请重新识别。');
       }
 
+      // Reject before changing the current game, scroll baseline or observations.
+      if (!result.pageVerified || (result.scanMode === 'banned_operators'
+          && (!result.sectionsSeen.length || !result.bannedOperators.length))) {
+        throw new Error('请在「确认本局信息」盟约总览或「本局禁用干员」页识别。本次未修改禁选。');
+      }
+      const newOpening = rearmedAfterLeave;
+      rearmedAfterLeave = false;
+      pendingManualBaseline = null;
+      clearSourceFingerprints();
+      autoIncompleteCount = 0;
+      lastIncompleteFingerprint = '';
+      nonGateStreak = 0;
+      lastGameWindowIdle = false;
+
       if (result.scanMode === 'banned_operators') {
-        if (!result.sectionsSeen.length || !result.bannedOperators.length) {
-          throw new Error('未在画面中识别到盟约总览或禁用干员，请确认游戏处于「1/3 确认本局信息」界面且未被遮挡。');
-        }
         publish({
           id,
           status: 'scanning',
@@ -3397,10 +3423,10 @@ function installCovenantOcr({
         for (const sec of result.sectionsSeen) {
           if (accumulatedStates.get(sec) === 1) activeConflicts++;
         }
-        if (activeConflicts > 0) {
+        if (newOpening || activeConflicts > 0) {
           clearSessionAccumulators();
         }
-        const sessionId = ensureSession(activeConflicts > 0);
+        const sessionId = ensureSession(newOpening || activeConflicts > 0);
         mergeBanObservations(result.sectionObservations);
         const banSummary = buildSessionBanSummary();
         const merged = buildAccumulatedCovenantSummary(result);
@@ -3411,6 +3437,7 @@ function installCovenantOcr({
         const { stageLabel, message } = formatBannedOperatorsStageAndMessage(merged, banSummary);
         return publish({
           id,
+          pageVerified: true,
           sessionId,
           scanMode: 'banned_operators',
           status: merged.complete ? 'ready' : 'incomplete',
@@ -3428,9 +3455,6 @@ function installCovenantOcr({
         });
       }
 
-      if (result.seenCovenants.length === 0) {
-        throw new Error('未在画面中识别到盟约总览，请确认游戏处于「1/3 确认本局信息」界面且未被遮挡。');
-      }
       publish({
         id,
         status: 'scanning',
@@ -3438,7 +3462,9 @@ function installCovenantOcr({
         stageLabel: '合并与校验盟约状态',
         message: `已提取 ${result.seenCovenants.length} 项盟约，正在校验合并结果…`,
       });
-      const merged = mergeCovenantScanResult(accumulatedStates, result, { forceReset: state.complete });
+      const merged = mergeCovenantScanResult(accumulatedStates, result, {
+        forceReset: newOpening || state.complete,
+      });
       if (merged.resetTriggered) {
         cachedBanSections.clear();
         currentSessionId = '';
@@ -3451,6 +3477,7 @@ function installCovenantOcr({
       }
       return publish({
         id,
+        pageVerified: true,
         sessionId,
         scanMode: 'covenant_overview',
         status: merged.complete ? 'ready' : 'incomplete',
@@ -3526,6 +3553,7 @@ function installCovenantOcr({
     }
     return publish({
       id: '',
+      requestSeq: ++requestSeq, pageVerified: false,
       status: 'idle',
       source: 'none',
       message: '',

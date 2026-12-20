@@ -401,12 +401,13 @@ public class OverlayService extends Service {
     private static Set<String> coreNames = Collections.emptySet(), transitionNames = Collections.emptySet(),
         holdNames = Collections.emptySet(), equipNames = Collections.emptySet(), covenantNames = Collections.emptySet(),
         bannedNames = Collections.emptySet();
+    private static ShopRules shopRules;
     private ShopHighlightOverlayView shopOverlayView;
     private WindowManager.LayoutParams shopOverlayParams;
     private int lastLeftCompanionRowLimit = 0;
     private int lastLeftCompanionSlotPitchPx = 0;
     private boolean foregroundPromoted = false;
-    private int guideRows, guideSlots;
+    private int guideRows, guideSlots, lastProbeSlots;
     private volatile PickLayer pickLayer;
     private static final FirstFrameConfirmation firstFrame = new FirstFrameConfirmation();
     private LinearLayout firstFrameBar;
@@ -877,7 +878,7 @@ public class OverlayService extends Service {
 
     private static Map<Integer, String> currentShopMatches() {
         return computeShopHighlights(liveTelemetry, coreNames, transitionNames, holdNames, equipNames, covenantNames,
-                shopAutoTriple, shopAutoTrackBoardNonGold, shopStopOnGold, bannedNames);
+                shopAutoTriple, shopAutoTrackBoardNonGold, shopStopOnGold, bannedNames, shopRules);
     }
 
     private boolean hasMatchedShopTargets() {
@@ -908,7 +909,7 @@ public class OverlayService extends Service {
 
     static boolean shouldMonitorVisualVisibility() {
         OverlayService s = active;
-        if (s == null || !s.canSampleHud() || !visibility.hasActiveCapture()) return false;
+        if (s == null || !visibility.hasActiveCapture() || !s.canSampleHud()) return false;
         return frames.live(liveTelemetry) && (!"off".equals(s.currentLeftMode()) || shopHighlight);
     }
 
@@ -922,11 +923,11 @@ public class OverlayService extends Service {
 
     static boolean shouldAutoDetectHorizontalInsets() {
         OverlayService s = active;
-        if (s == null || !s.canSampleHud()) return false;
-        BattleCaptureState.TelemetrySnapshot snap = liveTelemetry;
-        if (calibration.margin >= 0 || calibration.cal.cutoutMode != -1
-                || !frames.live(snap)) return false;
-        return !"off".equals(s.currentLeftMode()) || shopHighlight;
+        if (s == null || !s.canSampleHud() || !s.leftLiveReady() || s.matchHud.detailQuickHidden
+                || "off".equals(s.currentLeftMode()) || !hasMultiSeatTelemetry(liveTelemetry)) return false;
+        synchronized (HUD_PREFS_LOCK) {
+            return calibration.margin < 0 && calibration.cal.cutoutMode == -1 && !calibration.left.locked();
+        }
     }
 
     static int getFullScreenWidth() {
@@ -1018,9 +1019,17 @@ public class OverlayService extends Service {
         } catch (org.json.JSONException invalid) { return "{}"; }
     }
 
+    static int currentShopSlots() {
+        return frames.measuredSlots(liveTelemetry);
+    }
+
     static boolean shouldProbeShelf() {
         OverlayService s = active;
-        return s != null && s.canSampleHud() && s.shopTargetReady();
+        if (s == null || !s.canSampleHud() || currentShopSlots() == 0 || !s.shopTargetReady()) return false;
+        synchronized (HUD_PREFS_LOCK) {
+            return calibration.margin < 0 && calibration.cal.cutoutMode == -1 && !calibration.shop.locked()
+                    && !currentShopMatches().isEmpty();
+        }
     }
 
     static long currentFitGeneration() { return fitGeneration; }
@@ -1206,7 +1215,7 @@ public class OverlayService extends Service {
             synchronized (HUD_PREFS_LOCK) {
                 if (generation != fitGeneration) return;
                 calibration.left.acceptBoard(fit);
-                moved = calibration.shop.hint(fit);
+                moved = currentShopSlots() != 0 && calibration.shop.hint(fit);
             }
             s.refreshLeftCompanion();
             if (moved) s.refreshShopOverlay();
@@ -1214,12 +1223,12 @@ public class OverlayService extends Service {
         });
     }
 
-    static void applyShopProbe(long generation, int w, int h, AndroidOverlayGeometry.ShopProbe probe,
+    static void applyShopProbe(long generation, int w, int h, int slots, AndroidOverlayGeometry.ShopProbe probe,
             boolean board, boolean detail, long sampledAt) {
         mainHandler().post(() -> {
             OverlayService s = active;
             long now = SystemClock.elapsedRealtime();
-            if (s == null || generation != fitGeneration || !shouldProbeShelf()
+            if (s == null || generation != fitGeneration || slots == 0 || slots != currentShopSlots() || !shouldProbeShelf()
                     || now - sampledAt > AndroidOverlayGeometry.SHOP_SAMPLE_GAP_MS) return;
             AndroidOverlayGeometry.HorizontalInsets fit = probe == null ? null : AndroidOverlayGeometry.scaleDetectedInsetsToScreen(
                     w, h, s.fullScreenWidth, s.fullScreenHeight, probe.anchor);
@@ -2047,13 +2056,17 @@ public class OverlayService extends Service {
         if (roundChanged && active != null) active.stripManualStepped = false;
         if (active != null) {
             String nextPhaseKey = snap == null ? "" : (snap.currentRound + "|" + (snap.phase == null ? "" : snap.phase));
+            int slots = currentShopSlots();
+            boolean slotsChanged = slots != active.lastProbeSlots;
+            active.lastProbeSlots = slots;
             if (!nextPhaseKey.equals(active.lastCompanionPhaseKey)) {
                 interruptVisualSampling();
                 shopVisibility.reset();
                 active.lastCompanionPhaseKey = nextPhaseKey;
-            } else if (previous != null && snap != null && previous.selfShopGoods.isEmpty() != snap.selfShopGoods.isEmpty()) {
+            } else if (slotsChanged || (previous != null && snap != null && previous.selfShopGoods.isEmpty() != snap.selfShopGoods.isEmpty())) {
                 interruptVisualSampling();
             }
+            if (slotsChanged && active.pickLayer != null) active.pickLayer.updatePrompt();
         }
         if (snap != null && snap.currentRound >= 1 && snap.currentRound <= 15 && roundChanged) {
             pendingRound = snap.currentRound;
@@ -3680,10 +3693,26 @@ public class OverlayService extends Service {
     private static void applyShopTargetsJsonSync(String json) {
         try {
             JSONObject obj = new JSONObject(json);
+            // A process restart may reuse a local match number. Restore preferences only.
+            JSONObject savedRules = obj.optJSONObject("liveRules");
+            if (savedRules != null) savedRules.remove("matchSerial");
             shopTargetUpdate(obj).run();
             // 仅首次加载时兼容旧偏好。运行中排队的目标快照不能改写独立开关。
             shopHighlight = obj.optBoolean("enabled", shopHighlight);
         } catch (org.json.JSONException ignored) {}
+    }
+
+    static final class ShopRules {
+        final int matchSerial;
+        final Set<String> selected, excluded, bannedCovenants, bannedOperators;
+
+        ShopRules(JSONObject rules) {
+            matchSerial = rules.optInt("matchSerial", -1);
+            selected = readTargetNames(rules, "selected", false);
+            excluded = readTargetNames(rules, "excluded", false);
+            bannedCovenants = readTargetNames(rules, "bannedCovenants", false);
+            bannedOperators = readTargetNames(rules, "bannedOperators", false);
+        }
     }
 
     static Runnable shopTargetUpdate(JSONObject obj) {
@@ -3693,6 +3722,8 @@ public class OverlayService extends Service {
         Set<String> equips = readTargetNames(obj, "equipNames", true);
         Set<String> covenants = readTargetNames(obj, "covenantNames", false);
         Set<String> banned = readTargetNames(obj, "bannedNames", false);
+        JSONObject rules = obj.optJSONObject("liveRules");
+        ShopRules nextRules = rules == null ? null : new ShopRules(rules);
         boolean hasAutoTriple = obj.has("autoTriple");
         boolean nextAutoTriple = obj.optBoolean("autoTriple", shopAutoTriple);
         boolean nextAutoTrackBoardNonGold = obj.optBoolean("autoTrackBoardNonGold", true);
@@ -3705,6 +3736,7 @@ public class OverlayService extends Service {
             equipNames = equips;
             covenantNames = covenants;
             bannedNames = banned;
+            shopRules = nextRules;
             if (hasAutoTriple) shopAutoTriple = nextAutoTriple;
             shopAutoTrackBoardNonGold = nextAutoTrackBoardNonGold;
             if (hasStopOnGold) shopStopOnGold = nextStopOnGold;
@@ -3771,11 +3803,21 @@ public class OverlayService extends Service {
             Set<String> core, Set<String> transition, Set<String> hold,
             Set<String> equips, Set<String> covenants, boolean autoTriple, boolean autoTrackBoardNonGold,
             boolean stopOnGold, Set<String> banned) {
+        return computeShopHighlights(snap, core, transition, hold, equips, covenants,
+                autoTriple, autoTrackBoardNonGold, stopOnGold, banned, null);
+    }
+
+    static Map<Integer, String> computeShopHighlights(BattleCaptureState.TelemetrySnapshot snap,
+            Set<String> core, Set<String> transition, Set<String> hold,
+            Set<String> equips, Set<String> covenants, boolean autoTriple, boolean autoTrackBoardNonGold,
+            boolean stopOnGold, Set<String> banned, ShopRules rules) {
         Map<Integer, String> matches = new HashMap<>();
         if (snap == null || !snap.inMatch()
                 || !("prep".equals(snap.phase) || "special_prep".equals(snap.phase))) return matches;
+        boolean sameMatch = rules != null && rules.matchSerial == snap.matchId;
+        Set<String> restrictedBonds = sameMatch ? rules.bannedCovenants : snap.bannedCovenants;
         for (BattleCaptureState.ShopGoodSnapshot good : snap.selfShopGoods) {
-            if (good.purchased) continue;
+            if (good.purchased || good.unavailable) continue;
             if (good.isEquip) {
                 String cleanEq = AndroidOverlayGeometry.cleanEquipName(good.name);
                 String normEq = StrongholdEnemyCatalog.normalizeOperatorName(good.name);
@@ -3787,7 +3829,24 @@ public class OverlayService extends Service {
             }
             String name = StrongholdEnemyCatalog.normalizeOperatorName(good.name);
             boolean golden = snap.selfGoldenNames.contains(name);
-            if (name.isEmpty() || banned.contains(name) || (stopOnGold && golden)) continue;
+            if (name.isEmpty() || (stopOnGold && golden)) continue;
+            boolean covenantMatch = covenants.contains(name);
+            if (rules == null) {
+                if (banned.contains(name) || (!good.covenants.isEmpty() && restrictedBonds.containsAll(good.covenants))) continue;
+            } else {
+                if (sameMatch && (rules.bannedOperators.contains(name) || rules.bannedOperators.contains(good.charId))) continue;
+                if (!good.covenants.isEmpty()) {
+                    boolean available = false;
+                    covenantMatch = false;
+                    for (String bond : good.covenants) {
+                        if (restrictedBonds.contains(bond)) continue;
+                        available = true;
+                        if (rules.selected.contains(bond)) covenantMatch = true;
+                    }
+                    if (!available) continue;
+                } else if (sameMatch && banned.contains(name)) continue;
+                if (rules.excluded.contains(name) || rules.excluded.contains(good.charId)) covenantMatch = false;
+            }
             int owned = snap.selfOwnedCounts.getOrDefault(name, 0);
             String label;
             if (hold.contains(name)) label = "留牌观察";
@@ -3795,7 +3854,7 @@ public class OverlayService extends Service {
             else if (core.contains(name)) label = "核心必抓";
             else if (transition.contains(name)) label = "过渡推荐";
             else if (autoTrackBoardNonGold && !golden && owned >= 1) label = "场上未精锐";
-            else if (!golden && covenants.contains(name)) label = "凑盟约";
+            else if (!golden && covenantMatch) label = "凑盟约";
             else continue;
             matches.put(AndroidOverlayGeometry.resolveVisualShopSlot(good.slot), label);
         }
@@ -4069,7 +4128,7 @@ public class OverlayService extends Service {
         OverlayPointPick board, shelf;
         synchronized (HUD_PREFS_LOCK) {
             board = makeDraft(true, guideRows > 0 ? guideRows : previewRows(), false);
-            shelf = makeDraft(false, guideSlots > 0 ? guideSlots : frames.slots(liveTelemetry), false);
+            shelf = makeDraft(false, frames.previewSlots(liveTelemetry, guideSlots), false);
             calibration.notice = "";
         }
         try {
@@ -4156,18 +4215,22 @@ public class OverlayService extends Service {
             confirm = button(bar, "完成锁定", this::applyDraft);
             button(bar, "重置默认", this::resetDrafts);
             button(bar, "取消", () -> endCalibration(""));
-            int width = Math.min(dp(408), usableWidth - dp(8));
-            FrameLayout.LayoutParams box = new FrameLayout.LayoutParams(width, dp(44), Gravity.TOP | Gravity.LEFT);
-            box.leftMargin = cutoutInsetLeft + (usableWidth - width) / 2;
-            box.topMargin = Math.max(measuredScreen.top, dp(4));
+            AndroidOverlayGeometry.RectInt bounds = OverlayPointPick.toolbarBounds(measuredScreen,
+                    AndroidOverlayGeometry.leftCompanionAvatarRect(board.layout, 0, board.count(), board.current()));
+            FrameLayout.LayoutParams box = new FrameLayout.LayoutParams(bounds.width, bounds.height, Gravity.TOP | Gravity.LEFT);
+            box.leftMargin = bounds.x;
+            box.topMargin = bounds.y;
             addView(bar, box);
             prompt = new TextView(getContext());
+            // This label belongs to the toolbar. A tap here must not become a point on the game.
+            prompt.setClickable(true);
+            prompt.setMaxLines(1);
             prompt.setGravity(Gravity.CENTER);
-            prompt.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            prompt.setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_DIP);
             prompt.setTextColor(pal.text);
             prompt.setTypeface(prtsSans(true));
             prompt.setBackground(background(pal.solidBg, 2, pal.border));
-            FrameLayout.LayoutParams hint = new FrameLayout.LayoutParams(width, dp(24), Gravity.TOP | Gravity.LEFT);
+            FrameLayout.LayoutParams hint = new FrameLayout.LayoutParams(bounds.width, dp(28), Gravity.TOP | Gravity.LEFT);
             hint.leftMargin = box.leftMargin;
             hint.topMargin = box.topMargin + box.height;
             addView(prompt, hint);
@@ -4216,12 +4279,24 @@ public class OverlayService extends Service {
             return button;
         }
 
+        private boolean locksShelf() {
+            return reset || shelf.edited() || (!board.edited() && !draft.left);
+        }
+
+        private boolean canFinish() {
+            return board.ready() && shelf.ready() && (reset || !locksShelf() || shelf.acceptsShopCount(currentShopSlots()));
+        }
+
         private void updatePrompt() {
             OverlayPointPick other = draft.left ? shelf : board;
-            prompt.setText(other.failed() && !draft.hasFirst() && !draft.failed()
-                    ? (other.left ? "左框" : "商店框") + "需重新点选" : draft.prompt());
             count.setText(draft.count() + (draft.left ? "人 ▸" : "槽 ▸"));
-            boolean ready = board.ready() && shelf.ready();
+            boolean ready = canFinish();
+            if (other.failed() && !draft.hasFirst() && !draft.failed()) {
+                prompt.setText((other.left ? "左框" : "商店框") + "需重新点选");
+            } else if (!ready && board.ready() && shelf.ready()) {
+                prompt.setText(currentShopSlots() == 0 ? "先选槽数或点卡槽1左上角，空位也算，不含升级"
+                        : "商店槽数已变，请切到商店框核对槽数");
+            } else prompt.setText(draft.prompt());
             HudThemePalette pal = currentPalette();
             shopTab.setBackground(background(draft.left ? pal.cardBg : pal.trackBg, 2, draft.left ? pal.border : pal.accent));
             leftTab.setBackground(background(draft.left ? pal.trackBg : pal.cardBg, 2, draft.left ? pal.sec : pal.border));
@@ -4372,7 +4447,7 @@ public class OverlayService extends Service {
         }
 
         private void applyDraft() {
-            if (pickLayer != this || !drawn || !hasWindowFocus() || !board.ready() || !shelf.ready() || measureScreen()) return;
+            if (pickLayer != this || !drawn || !hasWindowFocus() || !canFinish() || measureScreen()) return;
             if (!healthy(SystemClock.elapsedRealtime()) || !Settings.canDrawOverlays(OverlayService.this)) {
                 endCalibration("选点已中断，未保存"); return;
             }
@@ -4380,7 +4455,7 @@ public class OverlayService extends Service {
                 if (calibration.confirmSession(board, shelf, draft.left, reset)) {
                     // Keep the chosen count in this drawer only. The live shop always uses telemetry.
                     guideRows = board.count();
-                    guideSlots = shelf.count();
+                    if (locksShelf()) guideSlots = shelf.count();
                     saveCalibration(OverlayService.this);
                 } else calibration.notice = "设置已改变，请重新取点";
             }

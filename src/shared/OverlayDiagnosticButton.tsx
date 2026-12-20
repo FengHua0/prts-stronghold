@@ -51,6 +51,21 @@ function geometryDetails(data: Record<string, unknown>, mobile: boolean) {
   return rows.length ? `<h2>框位与校准</h2><p>${rows.join('<br>')}</p>` : '';
 }
 
+function desktopDrawDetails(data: Record<string, unknown>) {
+  const include = (key: string, allowed: string[]) => {
+    const value = data[key];
+    return typeof value === 'string' && allowed.includes(value) ? value : '—';
+  };
+  const count = (key: string, limit: number) => bounded(data[key], 0, limit) ? String(data[key]) : '—';
+  if (!bounded(data.session, 0, 1_000_000)) return '';
+  const client = include('client', ['pc', 'mumu', 'ldplayer', 'emulator', 'none']);
+  const source = include('backend', ['wgc', 'printwindow', 'idle', 'warming', 'resizing', 'unavailable', 'none']);
+  const stage = include('stage', ['no-battle', 'disabled', 'not-prep', 'no-shelf', 'no-hit', 'filtered', 'matched']);
+  const blocked = include('blocked', ['ready', 'safe-gpu', 'watcher-failed', 'minimized', 'no-game-window',
+    'occluded', 'prts-occluded', 'unfocused', 'shop-disabled', 'no-shop-targets', 'capture-failed', 'shop-visual-hidden']);
+  return `<h2>描框状态</h2><p>本次运行会话 ${data.session} · ${client} · ${source}<br>货架 ${stage} · 窗口 ${blocked}<br>命中 ${count('targets', 6)} · 禁选过滤 ${count('filtered', 6)} · 避让区域 ${count('avoided', 12)}<br>绘制回执　左标 ${count('leftDrawn', 4)} 行 · 商店 ${count('shopDrawn', 6)} 格 · 下发至回执 ${count('drawMs', 60000)} ms</p>`;
+}
+
 // Allow-list the wire format even when an older shell returns extra fields. No
 // identifiers, paths, unfiltered logs, screen pixels, or arbitrary HTML.
 export function diagnosticDocument(raw: unknown, mobile: boolean) {
@@ -69,7 +84,7 @@ export function diagnosticDocument(raw: unknown, mobile: boolean) {
   return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'"><title>浮层诊断</title>
 <style>body{font:16px/1.6 sans-serif;max-width:640px;margin:1em auto;padding:1em}div{display:grid;grid-template-columns:repeat(24,1fr)}i{aspect-ratio:1}</style>
 <h1>浮层诊断 · ${mobile ? 'Android' : 'Windows'}</h1><p>画面 ${number('width')} × ${number('height')} · ${mobile ? 'DPI' : '缩放 %'} ${number('density')} · 左右边距 ${number('left')} / ${number('right')} px</p>
-${geometryDetails(data, mobile)}${health}<h2>脱敏亮度图</h2>${cells ? `<div>${cells}</div>` : '暂无有效游戏帧，未保存屏幕内容。'}
+${geometryDetails(data, mobile)}${mobile ? health : desktopDrawDetails(data)}<h2>脱敏亮度图</h2>${cells ? `<div>${cells}</div>` : '暂无有效游戏帧，未保存屏幕内容。'}
 <h2>最近状态（0 否 / 1 是）</h2><p>${mobile ? '投屏、全局遮挡、左框、商店、队友数据、商店数据' : '前台、拖动、左框、商店、队友数据、商店数据'}</p><pre>${events.join('\n') || '未采样'}</pre></html>`;
 }
 

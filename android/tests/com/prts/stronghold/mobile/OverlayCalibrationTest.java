@@ -52,6 +52,7 @@ public final class OverlayCalibrationTest {
         }
         invalidPicks();
         shopCornersAndGestures();
+        shopGuidanceAndBounds();
         dualSession();
         frameContinuity();
         System.out.println("OverlayCalibration: " + checks + " checks passed");
@@ -550,6 +551,39 @@ public final class OverlayCalibrationTest {
         }
     }
 
+    private static void shopGuidanceAndBounds() {
+        for (Screen screen : Arrays.asList(PHONE, FOLD, new Screen(2160, 1080, 0, 120, 36, 0, 3, 3),
+                new Screen(1440, 720, 72, 0, 0, 0, 1, 3), new Screen(1920, 1080, 0, 0, 0, 0, 3, 2))) {
+            ShopLayout base = screen.resolve(new Position(), -1, OverlayCalibration.DEFAULT);
+            RectInt portrait = AndroidOverlayGeometry.leftCompanionAvatarRect(base.layout, 0, 4, base.cal);
+            RectInt toolbar = OverlayPointPick.toolbarBounds(screen, portrait);
+            check(toolbar.x > portrait.x + portrait.width && toolbar.x >= screen.left
+                    && toolbar.x + toolbar.width <= screen.w - screen.right, "toolbar clears first portrait and both cutouts");
+            check(toolbar.y > screen.top && toolbar.height >= 54 * screen.density
+                    && toolbar.y + toolbar.height + 28 * screen.density < screen.h * .65f, "room for controls and prompt");
+            for (int n = 4; n <= 6; n++) {
+                OverlayPointPick shelf = new OverlayPointPick(false, n, base, 1);
+                check(shelf.prompt().contains("不含升级") && shelf.prompt().contains("空位")
+                        && !shelf.acceptsShopCount(0) && shelf.acceptsShopCount(n), "unverified preview cannot lock");
+                RectInt first = AndroidOverlayGeometry.computeShopSlotRect(base.layout, 6 - n, base.cal);
+                RectInt last = AndroidOverlayGeometry.computeShopSlotRect(base.layout, 5, base.cal);
+                shelf.tap(first.x, first.y);
+                check(shelf.hasFirst() && !shelf.ready() && shelf.prompt().contains("卡槽" + n + "右下角"), "last slot guide");
+                shelf.retry();
+                check(!shelf.hasFirst() && !shelf.acceptsShopCount(0), "switching panels cannot validate a guessed width");
+                shelf.tap(first.x, first.y);
+                shelf.tap(last.x + last.width, last.y + last.height);
+                check(shelf.ready() && shelf.edited() && shelf.acceptsShopCount(0)
+                        && !shelf.acceptsShopCount(n == 6 ? 4 : n + 1), "manual pair validates unknown width but not a later upgrade");
+                shelf = new OverlayPointPick(false, n, base, 1);
+                shelf.tap(first.x, first.y);
+                shelf.cycleCount();
+                check(shelf.count() == (n == 6 ? 4 : n + 1) && shelf.ready() && shelf.acceptsShopCount(0),
+                        "explicit count change clears first touch and confirms the chosen width");
+            }
+        }
+    }
+
     private static void dualSession() throws Exception {
         OverlayCalibrationState state = new OverlayCalibrationState();
         state.select(PHONE);
@@ -603,9 +637,11 @@ public final class OverlayCalibrationTest {
         frames.observe(snapshot(2, true, 1, 0, "", a, b));
         TelemetrySnapshot bought = snapshot(3, true, 1, 0, "", a);
         frames.observe(bought);
-        check(frames.shopLive(bought) && frames.slots(bought) == 6, "purchase never shrinks the shelf");
+        check(frames.shopLive(bought) && frames.slots(bought) == 6 && frames.measuredSlots(bought) == 6
+                && frames.previewSlots(bought, 4) == 6, "purchase never shrinks the shelf and overrides an old guide");
         frames.visibility(false);
-        check(!frames.visible() && !frames.live(bought) && !frames.shopLive(bought), "hidden callback wins over live data");
+        check(!frames.visible() && !frames.live(bought) && !frames.shopLive(bought) && frames.measuredSlots(bought) == 0,
+                "hidden callback wins over live data");
         frames.visibility(true);
         check(frames.shopLive(bought), "visible callback permits current data");
         frames.observe(snapshot(4, false, 1, 0, "", a));
@@ -615,13 +651,15 @@ public final class OverlayCalibrationTest {
         check(!frames.live(stale) && !frames.live(bought), "coalesced stop/start and repeated stale frame blocked");
         TelemetrySnapshot fresh = snapshot(7, true, 2, 4, "mode_multi_funny", new ShopGoodSnapshot(2, 1, 3, false, "", "", "", false));
         frames.observe(fresh);
-        check(frames.shopLive(fresh) && frames.slots(fresh) == 5 && !frames.live(stale), "new state reopens with funny-mode tier");
+        check(frames.shopLive(fresh) && frames.slots(fresh) == 5 && frames.measuredSlots(fresh) == 5
+                && !frames.live(stale), "new state reopens with funny-mode tier");
         fresh = snapshot(8, true, 2, 4, "mode_multi_hard", a);
         frames.observe(fresh);
         check(frames.slots(fresh) == 6, "normal tier 4 includes all slots even after purchases");
         fresh = snapshot(9, true, 3, 1, "", a);
         frames.observe(fresh);
-        check(frames.slots(fresh) == 4, "fresh tier 1 grid has four slots");
+        check(frames.measuredSlots(fresh) == 4 && frames.previewSlots(fresh, 6) == 4,
+                "fresh tier 1 grid has four slots even after a six-slot preview");
 
         frames.observe(snapshot(10, false, 3, 1, "", a));
         frames.observe(snapshot(11, true, 3, 1, "", a));
@@ -629,7 +667,8 @@ public final class OverlayCalibrationTest {
                 fresh.cumulativeLeak, null, null, null, "", Collections.singletonList(a),
                 Collections.emptyMap(), Collections.emptySet(), 12);
         frames.observe(hpOnly);
-        check(frames.live(hpOnly) && !frames.shopLive(hpOnly), "new HP cannot revive the retained shelf");
+        check(frames.live(hpOnly) && !frames.shopLive(hpOnly) && frames.measuredSlots(hpOnly) == 0,
+                "new HP cannot revive the retained shelf");
         ShopGoodSnapshot replaced = new ShopGoodSnapshot(0, 1, 1, false, "", "", "", false);
         fresh = snapshot(13, true, 3, 1, "", replaced);
         frames.observe(fresh);
@@ -639,5 +678,9 @@ public final class OverlayCalibrationTest {
         fresh = snapshot(15, true, 3, 3, "mode_multi_funny", a);
         frames.observe(fresh);
         check(frames.slots(fresh) == 5, "different mode must not reuse old bonus grid");
+        fresh = snapshot(16, true, 4, 0, "mode_multi_funny", a);
+        frames.observe(fresh);
+        check(frames.measuredSlots(fresh) == 0 && frames.slots(fresh) == 5 && frames.previewSlots(fresh, 4) == 4,
+                "unknown level and sparse goods offer preview only");
     }
 }
