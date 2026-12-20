@@ -1771,7 +1771,9 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
             if (vertical < 5) continue;
             // Broad tolerances still admit the original three scales. Rank
             // coincident hits by residuals to both top and right edges.
-            int rowError = tol, colError = tol + 1;
+            // A thick rim can give identical votes across several pixels.
+            // Rank both the closest hit and the outer boundary, using the same scan.
+            int rowError = tol, colError = tol + 1, topEdge = 0, rightEdge = 0;
             for (int d = -radius; d <= radius; d++) {
               int row = 0, col = 0;
               for (int j = 1; j <= 9; j++) {
@@ -1779,14 +1781,15 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
                 if (PortraitEdge(pixels, stride, start, x + pos, top + d, 0, -gap)) row++;
                 if (PortraitEdge(pixels, stride, start, x + side + d, top + pos, gap, 0)) col++;
               }
-              if (row > horizontal) { horizontal = row; rowError = Math.Abs(d); }
+              if (row > horizontal) { horizontal = row; rowError = Math.Abs(d); topEdge = d; }
               else if (row == horizontal) rowError = Math.Min(rowError, Math.Abs(d));
+              if (col >= opposite) rightEdge = d + 1;
               if (col > opposite) { opposite = col; colError = Math.Abs(d + 1); }
               else if (col == opposite) colError = Math.Min(colError, Math.Abs(d + 1));
             }
             if (horizontal >= 5 && opposite >= 4) {
               matches++;
-              quality += 16 * (vertical + horizontal + opposite) - rowError - colError;
+              quality += 32 * (vertical + horizontal + opposite) - rowError - colError - Math.Abs(topEdge) - Math.Abs(rightEdge);
             }
           }
           if (matches >= 2 && quality > best) {
@@ -1801,16 +1804,26 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
   public sealed class BoardAnchor {
     public int Left = -1, Right = -1, Ui;
     public bool Locked { get { return Left >= 0; } }
-    int candL, candR, candUi, streak;
+    int candL, candR, candUi, streak, titleRechecks;
     public bool Conflicting { get; private set; }
-    public bool Pending { get { return Conflicting && streak>0; } }
-    public void Reset() { Left = Right = -1; Ui = streak = 0; Conflicting = false; }
-    public void Freeze() { streak = 0; }
+    public bool Pending { get { return Conflicting && (streak>0 || titleRechecks>0); } }
+    public void Reset() { Left = Right = -1; Ui = 0; Conflicting = false; Freeze(); }
+    public void Freeze() { streak = titleRechecks = 0; }
     public void Observe(int width, int natural, int left, int right, int ui, bool blocked, bool spectating = false) {
       // Unknown frames only break a pending streak. A red title may bootstrap
       // near the expected margin, but never move a previously fitted grid.
       int slack = Math.Max(6, (int)Math.Round(width * 0.012));
       bool portraits = ui >= 90 && ui <= 100;
+      // A returning title can confirm the old margin after a false jump. It
+      // cannot prove a scale change, move a pin, or replace a portrait vote.
+      if (Locked && Conflicting && !blocked && !spectating && ui==0 && left>=0 && right>=0
+          && Math.Abs(left-Left)<=6 && Math.Abs(right-Right)<=6
+          && (Math.Abs(candL-Left)>6 || Math.Abs(candR-Right)>6)) {
+        streak=0;
+        if (++titleRechecks>=3) { Conflicting=false; Freeze(); }
+        return;
+      }
+      titleRechecks=0;
       if (blocked || spectating || left < 0 || right < 0 || Math.Max(left, right) > Math.Round(width * 0.14)
         || (!portraits && (ui != 0 || Locked || Math.Abs(left - natural) > slack))) {
         Freeze();
@@ -2144,7 +2157,8 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
 
   static int ScoreShopUi(byte[] bgra, int stripW, int stripH, int fullW, int fullH, int stripTopOffset,
       int configuredUiScale, int configuredTotalSlots, int minAnchorsRequired, int overrideLeftInset,
-      int overrideRightInset, bool rightCornerBlockedByPrts, out int matchedScale, out bool hasPrices, out bool precise) {
+      int overrideRightInset, bool rightCornerBlockedByPrts, out int matchedScale, out bool hasPrices, out bool precise,
+      bool verifyExisting = false) {
     matchedScale = 0;
     hasPrices = precise = false;
     int best = 0;
@@ -2162,7 +2176,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
     int cfgSlots = Math.Max(4, Math.Min(6, configuredTotalSlots));
     double baseScale = Math.Min(effectiveW / 1920.0, fullH / 1080.0);
 
-    for (int si = -1; si < GridScales.Length; si++) {
+    for (int si = -1; si < (verifyExisting ? 0 : GridScales.Length); si++) {
       bool fine = si >= 3;
       if (fine && (!cornerSeen || precise || rightCornerBlockedByPrts)) break;
       int pct = si < 0 ? cfgScale : GridScales[si];
@@ -2252,7 +2266,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
       }
 
       // Right-aligned protocol slots only. Never count the adjacent LEVEL tile.
-      int cardHits = 0, priceHits = 0, legacyPriceHits = 0, keyedHits = 0;
+      int cardHits = 0, priceHits = 0, legacyPriceHits = 0, keyedHits = 0, heldHits = 0;
       for (int slot = 6 - cfgSlots; slot <= 5; slot++) {
         double cx = s5x - (5-slot)*pitch;
         double cy = s5y;
@@ -2261,6 +2275,12 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
 
         bool keyed = PairedCardHeader(bgra,stripW,stripH,cx,cy,scale,ch);
         if (keyed) keyedHits++;
+        if (verifyExisting) {
+          // A single surviving card must still have both header marks and a
+          // long edge on the exact old grid. Do not search neighbouring scales.
+          if (keyed && HasCardEdge(bgra,stripW,stripH,cx,cy,scale)) heldHits++;
+          continue;
+        }
         if (coinOk) {
           // 新旧价格行各自成排，不能把两个位置的零散金色拼成一行。
           if (GoldPrice(bgra, stripW, stripH, cx + PriceOffsetV31*scale, cy, scale)) priceHits++;
@@ -2285,6 +2305,8 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
           fit += Math.Max(0.0, Math.Min(1.0, (midBox.MeanLum - tierBox.MeanLum) / 100.0));
         }
       }
+      if (verifyExisting) return coinOk && (collapseOk || keyedCollapse) && (levelOk || keyedLevel)
+        && keyedHits>0 && keyedHits==heldHits ? 1 : 0;
       bool cardsOk = (cardHits >= 3);
       if (!cardsOk || (!rightCornerBlockedByPrts && !coinOk && !collapseOk && keyedHits < 3)) continue;
       if (keyedHits >= 3) { levelOk |= keyedLevel; collapseOk |= keyedCollapse; }
@@ -2310,14 +2332,28 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
     return best;
   }
 
+  static bool HasCardEdge(byte[] pixels,int w,int h,double x,double y,double scale) {
+    int delta=Math.Max(1,(int)Math.Round(2*scale)), border=(int)Math.Round(x);
+    if (border<delta || border+delta>=w) return false;
+    int hits=0;
+    for (int dy=50;dy<=210;dy+=10) {
+      int row=(int)Math.Round(y+dy*scale);
+      if (row<0 || row>=h) continue;
+      int pos=(row*w+border)*4+1;
+      if (pixels[pos+delta*4]-pixels[pos-delta*4]>=30) hits++;
+    }
+    return hits>=12;
+  }
+
   public sealed class ShopAnchor {
     public int Inset = -1, Ui;
     public bool Ready { get { return Inset >= 0; } }
-    public bool Pending { get { return hits > 0; } }
+    public bool Pending { get { return hits > 0 || rechecks > 0; } }
     public bool Conflicting { get; private set; }
-    int nextInset, nextUi, hits;
-    public void Freeze() { hits = 0; }
-    public void Reset() { Inset = -1; Ui = hits = 0; Conflicting = false; }
+    public bool Retained { get; private set; }
+    int nextInset, nextUi, hits, rechecks;
+    public void Freeze() { hits = rechecks = 0; Retained = false; }
+    public void Reset() { Inset = -1; Ui = 0; Conflicting = false; Freeze(); }
     public bool Observe(byte[] pixels, int w, int stripH, int h, int top, int configured, int slots,
         int required, int leftHint, bool blocked, bool freezeFit = false, bool detailOnly = false, bool previousVisible = false) {
       int natural = ResolveUltraWideHorizontalInset(w, h);
@@ -2337,6 +2373,22 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
         if (n == natural && exact) quality += 185;
         if (quality > best) { best = quality; inset = n; scale = matched; confirmedPrices = prices; precise = exact; }
       }
+      Retained = false;
+      if (Ready && !blocked && !detailOnly && !freezeFit
+          && (best==0 || (Conflicting && !precise && scale==Ui && Math.Abs(inset-Inset)<=4))) {
+        int ignored;
+        bool prices, exact;
+        if (ScoreShopUi(pixels,w,stripH,w,h,top,Ui,slots,required,Inset,Inset,false,
+            out ignored,out prices,out exact,true)>0) {
+          hits = 0;
+          if (Conflicting && ++rechecks<2) return false;
+          rechecks = 0;
+          Conflicting = false;
+          Retained = true;
+          return true;
+        }
+      }
+      rechecks = 0;
       // Absence is evidence about visibility, never a new coordinate system.
       // Keep a verified grid across purchases, a collapsed shelf and long idle spells.
       if (best == 0 || (!Ready && !(detailOnly ? confirmedPrices && precise : confirmedPrices || precise))) {
@@ -2427,6 +2479,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
     int lastX = 0, lastY = 0, lastW = 0, lastH = 0, lastRawW = 0, lastRawH = 0;
     bool lastFg = false, lastPrtsFg = false, lastOcc = false, lastPrtsOcc = false, lastDrag = false;
     bool lastShopUiVisible = false, lastShopColdPause = false;
+    string lastShopReason = "";
     bool lastCompanionUiVisible = true;
     int lastEmittedShopSeq = -1;
     long lastHwnd = 0;
@@ -2817,6 +2870,13 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
         // The protocol timeout must not run before we can sample the first grid.
         bool shopColdPause = checkShopUi && current != null && !shelf.Ready
           && (nowMs < shelfSettleUntilMs || nowMs < focusSettleUntilMs);
+        string shopReason = !checkShopUi ? "idle" : gdiFailStreak >= 3 ? "capture"
+          : sceneGate.Obstruction == Cover.Popup ? "popup"
+          : sceneGate.Obstruction == Cover.Broadcast ? "broadcast"
+          : !shopUiVisible && sceneGate.Obstruction == Cover.Detail ? "detail"
+          : !sceneGate.ProbeShop ? "scene" : shelf.Conflicting ? "conflict"
+          : shopUiVisible ? (shelf.Retained ? "retained" : "visible")
+          : shelf.Pending || shopColdPause ? "fitting" : !shelf.Ready ? "no-grid" : "no-controls";
 
         bool changed = !hasEmitted || generation!=lastGeneration || frame.Backend!=lastBackend
           || avoid!=lastAvoid || blockedBy!=lastBlocker || exitCovered != prevExitCovered || (lightMap.Length > 0 && lastMapMs == nowMs)
@@ -2834,6 +2894,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
           || (gdiFailStreak >= 3) != lastShopCaptureFailed
           || shopColdPause != lastShopColdPause
           || shopUiVisible != lastShopUiVisible
+          || shopReason != lastShopReason
           || companionUiVisible != lastCompanionUiVisible
           || shopCheckSeq != lastEmittedShopSeq
           || hwndVal != lastHwnd
@@ -2859,6 +2920,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
           lastDrag = dragging;
           lastShopCaptureFailed = gdiFailStreak >= 3;
           lastShopUiVisible = shopUiVisible;
+          lastShopReason = shopReason;
           lastShopColdPause = shopColdPause;
           lastCompanionUiVisible = companionUiVisible;
           lastEmittedShopSeq = shopCheckSeq;
@@ -2869,7 +2931,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
           try {
             Console.Out.WriteLine(string.Format(
               CultureInfo.InvariantCulture,
-              "{{\"client\":\"{0}\",\"x\":{1},\"y\":{2},\"width\":{3},\"height\":{4},\"foreground\":{5},\"prtsFocused\":{6},\"occluded\":{7},\"prtsOccluded\":{8},\"dragging\":{9},\"shopUiVisible\":{10},\"companionUiVisible\":{11},\"shopCheckSeq\":{12},\"hwnd\":{13},\"minimized\":{14},\"autoInsetLeft\":{15},\"autoInsetRight\":{16},\"autoAnchorLocked\":{17},\"boardUiScale\":{18},\"shopUiScale\":{19},\"shopInset\":{20},\"shopCaptureFailed\":{21},\"shopColdPause\":{22},\"sceneGuard\":true,\"scenePaused\":{24},\"exitCovered\":{25},\"lightMap\":\"{23}\",\"rawWidth\":{26},\"rawHeight\":{27},\"trimActive\":{28},\"generation\":{29},\"captureBackend\":\"{30}\",\"avoidRects\":{31},\"blockedBy\":\"{32}\"}}",
+              "{{\"client\":\"{0}\",\"x\":{1},\"y\":{2},\"width\":{3},\"height\":{4},\"foreground\":{5},\"prtsFocused\":{6},\"occluded\":{7},\"prtsOccluded\":{8},\"dragging\":{9},\"shopUiVisible\":{10},\"companionUiVisible\":{11},\"shopCheckSeq\":{12},\"hwnd\":{13},\"minimized\":{14},\"autoInsetLeft\":{15},\"autoInsetRight\":{16},\"autoAnchorLocked\":{17},\"boardUiScale\":{18},\"shopUiScale\":{19},\"shopInset\":{20},\"shopCaptureFailed\":{21},\"shopColdPause\":{22},\"sceneGuard\":true,\"scenePaused\":{24},\"exitCovered\":{25},\"lightMap\":\"{23}\",\"rawWidth\":{26},\"rawHeight\":{27},\"trimActive\":{28},\"generation\":{29},\"captureBackend\":\"{30}\",\"avoidRects\":{31},\"blockedBy\":\"{32}\",\"shopSceneReason\":\"{33}\"}}",
               client, x, y, width, height,
               foreground ? "true" : "false",
               prtsFocused ? "true" : "false",
@@ -2884,7 +2946,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
               board.Left, board.Right, board.Locked ? "true" : "false",
               board.Ui, shelf.Ui, shelf.Inset, lastShopCaptureFailed ? "true" : "false",
               shopColdPause ? "true" : "false", sceneMask != 0 ? lightMap : "", SceneConfirm == 0 ? "true" : "false", exitCovered ? "true" : "false",
-              rawW, rawH, trim.Active ? "true" : "false", generation, frame.Backend, avoid, blockedBy
+              rawW, rawH, trim.Active ? "true" : "false", generation, frame.Backend, avoid, blockedBy, shopReason
             ));
             Console.Out.Flush();
           } catch {
@@ -3862,6 +3924,14 @@ function installGameOverlay({
     return 5;
   }
 
+  // The capture worker always needs a probe width. Diagnostics must not label
+  // a default grid as an observed shelf before the first live goods arrive.
+  function reportedShopSlots(payload) {
+    if (battleInactive || ['no-battle', 'not-prep', 'no-shelf', 'disabled'].includes(payload?.shopStage)) return undefined;
+    const n = payload?.totalSlots ?? payload?.shop?.totalSlots;
+    return Number.isInteger(n) && n >= 4 && n <= 6 ? n : undefined;
+  }
+
   function computeCheckShopUi() {
     return Boolean(!disposed && !safeGpu && !tempHidden && (pick ? currentViewport?.sceneGuard : prefs.enabled && hasShopContent));
   }
@@ -3950,6 +4020,13 @@ function installGameOverlay({
         pickDraft: pick.draft ? { ...pick.draft } : null,
         pickPartial: pick.partial,
         pickReset: pick.reset,
+        pickResetSeq: pick.resetSeq,
+        pickBases: pick.bases,
+        pickTargets: pick.targets,
+        pickAutoInsets: env && {
+          left: toDipInsets(currentViewport, currentViewport.detected.left),
+          shop: toDipInsets(currentViewport, currentViewport.detected.shop),
+        },
         pickStandardInsets: env && toDipInsets(currentViewport, standardPin(env, pick.reset ? 100 : prefs.uiScale)),
       } : {}),
     };
@@ -3976,6 +4053,8 @@ function installGameOverlay({
       blockingReason: computeBlockingReason(),
       waitingForTarget: Boolean(targetPid && !currentViewport && !lastRawMinimized && hasWatcherSample),
       shopStage: battleInactive ? 'no-battle' : latestPayload?.shopStage,
+      shopSceneReason: currentViewport?.shopSceneReason,
+      shopSlots: reportedShopSlots(latestPayload),
       filteredCount: latestPayload?.filteredCount || 0,
       drawn: overlayVisible && !pick ? drawn : undefined,
       safeGpu: Boolean(safeGpu),
@@ -4598,10 +4677,11 @@ function installGameOverlay({
 
   function resolvePositions(viewport) {
     const profile = findProfile(viewport.env);
-    // Do not classify the 2.10 boundary a second time after non-integer DPI rounding.
+    // Preserve the physical decision at the 2.10 boundary and when rounding
+    // before DIP conversion differs from rounding an already scaled width.
     const standard = standardPin(viewport.physicalRect, undefined);
     const dip = standardPin(viewport.dipRect, undefined);
-    const fallback = (standard.left > 0) !== (dip.left > 0) ? standard : null;
+    const fallback = toDipInsets(viewport, standard).left !== dip.left ? standard : null;
     viewport.autoInsets = toDipInsets(viewport, profile?.left.pin ?? viewport.detected.left ?? fallback);
     viewport.shopInsets = toDipInsets(viewport, profile?.shop.pin ?? viewport.detected.shop ?? fallback);
   }
@@ -4628,7 +4708,7 @@ function installGameOverlay({
         changed = true;
         continue;
       }
-      if (patch.resetCalibration === target) {
+      if (patch.resetCalibration === target || (pick?.bases?.[target] === 'auto' && locking === true)) {
         after = { ...calibrationValues(target), pin: null };
       } else {
         if (!adjusting && typeof locking !== 'boolean') continue;
@@ -4641,7 +4721,14 @@ function installGameOverlay({
           if (!pick && !validScale(detected?.uiScale) !== (patch.confirmStandard === true)) continue;
           // Capture the scale visible when locking. Later global overrides are
           // temporary and cannot mutate this pin or its undo snapshot.
-          pin = pick?.reset ? standardPin(env, 100) : visiblePin(currentViewport, target, prefs.uiScale);
+          const basis = pick?.bases?.[target];
+          if (basis === 'edge' || basis === 'center') {
+            const { uiScale } = visiblePin(currentViewport, target, prefs.uiScale);
+            pin = basis === 'edge' ? { left: 0, right: 0, uiScale } : standardPin(env, uiScale);
+          } else if (basis === 'detected') {
+            const detectedPin = detected ?? standardPin(env, prefs.uiScale);
+            pin = { ...detectedPin, uiScale: prefs.uiScale === 100 ? detectedPin.uiScale ?? 100 : prefs.uiScale };
+          } else pin = pick?.reset ? standardPin(env, 100) : visiblePin(currentViewport, target, prefs.uiScale);
         }
         after = { ...calibrationValues(target, patch, before), pin };
       }
@@ -4752,6 +4839,7 @@ function installGameOverlay({
     reconcileWindow();
     pushPayloadToOverlay();
     if (prevVisible !== overlayVisible || previous?.shopStage !== latestPayload?.shopStage
+        || reportedShopSlots(previous) !== reportedShopSlots(latestPayload)
         || previous?.filteredCount !== latestPayload?.filteredCount) {
       broadcastState();
     }
@@ -4840,7 +4928,7 @@ function installGameOverlay({
       if (pick || safeGpu || Object.hasOwn(patch, 'pickId') || !CALIBRATION_TARGETS.includes(patch.pickTarget)) return getState();
       pickId++;
       pick = {
-        target: patch.pickTarget, draft: null, partial: false, reset: false,
+        target: patch.pickTarget, draft: null, partial: false, reset: false, resetSeq: 0,
         phase: canPickHere() ? 'ready' : 'waiting',
       };
       bindPickFrame(currentViewport);
@@ -4849,6 +4937,15 @@ function installGameOverlay({
     if (!pick || patch.pickId !== pickId) return getState();
     if (patch.pickTarget === null) return cancelCalibration();
     if (patch.pickAction === 'reset') {
+      if ((patch.pickTarget && patch.pickTarget !== pick.target)
+          || (patch.pickResetSeq !== undefined && patch.pickResetSeq !== pick.resetSeq)) return getState();
+      if (pick.bases || patch.pickTarget === pick.target) {
+        // In the new picker only the selected group is reset. Increment the
+        // revision before accepting any draft or finish from another window.
+        pick.resetSeq++;
+        pick.partial = true;
+        return refreshCalibration();
+      }
       // 换令牌使重置前在途的点选回执失效，默认位仍是草稿。
       if (pick.phase === 'interactive') {
         pick.phase = 'ready';
@@ -4865,16 +4962,23 @@ function installGameOverlay({
         || pick.frame.generation !== currentViewport.generation) return getState();
     if (patch.pickAction === 'draft') {
       const targets = patch.pickTargets ?? [];
+      const bases = patch.pickBases;
+      if ((pick.bases || pick.resetSeq || bases !== undefined) && (patch.pickResetSeq !== pick.resetSeq
+        || !bases || typeof bases !== 'object' || Array.isArray(bases)
+        || Object.keys(bases).some(key => !CALIBRATION_TARGETS.includes(key)
+          || !['auto','detected','edge','center'].includes(bases[key])))) return getState();
       if (pick.phase === 'waiting' || !overlayVisible || !rendererLoaded || !CALIBRATION_TARGETS.includes(patch.pickTarget)
           || !Array.isArray(targets) || targets.length > 2 || !targets.every(t => CALIBRATION_TARGETS.includes(t))
           || !CALIBRATION_TARGETS.every(target => completeCalibration(target, patch))) return getState();
       pick.draft = { ...calibrationValues('left', patch), ...calibrationValues('shop', patch) };
+      pick.bases = bases ? { ...bases } : undefined;
       pick.targets = targets;
       pick.partial = patch.pickPartial === true;
       pick.target = patch.pickTarget;
       return refreshCalibration();
     }
-    if (patch.pickAction !== 'finish' || !pick.draft || pick.partial || patch.confirmStandard !== true) return getState();
+    if (patch.pickAction !== 'finish' || !pick.draft || pick.partial || patch.confirmStandard !== true
+      || (pick.bases && patch.pickResetSeq !== pick.resetSeq)) return getState();
     const scaleChanged = pick.reset && prefs.uiScale !== 100;
     if (scaleChanged) prefs.uiScale = 100;
     // 双框草稿只是预览。未取点时仅确认当前组，明确重置才同时确认两组。
@@ -5018,6 +5122,9 @@ function installGameOverlay({
           sceneGuard: raw.sceneGuard === true,
           scenePaused: raw.scenePaused === true, exitCovered: raw.exitCovered === true,
           shopUiVisible: resolvedShopUiVisible,
+          shopSceneReason: ['idle', 'capture', 'popup', 'detail', 'broadcast', 'scene', 'conflict',
+            'fitting', 'no-grid', 'no-controls', 'retained', 'visible'].includes(raw.shopSceneReason)
+            ? raw.shopSceneReason : undefined,
           shopColdPause: Boolean(raw.shopColdPause),
           companionUiVisible: rawCompanionUiVisible,
           shopCheckSeq: incomingSeq,
@@ -5042,6 +5149,7 @@ function installGameOverlay({
       || prevViewport?.generation !== nextViewport?.generation
       || prevViewport?.captureBackend !== nextViewport?.captureBackend
       || prevViewport?.frameUnavailable !== nextViewport?.frameUnavailable
+      || prevViewport?.shopSceneReason !== nextViewport?.shopSceneReason
       || prevViewport?.blockedBy !== nextViewport?.blockedBy
       || JSON.stringify(prevViewport?.avoidRects) !== JSON.stringify(nextViewport?.avoidRects)
       || (prevViewport?.dipRect?.x ?? null) !== (nextViewport?.dipRect?.x ?? null)
@@ -5204,6 +5312,9 @@ function installGameOverlay({
         leftLocked: +state.companionPositionLocked, shopLocked: +state.shopPositionLocked,
         leftUiScale: left?.uiScale, shopUiScale: shop?.uiScale,
         shopLeft: shop?.left, shopRight: shop?.right,
+        detectedLeft: view?.detected.left?.left, detectedRight: view?.detected.left?.right,
+        detectedShopLeft: view?.detected.shop?.left, detectedShopRight: view?.detected.shop?.right,
+        slots: state.shopSlots, shopSceneReason: state.shopSceneReason,
         detectedLeftUiScale: view?.detected.left?.uiScale, detectedShopUiScale: view?.detected.shop?.uiScale,
         leftCal: cal('left', latestCompanions?.calibration ?? latestPayload?.companionCalibration),
         shopCal: cal('shop', latestPayload?.shopCalibration),

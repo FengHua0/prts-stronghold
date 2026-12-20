@@ -3,6 +3,7 @@ import { PRODUCT_BRAND } from '../brand/productBrand';
 import { PACT_ALL_OPERATORS, PACT_WEAPONS, type PactOperator, type PactWeapon } from '../data/pactEncyclopedia';
 import type { MetaCompGuide } from '../data/strongholdData';
 import type { WorkshopLineup, WorkshopStage, WorkshopUnit } from '../shared/lineupSchema';
+import { shopSceneReasonText, type ShopSceneReason } from '../shared/overlaySceneReasons';
 import type { BattleReport } from './battleReportData';
 import type { DeckPoolOperator } from './combatTelemetry';
 import { computeOperatorOdds, getOperatorUpgradeNum } from './deckPoolMath';
@@ -170,6 +171,8 @@ export interface GameOverlayViewportState {
 }
 
 export type CalibrationTarget = 'left' | 'shop';
+export type FrameBasis = 'edge' | 'center' | 'auto' | 'detected';
+export type FrameBases = Partial<Record<CalibrationTarget, FrameBasis>>;
 export type FrameAdjustments = Pick<ShopOverlayPrefs,
   'companionOffsetX' | 'companionOffsetY' | 'companionScale' | 'shopOffsetX' | 'shopOffsetY' | 'shopScale'>;
 
@@ -196,6 +199,10 @@ export interface CalibrationState {
   pickDraft?: FrameAdjustments | null;
   pickPartial?: boolean;
   pickReset?: boolean;
+  pickResetSeq?: number;
+  pickBases?: FrameBases;
+  pickTargets?: CalibrationTarget[];
+  pickAutoInsets?: Partial<Record<CalibrationTarget, OverlayAutoInsets | null>>;
   pickStandardInsets?: OverlayAutoInsets | null;
 }
 
@@ -205,6 +212,8 @@ export type GameOverlayPrefsPatch = Partial<ShopOverlayPrefs> & Pick<Calibration
     pickAction?: 'start' | 'draft' | 'reset' | 'finish';
     pickPartial?: boolean;
     pickTargets?: CalibrationTarget[];
+    pickBases?: FrameBases;
+    pickResetSeq?: number;
     resetCalibration?: CalibrationTarget;
     undoCalibration?: CalibrationTarget;
     seedCalibration?: FrameAdjustments;
@@ -212,6 +221,8 @@ export type GameOverlayPrefsPatch = Partial<ShopOverlayPrefs> & Pick<Calibration
   };
 
 export interface GameOverlayBridgeState extends CalibrationState {
+  shopSceneReason?: ShopSceneReason;
+  shopSlots?: number;
   waitingForTarget?: boolean;
   shopStage?: ShopStage;
   filteredCount?: number;
@@ -267,6 +278,7 @@ export interface GameOverlayBridgeState extends CalibrationState {
 }
 
 export function describeOverlayLayers(state: GameOverlayBridgeState): string {
+  const scene = state.shopSceneReason !== 'idle' && shopSceneReasonText(state.shopSceneReason);
   const left = !state.hasCompanionContent ? '左标暂无数据'
     : !state.companionUiVisible ? '左标已避让'
     : state.drawn?.left ? `左标已绘制 ${state.drawn.left} 行` : '左标等待绘制';
@@ -276,10 +288,11 @@ export function describeOverlayLayers(state: GameOverlayBridgeState): string {
     : state.shopStage === 'no-shelf' ? '等待本局货架'
     : state.shopStage === 'no-hit' ? '货架暂无目标商品'
     : state.shopStage === 'filtered' ? `禁选已过滤 ${state.filteredCount ?? 0} 张，其余商品未命中`
-    : !state.shopUiVisible ? '已命中目标，等待商店画面确认'
+    : !state.shopUiVisible ? (scene ? `已命中目标，${scene}` : '已命中目标，等待商店画面确认')
     : state.drawn?.shop ? `商店已绘制 ${state.drawn.shop} 格` : '已命中目标，等待绘制';
   if (state.pickTarget) return state.calibrationPending ? '等待游戏窗口稳定后开始校准' : '正在校准，请按提示取点';
-  return [left, shop, ...(state.avoidRects?.length ? ['已避让局部遮挡'] : [])].join(' · ');
+  const slots = state.shopSlots && [4, 5, 6].includes(state.shopSlots) ? [`货架 ${state.shopSlots} 槽`] : [];
+  return [left, ...slots, shop, ...(state.avoidRects?.length ? ['已避让局部遮挡'] : [])].join(' · ');
 }
 
 export interface GameOverlayPayloadPush extends CalibrationState {

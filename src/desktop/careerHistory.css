@@ -1,0 +1,220 @@
+/* 青逝痕 Tenkinoko 制作 */
+.d-career-root .d-career-toolbar-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.d-career-root .d-career-toolbar-actions .d-career-export-btn {
+  width: auto;
+  flex: 1 0 auto;
+}
+
+.d-career-bonds {
+  flex: 1 0 100%;
+  min-width: 0;
+  border-top: 1px solid var(--ca-border);
+  padding-top: 8px;
+}
+
+.d-career-bond-head,
+.d-career-bond-toggle,
+.d-career-match-mode,
+.d-career-pager,
+.d-career-match-meta,
+.d-career-match-body,
+.d-career-match-bonds {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.d-career-bond-head .d-career-guide-btn,
+.d-career-bond-toggle svg,
+.d-career-bond-toggle strong {
+  flex: none;
+}
+
+.d-career-bond-toggle {
+  flex: 1;
+  gap: 6px;
+  background: transparent;
+  border: 0;
+  padding: 4px 0;
+  min-height: 30px;
+  color: var(--ca-accent);
+  font: 700 calc(12.5px * var(--ca-scale))/1.45 var(--font-sans);
+  cursor: pointer;
+  text-align: left;
+}
+
+.d-career-bond-toggle span {
+  color: var(--ca-text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.d-career-bond-toggle svg:last-child {
+  margin-left: auto;
+}
+
+.d-career-bond-toggle[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+
+.d-career-bond-options[hidden] {
+  display: none !important;
+}
+
+.d-career-match-mode,
+.d-career-match-meta,
+.d-career-match-body,
+.d-career-match-bonds {
+  flex-wrap: wrap;
+}
+
+.d-career-match-mode {
+  margin: 5px 0 8px;
+}
+
+.d-career-match-mode small,
+.d-career-match small,
+.d-career-match time,
+.d-career-pager {
+  color: var(--ca-muted);
+  font-size: calc(11.5px * var(--ca-scale));
+  line-height: 1.45;
+}
+
+.d-career-bond-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.d-career-bond-grid .d-career-chip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 8px;
+  white-space: normal;
+  text-align: left;
+  font-size: calc(12px * var(--ca-scale));
+}
+
+.d-career-bond-grid .d-career-chip b {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: calc(11.5px * var(--ca-scale));
+  font-weight: 700;
+}
+
+.d-career-history .d-career-section-head {
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.d-career-pager {
+  margin-left: auto;
+  font-family: var(--font-mono);
+}
+
+.d-career-pager .d-career-guide-btn {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  padding: 4px;
+}
+
+.d-career-pager button:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.d-career-match-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+.d-career-match {
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--ca-border);
+  border-left: 3px solid var(--ca-accent-2);
+  border-radius: 2px;
+  background: var(--ca-surface);
+  font-size: calc(12px * var(--ca-scale));
+  color: var(--ca-text);
+  line-height: 1.45;
+}
+
+.d-career-match-meta {
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.d-career-match-meta strong {
+  color: var(--ca-partial);
+}
+
+.d-career-match-meta strong.is-clear {
+  color: var(--ca-clean);
+}
+
+.d-career-match-meta b {
+  font-family: var(--font-mono);
+}
+
+.d-career-match-meta time {
+  margin-left: auto;
+  font-weight: 500;
+}
+
+.d-career-match-body {
+  margin-top: 6px;
+  justify-content: space-between;
+  min-height: 25px;
+}
+
+.d-career-match-bonds {
+  flex: 1 1 135px;
+}
+
+.d-career-match-bonds span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.d-career-match-bonds .is-selected {
+  color: var(--ca-accent);
+}
+
+.d-career-root.is-compact .d-career-match-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.d-career-root.is-compact .d-career-bond-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 900px) {
+  .d-career-bond-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 700px) {
+  .d-career-bond-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .d-career-match-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

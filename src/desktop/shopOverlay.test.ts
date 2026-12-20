@@ -3206,6 +3206,8 @@ test('设置窗和 HUD 跟随原生锁定回执，取点未完成时仍可重置
       assert.match(html, />取消</);
     }
     assert.doesNotMatch(render(active), /disabled=""/);
+    assert.match(render({ ...active, pickResetSeq: 0 }), />重置商店</);
+    assert.match(render({ ...active, pickResetSeq: 1, pickTarget: 'left' }), />重置左框</);
   }
 });
 
@@ -3304,6 +3306,46 @@ test('两点校准反解与最终绘制同源，含 2–4 人、4–6 槽、中�
   }
 });
 
+test('超宽屏校准按物理边距跨越微调上限，左框和商店可独立从贴边切到居中或反向切换', async () => {
+  const { fitFramePlacement, fitFramePoints, frameBoxes, frameGridForBasis } = await import('./framePointFit');
+  const cal = { offsetX: 4, offsetY: -2, scale: 100 };
+  for (const [w, h, physical] of [[2560, 1080, 195], [3440, 1440, 273], [5120, 1440, 614]]) {
+    for (const dpi of [1, 1.25, 2]) for (const target of ['left', 'shop'] as const) {
+      for (const count of target === 'left' ? [2, 3, 4] : [4, 5, 6]) {
+        const width = w / dpi, height = h / dpi, margin = Math.round(physical / dpi);
+        const standardInsets = { locked: true, left: margin, right: margin, uiScale: 100 };
+        const uiScale = target === 'left' ? 97 : 93;
+        const base = { target, width, height, uiScale, count, theme: 'closure' as const, standardInsets };
+        for (const to of ['edge', 'center'] as const) {
+          const from = to === 'edge' ? 'center' : 'edge';
+          const old = frameGridForBasis(base, from), next = frameGridForBasis(base, to);
+          const boxes = frameBoxes(next, cal), first = boxes[0], last = boxes[count - 1];
+          const a = target === 'left' ? { x: first.x + first.width / 2, y: first.y + first.height / 2 } : first;
+          const b = target === 'left' ? { x: last.x + last.width / 2, y: last.y + last.height / 2 }
+            : { x: last.x + last.width, y: last.y + last.height };
+          assert.equal(fitFramePoints(old, a, b), null);
+          const result = fitFramePlacement(old, a, b, from);
+          assert.equal(result?.basis, to);
+          assert.equal(result?.grid.uiScale, uiScale);
+          assert.deepEqual(result?.fit, cal);
+          assert.deepEqual(frameBoxes(result!.grid, result!.fit), boxes);
+          assert.equal(fitFramePlacement({ ...old, standardInsets: null }, a, b), null, '旧端保持原行为');
+        }
+      }
+    }
+  }
+  const detected = { left: 31, right: 10, locked: true, uiScale: 94 };
+  const grid = frameGridForBasis({ target: 'left', theme: 'closure', width: 3440, height: 1440, count: 3,
+    uiScale: 100, standardInsets: { left: 273, right: 273, locked: true }, autoInsets: detected }, 'auto');
+  assert.equal(grid.uiScale, 94);
+  assert.deepEqual(grid.insets, detected);
+  const [top, , bottom] = frameBoxes(grid, cal);
+  const center = (r: typeof top) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
+  const placement = fitFramePlacement(grid, center(top), center(bottom), 'auto');
+  assert.equal(placement?.basis, 'detected');
+  assert.deepEqual(placement?.grid.insets, detected);
+});
+
 test('点选草稿只标记成功拟合的组；第二点失败后不能跨组提交上一次的补偿倍率', async () => {
   const { fitFramePoints, frameBoxes, frameDraftPatch } = await import('./framePointFit');
   const initial = { left: { offsetX: 12, offsetY: -5, scale: 98 }, shop: { offsetX: 0, offsetY: 0, scale: 100 } };
@@ -3364,6 +3406,19 @@ test('两组锁只显示已确认状态，未识别与窗口阻断不可伪装�
   }
 });
 
+test('货架状态区分协议未命中、画面冲突和旧端等待，独立显示实测槽数', async () => {
+  const { describeOverlayLayers } = await import('./shopTargetStore');
+  const { frameStatus } = await import('./ShopPositionLock');
+  const state = { available: true, clientSource: 'pc', sceneGuard: true, hasShopContent: true,
+    shopStage: 'matched', shopUiVisible: false, shopSceneReason: 'conflict', shopSlots: 6 } as GameOverlayBridgeState;
+  assert.match(describeOverlayLayers(state), /货架 6 槽 · 已命中目标，画面位置有变化，正在复核原框位/);
+  assert.match(frameStatus(state, 'shop'), /复核原框位/);
+  assert.match(describeOverlayLayers({ ...state, shopSceneReason: 'popup' }), /弹窗遮挡/);
+  assert.match(describeOverlayLayers({ ...state, shopSceneReason: undefined }), /等待商店画面确认/);
+  assert.doesNotMatch(describeOverlayLayers({ ...state, shopStage: 'no-hit' }), /已命中目标|复核/);
+  assert.doesNotMatch(describeOverlayLayers({ ...state, shopSlots: 7 }), /7 槽/);
+});
+
 test('PC 双框草稿直接使用商店外角，屏外偏移整组拉回，默认框和所有槽保持在窗口内', async () => {
   const { fitFramePoints, frameBoxes, visibleCalibration } = await import('./framePointFit');
   for (const [width, height] of [[320, 180], [1280, 720], [1920, 1080], [3440, 1440], [2360, 1640]]) {
@@ -3399,6 +3454,12 @@ test('校准只接受同一会话、同一目标、同一组点位且已接管�
   const pickDraft = { companionOffsetX: 2, companionOffsetY: 3, companionScale: 100, shopOffsetX: 5, shopOffsetY: -6, shopScale: 95 };
   const reply = { pickId: 7, pickTarget: 'shop' as const, pickDraft, pickPartial: false, calibrationPending: false };
   assert.equal(frameDraftAccepted(draft, 7, reply), true);
+  const modern = frameDraftPatch('shop', initial, { shop: initial.shop }, null, { shop: 'edge' }, 2);
+  const ack = { ...reply, pickResetSeq: 2, pickTargets: modern.pickTargets, pickBases: modern.pickBases };
+  assert.equal(frameDraftAccepted(modern, 7, ack), true);
+  assert.equal(frameDraftAccepted(modern, 7, { ...ack, pickResetSeq: 1 }), false);
+  assert.equal(frameDraftAccepted(modern, 7, { ...ack, pickBases: { shop: 'auto' } }), false);
+  assert.equal(frameDraftAccepted(modern, 7, { ...ack, pickTargets: ['left'] }), false);
   for (const change of [{ pickId: 6 }, { pickTarget: 'left' as const }, { pickTarget: null }, { pickDraft: null },
     { calibrationPending: true }, { pickPartial: true }, { pickDraft: { ...pickDraft, shopOffsetY: 0 } }]) {
     assert.equal(frameDraftAccepted(draft, 7, { ...reply, ...change }), false);
@@ -3425,6 +3486,13 @@ test('常驻双框校准保留手动锁定、重置、取消和无窗口提示�
     assert.match(picker, /正在准备校准/);
     assert.match(picker, /空白处右键取消/);
     assert.match(picker, /class="go-pick-save" disabled/);
+    assert.doesNotMatch(picker, />贴边<|>居中</);
+    const ultra = { ...grid, width: 3440, height: 1440, standardInsets: { locked: true, left: 273, right: 273 } };
+    const modern = renderToStaticMarkup(createElement(FramePointPicker, {
+      initialTarget, pickId: 2, resetSeq: 0, left: { ...ultra, target: 'left', count: 3 }, shop: { ...ultra, target: 'shop', count: 5 },
+    }));
+    assert.match(modern, />贴边<.*>居中</);
+    assert.match(modern, initialTarget === 'left' ? />重置左框</ : />重置商店</);
   }
 
   withMockBrowser(() => {
@@ -3584,13 +3652,17 @@ test('脱敏诊断只保留边界内的数值、亮度块与最近 16 条状态'
   const { diagnosticDocument } = await import('../shared/OverlayDiagnosticButton');
   const attack = '<script>private-id</script>';
   const receipt = diagnosticDocument({ session: 3, client: 'mumu', backend: 'wgc', stage: 'matched',
-    blocked: attack, leftDrawn: 4, shopDrawn: 3, drawMs: 42, targets: 3, filtered: 2, avoided: 1 }, false);
+    blocked: attack, leftDrawn: 4, shopDrawn: 3, drawMs: 42, targets: 3, filtered: 2, avoided: 1,
+    slots: 5, shopSceneReason: 'conflict' }, false);
   assert.match(receipt, /会话 3 · mumu · wgc/);
+  assert.match(receipt, /货架 matched · 5 槽.*画面位置有变化，正在复核原框位/);
   assert.match(receipt, /左标 4 行 · 商店 3 格 · 下发至回执 42 ms/);
   assert.doesNotMatch(receipt, /private-id/);
   const malicious = diagnosticDocument({ session: 3, client: attack, backend: attack, stage: attack,
-    leftDrawn: 7, shopDrawn: 16, drawMs: 90000, filtered: -1, blockedBy: attack }, false);
-  assert.doesNotMatch(malicious, /private-id|左标 7 行|商店 16 格|90000 ms/);
+    leftDrawn: 7, shopDrawn: 16, drawMs: 90000, filtered: -1, blockedBy: attack, slots: 8,
+    detectedShopLeft: attack, detectedShopRight: 1, shopSceneReason: attack }, false);
+  assert.doesNotMatch(malicious, /private-id|左标 7 行|商店 16 格|90000 ms|8 槽|商店识别|商店检测边距/);
+  assert.doesNotMatch(diagnosticDocument({ session: 1, shopSceneReason: '__proto__' }, false), /商店识别/);
   const doc = diagnosticDocument({ width: 2670, height: 1200, density: 384, left: -1, right: attack,
     player: attack, lightMap: 'a'.repeat(288), events: Array(21).fill([1, 0, 0, 1, 0, 1]) }, true);
   assert.match(doc, /2670 × 1200 · DPI 384/);
@@ -3606,6 +3678,7 @@ test('诊断按平台校验裁切、锁基准、检测、微调与挖孔枚举�
   const { diagnosticDocument } = await import('../shared/OverlayDiagnosticButton');
   const geometry = {
     rawWidth: 1920, rawHeight: 1200, trimActive: 1, dipWidth: 960, dipHeight: 540,
+    left: 25, right: 14, detectedLeft: 30, detectedRight: 12, detectedShopLeft: 15, detectedShopRight: 15,
     uiScale: 100, leftLocked: 0, shopLocked: 1, leftUiScale: 97, shopUiScale: 90, shopLeft: 60, shopRight: 60,
     detectedLeftUiScale: 97, detectedShopUiScale: 100, leftCal: [-120, 4, 85], shopCal: [8, 120, 115],
     cutoutLeft: 102, cutoutRight: 0, cutoutMode: -1, cutoutMarginPct: 12, rotation: 3,
@@ -3613,13 +3686,14 @@ test('诊断按平台校验裁切、锁基准、检测、微调与挖孔枚举�
   const pc = diagnosticDocument(geometry, false);
   for (const text of ['原始画面 1920 × 1200 px', '绘制尺寸 960 × 540 DIP', '黑边裁切 是', '全局缩放 100%',
     '左框锁定 否', '左框基准 97%', '左框检测 97%', '左框微调 X -120 / Y 4 / 85%',
-    '商店锁定 是', '商店基准 90%', '商店检测 100%', '商店左右边距 60 / 60 px', '商店微调 X 8 / Y 120 / 115%']) {
+    '左框检测边距 30 / 12 px', '左框最终边距 25 / 14 px', '商店检测边距 15 / 15 px',
+    '商店锁定 是', '商店基准 90%', '商店检测 100%', '商店最终边距 60 / 60 px', '商店微调 X 8 / Y 120 / 115%']) {
     assert.ok(pc.includes(text), text);
   }
   assert.doesNotMatch(pc, /挖孔|旋转/);
   const mobile = diagnosticDocument(geometry, true);
   assert.match(mobile, /挖孔左右边距 102 \/ 0 px.*挖孔模式 -1.*手动边距 12%.*旋转 3/);
-  assert.doesNotMatch(mobile, /黑边裁切|原始画面/);
+  assert.doesNotMatch(mobile, /黑边裁切|原始画面|检测边距|最终边距/);
   const attack = '<script>private-id</script>';
   const invalid = {
     rawWidth: 0, rawHeight: 1080, dipWidth: 65536, dipHeight: 500, trimActive: 2, uiScale: 89,

@@ -513,6 +513,7 @@ function createHotUpdateManager({
   function getPublicState() {
     return {
       nativeVersion, uiVersion: current.uiVersion, activeKind: current.activeKind, ...update,
+      ...(builtinBuildId ? { builtinBuildId } : {}),
       mirrorchyan: mirrorChyan.snapshot(),
       lastRollbackReason: state.lastRollbackReason ?? null,
       stagedUiVersion: state.pendingUi?.version ?? null,

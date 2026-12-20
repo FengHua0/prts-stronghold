@@ -1,5 +1,20 @@
 // 青逝痕 Tenkinoko 制作
 import { useEffect, useState } from 'react';
+import { Power } from 'lucide-react';
+
+export function ExitApplicationMenuItem() {
+  const api = typeof window !== 'undefined' ? window.electronAPI?.windowClose : undefined;
+  if (!api?.respond) return null;
+  return (
+    <button
+      type="button" role="menuitem" className="d-sysmenu-item"
+      onClick={() => void api.respond({ action: 'quit', remember: false })}
+    >
+      <Power size={14} />
+      <span className="d-sysmenu-item-text">退出软件</span>
+    </button>
+  );
+}
 
 export interface WindowTitleBarControlsProps {
   compact?: boolean;

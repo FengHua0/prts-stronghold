@@ -70,8 +70,7 @@ import {
   useOverlayInputFocus,
 } from './MobileLanPanel';
 import { CareerArchiveView } from '../desktop/CareerArchiveView';
-import { extractCareerEntryFromMobileCapture } from '../desktop/careerLedger';
-import { useCareerLedger } from '../desktop/useCareerLedger';
+import { useMobileCareerLedger } from './useMobileCareerLedger';
 import { useMobileMetaTelemetryReporter } from '../desktop/useMetaTelemetryReporter';
 import { TelemetryPrivacyToggle } from '../shared/TelemetryPrivacyToggle';
 import { computeMobilePrepReadyState } from '../desktop/hudTelemetryViewModel';
@@ -959,37 +958,8 @@ export default function MobileApp(props: MobileAppProps) {
       setReportCum(true);
     }
   }, [captureSync.capture?.matchSerial, captureSync.capture?.phase]);
-  const careerLedger = useCareerLedger();
+  const { careerLedger, availableMobileReportIds } = useMobileCareerLedger(captureSync.capture);
   useMobileMetaTelemetryReporter(captureSync.capture);
-  const captureCareerAnchorRef = useRef<{ serial: number; startedAt: number }>({ serial: -1, startedAt: 0 });
-  const lastCareerSigRef = useRef<string>('');
-  const currentCaptureMatchKey = useMemo(() => {
-    const cap = captureSync.capture;
-    if (!cap) return null;
-    if (captureCareerAnchorRef.current.serial !== cap.matchSerial || captureCareerAnchorRef.current.startedAt === 0) {
-      captureCareerAnchorRef.current = {
-        serial: cap.matchSerial,
-        startedAt: cap.updatedAt > 0 ? cap.updatedAt : Date.now(),
-      };
-    }
-    const entry = extractCareerEntryFromMobileCapture(cap, captureCareerAnchorRef.current.startedAt);
-    return entry?.matchKey ?? null;
-  }, [captureSync.capture]);
-  useEffect(() => {
-    const cap = captureSync.capture;
-    if (!cap) return;
-    const anchor = captureCareerAnchorRef.current.startedAt || cap.updatedAt || Date.now();
-    const entry = extractCareerEntryFromMobileCapture(cap, anchor);
-    if (!entry) return;
-    const sig = JSON.stringify(entry);
-    if (sig === lastCareerSigRef.current) return;
-    lastCareerSigRef.current = sig;
-    void careerLedger.upsertEntries([entry]);
-  }, [captureSync.capture, careerLedger.upsertEntries]);
-  const availableMobileReportIds = useMemo(
-    () => (currentCaptureMatchKey ? new Set([currentCaptureMatchKey]) : new Set<string>()),
-    [currentCaptureMatchKey],
-  );
   useEffect(() => {
     if (!lanHost.hostState?.enabled) return;
     const activeGuideRound = comp ? round : (session.liveRound || session.captureRound || 1);
@@ -1329,10 +1299,11 @@ export default function MobileApp(props: MobileAppProps) {
               effectiveRound={effRound}
               iconClassName="m-enemy-icon"
             />
-            {waves.length > 0 && (
+            {(waves.length > 0 || cap?.running) && (
               <MobileNextWavesPanel
                 waves={waves}
                 currentRound={capRound}
+                emptyText="尚未收到出怪预告，收到后会自动显示。"
                 waveIconSize={14}
                 iconClassName="m-enemy-icon"
               />
@@ -2185,7 +2156,7 @@ export default function MobileApp(props: MobileAppProps) {
               <MobileNextWavesPanel
                 waves={waves}
                 currentRound={capRound}
-                emptyText={cap?.running ? '等待服务端同步出怪清单…' : undefined}
+                emptyText={cap?.running ? '尚未收到出怪预告，收到后会自动显示。' : undefined}
                 waveIconSize={15}
                 iconClassName="m-enemy-icon"
               />

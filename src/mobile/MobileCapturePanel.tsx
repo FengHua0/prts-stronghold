@@ -1,6 +1,8 @@
 // 青逝痕 Tenkinoko 制作
 import { usePanelVisible } from './usePanelVisible';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { describeWaveCoverage } from '../shared/waveCoverage';
+import { useWaveListFocus } from '../shared/useWaveListFocus';
 import { Activity, AlertTriangle, ListTree, Radio, ShieldAlert, Square, Swords } from 'lucide-react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
 import { bossEncounter, bossToken, modeBossRounds, type ReportSeat } from '../desktop/battleReportData';
@@ -167,6 +169,8 @@ export interface MobileCaptureLogEntry {
 export interface MobileCaptureWave {
   round: number;
   enemies: MobileCaptureEnemy[];
+  leaderOnly?: true;
+  bossWave?: true;
 }
 
 export interface MobileCaptureState {
@@ -615,7 +619,9 @@ export function resolveMobileWaves(capture?: MobileCaptureState | null): MobileC
     byRound.set(capture.forecastRound, { round: capture.forecastRound, enemies: capture.forecastEnemies });
   }
   for (const waves of [capture.nextTwoWaves, capture.allWaves]) {
-    if (Array.isArray(waves)) for (const wave of waves) byRound.set(wave.round, wave);
+    if (Array.isArray(waves)) for (const wave of waves) {
+      if (wave.round > 0 && wave.enemies?.length) byRound.set(wave.round, wave);
+    }
   }
   // 部分场次只在对局配置里下发首领，不能把短局补成 15 波。
   const rounds = Array.isArray(capture.bossRounds) && capture.bossRounds.length
@@ -627,9 +633,15 @@ export function resolveMobileWaves(capture?: MobileCaptureState | null): MobileC
     if (!boss) continue;
     const enemies = byRound.get(round)?.enemies ?? [];
     if (enemies.some(e => bossToken(e.id ?? '') === bossToken(id) || e.name === boss.name)) continue;
-    byRound.set(round, { round, enemies: [{ id, name: boss.name, count: 1 }, ...enemies] });
+    byRound.set(round, { round, enemies: [{ id, name: boss.name, count: 1 }, ...enemies],
+      ...(!enemies.length ? { leaderOnly: true as const } : {}) });
   }
-  return [...byRound.values()].sort((a, b) => a.round - b.round);
+  return [...byRound.values()].sort((a, b) => a.round - b.round)
+    .map(w => rounds.includes(w.round) ? { ...w, bossWave: true as const } : w);
+}
+
+export function describeMobileWaveCoverage(waves: MobileCaptureWave[]) {
+  return describeWaveCoverage(waves.filter(w => !w.leaderOnly).map(w => w.round), 'plan', waves.some(w => w.leaderOnly));
 }
 
 function fmtTelemetryWan(n: number): string {
@@ -839,31 +851,8 @@ export function MobileNextWavesPanel({
   waveIconSize?: number;
   iconClassName?: string;
 }) {
-  const list = useRef<HTMLDivElement>(null);
-  const current = useRef<HTMLDivElement>(null);
   const focusKey = mobileWaveFocusKey(waves, currentRound, syncRevision);
-  // 仅依赖目标回合和主动同步；轮询换掉整个 waves 数组也不应打断手动翻阅。
-  useLayoutEffect(() => {
-    const viewport = list.current;
-    if (!focusKey || !viewport) return;
-    const focus = () => {
-      if (current.current) viewport.scrollTop = current.current.offsetTop;
-    };
-    focus();
-    // 首次加载分片字体可能改变前几波的换行数；手动翻页后不再纠偏。
-    const initialTop = viewport.scrollTop;
-    let active = true;
-    if (document.fonts?.status === 'loading') {
-      void document.fonts.ready.then(() => {
-        if (active && viewport.scrollTop === initialTop) focus();
-      });
-    }
-    const unsubscribe = listenForWaveExpand(focus);
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, [focusKey]);
+  const { list, current } = useWaveListFocus(focusKey, listenForWaveExpand);
 
   return (
     <section className="mlite-panel mlite-wave-panel" aria-label="全程出怪预告">
@@ -873,10 +862,11 @@ export function MobileNextWavesPanel({
         </span>
         {onOpenAllWaves && waves.length > 0 && (
           <button type="button" className="mlite-link-btn" onClick={onOpenAllWaves}>
-            总览({waves.length}) →
+            全部预告 →
           </button>
         )}
       </div>
+      {waves.length > 0 && <small className="mlite-wave-coverage">{describeMobileWaveCoverage(waves)}</small>}
       {waves.length > 0 ? (
         <div ref={list} className="mlite-wave-list">
           {waves.map(w => (
@@ -884,7 +874,7 @@ export function MobileNextWavesPanel({
               key={w.round}
               ref={w.round === currentRound ? current : undefined}
               aria-current={w.round === currentRound ? 'step' : undefined}
-              className={`mlite-wave-row${w.round === currentRound ? ' is-cur' : w.round < currentRound ? ' is-past' : w.round >= 14 ? ' is-boss' : ''}`}
+              className={`mlite-wave-row${w.round === currentRound ? ' is-cur' : w.round < currentRound ? ' is-past' : w.bossWave ? ' is-boss' : ''}`}
             >
               <span className="mlite-wave-badge">R{String(w.round).padStart(2, '0')}</span>
               <div className="mlite-enemy-chips">

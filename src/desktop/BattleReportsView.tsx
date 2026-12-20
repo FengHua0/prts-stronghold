@@ -106,6 +106,7 @@ function BattleReportsViewInner({
     setRecords: React.Dispatch<React.SetStateAction<ReportRecords>>;
     storage?: ReportStorageController;
     status: ReportStatus;
+    reportEnded?: boolean;
     npcapInstalled?: boolean;
     npcapInstall?: NpcapInstallState;
     failureReason?: string;
@@ -131,6 +132,7 @@ function BattleReportsViewInner({
   const previewFilter = sharedView ? sharedView.previewFilter : localPreviewFilter;
   const setPreviewFilter = sharedView ? sharedView.setPreviewFilter : setLocalPreviewFilter;
   const [localStatus, setLocalStatus] = useState<ReportStatus>('starting');
+  const [localEnded, setLocalEnded] = useState(false);
   const [localFailureReason, setLocalFailureReason] = useState('');
   const [localRestarting, setLocalRestarting] = useState(false);
   const [localNpcapInstalled, setLocalNpcapInstalled] = useState<boolean | undefined>(undefined);
@@ -157,14 +159,15 @@ function BattleReportsViewInner({
   const records = shared ? shared.records : localRecords;
   const setRecords = shared ? shared.setRecords : setLocalRecords;
   const prevLiveKeyRef = useRef<string | undefined>(records.live?.key);
-  const careerLedger = useCareerLedger({ records, storageDir: storage.config?.dir });
+  const status = shared ? shared.status : localStatus;
+  const careerLedger = useCareerLedger({ records, storageDir: storage.config?.dir,
+    recording: status === 'listening' && !(shared ? shared.reportEnded : localEnded) });
   const availableReportIds = useMemo(() => {
     const ids = new Set<string>();
     if (records.live) ids.add(recordStorageId(records.live));
     for (const item of records.history) ids.add(recordStorageId(item));
     return ids;
   }, [records.history, records.live]);
-  const status = shared ? shared.status : localStatus;
   const failureReason = shared ? (shared.failureReason ?? '') : localFailureReason;
   const restarting = shared ? Boolean(shared.restarting) : localRestarting;
   const npcapInstalled = shared ? shared.npcapInstalled : localNpcapInstalled;
@@ -178,6 +181,7 @@ function BattleReportsViewInner({
     let latestRun: number | undefined;
     const accept = (feed: ReportFeed) => {
       setLocalStatus(feed.status);
+      setLocalEnded(Boolean(feed.reportEnded));
       setLocalFailureReason(feed.failureReason ?? '');
       setLocalRestarting(Boolean(feed.restarting));
       if (feed.npcapInstalled !== undefined) setLocalNpcapInstalled(feed.npcapInstalled);
@@ -504,7 +508,7 @@ function BattleReportsViewInner({
         )}
         {(activeTab === 'preview' || visitedTabs.has('preview')) && (
           <ReportTabPanel active={activeTab === 'preview'}>
-            <SpawnPreview key={key} report={report} live={liveView} filter={previewRound}
+            <SpawnPreview key={key} report={report} live={liveView} filter={previewRound} active={activeTab === 'preview'}
               onSelect={round => setPreviewFilter({ key, round })} />
           </ReportTabPanel>
         )}

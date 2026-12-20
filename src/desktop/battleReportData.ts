@@ -103,6 +103,26 @@ export function forecastSpawns(rows: readonly Spawn[]) {
   return plans.length ? plans : normal;
 }
 
+// HUD、模拟器抽屉和精简版概览共用。先选来源，再按回合合并同种敌人，避免把额外批次算入预告。
+export function groupForecastWaves(rows: readonly Spawn[]) {
+  type Item = Pick<Spawn, 'id' | 'name' | 'boss' | 'count'>;
+  const source = forecastSpawns(rows);
+  const byRound = new Map<number, Map<string, Item>>();
+  for (const sp of source) {
+    const bucket = byRound.get(sp.round) ?? new Map<string, Item>();
+    const key = `${sp.boss ? '1' : '0'}:${sp.id}:${sp.name}`;
+    const prev = bucket.get(key);
+    if (!prev) bucket.set(key, { id: sp.id, name: sp.name, count: sp.count, boss: sp.boss });
+    else if (sp.count !== null) prev.count = (prev.count ?? 0) + sp.count;
+    byRound.set(sp.round, bucket);
+  }
+  const waves = [...byRound.entries()].sort(([a], [b]) => a - b).map(([round, bucket]) => ({
+    round,
+    enemies: [...bucket.values()].sort((a, b) => Number(Boolean(b.boss)) - Number(Boolean(a.boss)) || (b.count ?? 0) - (a.count ?? 0)),
+  }));
+  return { source, waves };
+}
+
 export interface BossHit {
   seat: number;
   identifier: number;

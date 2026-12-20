@@ -13,6 +13,7 @@ const { installCovenantOcr } = require('./covenant-ocr.cjs');
 const { installHudOverlay } = require('./hud-overlay.cjs');
 const { GAME_OVERLAY_PARTITION, installGameOverlay } = require('./game-overlay.cjs');
 const { installLanSync } = require('./lan-sync.cjs');
+const { installWindowCloseIpc, normalizeCloseBehavior } = require('./window-close.cjs');
 const { computeMumuDrawerBounds, computeMumuHudBounds } = require('./mumu-layout.cjs');
 const { loadRuntimeProduct, brandingAssetPath } = require('./product-runtime.cjs');
 const {
@@ -220,7 +221,6 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   }
   const layoutFile = path.join(app.getPath('userData'), 'window-layout.json');
   const defaultPin = Boolean(desktop.defaultAlwaysOnTop);
-  const normalizeCloseBehavior = (value) => (value === 'minimize' || value === 'quit' ? value : 'ask');
   const readWindowLayout = () => {
     try {
       if (!fs.existsSync(layoutFile)) {
@@ -642,10 +642,9 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     else mainWindow.maximize();
     return mainWindow.isMaximized();
   });
-  ipcMain.handle('window-controls-close', (event) => {
-    if (!isTrustedMainSender(event) || !mainWindow || mainWindow.isDestroyed()) return false;
-    mainWindow.close();
-    return true;
+  installWindowCloseIpc({
+    ipcMain, mainWindow, isTrustedMainSender, layoutState, persistWindowLayout,
+    quit: () => app.quit(),
   });
   ipcMain.handle('window-controls-set-theme', (event, payload) => {
     if (!isTrustedMainSender(event) || !mainWindow || mainWindow.isDestroyed()) return false;
@@ -742,36 +741,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     }
     sendLayoutState();
   });
-  ipcMain.handle('window-close-get-pref', (event) => {
-    if (!isTrustedMainSender(event)) return { closeBehavior: 'ask' };
-    return { closeBehavior: normalizeCloseBehavior(layoutState.closeBehavior) };
-  });
-  ipcMain.handle('window-close-set-pref', (event, behavior) => {
-    if (!isTrustedMainSender(event)) return { closeBehavior: normalizeCloseBehavior(layoutState.closeBehavior) };
-    layoutState.closeBehavior = normalizeCloseBehavior(behavior);
-    persistWindowLayout();
-    return { closeBehavior: layoutState.closeBehavior };
-  });
-  ipcMain.handle('window-close-respond', (event, payload) => {
-    if (!isTrustedMainSender(event) || !mainWindow || mainWindow.isDestroyed()) return false;
-    const action = payload && typeof payload === 'object' ? payload.action : 'cancel';
-    const remember = Boolean(payload && typeof payload === 'object' && payload.remember);
-    if (remember && (action === 'minimize' || action === 'quit')) {
-      layoutState.closeBehavior = action;
-      persistWindowLayout();
-    }
-    if (action === 'minimize') {
-      if (!mainWindow.isMinimized()) mainWindow.minimize();
-      return true;
-    }
-    if (action === 'quit') {
-      isQuitting = true;
-      app.quit();
-      return true;
-    }
-    return true;
-  });
-  mainWindow.on('close', (event) => {
+  mainWindow.on('close', () => {
     if (!mainWindow.isMinimized()) {
       if (product.mode === 'telemetry') {
         const current = mainWindow.getBounds();
@@ -793,21 +763,6 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         }
       }
       persistWindowLayout();
-    }
-    if (isQuitting) return;
-    const behavior = normalizeCloseBehavior(layoutState.closeBehavior);
-    if (behavior === 'quit') return;
-    if (behavior === 'minimize') {
-      event.preventDefault();
-      if (!mainWindow.isMinimized()) mainWindow.minimize();
-      return;
-    }
-    if (mainWindowShown && !mainWindow.webContents.isDestroyed()) {
-      event.preventDefault();
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      if (!mainWindow.isVisible()) mainWindow.show();
-      mainWindow.focus();
-      mainWindow.webContents.send('window-close-requested');
     }
   });
 

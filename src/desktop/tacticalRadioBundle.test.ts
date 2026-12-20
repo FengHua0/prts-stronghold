@@ -5,6 +5,8 @@ import { deflateRawSync } from 'node:zlib';
 import { buildBuiltinEventChimeWavBytes, defaultEventSfxConfig, EVENT_SFX_STORAGE_KEY } from './tacticalEventSfx';
 import { createOperatorRadioEntry, defaultRadioConfig, RADIO_STORAGE_KEY, replaceRadioAudio } from './tacticalRadio';
 import { exportRadioBundle, importRadioBundle, radioCrc32 } from './tacticalRadioBundle';
+import { configureRadioTracks } from './tacticalRadio';
+import { selectedTracks, type RadioTrackId } from './tacticalRadioPlaylist';
 
 const wav = new Blob([new Uint8Array(buildBuiltinEventChimeWavBytes('shop_target_hit'))], { type: 'audio/wav' });
 const config = () => ({ schema: 1, radio: defaultRadioConfig(), audio: [] });
@@ -77,6 +79,32 @@ test('STORE round trip preserves all three tabs and promotes bare phase and opt:
   assert.equal(loaded.radio.eventSlots.selfKo.customTrackId, loaded.radio.operatorEntries[0].slots.golden.customTrackId);
   assert.equal(loaded.audio.get('sfx:shop_target_hit')?.type, 'audio/wav');
   assert.deepEqual(await loaded.audio.get('track:one')?.arrayBuffer(), await wav.arrayBuffer());
+});
+
+test('ZIP 保留阶段、事件、干员歌单和播放模式，缺曲只移除对应引用，未知或重复引用拦截', async () => {
+  const base = defaultRadioConfig();
+  base.customTracks.push({ id: 'local', name: '音频.wav', size: wav.size, addedAt: 1 });
+  base.operatorEntries.push(createOperatorRadioEntry('test', '测试'));
+  const tracks: RadioTrackId[] = ['track:local', 'preset:clip2', 'preset:clip1'];
+  let cfg = configureRadioTracks(base, { kind: 'slot', slotId: 'combat' }, tracks, 'shuffle');
+  cfg = configureRadioTracks(cfg, { kind: 'event', eventSlotId: 'allyKo' }, tracks, 'list');
+  cfg = configureRadioTracks(cfg, { kind: 'operator', charId: 'test', operatorName: '测试', slotKind: 'golden' }, tracks, 'shuffle');
+  const zip = await exportRadioBundle(cfg, undefined, new Map([['track:local', wav]]));
+  const restored = await importRadioBundle(zip.zip);
+  assert.deepEqual(restored.radio, cfg);
+  assert.equal(restored.audio.size, 1);
+  const missing = await importRadioBundle((await exportRadioBundle(cfg, undefined, new Map())).zip);
+  assert.deepEqual(missing.missing, ['音频.wav']);
+  for (const slot of [missing.radio.slots.combat, missing.radio.eventSlots.allyKo, missing.radio.operatorEntries[0].slots.golden]) {
+    assert.deepEqual(selectedTracks(slot), ['preset:clip2', 'preset:clip1']);
+    assert.equal(slot.presetId, 'clip2');
+  }
+  for (const extra of ['track:gone', 'preset:clip2', 'preset:invalid']) {
+    const invalid = structuredClone(cfg);
+    invalid.eventSlots.allyKo.playlist!.push(extra as RadioTrackId);
+    const bad = await deflated([['manifest.json', new Blob([JSON.stringify({ ...config(), radio: invalid })])]]);
+    await assert.rejects(importRadioBundle(bad), /配置非法/);
+  }
 });
 
 test('legacy ZIP once migrates to all phases only and explicit slot modes take precedence', async () => {

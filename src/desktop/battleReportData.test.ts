@@ -11,7 +11,7 @@ import { SpawnPreview } from './BattleReportSpawns';
 import { laneKinds, laneLeaks, roundOutcome } from './battleRoundOutcome';
 import { demoReport } from './demo/battleReportFixture';
 import { BattleReportRoster } from './BattleReportRoster';
-import { defaultBossRound, detectWorkerCatalogOrigin, hasBossDamage, ownLeakKinds, ownLeakPower, ownRoundLeaks, readBattleReport, repairReportDiyOperators, reportProgress, resolvePreviewRound,
+import { defaultBossRound, detectWorkerCatalogOrigin, groupForecastWaves, hasBossDamage, ownLeakKinds, ownLeakPower, ownRoundLeaks, readBattleReport, repairReportDiyOperators, reportProgress, resolvePreviewRound,
   roundMetrics, visibleSpawnRows, type BattleReport, type ReportRoundFilter } from './battleReportData';
 import { isArchivedBattleReport, reportWithPlayerNames, setReportPlayerNames, setReportSelfSeat, updateLiveReport } from './battleReports';
 import { BOND_ID_TO_COVENANT, mapBannedBondsToCovenants } from './covenantBonds';
@@ -572,6 +572,49 @@ test('preview follows confirmed current round, lets manual pins win, and does no
   const html = renderToStaticMarkup(createElement(SpawnPreview, { report: data, filter: 'follow', onSelect: () => {} }));
   assert.match(html, /checked="".*仅看当前及后续回合/);
   assert.match(html, /R4 起/);
+});
+
+test('预告按已知波次显示缺口，额外出怪单独展示且不混入普通数量', () => {
+  const data = readBattleReport({ capture: { match: 1, round: 4, self: 1 }, players: {}, rounds: {}, spawn_plan: [
+    { round: 7, action: 0, enemy_id: 'late', name: '后续', count: 3 },
+    { round: 4, action: 0, enemy_id: 'same', name: '同种', count: 2 },
+    { round: 4, action: 1, enemy_id: 'same', name: '同种', count: 4 },
+    { round: 4, action: -1, enemy_id: 'same', name: '同种', count: 10 },
+    { round: 5, action: -1, enemy_id: 'bonus', name: '额外敌人', count: 9 },
+  ] });
+  const { waves } = groupForecastWaves(data.preview);
+  assert.deepEqual(waves.map(w => [w.round, w.enemies[0].count]), [[4, 6], [7, 3]]);
+  const html = renderToStaticMarkup(createElement(SpawnPreview, { report: data, filter: 'all', onSelect: () => {} }));
+  assert.match(html, /已收预告 2 波 · R04–R07 · 缺 R05–R06/);
+  assert.match(html, /同种.*×6.*额外出怪.*×10/);
+  assert.doesNotMatch(html, /×16/);
+  const single = renderToStaticMarkup(createElement(SpawnPreview, { report: data, filter: 4, onSelect: () => {} }));
+  assert.match(single, /查看全部波次/);
+  assert.doesNotMatch(single, /后续<\/span>/);
+});
+
+test('出怪列表按玩法、显式配置和实际首领标记，不写死普通波次', () => {
+  for (const [mode, explicit, expected] of [
+    ['mode_multi_hard', [], [14, 15]], ['mode_training_2', [], [4]], ['mode_single_funny', [], [9]],
+    ['mode_single_1', [], [14]], ['mode_multi_hard', [6, 8], [6, 8]],
+  ] as const) {
+    const data = readBattleReport({ players: {}, rounds: {}, battle_config: { mode_id: mode }, boss_rounds: explicit,
+      spawn_plan: [4, 6, 8, 9, 12, 14, 15].map(round => ({ round, action: 0, enemy_id: 'wave_' + round, count: 1 })) });
+    const html = renderToStaticMarkup(createElement(SpawnPreview, { report: data, filter: 'all', onSelect: () => {} }));
+    const boss = [...html.matchAll(/aria-label="R(\d+) 波次" data-key-wave="true"/g)].map(m => Number(m[1]));
+    assert.deepEqual(boss, expected);
+  }
+});
+
+test('预告缺失时明确标记实战来源，跟随进度时可返回已知回合', () => {
+  const data = report(1, 7, { 7: { phase: 'prep' } });
+  data.preview = [{ round: 3, action: 0, id: 'actual', name: '实战敌人', count: 1, kind: 'battle' }];
+  const render = () => renderToStaticMarkup(createElement(SpawnPreview, { report: data, filter: 'follow', onSelect: () => {} }));
+  assert.match(render(), /实战编排 1 波 · R03 · 暂未收到出怪预告/);
+  assert.match(render(), /查看已收到的波次/);
+  data.preview = [{ round: 9, action: null, id: 'chief', name: '短局首领', count: 1, kind: 'plan', boss: true }];
+  assert.match(render(), /仅有首领信息，尚未收到普通波次预告/);
+  assert.doesNotMatch(render(), /已收预告 1 波|R15/);
 });
 
 test('follow mode shows the nearest upcoming forecast without claiming an unconfirmed round', () => {

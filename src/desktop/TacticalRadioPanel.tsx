@@ -1,5 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { isRotation, selectedTracks, type RadioPickerTarget, type RadioTrackId } from './tacticalRadioPlaylist';
+import './tacticalRadioPlaylist.css';
 import {
   ArrowDown,
   ArrowUp,
@@ -49,21 +51,13 @@ import {
   operatorEntryKey,
   phaseDisplayLabel,
   readRadioAudio,
-  type OperatorRadioSlotKind,
-  type RadioEventSlotId,
   type RadioOptionalSlotConfig,
   type RadioPlaybackMode,
   type RadioPresetId,
-  type RadioSlotId,
   type TacticalRadioController,
 } from './tacticalRadio';
 
 type RadioSubTab = 'phase' | 'sfx' | 'operator';
-
-type TrackPickerTarget =
-  | { kind: 'slot'; slotId: RadioSlotId }
-  | { kind: 'event'; eventSlotId: RadioEventSlotId }
-  | { kind: 'operator'; charId: string; operatorName: string; slotKind: OperatorRadioSlotKind };
 
 const TIER_FILTER_OPTIONS: ReadonlyArray<{ value: number | 'all'; label: string }> = [
   { value: 'all', label: '全部' },
@@ -111,7 +105,9 @@ function fmtBytes(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const playbackLabels = { loop: '循环', once: '单次' } as const;
+const playbackLabels = { once: '单次', loop: '单曲循环', list: '列表循环', shuffle: '随机轮换' } as const;
+const playlistSummary = (slot: RadioOptionalSlotConfig, defaultMode: RadioPlaybackMode = 'loop') =>
+  [playbackLabels[slot.playbackMode ?? defaultMode], slot.playlist?.length ? `${slot.playlist.length} 首` : ''].filter(Boolean).join(' · ');
 
 function SlotPlaybackMode({ label, mode = 'loop', onChange }: {
   label: string;
@@ -120,7 +116,7 @@ function SlotPlaybackMode({ label, mode = 'loop', onChange }: {
 }) {
   return (
     <div className="d-radio-hold-seg d-radio-playback-mode" role="group" aria-label={`${label} 播放模式`}>
-      {(['loop', 'once'] as const).map(value => (
+      {(Object.keys(playbackLabels) as RadioPlaybackMode[]).map(value => (
         <button key={value} type="button" aria-pressed={mode === value} onClick={() => onChange(value)}>
           {playbackLabels[value]}
         </button>
@@ -136,7 +132,7 @@ function RadioTransfer({ radio }: { radio: TacticalRadioController }) {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const operatorTracks = pending?.radio.operatorEntries.flatMap(entry => Object.values(entry.slots).filter(isOptionalSlotValid)) ?? [];
-  const operatorOnce = operatorTracks.filter(slot => slot.playbackMode === 'once').length;
+  const rotations = operatorTracks.filter(slot => isRotation(slot.playbackMode)).length;
   const run = async (action: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -194,10 +190,10 @@ function RadioTransfer({ radio }: { radio: TacticalRadioController }) {
           <p>阶段底曲 · {pending.radio.enabled ? '开启' : '关闭'}</p>
           {RADIO_SLOTS.map(({ id, title }) => {
             const slot = pending.radio.slots[id];
-            return <div key={id}>{title}：{slot.enabled ? '' : '已关闭 · '}{slot.source === 'custom' ? slot.customName : getPresetMeta(slot.presetId).title} · {playbackLabels[slot.playbackMode]}</div>;
+            return <div key={id}>{title} · {slot.enabled ? '' : '已关闭 · '}{slot.source === 'custom' ? slot.customName : getPresetMeta(slot.presetId).title} · {playlistSummary(slot)}</div>;
           })}
           <p>事件曲 {Object.values(pending.radio.eventSlots).filter(isOptionalSlotValid).length} 首</p>
-          <p>干员专属曲 · {pending.radio.operatorBgmEnabled ? '开启' : '关闭'} · {pending.radio.operatorEntries.length} 人 · 循环 {operatorTracks.length - operatorOnce} 首 · 单次 {operatorOnce} 首</p>
+          <p>干员专属曲 · {pending.radio.operatorBgmEnabled ? '开启' : '关闭'} · {pending.radio.operatorEntries.length} 人 · {operatorTracks.length} 个槽位，含 {rotations} 个轮换列表</p>
           <p>{pending.eventSfx
             ? `关键事件提示音 · ${pending.eventSfx.enabled ? '开启' : '关闭'} · 已选 ${Object.values(pending.eventSfx.rules).filter(r => r.enabled).length} 项`
             : '旧包不含关键事件提示音，将保留现有提示音配置与音频。'}</p>
@@ -342,7 +338,9 @@ interface Props {
 
 export default function TacticalRadioPanel({ active, radio }: Props) {
   const [radioSubTab, setRadioSubTab] = useState<RadioSubTab>('phase');
-  const [pickerTarget, setPickerTarget] = useState<TrackPickerTarget | null>(null);
+  const [pickerTarget, updatePicker] = useState<RadioPickerTarget | null>(null);
+  const [draftTracks, setDraftTracks] = useState<RadioTrackId[]>([]);
+  const [draftMode, setDraftMode] = useState<RadioPlaybackMode>('loop');
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const [busyUpload, setBusyUpload] = useState(false);
   const [confirmRestoreAll, setConfirmRestoreAll] = useState(false);
@@ -392,88 +390,50 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
     }
   };
 
-  const handlePhaseFilePick = async (slotId: RadioSlotId, file: File | undefined | null) => {
-    if (!file) return;
-    setBusyUpload(true);
-    try {
-      await radio.uploadCustomTrack(slotId, file);
-    } finally {
-      setBusyUpload(false);
+  const targetSlot = (target: RadioPickerTarget) => target.kind === 'slot' ? config.slots[target.slotId]
+    : target.kind === 'event' ? config.eventSlots[target.eventSlotId]
+      : config.operatorEntries.find(e => e.charId === target.charId)?.slots[target.slotKind];
+  const setPickerTarget = (target: RadioPickerTarget | null) => {
+    if (busyUpload) return;
+    if (target) {
+      const slot = targetSlot(target);
+      if (!slot) return;
+      setDraftTracks(selectedTracks(slot));
+      setDraftMode(slot.playbackMode ?? (target.kind === 'event' ? 'once' : 'loop'));
+    }
+    updatePicker(target);
+  };
+  const toggleTrack = (key: RadioTrackId) => {
+    if (draftTracks.includes(key)) {
+      setDraftTracks(prev => prev.filter(id => id !== key));
+    } else {
+      if (draftTracks.length === 1 && !isRotation(draftMode)) setDraftMode('list');
+      setDraftTracks(prev => [...prev, key]);
     }
   };
-
-  const handleEventFilePick = async (eventSlotId: RadioEventSlotId, file: File | undefined | null) => {
-    if (!file) return;
+  const handleImport = async (files: File[], dropTarget?: RadioPickerTarget) => {
+    if (busyUpload || !files.length) return;
     setBusyUpload(true);
     try {
-      await radio.uploadEventCustomTrack(eventSlotId, file);
-    } finally {
-      setBusyUpload(false);
-    }
-  };
-
-  const handleOperatorFilePick = async (
-    charId: string,
-    slotKind: OperatorRadioSlotKind,
-    file: File | undefined | null,
-  ) => {
-    if (!file) return;
-    setBusyUpload(true);
-    try {
-      await radio.uploadOperatorCustomTrack(charId, slotKind, file);
-    } finally {
-      setBusyUpload(false);
-    }
-  };
-
-  const handlePickerUpload = async (file: File | undefined | null) => {
-    if (!file || !pickerTarget) return;
-    setBusyUpload(true);
-    try {
-      let ok = false;
-      if (pickerTarget.kind === 'slot') {
-        ok = await radio.uploadCustomTrack(pickerTarget.slotId, file);
-      } else if (pickerTarget.kind === 'event') {
-        ok = await radio.uploadEventCustomTrack(pickerTarget.eventSlotId, file);
+      const ids = await radio.uploadLibraryTracks(files);
+      if (!ids.length) return;
+      if (dropTarget) {
+        const slot = targetSlot(dropTarget);
+        if (!slot) return;
+        const mode = slot.playbackMode ?? (dropTarget.kind === 'event' ? 'once' : 'loop');
+        const keys = slot.playlist ? [...slot.playlist, ...ids] : ids;
+        radio.configureTracks(dropTarget, keys, keys.length > 1 && !isRotation(mode) ? 'list' : mode);
       } else {
-        ok = await radio.uploadOperatorCustomTrack(pickerTarget.charId, pickerTarget.slotKind, file);
-      }
-      if (ok) {
-        stopLibraryPreview();
-        setPickerTarget(null);
+        const keys = [...draftTracks, ...ids];
+        if (keys.length > 1 && !isRotation(draftMode)) setDraftMode('list');
+        setDraftTracks(keys);
       }
     } finally {
       setBusyUpload(false);
     }
   };
 
-  const handlePickerSelectPreset = (presetId: RadioPresetId) => {
-    if (!pickerTarget) return;
-    if (pickerTarget.kind === 'slot') {
-      radio.selectPreset(pickerTarget.slotId, presetId);
-    } else if (pickerTarget.kind === 'event') {
-      radio.selectEventPreset(pickerTarget.eventSlotId, presetId);
-    } else {
-      radio.selectOperatorPreset(pickerTarget.charId, pickerTarget.slotKind, presetId);
-    }
-    stopLibraryPreview();
-    setPickerTarget(null);
-  };
-
-  const handlePickerSelectCustom = (trackId: string) => {
-    if (!pickerTarget) return;
-    if (pickerTarget.kind === 'slot') {
-      radio.selectCustomTrack(pickerTarget.slotId, trackId);
-    } else if (pickerTarget.kind === 'event') {
-      radio.selectEventCustomTrack(pickerTarget.eventSlotId, trackId);
-    } else {
-      radio.selectOperatorCustomTrack(pickerTarget.charId, pickerTarget.slotKind, trackId);
-    }
-    stopLibraryPreview();
-    setPickerTarget(null);
-  };
-
-  // Resolve active picker dialog metadata & selected state
+  // 弹窗中的选择是草稿，仅确认后更新槽位。
   const pickerView = (() => {
     if (!pickerTarget) return null;
     if (pickerTarget.kind === 'slot') {
@@ -482,9 +442,6 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
       return {
         title: `选择 BGM · ${meta.code} ${meta.title}`,
         defaultPreset: meta.defaultPreset as RadioPresetId | null,
-        selectedSource: cfg.source as 'none' | 'preset' | 'custom',
-        selectedPresetId: cfg.presetId as RadioPresetId | undefined,
-        selectedCustomTrackId: cfg.customTrackId,
         canRestorePhaseDefault: isSlotCustomized(pickerTarget.slotId, cfg),
         canClearOptional: false,
       };
@@ -495,9 +452,6 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
       return {
         title: `选择音频 · ${meta.code} ${meta.title}`,
         defaultPreset: null,
-        selectedSource: cfg.source,
-        selectedPresetId: cfg.presetId,
-        selectedCustomTrackId: cfg.customTrackId,
         canRestorePhaseDefault: false,
         canClearOptional: isOptionalSlotCustomized(cfg),
       };
@@ -509,9 +463,6 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
     return {
       title: `选择专属曲 · ${entry.name} · ${sMeta.code} ${sMeta.title}`,
       defaultPreset: null,
-      selectedSource: cfg.source,
-      selectedPresetId: cfg.presetId,
-      selectedCustomTrackId: cfg.customTrackId,
       canRestorePhaseDefault: false,
       canClearOptional: isOptionalSlotCustomized(cfg),
     };
@@ -731,8 +682,7 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
                   onDrop={e => {
                     e.preventDefault();
                     setDragOverKey(null);
-                    const file = e.dataTransfer.files?.[0];
-                    void handlePhaseFilePick(meta.id, file);
+                    void handleImport(Array.from(e.dataTransfer.files), { kind: 'slot', slotId: meta.id });
                   }}
                 >
                   <header className="d-radio-card-head">
@@ -763,16 +713,14 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
                       <Music2 size={15} className="d-radio-track-ico" />
                       <span className="d-radio-track-meta">
                         <strong>{trackTitle}</strong>
-                        <small>{trackSub}</small>
+                        <small>{playlistSummary(slot)} · {trackSub}</small>
                       </span>
                       <span className="d-radio-track-choose">
-                        <span>选择 BGM</span>
+                        <span>选歌 / 导入</span>
                         <ChevronDown size={13} />
                       </span>
                     </button>
 
-                    <SlotPlaybackMode label={meta.title} mode={slot.playbackMode}
-                      onChange={mode => radio.setSlotPlaybackMode(meta.id, mode)} />
 
                     <button
                       type="button"
@@ -834,8 +782,7 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
                   onDrop={e => {
                     e.preventDefault();
                     setDragOverKey(null);
-                    const file = e.dataTransfer.files?.[0];
-                    void handleEventFilePick(meta.id, file);
+                    void handleImport(Array.from(e.dataTransfer.files), { kind: 'event', eventSlotId: meta.id });
                   }}
                 >
                   <header className="d-radio-card-head">
@@ -872,10 +819,10 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
                       <Music2 size={15} className="d-radio-track-ico" />
                       <span className="d-radio-track-meta">
                         <strong>{trackTitle}</strong>
-                        <small>{trackSub}</small>
+                        <small>{hasTrack ? playlistSummary(slot, 'once') + ' · ' : ''}{trackSub}</small>
                       </span>
                       <span className="d-radio-track-choose">
-                        {hasTrack ? '更换音频' : '选择音频'}
+                        选歌 / 导入
                         <ChevronDown size={13} />
                       </span>
                     </button>
@@ -910,7 +857,7 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
           </section>
 
           <p className="d-radio-foot-note">
-            外置对局阶段联动播放器，不修改任何游戏文件 · 支持直接将 MP3 / WAV / OGG / FLAC 拖入任意槽位
+            点击曲名可多选并设置播放模式。也可把本地歌曲拖入槽位，多首将按列表播放。
           </p>
         </>
       )}
@@ -1090,8 +1037,9 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
                             onDrop={e => {
                               e.preventDefault();
                               setDragOverKey(null);
-                              const file = e.dataTransfer.files?.[0];
-                              void handleOperatorFilePick(entry.charId, sMeta.id, file);
+                              void handleImport(Array.from(e.dataTransfer.files), {
+                                kind: 'operator', charId: entry.charId, operatorName: entry.name, slotKind: sMeta.id,
+                              });
                             }}
                           >
                             <div className="d-radio-op-slot-head">
@@ -1127,8 +1075,7 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
 
                             <div className="d-radio-op-options">
                               <p className="d-radio-op-slot-hint">{sMeta.hint}</p>
-                              <SlotPlaybackMode label={`${entry.name} ${sMeta.title}`} mode={sub.playbackMode}
-                                onChange={mode => radio.setOperatorSlotPlaybackMode(operatorEntryKey(entry), sMeta.id, mode)} />
+                              {hasTrack && <span className="d-radio-mode-note">{playlistSummary(sub)}</span>}
                             </div>
 
                             <div className="d-radio-op-slot-row">
@@ -1185,7 +1132,7 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
           )}
 
           <p className="d-radio-foot-note">
-            触发优先级：E1 本方退场（单次）&gt; ① Boss 榜一（满阈值 + 20s 驻留锁）&gt; Boss 底曲 &gt; ② 升精锐（15s 锁）&gt; ③ 上阵（15s 锁）&gt; 常规阶段底曲 · 任意子槽位均支持直接拖入音频文件
+            播放优先级为本方退场 &gt; Boss 榜一 &gt; Boss 底曲 &gt; 升精锐 &gt; 上阵 &gt; 常规阶段底曲。点击曲名可多选或导入本地歌曲。
           </p>
         </>
       )}
@@ -1201,16 +1148,29 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
           }}
         >
           <div className="d-bgm-picker">
+            <section className="d-radio-list-controls" aria-label="曲目设置">
+              <div className="d-radio-list-line">
+                <SlotPlaybackMode label={pickerView.title} mode={draftMode} onChange={setDraftMode} />
+                <strong aria-live="polite">已选 {draftTracks.length} 首</strong>
+              </div>
+              <span>{draftMode === 'shuffle' ? '每轮随机播放所有已选歌曲，换轮时避免连播同一首。'
+                : draftMode === 'list' ? '按勾选顺序循环播放。取消后重新勾选，可移到末尾。'
+                  : draftMode === 'once' ? '第一首只播放一次，其他选曲保留。'
+                    : '循环播放第一首，其他选曲保留。'}</span>
+              {pickerTarget.kind === 'event' && pickerTarget.eventSlotId === 'allyKo'
+                && <span>他席淘汰提示每次最多 12 秒，列表和随机模式下次从下一首继续。</span>}
+              {radio.error && <span className="d-radio-error" role="alert">{radio.error}</span>}
+            </section>
             <div className="d-bgm-picker-bar">
               <input
                 ref={pickerUploadInputRef}
                 type="file"
-                accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a"
+                multiple accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.webm"
                 hidden
                 onChange={e => {
-                  const file = e.target.files?.[0];
+                  const files = Array.from(e.target.files ?? []);
                   e.target.value = '';
-                  void handlePickerUpload(file);
+                  void handleImport(files);
                 }}
               />
               <button
@@ -1220,13 +1180,13 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
                 onClick={() => pickerUploadInputRef.current?.click()}
               >
                 <Upload size={13} />
-                <span>{busyUpload ? '正在保存…' : '上传本地歌曲（MP3 / WAV / OGG / FLAC）'}</span>
+                <span>{busyUpload ? '正在保存…' : '导入本地歌曲（可多选）'}</span>
               </button>
 
               {pickerTarget.kind === 'slot' && pickerView.canRestorePhaseDefault && (
                 <button
                   type="button"
-                  className="d-button d-small"
+                  className="d-button d-small" disabled={busyUpload}
                   onClick={() => {
                     void radio.restoreSlotDefault(pickerTarget.slotId);
                     stopLibraryPreview();
@@ -1241,7 +1201,7 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
               {pickerTarget.kind !== 'slot' && pickerView.canClearOptional && (
                 <button
                   type="button"
-                  className="d-button d-small"
+                  className="d-button d-small" disabled={busyUpload}
                   onClick={() => {
                     if (pickerTarget.kind === 'event') {
                       radio.clearEventSlot(pickerTarget.eventSlotId);
@@ -1260,17 +1220,18 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
 
             <div className="d-bgm-picker-group">
               <div className="d-bgm-picker-label">
-                本地上传曲库（{config.customTracks.length} 首 · 全槽位共用）
+                本地曲库（{config.customTracks.length} 首）· 单曲最多 40 MB
               </div>
               {config.customTracks.length === 0 ? (
                 <div className="d-bgm-empty">
-                  暂无上传歌曲，点击上方「上传本地歌曲」添加后可分配给任意阶段、事件或干员槽位，自动本机保存。
+                  支持 MP3、WAV、OGG 和 FLAC 等音频。导入后保存在本机，可在各槽位共用。
                 </div>
               ) : (
                 <div className="d-bgm-picker-list">
                   {config.customTracks.map(track => {
-                    const selected = pickerView.selectedSource === 'custom'
-                      && pickerView.selectedCustomTrackId === track.id;
+                    const key: RadioTrackId = `track:${track.id}`;
+                    const order = draftTracks.indexOf(key);
+                    const selected = order >= 0;
                     const previewing = radio.previewTarget?.kind === 'custom'
                       && radio.previewTarget.id === track.id;
                     return (
@@ -1278,14 +1239,14 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
                         <button
                           type="button"
                           className="d-bgm-item-main"
-                          onClick={() => handlePickerSelectCustom(track.id)}
+                          aria-pressed={selected} disabled={busyUpload} onClick={() => toggleTrack(key)}
                         >
                           <span className="d-bgm-check" aria-hidden="true" />
                           <span className="d-bgm-item-text">
                             <strong title={track.name}>{track.name}</strong>
                             <small>本地曲库 · {fmtBytes(track.size)}</small>
                           </span>
-                          {selected && <span className="d-bgm-sel-tag">已选用</span>}
+                          {selected && <span className="d-bgm-sel-tag">第 {order + 1} 首</span>}
                         </button>
                         <button
                           type="button"
@@ -1299,8 +1260,12 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
                         <button
                           type="button"
                           className="d-button d-small d-bgm-del"
-                          onClick={() => void radio.deleteCustomTrack(track.id)}
-                          title="从本地曲库删除此歌曲（同步清空所有引用槽位）"
+                          disabled={busyUpload}
+                          onClick={() => {
+                            setDraftTracks(prev => prev.filter(k => k !== key));
+                            void radio.deleteCustomTrack(track.id);
+                          }}
+                          title="从本机曲库和所有歌单中删除这首歌"
                           aria-label={`删除 ${track.name}`}
                         >
                           <Trash2 size={12} />
@@ -1316,8 +1281,9 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
               <div className="d-bgm-picker-label">内置默认曲目（{RADIO_PRESETS.length} 首）</div>
               <div className="d-bgm-picker-list">
                 {RADIO_PRESETS.map(preset => {
-                  const selected = pickerView.selectedSource === 'preset'
-                    && pickerView.selectedPresetId === preset.id;
+                  const key: RadioTrackId = `preset:${preset.id}`;
+                  const order = draftTracks.indexOf(key);
+                  const selected = order >= 0;
                   const previewing = radio.previewTarget?.kind === 'preset'
                     && radio.previewTarget.id === preset.id;
                   return (
@@ -1325,14 +1291,14 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
                       <button
                         type="button"
                         className="d-bgm-item-main"
-                        onClick={() => handlePickerSelectPreset(preset.id)}
+                        aria-pressed={selected} disabled={busyUpload} onClick={() => toggleTrack(key)}
                       >
                         <span className="d-bgm-check" aria-hidden="true" />
                         <span className="d-bgm-item-text">
                           <strong>{preset.shortLabel} · {preset.title}</strong>
                           <small>{preset.tag}</small>
                         </span>
-                        {selected && <span className="d-bgm-sel-tag">已选用</span>}
+                        {selected && <span className="d-bgm-sel-tag">第 {order + 1} 首</span>}
                         {pickerView.defaultPreset === preset.id && (
                           <span className="d-bgm-def-tag">推荐默认</span>
                         )}
@@ -1350,6 +1316,17 @@ export default function TacticalRadioPanel({ active, radio }: Props) {
                   );
                 })}
               </div>
+            </div>
+            <div className="d-radio-list-footer">
+              <button type="button" className="d-button d-small" disabled={busyUpload || !draftTracks.length}
+                onClick={() => setDraftTracks([])}>清空勾选</button>
+              <button type="button" className="d-button d-small" disabled={busyUpload}
+                onClick={() => { stopLibraryPreview(); setPickerTarget(null); }}>取消</button>
+              <button type="button" className="d-button d-small d-primary" disabled={busyUpload || !draftTracks.length}
+                onClick={() => {
+                  radio.configureTracks(pickerTarget, draftTracks, draftMode);
+                  setPickerTarget(null);
+                }}>{targetSlot(pickerTarget)?.enabled ? '应用选曲' : '应用并启用'}</button>
             </div>
           </div>
         </DesktopDialog>

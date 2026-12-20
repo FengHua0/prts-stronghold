@@ -12,7 +12,7 @@ import { isCombatRound } from './battleReportExport';
 import { recordStorageId, reportWithPlayerNames, type ReportRecord } from './battleReports';
 import { computeBossAttribution } from './bossAttribution';
 import { isNonOperatorEnvRow, isSoloMode } from './combatTelemetry';
-import { mapBondIdToCovenant, normalizeOperatorName, visibleSeatCovenants } from './covenantBonds';
+import { computeSeatCovenants, mapBannedBondsToCovenants, mapBondIdToCovenant, normalizeOperatorName } from './covenantBonds';
 import ranks from './reportEnemyRanks.json';
 
 export type CareerSequence = 'seq1' | 'seq0';
@@ -80,6 +80,9 @@ export interface CareerFilter {
   sequence: CareerSequence;
   playType: 'all' | CareerPlayType;
   difficulty: string;
+  coreBonds?: readonly string[];
+  bondMatch?: 'any' | 'all';
+  result?: 'all' | 'cleared' | 'uncleared';
 }
 
 export interface CareerRecordWallItem {
@@ -150,7 +153,8 @@ export interface CareerDashboardStats {
   archetypes: CareerArchetypeRow[];
 }
 
-const CORE_COVENANT_SET = new Set<string>(ALL_CORE_COVENANT_NAMES);
+export const CAREER_CORE_BONDS: readonly string[] = ALL_CORE_COVENANT_NAMES;
+const CORE_COVENANT_SET = new Set(CAREER_CORE_BONDS);
 const ELITE_OR_BOSS_IDS = new Set<string>([...ranks.elite, ...ranks.boss]);
 
 const OFFICIAL_MODE_LABELS: Readonly<Record<string, string>> = {
@@ -282,95 +286,104 @@ function computeRoundSelfLeaks(row: BattleRound, report: BattleReport, selfSeat:
   return null;
 }
 
+// 只合并本人同局的观测。明确的激活标记优先于层数，只有旧战报缺标记时才用正峰值兜底。
+function collectCareerBonds(banned: ReadonlySet<string>) {
+  const byName = new Map<string, { peakStacks: number; opCount: number; active?: boolean }>();
+  const record = (name: string, stacks: number, count: number, active?: boolean) => {
+    if (!name || banned.has(name)) return;
+    const prev = byName.get(name);
+    byName.set(name, {
+      peakStacks: Math.max(prev?.peakStacks ?? 0, Number.isFinite(stacks) ? Math.trunc(stacks) : 0),
+      opCount: Math.max(prev?.opCount ?? 0, Number.isFinite(count) ? Math.trunc(count) : 0),
+      active: prev?.active === true || active === true ? true : active ?? prev?.active,
+    });
+  };
+  const result = (): CareerActivatedBond[] => [...byName]
+    .filter(([, b]) => b.active ?? (b.peakStacks > 0))
+    .sort(([a, left], [b, right]) =>
+      Number(CORE_COVENANT_SET.has(b)) - Number(CORE_COVENANT_SET.has(a))
+      || right.peakStacks - left.peakStacks
+      || right.opCount - left.opCount
+      || a.localeCompare(b, 'zh-CN'))
+    .map(([name, b], index) => ({ name, peakStacks: b.peakStacks, ...(index === 0 ? { isPrimary: true } : {}) }));
+  return { record, result };
+}
+
 export function extractActivatedBonds(report: BattleReport, selfSeat: ReportSeat | null): CareerActivatedBond[] {
-  const byName = new Map<string, { peakStacks: number; opCount: number; active: boolean }>();
-  const recordBond = (rawName: string, stacks: number, opCount: number, active: boolean) => {
-    const clean = rawName.trim();
-    if (!clean) return;
-    const prev = byName.get(clean);
-    if (!prev) {
-      byName.set(clean, {
-        peakStacks: Math.max(0, Math.trunc(stacks)),
-        opCount: Math.max(0, Math.trunc(opCount)),
-        active,
-      });
-    } else {
-      prev.peakStacks = Math.max(prev.peakStacks, Math.trunc(stacks));
-      prev.opCount = Math.max(prev.opCount, Math.trunc(opCount));
-      prev.active = prev.active || active;
+  if (selfSeat === null) return [];
+  const bonds = collectCareerBonds(new Set([
+    ...(report.bannedCovenants ?? []), ...mapBannedBondsToCovenants(report.bannedBonds),
+  ]));
+  const seatCurves = report.seatBondStacks?.[selfSeat]?.length
+    ? report.seatBondStacks[selfSeat]!
+    : report.bondStackCurves ?? [];
+  for (const curve of seatCurves) {
+    if (curve.seat !== selfSeat) continue;
+    const name = (curve.name ?? '').trim() || mapBondIdToCovenant(curve.bondId);
+    const peak = (curve.series ?? []).reduce((m, pt) => Math.max(m, pt.total), curve.currentTotal ?? 0);
+    bonds.record(name, peak, 0);
+  }
+  const lineup = report.lineups?.[selfSeat];
+  // 缺少激活快照时，通用展示会按静态图鉴或背包内转职估算，不能作为历史对局的激活证据。
+  if (Array.isArray(lineup?.activeBonds) && (lineup.seat == null || lineup.seat === selfSeat)) {
+    for (const bond of computeSeatCovenants(lineup, report.deckPool)) {
+      bonds.record(bond.name, bond.stacks, bond.opCount, bond.active);
+    }
+  }
+  for (const seatMap of Object.values(report.roundLineups ?? {})) {
+    for (const bond of seatMap?.[selfSeat]?.activeBonds ?? []) {
+      const name = bond.name.trim() || mapBondIdToCovenant(bond.bondId);
+      bonds.record(name, bond.stacks, bond.count, bond.active);
+    }
+  }
+  return bonds.result();
+}
+
+function mobileBonds(
+  capture: Record<string, unknown>,
+  seat: number | null,
+  self: Record<string, unknown> | undefined,
+  maxRound: number,
+): CareerActivatedBond[] {
+  // 原生在本人席位未知时可能选中其他席位的曲线，不能按默认席位归档。
+  if (seat === null) return [];
+  const bonds = collectCareerBonds(new Set([
+    ...mapBannedBondsToCovenants(capture.bannedCovenants), ...mapBannedBondsToCovenants(capture.banned_bonds),
+  ]));
+  const nameOf = (b: Record<string, unknown>) =>
+    mapBondIdToCovenant(String(b.bond_id ?? b.bondId ?? '')) || (typeof b.name === 'string' ? b.name.trim() : '');
+  const readActive = (items: unknown) => {
+    if (!Array.isArray(items)) return;
+    // 与桌面快照一致，同帧后项更正前项；不同回合才取曾激活的并集。
+    const observed = new Set<string>();
+    for (let i = items.length - 1; i >= 0; i--) {
+      const b = items[i];
+      if (!b || typeof b !== 'object' || (b.seat != null && Number(b.seat) !== seat)) continue;
+      const name = nameOf(b);
+      if (!name || observed.has(name)) continue;
+      observed.add(name);
+      bonds.record(name, Number(b.stacks), Number(b.opCount ?? b.op_count ?? b.count), b.active === true);
     }
   };
-
-  // 1. Live / final stack curves (highest accuracy for peakStacks)
-  const rawCurves = Array.isArray(report.bondStackCurves) ? report.bondStackCurves : [];
-  const seatCurves = selfSeat !== null && report.seatBondStacks?.[selfSeat]?.length
-    ? report.seatBondStacks[selfSeat]!
-    : rawCurves.filter(c => selfSeat === null || c.seat === selfSeat);
-
-  for (const curve of seatCurves) {
-    const name = (curve.name ?? '').trim() || mapBondIdToCovenant(curve.bondId);
-    const series = Array.isArray(curve.series) ? curve.series : [];
-    const seriesMax = series.reduce((m, pt) => Math.max(m, pt.total), 0);
-    const peakStacks = Math.max(0, curve.currentTotal ?? 0, seriesMax);
-    recordBond(name, peakStacks, 0, true);
-  }
-
-  // 2. Final lineup active covenants (captures operator-count active bonds even without stack curves)
-  if (selfSeat !== null && report.lineups?.[selfSeat]) {
-    const visible = visibleSeatCovenants(report.lineups[selfSeat], report.deckPool, 26);
-    for (const bond of visible.all) {
-      recordBond(bond.name, bond.stacks, bond.opCount, bond.active);
+  readActive(self?.bonds);
+  const snapshots = capture.round_lineups ?? capture.roundLineups;
+  if (snapshots && typeof snapshots === 'object') {
+    for (const [round, seats] of Object.entries(snapshots)) {
+      if (!(Number(round) >= 1 && Number(round) <= maxRound)) continue;
+      const row = seats?.[seat];
+      readActive(row?.active_bonds ?? row?.activeBonds);
     }
   }
-
-  // 3. Per-round compact lineup snapshots
-  if (selfSeat !== null && report.roundLineups) {
-    for (const seatMap of Object.values(report.roundLineups)) {
-      const compact = seatMap?.[selfSeat];
-      if (!compact?.activeBonds?.length) continue;
-      for (const bond of compact.activeBonds) {
-        if (!bond.active) continue;
-        const name = bond.name.trim() || mapBondIdToCovenant(bond.bondId);
-        recordBond(name, bond.stacks, bond.count, true);
-      }
+  const curves = capture.bond_stack_curves;
+  if (Array.isArray(curves)) for (const curve of curves) {
+    if (Number(curve?.seat) !== seat) continue;
+    let peak = Number(curve.current_total ?? curve.currentTotal) || 0;
+    if (Array.isArray(curve.series)) for (const point of curve.series) {
+      peak = Math.max(peak, Number(point?.total) || 0);
     }
+    bonds.record(nameOf(curve), peak, 0);
   }
-
-  const list = [...byName.entries()]
-    .filter(([, meta]) => meta.active)
-    .map(([name, meta]) => ({
-      name,
-      peakStacks: meta.peakStacks,
-      opCount: meta.opCount,
-      isCore: CORE_COVENANT_SET.has(name),
-    }));
-
-  if (list.length === 0) return [];
-
-  // Choose primary archetype: prefer core covenant with highest peakStacks, then opCount
-  const sortedForPrimary = [...list].sort(
-    (a, b) =>
-      Number(b.isCore) - Number(a.isCore)
-      || b.peakStacks - a.peakStacks
-      || b.opCount - a.opCount
-      || a.name.localeCompare(b.name, 'zh-CN'),
-  );
-  const primaryName = sortedForPrimary[0].name;
-
-  return list
-    .sort(
-      (a, b) =>
-        Number(b.name === primaryName) - Number(a.name === primaryName)
-        || Number(b.isCore) - Number(a.isCore)
-        || b.peakStacks - a.peakStacks
-        || b.opCount - a.opCount
-        || a.name.localeCompare(b.name, 'zh-CN'),
-    )
-    .map(({ name, peakStacks }) => ({
-      name,
-      peakStacks,
-      ...(name === primaryName ? { isPrimary: true } : {}),
-    }));
+  return bonds.result();
 }
 
 function computeSeatBossShare(report: BattleReport, seat: ReportSeat): number {
@@ -787,13 +800,13 @@ export function extractCareerEntryFromMobileCapture(
   }
 
   const rawSelfSeat = Number(c.selfSeat);
-  const selfSeatObj = seats.find(s => s.isSelf === true);
-  const selfSeat: number | null =
-    typeof selfSeatObj?.seat === 'number' && selfSeatObj.seat >= 1 && selfSeatObj.seat <= 4
-      ? selfSeatObj.seat
-      : Number.isInteger(rawSelfSeat) && rawSelfSeat >= 1 && rawSelfSeat <= 4
-        ? rawSelfSeat
-        : null;
+  const marked = seats.filter(s => s?.isSelf === true);
+  const reported = Number.isInteger(rawSelfSeat) && rawSelfSeat >= 1 && rawSelfSeat <= 4 ? rawSelfSeat : null;
+  const markedSeat = Number(marked[0]?.seat);
+  const markedValid = marked.length === 1 && Number.isInteger(markedSeat) && markedSeat >= 1 && markedSeat <= 4
+    && (reported === null || reported === markedSeat);
+  const selfSeat = marked.length === 0 ? reported : markedValid ? markedSeat : null;
+  const selfSeatObj = selfSeat === null ? undefined : marked[0] ?? seats.find(s => Number(s?.seat) === selfSeat);
 
   const playType: CareerPlayType = effectiveMode
     ? (isSoloMode(effectiveMode) ? 'solo' : 'ally')
@@ -854,50 +867,7 @@ export function extractCareerEntryFromMobileCapture(
   }
   const zeroLeak = hasObservedLeak && selfLeaks === 0 && selfSeatObj?.eliminated !== true;
 
-  // Activated bonds from mobile capture
-  const bondMap = new Map<string, { peakStacks: number; count: number }>();
-  const rawCurves = Array.isArray(c.bond_stack_curves) ? c.bond_stack_curves as Array<Record<string, unknown>> : [];
-  for (const curve of rawCurves) {
-    const seatNo = Number(curve.seat);
-    if (selfSeat !== null && Number.isInteger(seatNo) && seatNo !== selfSeat) continue;
-    const bondId = typeof curve.bond_id === 'string' ? curve.bond_id : typeof curve.bondId === 'string' ? curve.bondId : '';
-    const name = (typeof curve.name === 'string' ? curve.name.trim() : '') || mapBondIdToCovenant(bondId);
-    if (!name) continue;
-    const total = Number(curve.current_total ?? curve.currentTotal ?? 0) || 0;
-    const prev = bondMap.get(name);
-    bondMap.set(name, { peakStacks: Math.max(prev?.peakStacks ?? 0, Math.trunc(total)), count: prev?.count ?? 0 });
-  }
-  const selfBonds = Array.isArray(selfSeatObj?.bonds) ? (selfSeatObj.bonds as Array<Record<string, unknown>>) : [];
-  for (const b of selfBonds) {
-    if (b.active !== true) continue;
-    const name = typeof b.name === 'string' ? b.name.trim() : '';
-    if (!name) continue;
-    const stacks = Number(b.stacks ?? 0) || 0;
-    const count = Number(b.opCount ?? b.op_count ?? b.count ?? 0) || 0;
-    const prev = bondMap.get(name);
-    bondMap.set(name, {
-      peakStacks: Math.max(prev?.peakStacks ?? 0, Math.trunc(stacks)),
-      count: Math.max(prev?.count ?? 0, Math.trunc(count)),
-    });
-  }
-  const bondEntries = [...bondMap.entries()].map(([name, m]) => ({
-    name,
-    peakStacks: m.peakStacks,
-    count: m.count,
-    isCore: CORE_COVENANT_SET.has(name),
-  }));
-  bondEntries.sort(
-    (a, b) =>
-      Number(b.isCore) - Number(a.isCore)
-      || b.peakStacks - a.peakStacks
-      || b.count - a.count
-      || a.name.localeCompare(b.name, 'zh-CN'),
-  );
-  const activatedBonds: CareerActivatedBond[] = bondEntries.map((b, idx) => ({
-    name: b.name,
-    peakStacks: b.peakStacks,
-    ...(idx === 0 ? { isPrimary: true } : {}),
-  }));
+  const activatedBonds = mobileBonds(c, selfSeat, selfSeatObj, maxRound);
 
   const bossPlayers = Array.isArray(bossObj?.players) ? (bossObj.players as Array<Record<string, unknown>>) : [];
   const getMobileBossShare = (seatNo: number | null): number => {
@@ -1017,7 +987,7 @@ export function sanitizeCareerEntry(raw: unknown): CareerLedgerEntry | null {
   const effectiveMode = inferModeId(mode, typeof r.difficulty === 'string' ? r.difficulty : '');
   if (effectiveMode === 'mode_training_2' || effectiveMode === 'mode_solo_stage') return null;
 
-  const catalogVersion: CareerSequence = r.catalogVersion === 'seq0' ? 'seq0' : 'seq1';
+  const catalogVersion: CareerSequence = r.catalogVersion === 'seq0' || r.catalogVersion === 'V3_1' ? 'seq0' : 'seq1';
   const playType: CareerPlayType = r.playType === 'solo' ? 'solo' : 'ally';
   const difficulty = typeof r.difficulty === 'string' && r.difficulty.trim()
     ? r.difficulty.trim()
@@ -1035,10 +1005,11 @@ export function sanitizeCareerEntry(raw: unknown): CareerLedgerEntry | null {
   const selfLeaks = typeof r.selfLeaks === 'number' && Number.isFinite(r.selfLeaks) ? Math.max(0, Math.trunc(r.selfLeaks)) : 0;
   const zeroLeak = Boolean(r.zeroLeak) && selfLeaks === 0;
 
-  const activatedBonds: CareerActivatedBond[] = Array.isArray(r.activatedBonds)
+  const activatedBonds: CareerActivatedBond[] = selfSeat !== null && Array.isArray(r.activatedBonds)
     ? r.activatedBonds.flatMap(item => {
         if (!item || typeof item !== 'object') return [];
         const b = item as Record<string, unknown>;
+        if (b.active === false || (b.seat != null && Number(b.seat) !== selfSeat)) return [];
         const name = typeof b.name === 'string' ? b.name.trim() : '';
         if (!name) return [];
         const peakStacks = typeof b.peakStacks === 'number' && Number.isFinite(b.peakStacks) ? Math.max(0, Math.trunc(b.peakStacks)) : 0;
@@ -1141,12 +1112,13 @@ export function mergeCareerLedgerEntries(
   const byKey = new Map<string, CareerLedgerEntry>();
   for (const item of existing) {
     if (!item?.matchKey) continue;
-    byKey.set(item.matchKey, item);
+    byKey.set(`${item.catalogVersion}:${item.matchKey}`, item);
   }
   for (const item of incoming) {
     if (!item?.matchKey) continue;
-    const prev = byKey.get(item.matchKey);
-    byKey.set(item.matchKey, {
+    const key = `${item.catalogVersion}:${item.matchKey}`;
+    const prev = byKey.get(key);
+    byKey.set(key, {
       ...item,
       ...(item.sourceReportId || prev?.sourceReportId
         ? { sourceReportId: item.sourceReportId ?? prev?.sourceReportId }
@@ -1164,7 +1136,7 @@ export function listAvailableDifficulties(
   playType: 'all' | CareerPlayType,
 ): string[] {
   const seqEntries = entries.filter(
-    e => e.catalogVersion === sequence && (playType === 'all' || e.playType === playType),
+    e => isEligibleCareerEntry(e, sequence) && (playType === 'all' || e.playType === playType),
   );
   const observed = new Set<string>(seqEntries.map(e => e.difficulty).filter(Boolean));
   const result = new Set<string>();
@@ -1210,24 +1182,68 @@ export function countCareerEntriesForSequence(
   entries: readonly CareerLedgerEntry[],
   sequence: CareerSequence = 'seq1',
 ): number {
-  let count = 0;
+  const keys = new Set<string>();
   for (const entry of entries) {
-    if (isEligibleCareerEntry(entry, sequence)) count += 1;
+    if (entry.matchKey && isEligibleCareerEntry(entry, sequence)) keys.add(entry.matchKey);
   }
-  return count;
+  return keys.size;
+}
+
+// 对局中仍持续落盘，只有历史查询排除当前局。结束或切局后沿用同一个存档键。
+export function ongoingCareerKey(live?: ReportRecord) {
+  const report = live?.report;
+  const finished = report && (['end', 'result', 'idle', 'lobby'].includes(report.livePhase ?? '')
+    || report.rounds.at(-1)?.phase === 'end');
+  return live && !finished ? recordStorageId(live) : undefined;
+}
+
+export function careerHistoryEntries(entries: CareerLedgerEntry[], key?: string | null) {
+  return key ? entries.filter(entry => entry.matchKey !== key) : entries;
+}
+
+export function careerCoreBonds(entry: CareerLedgerEntry): string[] {
+  if (!REPORT_SEATS.includes(entry.selfSeat as ReportSeat)) return [];
+  return [...new Set((entry.activatedBonds ?? []).map(b => b.name).filter(name => CORE_COVENANT_SET.has(name)))];
+}
+
+/** 先按序列与对局去重，再筛选整局。命中多个盟约也只贡献一场战绩。 */
+export function queryCareerArchive(entries: CareerLedgerEntry[], filter: CareerFilter) {
+  const latest = new Map<string, CareerLedgerEntry>();
+  for (const entry of entries) {
+    if (!entry.matchKey || !isEligibleCareerEntry(entry, filter.sequence)) continue;
+    const previous = latest.get(entry.matchKey);
+    if (previous && previous.endedAt > entry.endedAt) continue;
+    // 兼容早期存有其他席位曲线的摘要。未知席位的对局仍能查到，不能归因到本人体系。
+    latest.set(entry.matchKey, REPORT_SEATS.includes(entry.selfSeat as ReportSeat) && Array.isArray(entry.activatedBonds)
+      ? entry : { ...entry, activatedBonds: [] });
+  }
+  const selected = filter.coreBonds ?? [];
+  const counts = new Map<string, number>();
+  const matches: CareerLedgerEntry[] = [];
+  for (const entry of latest.values()) {
+    if (filter.playType !== 'all' && entry.playType !== filter.playType) continue;
+    if (filter.difficulty && filter.difficulty !== 'all' && entry.difficulty !== filter.difficulty) continue;
+    if (filter.result === 'cleared' && !entry.clearedFinal) continue;
+    if (filter.result === 'uncleared' && entry.clearedFinal) continue;
+    const bonds = careerCoreBonds(entry);
+    for (const name of bonds) counts.set(name, (counts.get(name) ?? 0) + 1);
+    if (selected.length && !(filter.bondMatch === 'all'
+      ? selected.every(name => bonds.includes(name))
+      : selected.some(name => bonds.includes(name)))) continue;
+    matches.push(entry);
+  }
+  matches.sort((a, b) => b.endedAt - a.endedAt || b.matchKey.localeCompare(a.matchKey));
+  return { matches, counts, stats: summarizeCareerMatches(matches, filter) };
 }
 
 export function computeCareerStats(
   entries: CareerLedgerEntry[],
   filter: CareerFilter,
 ): CareerDashboardStats {
-  const seqScoped = entries.filter(e => isEligibleCareerEntry(e, filter.sequence));
-  const filtered = seqScoped.filter(e => {
-    if (filter.playType !== 'all' && e.playType !== filter.playType) return false;
-    if (filter.difficulty && filter.difficulty !== 'all' && e.difficulty !== filter.difficulty) return false;
-    return true;
-  });
+  return queryCareerArchive(entries, filter).stats;
+}
 
+function summarizeCareerMatches(filtered: CareerLedgerEntry[], filter: CareerFilter): CareerDashboardStats {
   const matchCount = filtered.length;
   const allyCount = filtered.filter(e => e.playType === 'ally').length;
   const soloCount = filtered.filter(e => e.playType === 'solo').length;

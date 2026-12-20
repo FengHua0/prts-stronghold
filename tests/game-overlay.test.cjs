@@ -3117,6 +3117,76 @@ test('无检测时确认的 90% 超宽屏框位持久化为物理基准，旧 st
   } finally { restored?.cleanup(); f.cleanup(); }
 });
 
+test('超宽屏两组分别选择贴边和居中，重置按组撤销，旧修订和任意坐标不可写入', () => {
+  for (const dpi of [1, 1.25, 2]) {
+    const f = createFixture({ screenApi: {
+      screenToDipRect: (_, r) => ({ ...r, width: r.width / dpi, height: r.height / dpi }),
+    } });
+    const edit = patch => f.invoke('game-overlay-prefs', patch);
+    const draft = (id, target, bases, seq = 0) => sendDraft(f, id, {
+      ...neutralCalibration, pickBases: bases, pickResetSeq: seq,
+    }, target, Object.keys(bases));
+    const finish = (id, seq = 0) => edit({ pickAction: 'finish', pickId: id, pickResetSeq: seq, confirmStandard: true });
+    try {
+      f.emitViewport({ ...fittedFrame, width: 3440, height: 1440 });
+      const first = startSession(f);
+      assert.equal(first.pickResetSeq, 0);
+      assert.equal(first.pickStandardInsets.physicalLeft, 273);
+      assert.equal(first.pickStandardInsets.left, Math.round(273 / dpi));
+      assert.equal(first.pickAutoInsets.left.physicalLeft, 48);
+      assert.equal(first.pickAutoInsets.shop.physicalRight, 60);
+      const invalid = draft(first.pickId, 'left', { left: { left: 1, right: 2 } });
+      assert.equal(invalid.pickDraft, null);
+      const ack = draft(first.pickId, 'left', { left: 'edge', shop: 'center' });
+      assert.deepEqual(ack.pickTargets, ['left', 'shop']);
+      assert.deepEqual(ack.pickBases, { left: 'edge', shop: 'center' });
+      const pinned = finish(first.pickId);
+      assert.equal(pinned.pickTarget, null);
+      assert.equal(pinned.autoInsets.physicalLeft, 0);
+      assert.equal(pinned.shopInsets.physicalRight, 273);
+      assert.equal(pinned.autoInsets.uiScale, 97);
+      assert.equal(pinned.shopInsets.uiScale, 93);
+      assert.equal(pinned.shopInsets.right, Math.round(273 / dpi));
+      assert.ok(pinned.companionPositionLocked && pinned.shopPositionLocked);
+      const second = startSession(f);
+      draft(second.pickId, 'left', { left: 'center' });
+      const flipped = finish(second.pickId);
+      assert.equal(flipped.autoInsets.physicalLeft, 273);
+      assert.deepEqual(flipped.shopInsets, pinned.shopInsets);
+      const { pickId } = startSession(f);
+      draft(pickId, 'shop', { shop: 'edge' });
+      const paused = edit({ pickAction: 'reset', pickId, pickTarget: 'shop', pickResetSeq: 0 });
+      assert.equal(paused.pickResetSeq, 1);
+      assert.equal(paused.pickPartial, true);
+      assert.equal(lastOverlayPush(f.overlay.getWindow()).pickResetSeq, 1);
+      assert.equal(draft(pickId, 'shop', { shop: 'edge' }).pickPartial, true);
+      assert.equal(finish(pickId).pickTarget, 'shop');
+      assert.equal(draft(pickId, 'shop', { shop: 'auto' }, 1).pickPartial, false);
+      assert.equal(finish(pickId).pickTarget, 'shop', 'a late finish must not commit the new draft');
+      const reset = finish(pickId, 1);
+      assert.ok(!reset.shopPositionLocked && reset.companionPositionLocked);
+      assert.equal(reset.shopInsets.physicalRight, 60);
+      assert.deepEqual(reset.autoInsets, flipped.autoInsets);
+      assert.deepEqual(edit({ undoCalibration: 'shop' }).shopInsets, pinned.shopInsets);
+      const last = startSession(f);
+      draft(last.pickId, 'left', { left: 'auto', shop: 'edge' });
+      const cancelled = cancelSession(f, last.pickId);
+      assert.deepEqual(cancelled.autoInsets, flipped.autoInsets);
+      assert.deepEqual(cancelled.shopInsets, pinned.shopInsets);
+      f.overlay.flushPersistedPrefs();
+      const saved = JSON.parse(fs.readFileSync(path.join(f.tmpDir, 'game-overlay-prefs.json'), 'utf8'));
+      for (const key of ['left', 'shop']) assert.deepEqual(saved.calibrationProfiles[0][key].pin,
+        { left: 273, right: 273, uiScale: key === 'left' ? 97 : 93 });
+      if (dpi === 2) {
+        f.emitViewport({ ...gameFrame, width: 3440, height: 1440, hwnd: 82 });
+        const standard = edit({ resetCalibration: 'shop' });
+        assert.equal(standard.shopPositionLocked, false);
+        assert.equal(standard.shopInsets.right, 137, 'DIP fallback uses the same rounding as the preview');
+      }
+    } finally { f.cleanup(); }
+  }
+});
+
 test('相同窗口句柄和尺寸更换渲染实例时取消校准，平移则保留当前拟合和草稿', () => {
   const f = createFixture();
   try {
@@ -3263,7 +3333,7 @@ test('game-overlay-diagnostic 区分原始尺寸、锁档及当前检测，不�
   } });
   try {
     const sample = { ...fittedFrame, rawWidth: 1920, rawHeight: 1200, trimActive: true,
-      sceneGuard: true, shopUiVisible: true, companionUiVisible: true, shopCheckSeq: 0,
+      sceneGuard: true, shopUiVisible: true, companionUiVisible: true, shopCheckSeq: 0, shopSceneReason: 'retained',
       hwnd: 'PRIVATE', title: 'PRIVATE', path: 'PRIVATE', pixels: [1, 2], player: 'PRIVATE' };
     f.emitViewport(sample);
     f.invoke('game-overlay-prefs', { seedCalibration: legacyCalibration });
@@ -3274,12 +3344,29 @@ test('game-overlay-diagnostic 区分原始尺寸、锁档及当前检测，不�
       width: 1920, height: 1080, density: 200, left: 48, right: 11, rawWidth: 1920, rawHeight: 1200,
       dipWidth: 960, dipHeight: 540, trimActive: 1, uiScale: 100, leftLocked: 0, shopLocked: 1,
       leftUiScale: 97, shopUiScale: 93, shopLeft: 60, shopRight: 60, detectedLeftUiScale: 97, detectedShopUiScale: 100,
+      detectedLeft: 48, detectedRight: 11, detectedShopLeft: 15, detectedShopRight: 15,
+      slots: undefined, shopSceneReason: 'retained',
       leftCal: [-25, 4, 95], shopCal: [8, -6, 101], lightMap: '', events: [[1, 0, 1, 1, 0, 0]],
       session: 0, client: 'pc', backend: undefined, stage: undefined, blocked: 'no-shop-targets',
       targets: 0, filtered: 0, avoided: 0, leftDrawn: undefined, shopDrawn: undefined, drawMs: undefined,
     });
-    f.emitViewport({ ...sample, rawWidth: 'PRIVATE', rawHeight: 1, trimActive: 'true' });
+    for (const totalSlots of [4, 5, 6, 3, 7, '6', NaN, 4.5, undefined]) {
+      f.invoke('game-overlay-payload', { active: false, totalSlots, shopMarkers: [] });
+      assert.equal(f.invoke('game-overlay-diagnostic').slots, [4, 5, 6].includes(totalSlots) ? totalSlots : undefined);
+    }
+    for (const shopStage of ['no-shelf', 'no-battle', 'not-prep', 'disabled']) {
+      f.invoke('game-overlay-payload', { active: false, shopStage, totalSlots: 5, shopMarkers: [] });
+      assert.equal(f.invoke('game-overlay-diagnostic').slots, undefined);
+    }
+    for (const totalSlots of [4, 6]) {
+      const count = f.mainSent.length;
+      f.invoke('game-overlay-payload', { active: false, shopStage: 'no-hit', totalSlots, shopMarkers: [] });
+      assert.ok(f.mainSent.length > count, 'slot changes are visible even when the stage remains the same');
+      assert.equal(f.overlay.getState().shopSlots, totalSlots);
+    }
+    f.emitViewport({ ...sample, rawWidth: 'PRIVATE', rawHeight: 1, trimActive: 'true', shopSceneReason: 'PRIVATE' });
     const invalid = f.invoke('game-overlay-diagnostic');
+    assert.equal(invalid.shopSceneReason, undefined);
     assert.equal(invalid.rawWidth, undefined);
     assert.equal(invalid.rawHeight, undefined);
     assert.equal(invalid.trimActive, undefined);
@@ -4131,12 +4218,16 @@ public static class OverlayRegression {
     box(up-60*sc,y+55*sc,90*sc,115*sc,220,220,220);
     box(up-60*sc,y+180*sc,120*sc,78*sc,78,78,78);
     box(up-12*sc,y+55*sc,22*sc,115*sc,20,20,20);
-    box(end+228*sc,y,183*sc,42*sc,12,14,18);
-    box(end+258*sc,y+2*sc,25*sc,32*sc,238,176,32);
+    if (layout!=6) {
+      box(end+228*sc,y,183*sc,42*sc,12,14,18);
+      box(end+258*sc,y+2*sc,25*sc,32*sc,238,176,32);
+    }
     box(end+228*sc,h-top-78*sc,183*sc,46*sc,28,28,28);
     box(end+248*sc,h-top-70*sc,90*sc,19*sc,238,238,238);
     for(int j=0;j<n;j++) {
       if((layout==1 && j!=0 && j<n-2) || (layout==2 && j>=3)) continue;
+      if((layout==3 && j!=0 && j!=n-1) || ((layout==4 || layout==6) && j!=0)
+        || (layout==5 && j!=n-1) || layout==7) continue;
       double x=end-j*pitch;
       box(x,y,210*sc,248*sc,120,120,120);
       box(x+4*sc,y+3*sc,52*sc,60*sc,20,20,20);
@@ -4145,6 +4236,39 @@ public static class OverlayRegression {
       box(x+151*sc,y+6*sc,10*sc,16*sc,215,215,215);
     }
     return strip;
+  }
+  static void RetainSparseShelf() {
+    foreach (int[] size in new[]{new[]{960,540},new[]{1680,1001},new[]{2560,1080}}) {
+      int w=size[0],h=size[1],top=(int)(h*.66);
+      foreach (int n in new[]{4,5,6}) foreach(int pct in new[]{90,94,100}) {
+        int newPct=pct==100 ? 90 : 100;
+        byte[] full=ShelfStrip(w,h,n,pct,0), moved=ShelfStrip(w,h,n,newPct,0);
+        byte[] empty=ShelfStrip(w,h,n,pct,7), missingCoin=ShelfStrip(w,h,n,pct,6);
+        foreach(int layout in new[]{3,4,5}) {
+          var grid=new PrtsGameViewportWatcher.ShopAnchor();
+          byte[] strip=ShelfStrip(w,h,n,pct,layout);
+          string label=w+"/"+n+"/"+pct+"/"+layout;
+          Func<byte[],bool> probe=b=>grid.Observe(b,w,h-top,h,top,100,n,3,0,false);
+          for(int i=0;i<6;i++) Require(!probe(strip) && !grid.Ready,"sparse cold start "+label);
+          for(int i=0;i<4;i++) probe(full);
+          int margin=grid.Inset;
+          Require(grid.Ready && grid.Ui==pct,"full grid must lock "+label);
+          for(int i=0;i<6;i++) Require(probe(strip) && grid.Retained && grid.Ui==pct && grid.Inset==margin,
+            "keep an independently verified sparse shelf in place "+label);
+          Require(!probe(missingCoin) && !probe(empty) && !grid.Retained,"require controls and a surviving card "+label);
+          Require(!grid.Observe(strip,w,h-top,h,top,100,n,3,0,true),"blocked "+label);
+          Require(!grid.Observe(strip,w,h-top,h,top,100,n,3,0,false,false,true,true),"drawer "+label);
+          Require(!grid.Observe(strip,w,h-top,h,top,100,n,3,0,false,true,false,true),"freeze "+label);
+          Require(!probe(ShelfStrip(w,h,n,newPct,layout)) && grid.Ui==pct,"wrong-scale sparse cards "+label);
+          probe(moved);
+          Require(grid.Conflicting && grid.Ui==pct,"pause on a precise contradiction "+label);
+          Require(!probe(strip) && grid.Conflicting && grid.Pending,"one weak vote cannot restore "+label);
+          Require(!probe(empty) && grid.Conflicting && !grid.Pending,"unknown frames cannot restore "+label);
+          Require(!probe(strip) && probe(strip) && !grid.Conflicting && grid.Retained
+            && grid.Ui==pct && grid.Inset==margin,"two consecutive old-grid votes restore without learning "+label);
+        }
+      }
+    }
   }
   static void SparseTransitions() {
     foreach (int[] size in new[]{new[]{960,540},new[]{1600,900},new[]{1680,1001},new[]{2560,1080}}) {
@@ -4167,6 +4291,7 @@ public static class OverlayRegression {
     }
   }
   static void WindowEvidence() {
+    RetainSparseShelf();
     SparseTransitions();
     foreach (int n in new[]{4,5,6}) SparseShelf(n);
     Require(PrtsGameViewportWatcher.MatchesClient("pc","Arknights.exe"),"PC identity");
@@ -4395,6 +4520,17 @@ public static class OverlayRegression {
     Require(board.Conflicting && !board.Pending,"a weak sample neither restores a contradicted grid nor requests endless rapid probes");
     board.Observe(1920,0,0,0,100,false);
     Require(!board.Conflicting,"correct grid can return on the next confirmed sample");
+    board.Observe(1920,0,34,0,97,false);
+    for(int i=0;i<2;i++) board.Observe(1920,0,0,0,0,false);
+    Require(board.Conflicting && board.Pending,"returning title still needs a third vote");
+    board.Observe(1920,0,0,0,0,false,true);
+    Require(board.Conflicting && !board.Pending,"spectator breaks title votes");
+    for(int i=0;i<3;i++) board.Observe(1920,0,0,0,0,false);
+    Require(!board.Conflicting && board.Left==0 && board.Ui==100,"recheck a false margin jump without changing fit");
+    board.Observe(1920,0,0,0,95,false);
+    for(int i=0;i<5;i++) board.Observe(1920,0,0,0,0,false);
+    Require(board.Conflicting && board.Ui==100,"a title cannot verify scale");
+    board.Observe(1920,0,0,0,100,false);
     for(int i=0;i<2;i++) board.Observe(1920,0,34,0,97,false);
     board.Freeze();
     for(int i=0;i<2;i++) board.Observe(1920,0,34,0,97,false);

@@ -1,12 +1,14 @@
 // 青逝痕 Tenkinoko 制作
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { markPlaylistEnded, radioOrder, selectedTracks, type RadioTrackId } from './tacticalRadioPlaylist';
 import {
   OPERATOR_SLOT_METAS,
   RADIO_EVENT_SLOTS,
   RADIO_PRESETS,
   RADIO_SLOTS,
   advanceRadioRuntimeState,
+  configureRadioTracks,
   createOperatorRadioEntry,
   createRadioRuntimeState,
   defaultOptionalSlotConfig,
@@ -199,6 +201,125 @@ function operatorInput(config: TacticalRadioConfig, round: number, nowMs: number
   });
   return { config, report, banSync: { ...idleBan, liveRound: round }, nowMs };
 }
+
+const prep = { kind: 'slot', slotId: 'prep' } as const;
+const list: RadioTrackId[] = ['preset:clip3', 'track:test', 'preset:clip1'];
+function playlistConfig() {
+  const base = defaultRadioConfig();
+  base.enabled = true;
+  base.customTracks.push({ id: 'test', size: 12, name: 'local.wav', addedAt: 1 });
+  return configureRadioTracks(base, prep, list, 'list');
+}
+
+test('勾选内置和本地曲，洗牌按完整轮次播放，相邻两轮不连播同一首', () => {
+  assert.deepEqual(radioOrder(list, false), list);
+  for (const last of list) for (const value of [0, 0.1, 0.5, 0.99]) {
+    const order = radioOrder(list, true, last, () => value);
+    assert.notEqual(order[0], last);
+    assert.deepEqual(new Set(order), new Set(list));
+  }
+  const config = configureRadioTracks(playlistConfig(), prep, list, 'shuffle');
+  let state = createRadioRuntimeState();
+  let previous = '';
+  const input = operatorInput(config, 1, 1);
+  for (let cycle = 0; cycle < 5; cycle++) {
+    const played = new Set<string>();
+    for (let i = 0; i < list.length; i++) {
+      const res = advanceRadioRuntimeState(state, input);
+      const item = res.playback!;
+      const key = item.resolve.kind === 'preset' ? 'preset:' + item.resolve.presetId : item.resolve.storageKey;
+      assert.notEqual(key, previous);
+      played.add(key);
+      previous = key;
+      const refresh = advanceRadioRuntimeState(res.nextState, { ...input, nowMs: 1234 });
+      assert.equal(refresh.playback!.key, item.key);
+      state = markPlaylistEnded(refresh.nextState, item);
+      assert.equal(markPlaylistEnded(state, item), state, '迟到回执不重复推进');
+    }
+    assert.deepEqual(played, new Set(list));
+  }
+});
+
+test('阶段列表播放按勾选顺序循环，试听不推进，离开阶段后下次接续', () => {
+  const config = playlistConfig();
+  const input = operatorInput(config, 2, 10);
+  const begin = advanceRadioRuntimeState(createRadioRuntimeState(), input);
+  assert.equal(begin.playback!.label, 'Clip 3 · 战术压境');
+  const preview = advanceRadioRuntimeState(begin.nextState, { ...input, previewTarget: { kind: 'preset', id: 'clip2' } });
+  const back = advanceRadioRuntimeState(preview.nextState, input);
+  assert.equal(back.playback!.key, begin.playback!.key);
+  const fight = advanceRadioRuntimeState(back.nextState, operatorInput(config, 2, 15, '', 'self'));
+  assert.equal(fight.playback, null);
+  let state = fight.nextState;
+  for (const label of ['local.wav', 'Clip 1 · BP 交锋 I', 'Clip 3 · 战术压境']) {
+    const step = advanceRadioRuntimeState(state, operatorInput(config, 3, 18));
+    assert.equal(step.playback?.label, label);
+    state = markPlaylistEnded(step.nextState, step.playback!);
+  }
+  const single = configureRadioTracks(config, prep, list, 'once');
+  const once = advanceRadioRuntimeState(state, operatorInput(single, 3, 26));
+  assert.ok(once.playback?.once && !once.playback.queue);
+  assert.equal(advanceRadioRuntimeState(markOnceCompleted(once.nextState, once.playback), operatorInput(single, 3, 29)).playback, null);
+});
+
+test('列表试听会接续播放，关闭试听后恢复到原来的实战曲目', () => {
+  const config = playlistConfig();
+  const input = operatorInput(config, 2, 10);
+  const main = advanceRadioRuntimeState(createRadioRuntimeState(), input);
+  const audition = { ...input, previewTarget: { kind: 'slot' as const, id: 'prep' } };
+  const preview = advanceRadioRuntimeState(main.nextState, audition);
+  assert.notEqual(preview.playback?.key, main.playback?.key);
+  const next = advanceRadioRuntimeState(markPlaylistEnded(preview.nextState, preview.playback!), audition);
+  assert.equal(next.playback?.label, 'local.wav');
+  const resumed = advanceRadioRuntimeState(next.nextState, input);
+  assert.equal(resumed.playback?.key, main.playback?.key);
+  assert.ok(!resumed.nextState.queues.has('preview'));
+});
+
+test('坏曲逐首跳过，干员优先，全部失效时停止，同一回合不会再次打开坏曲', () => {
+  const base = playlistConfig();
+  base.operatorBgmEnabled = true;
+  base.operatorEntries.push(createOperatorRadioEntry('op1', '测试'));
+  const config = configureRadioTracks(base,
+    { kind: 'operator', charId: 'op1', operatorName: '测试', slotKind: 'deployed' }, list, 'list');
+  const input = operatorInput(config, 3, 10);
+  let state = createRadioRuntimeState();
+  for (const label of ['Clip 3 · 战术压境', 'local.wav', 'Clip 1 · BP 交锋 I']) {
+    const step = advanceRadioRuntimeState(state, input);
+    assert.equal(step.playback?.operatorSlotKind, 'deployed');
+    assert.equal(step.playback?.label, label);
+    state = markRadioSourceFailed(step.nextState, step.playback!);
+  }
+  const done = advanceRadioRuntimeState(state, input);
+  assert.equal(done.playback, null);
+  assert.equal(advanceRadioRuntimeState(done.nextState, input).playback, null);
+  assert.ok(advanceRadioRuntimeState(done.nextState, operatorInput(config, 4, 10000)).playback);
+});
+
+test('退场曲保留旧版单次默认，新列表接续和停止，删除本地曲仅清除此曲引用', () => {
+  const base = playlistConfig();
+  const target = { kind: 'event', eventSlotId: 'selfKo' } as const;
+  const mixed: RadioTrackId[] = ['track:test', 'preset:clip2', 'preset:clip1'];
+  const config = configureRadioTracks(base, target, mixed, 'list');
+  assert.deepEqual(restoreRadioConfig(JSON.stringify(config)), config);
+  const input = operatorInput(config, 2, 0);
+  const alive = advanceRadioRuntimeState(createRadioRuntimeState(), input);
+  input.report!.hp[1] = 0;
+  const first = advanceRadioRuntimeState(alive.nextState, input);
+  assert.equal(first.playback?.label, 'local.wav');
+  assert.equal(first.playback?.eventSlotId, 'selfKo');
+  const next = advanceRadioRuntimeState(markPlaylistEnded(first.nextState, first.playback!), input);
+  assert.equal(next.playback?.label, 'Clip 2 · BP 交锋 II');
+  input.report!.livePhase = 'end';
+  assert.equal(advanceRadioRuntimeState(next.nextState, input).playback, null);
+  const filtered = removeCustomTrackFromConfig(config, 'test');
+  assert.deepEqual(selectedTracks(filtered.slots.prep), ['preset:clip3', 'preset:clip1']);
+  assert.deepEqual(selectedTracks(filtered.eventSlots.selfKo), ['preset:clip2', 'preset:clip1']);
+  assert.equal(filtered.eventSlots.selfKo.customTrackId, undefined);
+  assert.equal(filtered.eventSlots.selfKo.presetId, 'clip2');
+  assert.equal(filtered.eventSlots.selfKo.playbackMode, 'list');
+  assert.deepEqual(restoreRadioConfig(JSON.stringify(filtered)), filtered);
+});
 
 test('实战坏曲按音源跳过，保留底曲开关、试听、单次完成记录与跨回合恢复', () => {
   const entry = createOperatorRadioEntry('op1', '测试干员');

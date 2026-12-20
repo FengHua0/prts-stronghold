@@ -12,8 +12,13 @@ import {
   countCareerEntriesForSequence,
   extractCareerEntryFromMobileCapture,
   extractCareerEntryFromRecord,
+  careerHistoryEntries,
+  ongoingCareerKey,
   isEligibleCareerReport,
   mergeCareerLedgerEntries,
+  queryCareerArchive,
+  sanitizeCareerEntry,
+  type CareerFilter,
   type CareerLedgerEntry,
 } from './careerLedger';
 
@@ -36,6 +41,8 @@ function makeRecord(overrides: {
   rounds?: Record<number, Record<string, unknown>>;
   selfOperatorPeaks?: unknown[];
   bondStackCurves?: unknown[];
+  bannedBonds?: string[];
+  roundLineups?: Record<number, unknown>;
   prepPace?: Record<string, unknown>;
   telemetry?: Record<string, unknown>;
   lineups?: Record<number, unknown>;
@@ -60,12 +67,14 @@ function makeRecord(overrides: {
     capture: { match: 101, round: Math.max(...Object.keys(rounds).map(Number)), self },
     battle_config: {
       mode_id: overrides.modeId ?? 'mode_multi_abyss',
+      banned_bonds: overrides.bannedBonds,
       ...(overrides.catalogVersion ? { catalog_version: overrides.catalogVersion } : {}),
     },
     players: overrides.names ?? { 1: '本机博士', 2: '队友甲', 3: '队友乙', 4: '队友丙' },
     eliminated: overrides.eliminated ?? {},
     defeated_boss_rounds: overrides.defeatedBossRounds ?? [14],
     rounds,
+    round_lineups: overrides.roundLineups,
     ...(overrides.selfOperatorPeaks ? { self_operator_peaks: overrides.selfOperatorPeaks } : {}),
     ...(overrides.bondStackCurves ? { bond_stack_curves: overrides.bondStackCurves } : {}),
     ...(overrides.prepPace ? { prep_pace: overrides.prepPace } : {}),
@@ -578,4 +587,136 @@ test('extractCareerEntryFromRecord handles legacy pre-3.2 saved reports missing 
   assert.ok(sparseEntry, 'sparse legacy report without bossDamage/bossPercent or lineup.equips must still extract cleanly');
   assert.equal(sparseEntry.bossDamageShare, 0);
   assert.equal(sparseEntry.maxRound, 14);
+});
+
+test('四端生涯只记录本人已激活盟约，跨回合保留曾激活项并排除禁选、未激活和队友', () => {
+  const curves = [
+    { seat: 2, bond_id: 'yanShip', current_total: 2, series: [{ round: 3, total: 32 }] },
+    { seat: 2, bond_id: 'sargonShip', current_total: 105 },
+    { seat: 2, bond_id: 'kjeragShip', current_total: 0 },
+    { seat: 1, bond_id: 'egirShip', current_total: 333 },
+    { seat: 2, bond_id: 'victoriaShip', current_total: 14 },
+  ];
+  const roundLineups = {
+    3: {
+      1: { active_bonds: [{ bond_id: 'egirShip', active: true, count: 6 }] },
+      2: { active_bonds: [
+        { bond_id: 'yanShip', active: true, count: 6, stacks: 20 },
+        { bond_id: 'siracusaShip', active: true, count: 3 },
+        { bond_id: 'sargonShip', active: true, count: 4 },
+        { bond_id: 'victoriaShip', active: false, count: 1 },
+      ] },
+    },
+    6: { 2: { active_bonds: [{ bond_id: 'yanShip', active: false, count: 1 }] } },
+  };
+  const expected = [{ name: '炎', peakStacks: 32, isPrimary: true }, { name: '叙拉古', peakStacks: 0 }];
+  const desktop = makeRecord({ self: 2, bondStackCurves: curves, bannedBonds: ['sargonShip'], roundLineups });
+  assert.deepEqual(extractCareerEntryFromRecord(desktop)?.activatedBonds, expected);
+  const capture = {
+    mode_id: 'mode_multi_abyss', round: 6, matchKey: 'case', updatedAt: SEQ1_TS, selfSeat: 2,
+    seats: [{ seat: 1, bonds: [{ name: '阿戈尔', active: true }] }, { seat: 2, isSelf: true, bonds: [
+      { name: '卡西米尔', active: true }, { name: '卡西米尔', active: false },
+    ] }],
+    rounds: [{ round: 6 }], round_lineups: roundLineups, bannedCovenants: ['萨尔贡'],
+    bond_stack_curves: [...curves, { bond_id: 'iberiaShip', current_total: 500 }],
+  };
+  const mobile = extractCareerEntryFromMobileCapture(capture)!;
+  assert.deepEqual(mobile.activatedBonds, expected);
+  assert.deepEqual(sanitizeCareerEntry(mobile)?.activatedBonds, expected);
+  assert.equal(sanitizeCareerEntry({ ...mobile, catalogVersion: 'V3_1' })?.catalogVersion, 'seq0');
+  assert.deepEqual(extractCareerEntryFromMobileCapture({ ...capture, selfSeat: 1 })?.activatedBonds, []);
+  assert.deepEqual(extractCareerEntryFromMobileCapture({ ...capture, selfSeat: 0, seats: [] })?.activatedBonds, []);
+  assert.deepEqual(extractCareerEntryFromRecord({ ...desktop, report: { ...desktop.report, self: null } })?.activatedBonds, []);
+  assert.deepEqual(sanitizeCareerEntry({ ...mobile, selfSeat: null })?.activatedBonds, []);
+  assert.deepEqual(sanitizeCareerEntry({ ...mobile, activatedBonds: [{ name: '炎', seat: 1 }, { name: '炎', active: false }] })?.activatedBonds, []);
+  const finalOnly = makeRecord({ self: 2, lineups: {
+    2: { seat: 2, active_bonds: [{ bond_id: 'yanShip', active: true, count: 3 }] },
+  } });
+  assert.deepEqual(extractCareerEntryFromRecord(finalOnly)?.activatedBonds, [
+    { name: '炎', peakStacks: 0, isPrimary: true },
+  ]);
+  const sparse = makeRecord({ self: 2 });
+  sparse.report.lineups[2] = {
+    seat: 2, deployed: [], equips: [1, 2, 3].map(instId => ({ instId, giveBondId: 'yanShip' })),
+  } as unknown as NonNullable<ReportRecord['report']['lineups'][2]>;
+  assert.deepEqual(extractCareerEntryFromRecord(sparse)?.activatedBonds, []);
+});
+
+test('实时保存不把当前局算进未通关，离局、结算后使用相同键入档', () => {
+  const live = makeRecord({ storageId: 'progress', defeatedBossRounds: [], rounds: { 5: { phase: 'prep', self_leaks: 1 } } });
+  const active = extractCareerEntryFromRecord(live)!;
+  const past = { ...active, matchKey: 'history' };
+  const entries = [active, past];
+  assert.deepEqual(careerHistoryEntries(entries, ongoingCareerKey(live)), [past]);
+  assert.deepEqual(careerHistoryEntries(entries, active.matchKey), [past]);
+  assert.equal(careerHistoryEntries(entries), entries);
+  assert.equal(ongoingCareerKey({ ...live, report: { ...live.report, livePhase: 'end' } }), undefined);
+  assert.deepEqual(careerHistoryEntries(entries, 'other'), entries);
+});
+
+test('任意、全部与通关条件联动整局统计和主体系榜，先按序列与同局最新记录去重', () => {
+  const base = extractCareerEntryFromRecord(makeRecord())!;
+  const main = { name: '炎', peakStacks: 300, isPrimary: true };
+  const other = { name: '萨尔贡', peakStacks: 120 };
+  const win = { ...base, matchKey: 'a', activatedBonds: [main, other, { ...other }] };
+  const loss = {
+    ...base, matchKey: 'b', endedAt: SEQ1_TS + 1, clearedFinal: false, clearedR14: false,
+    activatedBonds: [other, { name: '精准', peakStacks: 10 }],
+  };
+  const legacy = { ...base, matchKey: 'c', selfSeat: null, activatedBonds: [main] };
+  const old = { ...win, catalogVersion: 'seq0' as const, endedAt: SEQ0_TS };
+  const solo = extractCareerEntryFromRecord(makeRecord({
+    storageId: 'solo', modeId: 'mode_single_funny', defeatedBossRounds: [9],
+  }))!;
+  const pool = [
+    win, loss, { ...loss, endedAt: SEQ1_TS - 1, activatedBonds: [main], clearedFinal: true },
+    old, legacy, { ...solo, activatedBonds: [main] },
+  ];
+  const filter: CareerFilter = { sequence: 'seq1', playType: 'ally', difficulty: 'all', coreBonds: ['炎', '萨尔贡'] };
+  const any = queryCareerArchive(pool, filter);
+  assert.deepEqual(any.matches.map(e => e.matchKey), ['b', 'a']);
+  assert.equal(any.counts.get('炎'), 1);
+  assert.equal(any.counts.get('萨尔贡'), 2);
+  assert.equal(any.stats.matchCount, 2);
+  assert.equal(any.stats.finalClearRate, 50);
+  assert.equal(any.stats.archetypes.reduce((n, a) => n + a.matches, 0), 2);
+  const all = queryCareerArchive(pool, { ...filter, bondMatch: 'all' });
+  assert.deepEqual(all.matches, [win]);
+  assert.equal(all.stats.archetypes[0].archetype, '炎');
+  assert.equal(all.stats.finalClearRate, 100);
+  assert.deepEqual(queryCareerArchive(pool, { ...filter, result: 'uncleared' }).matches, [loss]);
+  assert.deepEqual(queryCareerArchive(pool, { ...filter, result: 'cleared' }).matches, [win]);
+  assert.equal(computeCareerStats(pool, { ...filter, coreBonds: ['精准'] }).matchCount, 0);
+  assert.equal(computeCareerStats(pool, { ...filter, coreBonds: [] }).matchCount, 3);
+  assert.equal(computeCareerStats(pool, { ...filter, playType: 'solo', difficulty: '极速模拟' }).isQuickOnly, true);
+  assert.equal(computeCareerStats(pool, { ...filter, playType: 'solo', difficulty: '绝境模拟' }).matchCount, 0);
+  assert.equal(countCareerEntriesForSequence(pool), 4);
+  assert.equal(mergeCareerLedgerEntries([old], [win]).length, 2);
+  assert.deepEqual(queryCareerArchive(pool, { ...filter, sequence: 'seq0' }).matches, [old]);
+  const card = renderCareerCardHtml({ stats: all.stats, filter: { ...filter, bondMatch: 'all', result: 'cleared' }, themeId: 'protocol' });
+  assert.match(card, /本人激活（全部） · 炎、萨尔贡/);
+  assert.match(card, /已通关/);
+});
+
+test('历史摘要按页渲染，已轮转及移动摘要不会跳转到别的报告', () => {
+  const base = extractCareerEntryFromRecord(makeRecord())!;
+  const entries = Array.from({ length: 105 }, (_, i) => ({
+    ...base, matchKey: String(i), sourceReportId: i ? undefined : 'available',
+    endedAt: SEQ1_TS - i * 1000, activatedBonds: [{ name: '卡西米尔', peakStacks: 0 }],
+  }));
+  for (const compact of [false, true]) {
+    const html = renderToStaticMarkup(createElement(CareerArchiveView, {
+      entries, compact, availableReportIds: new Set(['available']), onJumpToReport: () => {},
+    }));
+    const history = html.split('aria-label="历史对局"')[1].split('aria-label="个人纪录墙"')[0];
+    assert.equal((history.match(/class="d-career-match"/g) ?? []).length, 4);
+    assert.equal((history.match(/查看原战报/g) ?? []).length, 1);
+    assert.equal((history.match(/仅存摘要/g) ?? []).length, 3);
+    assert.match(history, /下一页对局/);
+    assert.match(history, /\/assets\/bonds\/kazimierz\.png/);
+    assert.match(html, /筛选大盟约/);
+    assert.match(html, /任意一个/);
+    assert.match(html, /全部激活/);
+    assert.doesNotMatch(html, FORBIDDEN_TECH_TERMS);
+  }
 });

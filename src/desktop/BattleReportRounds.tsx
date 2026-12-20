@@ -1,7 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, CheckCheck, ChevronDown, ChevronRight, CircleHelp, Clock3, Info, Repeat, ShieldAlert, ShieldCheck, ShieldOff, Skull } from 'lucide-react';
-import { REPORT_SEATS, confirmedCurrent, groupEnemyOutcomes, roundMetrics, seatOutcomeCounts, visibleSpawnRows, waveOwner, type BattlePrepPace, type BattleReport,
+import { REPORT_SEATS, confirmedCurrent, groupEnemyOutcomes, reportBossRounds, roundMetrics, seatOutcomeCounts, visibleSpawnRows, waveOwner, type BattlePrepPace, type BattleReport,
   type BattleRound, type EnemyOutcome, type PrepPaceSeatStat, type ReportRoundFilter, type ReportSeat } from './battleReportData';
 import { isSeatEliminatedInRound, laneKinds, laneLeaks, metricText, roundDisplayEnemies, roundOutcome, roundTeamKinds, recordedTotal, type LaneMetric } from './battleRoundOutcome';
 import { seatDisplayText, seatName } from './BattleReportPanels';
@@ -555,7 +555,7 @@ export function WaveDetails({ report, round, seat = report.self, live = false }:
     {active && <><WaveTable row={active} report={report} />
       <details className="d-round-fold" open={!hasCombatDetail && preview.length > 0}>
         <summary>本回合出怪预告 <small>R{active.number}</small></summary>
-        {preview.length ? <SpawnRounds rows={preview} current={live ? confirmedCurrent(report) : null} byBatch /> : <p className="d-muted">未收到本回合预告。</p>}
+        {preview.length ? <SpawnRounds rows={preview} current={live ? confirmedCurrent(report) : null} bossRounds={reportBossRounds(report)} byBatch /> : <p className="d-muted">未收到本回合预告。</p>}
       </details></>}
   </section>;
 }
@@ -709,7 +709,7 @@ export function RoundMatrix({ report, seat = report?.self ?? null, live = false,
     const count = new Set(plans.map(row => row.round)).size;
     content = count ? <section className="d-opening-preview"><header className="d-report-heading"><h2>开局备战</h2>
       <span className="d-muted">已收到 {plans.length} 条预告</span></header>
-      <SpawnRounds rows={plans.filter(row => row.round <= 3)} />
+      <SpawnRounds rows={plans.filter(row => row.round <= 3)} bossRounds={reportBossRounds(report)} />
       <button type="button" className="d-button d-primary" onClick={onPreview}>查看全部 {count} 回合预告<ArrowRight size={14} /></button>
     </section> : <p className="d-muted d-report-note">等待首条回合记录或出怪预告。</p>;
   } else {

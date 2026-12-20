@@ -2526,6 +2526,26 @@ test('战报保留额外出怪中文名，实战回退与公共预告均排除�
   assert.deepEqual(forecastSpawns(data.preview).map(row => [row.kind, row.action, row.count]), [['battle', 0, 2]]);
 });
 
+test('HUD 出怪完整列表可回看已知波次，缺口不伪装成下波，超过八种也能查看', async () => {
+  const { default: HudStripApp } = await import('./HudStripApp');
+  const report = {
+    capture: { match: 31, round: 4, self: 1, phase: 'prep' }, players: {}, rounds: { 4: { phase: 'prep' } },
+    spawn_plan: [
+      { round: 2, action: 0, enemy_id: 'old', name: '已过波次', count: 1 },
+      { round: 4, action: -1, enemy_id: 'extra', name: '额外敌人', count: 5 },
+      ...Array.from({ length: 10 }, (_, i) => ({ round: 6, action: 0, enemy_id: 'unit' + i, name: '敌人' + i, count: 1 })),
+    ],
+  };
+  const html = renderToStaticMarkup(createElement(HudStripApp, {
+    previewState: { open: true, locked: false, shortcut: '', status: 'listening', dock: 'center', leftMode: 'auto',
+      guide: { compTitle: '', paceTip: '', round: 4 }, report },
+    ribbonV2: true, initialExpanded: true, initialRibbonTab: 'waves',
+  }));
+  assert.match(html, /近期两波.*全部预告.*已收预告 2 波 · R02–R06 · 缺 R03–R05/);
+  assert.match(html, /已过波次.*敌人9/);
+  assert.doesNotMatch(html, /下R06|额外敌人/);
+});
+
 test('HUD ignores stale boss and prep data after end, including an old R15 guide and a held mouse', async () => {
   const { default: HudStripApp } = await import('./HudStripApp');
   const { DEFAULT_SHOP_OVERLAY_PREFS } = await import('./shopTargetStore');

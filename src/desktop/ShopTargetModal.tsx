@@ -1565,7 +1565,10 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
 
                   <div className="st-check-list">
                     {liveBridgeState?.sceneGuard ? (
-                      <p className="st-cal-feedback">自动核对游戏窗口和货架位置，收起商店后暂停描框。</p>
+                      <p className="st-cal-feedback">校准只调整框位。本人备战时，货架命中目标才会描框，收起商店后暂停。
+                        {liveBridgeState.pickStandardInsets?.left && liveBridgeState.pickResetSeq !== undefined
+                          ? '超宽屏可分别选择左框和商店的贴边或居中位置。' : null}
+                      </p>
                     ) : <label className="st-check-item" data-testid="shop-protocol-priority-toggle">
                       <input
                         type="checkbox"

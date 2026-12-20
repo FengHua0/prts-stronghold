@@ -60,7 +60,8 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import { deriveBanScanDisplay, type BattleBanSyncState } from './battleBanSync';
 import {
   defaultBossRound,
-  forecastSpawns,
+  groupForecastWaves,
+  reportBossRounds,
   REPORT_ROUNDS,
   type PreviewRoundFilter,
 } from './battleReportData';
@@ -595,39 +596,18 @@ export default function MumuDrawerApp({
   }, [guideStage, liveShopLevel, matchKey, report?.deckPool, selfSeat, shopOverlay?.targets, suggestedOperatorNames, wishTick]);
 
   const waveWarning = useMemo(() => {
-    type WaveItem = { id: string; name: string; count: number | null; boss?: true };
-    if (!report || report.preview.length === 0) return null;
-    const sourceRows = forecastSpawns(report.preview);
-    if (!sourceRows.length) return null;
-    const byRound = new Map<number, Map<string, WaveItem>>();
-    for (const sp of sourceRows) {
-      const bucket = byRound.get(sp.round) ?? new Map<string, WaveItem>();
-      const k = `${sp.boss ? '1' : '0'}:${sp.id}:${sp.name}`;
-      const prev = bucket.get(k);
-      if (!prev) bucket.set(k, { id: sp.id, name: sp.name, count: sp.count, boss: sp.boss });
-      else if (sp.count !== null) prev.count = (prev.count ?? 0) + sp.count;
-      byRound.set(sp.round, bucket);
-    }
-    const allWaveRounds = [...byRound.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .map(([r, m]) => ({
-        round: r,
-        items: [...m.values()].sort(
-          (a, b) => Number(Boolean(b.boss)) - Number(Boolean(a.boss)) || (b.count ?? 0) - (a.count ?? 0),
-        ),
-      }));
+    if (!report?.preview.length) return null;
+    const { waves: allWaveRounds, source } = groupForecastWaves(report.preview);
+    if (!source.length) return null;
     const refRound = liveRound ?? currentRound;
     const curRoundObj = report.rounds.find(r => r.number === refRound);
     const settled = curRoundObj?.phase === 'settle' || curRoundObj?.phase === 'end';
-    const targetRound = settled && refRound < 15 && byRound.has(refRound + 1)
-      ? refRound + 1
-      : byRound.has(refRound)
-        ? refRound
-        : (allWaveRounds.find(w => w.round >= refRound)?.round ?? allWaveRounds[0]?.round ?? refRound);
+    const targetRound = settled && allWaveRounds.some(w => w.round === refRound + 1) ? refRound + 1 : refRound;
     const upcoming = allWaveRounds.filter(w => w.round >= targetRound).slice(0, 2);
-    const waves = upcoming.length > 0 ? upcoming : allWaveRounds.slice(-2);
     return {
-      waves,
+      waves: upcoming,
+      refRound,
+      isBattle: source[0].kind === 'battle',
       totalWaves: allWaveRounds.length,
     };
   }, [currentRound, liveRound, report]);
@@ -635,6 +615,10 @@ export default function MumuDrawerApp({
   const canExport = Boolean(report && (report.rounds.some(isCombatRound) || (report.telemetry?.operators.length ?? 0) > 0));
   const bossNumber = bossFilter?.key === entryKey ? bossFilter.round : defaultBossRound(report);
   const previewRound = previewFilter?.key === entryKey ? previewFilter.round : replay ? 'all' : 'follow';
+  const showPreview = (round: PreviewRoundFilter = 'all') => {
+    setPreviewFilter({ key: entryKey, round });
+    switchReportSubTab('preview');
+  };
 
   const isEmulator = isEmulatorClientSource(clientSource);
   const emulatorLabel = emulatorShortLabel(clientSource);
@@ -1093,10 +1077,10 @@ export default function MumuDrawerApp({
               <header className="mumu-card-head">
                 <span className="mumu-card-title">
                   <b className="mumu-slash">//</b>
-                  {waveWarning && waveWarning.waves.length >= 2
+                  {waveWarning?.isBattle ? '实战编排' : waveWarning && waveWarning.waves.length >= 2
                     ? `未来两波出怪 (R${waveWarning.waves[0].round} + R${waveWarning.waves[1].round})`
                     : waveWarning && waveWarning.waves.length === 1
-                      ? `R${waveWarning.waves[0].round} 本波出怪预警`
+                      ? `R${waveWarning.waves[0].round} 出怪预告`
                       : '未来两波出怪预警'}
                 </span>
                 {waveWarning && waveWarning.totalWaves > 0 && (
@@ -1104,7 +1088,7 @@ export default function MumuDrawerApp({
                     type="button"
                     className="mumu-link-btn"
                     onClick={() => {
-                      switchReportSubTab('preview');
+                      showPreview();
                       switchDrawerTab('report');
                     }}
                   >
@@ -1114,11 +1098,11 @@ export default function MumuDrawerApp({
               </header>
 
               {!waveWarning || waveWarning.waves.length === 0 ? (
-                <p className="mumu-muted">开战或收到预告包后在此提示未来两波敌人实机图标与压力。</p>
+                <p className="mumu-muted">{waveWarning ? '本波及后续暂无预告，可查看已收到的波次。' : '等待对局同步出怪预告…'}</p>
               ) : (
                 <div className="mumu-dual-waves">
                   {waveWarning.waves.map((w, idx) => {
-                    const isBoss = w.round >= 14 || w.items.some(i => i.boss);
+                    const isBoss = reportBossRounds(report).includes(w.round) || w.enemies.some(i => i.boss);
                     return (
                       <div
                         key={w.round}
@@ -1127,10 +1111,10 @@ export default function MumuDrawerApp({
                         data-primary={idx === 0}
                       >
                         <span className="mumu-wave-badge">
-                          {idx === 0 ? `下波R${String(w.round).padStart(2, '0')}` : `预R${String(w.round).padStart(2, '0')}`}
+                          {w.round === waveWarning.refRound ? '本' : w.round === waveWarning.refRound + 1 ? '下' : ''}R{String(w.round).padStart(2, '0')}
                         </span>
                         <div className="mumu-spawn-chips">
-                          {w.items.slice(0, 6).map(sp => (
+                          {w.enemies.slice(0, 6).map(sp => (
                             <span
                               key={`${w.round}:${sp.id}:${sp.name}`}
                               className="mumu-spawn-chip"
@@ -1717,7 +1701,10 @@ export default function MumuDrawerApp({
                     role="tab"
                     aria-selected={reportSubTab === id}
                     aria-pressed={reportSubTab === id}
-                    onClick={() => switchReportSubTab(id)}
+                    onClick={() => {
+                      if (id === 'preview' && reportSubTab !== id) setPreviewFilter(null);
+                      switchReportSubTab(id);
+                    }}
                   >
                     {label}
                   </button>
@@ -1830,7 +1817,7 @@ export default function MumuDrawerApp({
                     report={report}
                     seat={seat}
                     live={liveView}
-                    onPreview={() => switchReportSubTab('preview')}
+                    onPreview={() => showPreview()}
                   />
                 </div>
               )}
@@ -1844,7 +1831,7 @@ export default function MumuDrawerApp({
                       if (round >= 1 && round <= 15) setBossFilter({ key: entryKey, round });
                     }}
                     reference={null}
-                    onPreview={() => switchReportSubTab('preview')}
+                    onPreview={showPreview}
                   />
                 </div>
               )}
@@ -1857,6 +1844,7 @@ export default function MumuDrawerApp({
                 <div className="mumu-subtab-panel" hidden={reportSubTab !== 'preview'}>
                   <SpawnPreview
                     key={entryKey}
+                    active={activeTab === 'report' && reportSubTab === 'preview'}
                     report={report}
                     live={liveView}
                     filter={previewRound}

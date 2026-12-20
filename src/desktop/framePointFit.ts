@@ -3,7 +3,7 @@ import {
   computeCompanionSlotGeometry, computeShopSlotRect, resolveEffectiveHorizontalInsets,
   type CompanionCalibration, type OverlayAutoInsets, type OverlayRect, type OverlayThemeKey,
 } from './shopOverlayGeometry';
-import type { CalibrationTarget, GameOverlayBridgeState, GameOverlayPrefsPatch } from './shopTargetStore';
+import type { CalibrationTarget, FrameBases, FrameBasis, GameOverlayBridgeState, GameOverlayPrefsPatch } from './shopTargetStore';
 
 export interface PickGrid {
   target: CalibrationTarget;
@@ -13,6 +13,10 @@ export interface PickGrid {
   count: number;
   theme: OverlayThemeKey;
   insets?: OverlayAutoInsets | null;
+  standardInsets?: OverlayAutoInsets | null;
+  autoInsets?: OverlayAutoInsets | null;
+  configuredScale?: number;
+  originalUiScale?: number;
 }
 export interface FramePoint { x: number; y: number }
 
@@ -20,10 +24,11 @@ export interface FramePoint { x: number; y: number }
 export type FrameFits = Partial<Record<CalibrationTarget, CompanionCalibration | null>>;
 
 export function frameDraftPatch(target: CalibrationTarget, initial: Record<CalibrationTarget, CompanionCalibration>,
-  fits: FrameFits, first: FramePoint | null) {
+  fits: FrameFits, first: FramePoint | null, bases?: FrameBases, resetSeq?: number) {
   const left = fits.left ?? initial.left, shop = fits.shop ?? initial.shop;
   return {
     pickAction: 'draft', pickTarget: target,
+    ...(bases ? { pickBases: bases, pickResetSeq: resetSeq } : {}),
     pickTargets: (['left', 'shop'] as const).filter(key => fits[key]),
     pickPartial: first !== null || fits.left === null || fits.shop === null,
     companionOffsetX: left.offsetX, companionOffsetY: left.offsetY, companionScale: left.scale,
@@ -33,9 +38,12 @@ export function frameDraftPatch(target: CalibrationTarget, initial: Record<Calib
 
 // 主进程也会在拒收草稿时返回当前状态，不能把上一次点选的回执当作已接管。
 export function frameDraftAccepted(draft: ReturnType<typeof frameDraftPatch>, pickId: number,
-  reply: Pick<GameOverlayBridgeState, 'pickId' | 'pickTarget' | 'pickDraft' | 'pickPartial' | 'calibrationPending'>) {
+  reply: Pick<GameOverlayBridgeState, 'pickId' | 'pickTarget' | 'pickDraft' | 'pickPartial' | 'calibrationPending' | 'pickBases' | 'pickResetSeq' | 'pickTargets'>) {
   const saved = reply.pickDraft;
   return reply.pickId === pickId && reply.pickTarget === draft.pickTarget && reply.calibrationPending === false
+    && (!draft.pickBases || (draft.pickResetSeq === reply.pickResetSeq
+      && reply.pickTargets?.length === draft.pickTargets.length && draft.pickTargets.every((t, i) => reply.pickTargets?.[i] === t)
+      && draft.pickBases.left === reply.pickBases?.left && draft.pickBases.shop === reply.pickBases?.shop))
     && Boolean(reply.pickPartial) === draft.pickPartial && !!saved
     && saved.companionOffsetX === draft.companionOffsetX && saved.companionOffsetY === draft.companionOffsetY
     && saved.companionScale === draft.companionScale && saved.shopOffsetX === draft.shopOffsetX
@@ -94,4 +102,32 @@ export function fitFramePoints(grid: PickGrid, a: FramePoint, b: FramePoint) {
   const offsetY = Math.round((a.y + b.y - first.y - last.y - first.height) / (2 * unit));
   if (Math.abs(offsetX) > 120 || Math.abs(offsetY) > 120) return null;
   return { offsetX, offsetY, scale };
+}
+
+// A 3440×1440 client can place the portrait rail 273 physical pixels from
+// the edge. Switch the physical basis before applying the bounded fine offset.
+export function frameGridForBasis(grid: PickGrid, basis: FrameBasis): PickGrid {
+  const insets = basis === 'edge' ? { left: 0, right: 0, locked: true }
+    : basis === 'center' ? grid.standardInsets : grid.autoInsets ?? grid.standardInsets;
+  const configured = grid.configuredScale ?? 100;
+  const originalUiScale = grid.originalUiScale ?? grid.uiScale;
+  const uiScale = basis === 'auto' || basis === 'detected'
+    ? configured === 100 ? insets?.uiScale ?? 100 : configured
+    : originalUiScale;
+  return { ...grid, insets, uiScale, originalUiScale };
+}
+
+export function fitFramePlacement(grid: PickGrid, a: FramePoint, b: FramePoint, basis?: FrameBasis) {
+  const current = fitFramePoints(grid, a, b);
+  let best = current ? { grid, fit: current, basis: basis === 'auto' ? 'detected' as const : basis } : null;
+  if (!grid.standardInsets?.left) return best;
+  for (const candidate of ['edge', 'center'] as const) {
+    const next = frameGridForBasis(grid, candidate);
+    const fit = fitFramePoints(next, a, b);
+    // Keep a measured asymmetric profile on a tie or a rounding difference.
+    if (fit && (!best || Math.abs(fit.offsetX) + 1 < Math.abs(best.fit.offsetX))) {
+      best = { grid: next, fit, basis: candidate };
+    }
+  }
+  return best;
 }

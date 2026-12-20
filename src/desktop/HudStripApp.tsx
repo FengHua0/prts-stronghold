@@ -3,6 +3,8 @@ import { OverlayDiagnosticButton } from '../shared/OverlayDiagnosticButton';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Filter, Lock, PanelRightOpen, RotateCcw, Settings2, Skull, Unlock, X, Zap } from 'lucide-react';
 import { flyingWaveAlert } from '../shared/flyingWaveAlert';
+import { describeWaveCoverage } from '../shared/waveCoverage';
+import { useWaveListFocus } from '../shared/useWaveListFocus';
 import { DerivedText } from '../components/DerivedText';
 import { CovenantEmblemSvg, TransferEquipmentSvg } from '../components/StrongholdSvgIcons';
 import { PRODUCT_BRAND } from '../brand/productBrand';
@@ -19,7 +21,7 @@ import { evaluateCompUnderBans, getRecommendedPaceForRound } from '../utils/tact
 import {
   REPORT_SEATS,
   defaultBossRound,
-  forecastSpawns,
+  groupForecastWaves,
   hasBossDamage,
   isNormalSpawn,
   readBattleReport,
@@ -59,6 +61,7 @@ import {
   buildSeatTelemetryMetrics,
   buildHudMiniSummary,
   buildHudWavePlan,
+  type HudWaveRound,
   computeHudV2BossStageKey,
   computePrepReadyState,
   computePrepReminders,
@@ -172,7 +175,7 @@ interface HudV2SessionSnapshot {
   targetTierFilter?: number;
   selectedStackBondId?: string;
   globalPhaseOverride?: number | null;
-  showAllWaves?: boolean;
+  waveScope?: 'all' | 'near';
   leakCumulative?: boolean;
   leakSelectedRound?: number;
 }
@@ -205,7 +208,7 @@ function readSavedHudV2Session(isLiteBrand: boolean): HudV2SessionSnapshot | nul
       globalPhaseOverride: typeof obj.globalPhaseOverride === 'number' && Number.isFinite(obj.globalPhaseOverride)
         ? Math.max(0, Math.trunc(obj.globalPhaseOverride))
         : obj.globalPhaseOverride === null ? null : undefined,
-      showAllWaves: typeof obj.showAllWaves === 'boolean' ? obj.showAllWaves : undefined,
+      waveScope: obj.waveScope === 'near' || obj.waveScope === 'all' ? obj.waveScope : undefined,
       leakCumulative: typeof obj.leakCumulative === 'boolean' ? obj.leakCumulative : undefined,
       leakSelectedRound: typeof obj.leakSelectedRound === 'number' && Number.isFinite(obj.leakSelectedRound)
         ? Math.max(1, Math.min(15, Math.trunc(obj.leakSelectedRound)))
@@ -674,6 +677,44 @@ function HudTacticalText({ text }: { text: string }) {
   );
 }
 
+function HudWaveList({ waves, showAll, anchor, roundNo, matchKey, bossRounds, onExpand }: {
+  waves: HudWaveRound[]; showAll: boolean; anchor: number; roundNo: number;
+  matchKey: string; bossRounds: ReadonlySet<number>; onExpand(): void;
+}) {
+  const rows = showAll ? waves : waves.filter(w => w.round >= anchor).slice(0, 2);
+  const focusKey = showAll && rows.some(w => w.round === anchor) ? matchKey + ':' + anchor : '';
+  const { list, current } = useWaveListFocus(focusKey);
+  if (!rows.length) return <div className="d-hud-v2-empty">暂无后续波次，可切换到全部预告查看已知波次。</div>;
+  return (
+    <div ref={list} className={`d-hud-v2-wave-list${showAll ? ' is-full' : ''}`}>
+      {rows.map(w => {
+        const isBoss = bossRounds.has(w.round) || w.enemies.some(e => e.boss);
+        const isAnchor = w.round === anchor;
+        const prefix = w.round === roundNo ? '本' : w.round === roundNo + 1 ? '下' : '';
+        return (
+          <div key={w.round} ref={isAnchor ? current : undefined}
+            className={`d-hud-v2-wave-row${isAnchor ? ' is-now' : ''}${isBoss ? ' is-boss' : ''}`}>
+            <span className={`d-hud-v2-wave-badge${isBoss ? ' is-boss' : ''}`}>{prefix}R{String(w.round).padStart(2, '0')}</span>
+            <div className="d-hud-v2-wave-enemies">
+              {(showAll ? w.enemies : w.enemies.slice(0, 5)).map(sp => (
+                <span key={`${sp.id}-${sp.name}-${Boolean(sp.boss)}`}
+                  className={`d-hud-v2-enemy-chip${sp.boss ? ' is-boss' : ''}`}>
+                  <EnemyAvatar id={sp.id} size={showAll ? 18 : 14} />
+                  <span>{sp.name}</span>
+                  {sp.count !== null && <b>×{sp.count}</b>}
+                </span>
+              ))}
+              {!showAll && w.enemies.length > 5 && (
+                <button type="button" className="d-hud-v2-tool-btn" onClick={onExpand}>另 {w.enemies.length - 5} 种</button>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function HudStripApp({
   previewState,
   initialPage = 'intel',
@@ -730,7 +771,8 @@ export default function HudStripApp({
   const [leakCumulative, setLeakCumulative] = useState<boolean>(() => savedHudV2?.leakCumulative ?? true);
   const [leakSelectedRound, setLeakSelectedRound] = useState<number>(() => savedHudV2?.leakSelectedRound ?? 1);
   const [dpsSub, setDpsSub] = useState<HudDpsSub>('team');
-  const [showAllWaves, setShowAllWaves] = useState<boolean>(() => savedHudV2?.showAllWaves ?? false);
+  const [showAllWaves, setShowAllWaves] = useState(() =>
+    isRibbonV2 && (savedHudV2?.waveScope ? savedHudV2.waveScope === 'all' : !isLiteBrand));
   const [paceTipExpanded, setPaceTipExpanded] = useState(false);
   const [expandedBondSeat, setExpandedBondSeat] = useState<number | null>(null);
   const [companionCalOpen, setCompanionCalOpen] = useState(initialCalibrationOpen);
@@ -1356,11 +1398,11 @@ export default function HudStripApp({
   // 锁定鼠标穿透时自动收起全波次展开态与节奏提示展开态，防止锁定状态下卡在长视图
   useEffect(() => {
     if (isUiLocked) {
-      if (showAllWaves) setShowAllWaves(false);
+      if (!isRibbonV2 && showAllWaves) setShowAllWaves(false);
       if (paceTipExpanded) setPaceTipExpanded(false);
       if (expandedBondSeat !== null) setExpandedBondSeat(null);
     }
-  }, [expandedBondSeat, isUiLocked, paceTipExpanded, showAllWaves]);
+  }, [expandedBondSeat, isRibbonV2, isUiLocked, paceTipExpanded, showAllWaves]);
 
   useEffect(() => {
     setPaceTipExpanded(false);
@@ -1468,37 +1510,23 @@ export default function HudStripApp({
 
   // 4. Intel Tab: Multi-Wave Full-Width Forecast (无终局锚点常驻，近2~3波防溢出)
   const fullGuideText = !isLiteBrand && state.guide.paceTip ? state.guide.paceTip : '';
-  const { waveDisplayRows, spawnRound, spawnIsNext, allWaveRounds, firstUpcomingWave } = useMemo(() => {
-    type WaveItem = { id: string; name: string; count: number | null; boss?: true };
+  const { waveDisplayRows, spawnRound, spawnIsNext, allWaveRounds, firstUpcomingWave, waveCoverage, battleOnly } = useMemo(() => {
     if (!parsed || (parsed.preview.length === 0 && !parsed.boss && !(bossRounds.length > 1 && parsed.hiddenBoss))) {
       return {
         waveDisplayRows: [] as ReturnType<typeof buildHudWavePlan>['displayRows'],
         spawnRound: roundNo,
         spawnIsNext: false,
-        allWaveRounds: [] as Array<{ round: number; enemies: WaveItem[] }>,
-        firstUpcomingWave: null as { round: number; enemies: WaveItem[] } | null,
+        waveCoverage: '',
+        battleOnly: false,
+        allWaveRounds: [] as HudWaveRound[],
+        firstUpcomingWave: null as HudWaveRound | null,
       };
     }
-    const sourceRows = forecastSpawns(parsed.preview);
-    const byRound = new Map<number, Map<string, WaveItem>>();
-    for (const sp of sourceRows) {
-      const bucket = byRound.get(sp.round) ?? new Map<string, WaveItem>();
-      const key = `${sp.boss ? '1' : '0'}:${sp.id}:${sp.name}`;
-      const prev = bucket.get(key);
-      if (!prev) bucket.set(key, { id: sp.id, name: sp.name, count: sp.count, boss: sp.boss });
-      else if (sp.count !== null) prev.count = (prev.count ?? 0) + sp.count;
-      byRound.set(sp.round, bucket);
-    }
-    const rawWaves = [...byRound.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .map(([r, m]) => ({
-        round: r,
-        enemies: [...m.values()].sort((a, b) => Number(Boolean(b.boss)) - Number(Boolean(a.boss)) || (b.count ?? 0) - (a.count ?? 0)),
-      }));
+    const { waves: rawWaves, source: sourceRows } = groupForecastWaves(parsed.preview);
     // 与 Android pickForecastRound 一致：备战先看本波，已开打或结算后先看下波。
     const isSettled = !['prep', 'special_prep'].includes(parsed.livePhase || activeRound?.phase || '');
     // 仅收到额外出怪的波次仍占用预告位置，避免回退旧提醒或提前报后续飞行波。
-    const waveRounds = new Set(byRound.keys());
+    const waveRounds = new Set(rawWaves.map(w => w.round));
     for (const row of parsed.preview) if (!isNormalSpawn(row)) waveRounds.add(row.round);
     const chosenRound = resolveHudChosenWaveRound({
       waveRounds: [...waveRounds].sort((a, b) => a - b),
@@ -1535,6 +1563,9 @@ export default function HudStripApp({
       spawnRound: chosenRound,
       spawnIsNext: chosenRound > roundNo,
       allWaveRounds: plan.enrichedWaves,
+      battleOnly: sourceRows[0]?.kind === 'battle',
+      waveCoverage: describeWaveCoverage(sourceRows.filter(w => !w.boss).map(w => w.round),
+        sourceRows[0]?.kind, Boolean(primaryLeader || secondaryLeader || sourceRows.some(w => w.boss))),
       firstUpcomingWave: plan.enrichedWaves.find(w => waveRounds.has(chosenRound)
         ? w.round === chosenRound : w.round >= chosenRound) ?? null,
     };
@@ -1827,7 +1858,7 @@ export default function HudStripApp({
       targetTierFilter,
       selectedStackBondId,
       globalPhaseOverride,
-      showAllWaves,
+      waveScope: showAllWaves ? 'all' : 'near',
       leakCumulative,
       leakSelectedRound,
     });
@@ -2586,34 +2617,12 @@ export default function HudStripApp({
       );
     };
 
-    const renderWaveForecast = (showAll = false) => {
-      const sourceRows = showAll && allWaveRounds.length > 0
-        ? allWaveRounds
-            .filter(w => w.round >= spawnRound)
-            .map(w => ({
-              key: `full-w-${w.round}`,
-              round: w.round,
-              badgeText: w.round === spawnRound
-                ? (spawnIsNext ? `下R${String(w.round).padStart(2, '0')}` : `本R${String(w.round).padStart(2, '0')}`)
-                : `R${String(w.round).padStart(2, '0')}`,
-              isCurrent: w.round === spawnRound,
-              isBossWave: w.round >= 14 || bossRoundSet.has(w.round) || w.enemies.some(e => e.boss),
-              enemies: w.enemies,
-            }))
-        : waveDisplayRows.slice(0, showAll ? waveDisplayRows.length : 2).map((w, idx) => ({
-            key: w.key,
-            round: w.round,
-            badgeText: w.badgeText,
-            isCurrent: idx === 0,
-            isBossWave: w.isBossWave,
-            enemies: w.enemies,
-          }));
-
-      if (sourceRows.length === 0) {
-        if (!showAll) return null;
+    const renderWaveForecast = () => {
+      const showAll = showAllWaves && !isUiLocked;
+      if (!allWaveRounds.length) {
         return (
           <div className="d-hud-v2-empty">
-            等待对局出怪数据接入 · 开局后自动同步全部波次敌情与 R14/R15 首领预告
+            {parsed ? '尚未收到普通波次预告，收到后会自动显示。' : '等待对局出怪数据接入'}
           </div>
         );
       }
@@ -2623,11 +2632,17 @@ export default function HudStripApp({
       const hiddenBossInfo = parsed && hiddenBossRoundNo !== null ? reportLeader(parsed, hiddenBossRoundNo) : null;
 
       return (
-        <div className="d-hud-v2-panel-box">
+        <div className="d-hud-v2-panel-box d-hud-v2-forecast">
           <div className="d-hud-v2-sec-head">
-            <span>{showAll ? '// 后续波次出怪预告（实时对局同步）' : '// 近两波敌情预警'}</span>
-            <span>{spawnIsNext ? `下波 R${String(spawnRound).padStart(2, '0')}` : `本波 R${String(spawnRound).padStart(2, '0')}`}</span>
+            <span>{battleOnly ? '// 实战编排' : '// 出怪预告'}</span>
+            {!isUiLocked && <div className="d-hud-v2-wave-scope" role="group" aria-label="出怪显示范围">
+              <button type="button" className={`d-hud-v2-tool-btn${!showAll ? ' is-active' : ''}`}
+                aria-pressed={!showAll} onClick={() => setShowAllWaves(false)}>近期两波</button>
+              <button type="button" className={`d-hud-v2-tool-btn${showAll ? ' is-active' : ''}`}
+                aria-pressed={showAll} onClick={() => setShowAllWaves(true)}>{battleOnly ? '全部实战' : '全部预告'}</button>
+            </div>}
           </div>
+          <div className="d-hud-v2-wave-coverage">{waveCoverage}{battleOnly ? ' · 暂未收到预告' : ''}</div>
 
           {showAll && (primaryBossInfo || hiddenBossInfo) && (
             <div className="d-hud-v2-boss-preview-bar">
@@ -2648,28 +2663,8 @@ export default function HudStripApp({
             </div>
           )}
 
-          <div className={`d-hud-v2-wave-list${showAll ? ' is-full' : ''}`}>
-            {sourceRows.map((w) => (
-              <div
-                key={w.key}
-                className={`d-hud-v2-wave-row${w.isCurrent ? ' is-now' : ''}${w.isBossWave ? ' is-boss' : ''}`}
-              >
-                <span className={`d-hud-v2-wave-badge${w.isBossWave ? ' is-boss' : ''}`}>{w.badgeText}</span>
-                <div className="d-hud-v2-wave-enemies">
-                  {w.enemies.slice(0, showAll ? 8 : 5).map((sp) => (
-                    <span
-                      key={`${w.key}-${sp.id}-${sp.name}`}
-                      className={`d-hud-v2-enemy-chip${sp.boss ? ' is-boss' : ''}`}
-                    >
-                      <EnemyAvatar id={sp.id} size={showAll ? 18 : 14} />
-                      <span>{sp.name}</span>
-                      {sp.count !== null && <b style={{ color: sp.boss ? '#fecdd3' : 'var(--hud2-accent)' }}>×{sp.count}</b>}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
+          <HudWaveList waves={allWaveRounds} showAll={showAll} anchor={spawnRound} roundNo={roundNo}
+            matchKey={matchKey} bossRounds={bossRoundSet} onExpand={() => setShowAllWaves(true)} />
         </div>
       );
     };
@@ -4226,10 +4221,10 @@ export default function HudStripApp({
                   <>
                     {renderTrackedDeckBox() ?? (
                       <div className="d-hud-v2-empty">
-                        {waveDisplayRows.length > 0 ? '等待对局牌池余量快照接入…' : '等待对局牌池与出怪预告接入…'}
+                        等待对局牌池余量快照接入…
                       </div>
                     )}
-                    {renderWaveForecast(false)}
+                    {renderWaveForecast()}
                   </>
                 )}
 
@@ -4582,7 +4577,7 @@ export default function HudStripApp({
                   )
                 )}
 
-                {effectiveTabV2 === 'waves' && !isLiteBrand && renderWaveForecast(true)}
+                {effectiveTabV2 === 'waves' && !isLiteBrand && renderWaveForecast()}
 
                 {effectiveTabV2 === 'targets' && renderTargetsSection()}
 

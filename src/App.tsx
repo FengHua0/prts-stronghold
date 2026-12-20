@@ -5,7 +5,7 @@ import { HUD_CMD_STORAGE_KEY, isHudNewMatchAction } from './desktop/hudCommandBr
 import type { SharedReportTab, SharedReportViewState } from './desktop/BattleReportsView';
 import type { PreviewRoundFilter, ReportSeat } from './desktop/battleReportData';
 import { PRODUCT_BRAND } from './brand/productBrand';
-import { WindowTitleBarControls } from './desktop/WindowTitleBarControls';
+import { ExitApplicationMenuItem, WindowTitleBarControls } from './desktop/WindowTitleBarControls';
 import {
   META_COMPS,
   OperatorPlacement,
@@ -1364,11 +1364,12 @@ export default function App() {
     setRecords,
     storage: reportStorage,
     status: reportStatus,
+    reportEnded: latestFeed?.reportEnded,
     npcapInstalled,
     npcapInstall,
     failureReason: latestFeed?.failureReason,
     restarting: latestFeed?.restarting,
-  }), [latestFeed?.failureReason, latestFeed?.restarting, npcapInstall, npcapInstalled, records, reportStatus, reportStorage]);
+  }), [latestFeed?.failureReason, latestFeed?.restarting, latestFeed?.reportEnded, npcapInstall, npcapInstalled, records, reportStatus, reportStorage]);
 
   const fallbackReportsApi = useMemo(() => ({
     getState: async () => latestFeed ?? { status: reportStatus, report: null, reportRun: 1 },
@@ -1844,6 +1845,7 @@ export default function App() {
                       </span>
                     </button>
                   )}
+                  <ExitApplicationMenuItem />
                 </div>
               </div>
             )}

@@ -272,6 +272,7 @@ html[data-theme="closure"] :is(.d-report-shell, .d-pool-shell) {
 .d-spawn-view,.d-opening-preview { display:grid; gap:8px; }.d-spawn-view .d-report-heading,.d-opening-preview .d-report-heading { margin:0; }
 .d-spawn-controls,.d-report-follow,.d-round-filter { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:12px; }
 .d-spawn-controls { gap:6px 12px; }.d-spawn-mode { display:inline-flex; gap:4px; }
+.d-spawn-coverage { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; font-size:12px; }
 .d-spawn-mode button[aria-pressed="true"] { border-color:var(--report-active); color:var(--report-active); background:rgba(245,208,0,.1); }
 .d-report-follow { cursor:pointer; }.d-report-follow input { accent-color:var(--report-active); }
 .d-round-filter { flex-wrap:nowrap; color:var(--d-muted); }
@@ -286,6 +287,7 @@ html[data-theme="closure"] :is(.d-report-shell, .d-pool-shell) {
 .d-key-wave { display:inline-flex; align-items:center; gap:2px; font-size:10px; white-space:nowrap; color:var(--assisting); }
 .d-spawn-summary { display:flex; min-width:0; flex-wrap:wrap; align-items:center; gap:6px; }
 .d-spawn-batches { display:grid; gap:5px; min-width:0; }
+.d-spawn-summary + .d-spawn-batches { grid-column:-2 / -1; }
 .d-spawn-batch { display:flex; min-width:0; flex-wrap:wrap; align-items:center; gap:5px; }
 .d-spawn-batch > small { min-width:3.8em; color:var(--d-muted); font-size:11px; font-family:var(--font-mono); }
 .d-round-fold .d-spawn-round { grid-template-columns:1fr; padding:6px 8px; }
@@ -3064,6 +3066,18 @@ html.prts-hud-safe-gpu #root {
   color: #e9d5ff;
 }
 
+.d-hud-v2-forecast { flex: none; }
+.d-hud-v2-forecast .d-hud-v2-sec-head { flex-wrap: wrap; }
+.d-hud-v2-wave-scope { display: inline-flex; gap: 4px; }
+.d-hud-v2-wave-scope button { min-height: 24px; }
+.d-hud-v2-wave-coverage { font-size: 10.5px; line-height: 1.4; color: var(--hud2-text-sec); overflow-wrap: anywhere; }
+.d-hud-v2-wave-list.is-full {
+  position: relative;
+  max-height: 246px;
+  overflow-y: auto;
+  overflow-anchor: none;
+}
+.d-hud-v2-wave-list.is-full > .d-hud-v2-wave-row { flex: none; }
 .d-hud-v2-wave-list {
   display: flex;
   flex-direction: column;

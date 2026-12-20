@@ -366,6 +366,7 @@ export interface MirrorChyanState {
 
 export interface HotUpdateState {
   nativeVersion: string;
+  builtinBuildId?: string;
   uiVersion: string;
   activeKind: 'builtin' | 'stable' | 'pending';
   status: 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'ready-to-restart' | 'error';

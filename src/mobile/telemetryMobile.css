@@ -614,6 +614,14 @@
   min-width: 0;
   border-radius: 2px;
 }
+.mlite-wave-coverage {
+  display: block;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: inherit;
+}
 .mlite-wave-list {
   position: relative;
   display: flex;

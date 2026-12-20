@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import {
   defaultBossRound,
-  forecastSpawns,
+  groupForecastWaves,
   hasBossDamage,
   isNormalSpawn,
   reportBossRounds,
@@ -83,20 +83,6 @@ function summarizeRoundTone(row: BattleRound, report: BattleReport, leaks: LaneM
   return { label: reportPhase(row), tone: 'unknown' };
 }
 
-function aggregateWaveSpawns(report: BattleReport, roundNo: number) {
-  const source = forecastSpawns(report.preview.filter(p => p.round === roundNo));
-  const merged = new Map<string, { id: string; name: string; count: number | null; boss?: true }>();
-  for (const sp of source) {
-    const k = `${sp.boss ? '1' : '0'}:${sp.id}:${sp.name}`;
-    const prev = merged.get(k);
-    if (!prev) merged.set(k, { id: sp.id, name: sp.name, count: sp.count, boss: sp.boss });
-    else if (sp.count !== null) prev.count = (prev.count ?? 0) + sp.count;
-  }
-  return [...merged.values()]
-    .sort((a, b) => Number(Boolean(b.boss)) - Number(Boolean(a.boss)) || (b.count ?? 0) - (a.count ?? 0))
-    .slice(0, 8);
-}
-
 export function LiteCockpitView({
   report,
   seat,
@@ -156,24 +142,13 @@ export function LiteCockpitView({
 
   // 2. Current & next wave spawn preview
   const waveInfo = useMemo(() => {
-    if (!report || report.preview.length === 0) return null;
-    const curSpawns = aggregateWaveSpawns(report, liveRound);
-    const nextRound = liveRound < 15 ? liveRound + 1 : null;
-    const nextSpawns = nextRound ? aggregateWaveSpawns(report, nextRound) : [];
-    if (!curSpawns.length && !nextSpawns.length) {
-      const normal = report.preview.filter(isNormalSpawn);
-      if (!normal.length) return null;
-      const fallbackRound = normal.find(p => p.round >= liveRound)?.round ?? normal[0].round;
-      return {
-        curRound: fallbackRound,
-        curSpawns: aggregateWaveSpawns(report, fallbackRound),
-        nextRound: fallbackRound < 15 ? fallbackRound + 1 : null,
-        nextSpawns: fallbackRound < 15 ? aggregateWaveSpawns(report, fallbackRound + 1) : [],
-      };
-    }
-    return { curRound: liveRound, curSpawns, nextRound, nextSpawns };
+    const upcoming = (report?.preview ?? []).filter(row => row.round >= liveRound && isNormalSpawn(row));
+    const knownRounds = [...new Set(upcoming.map(row => row.round))].sort((a, b) => a - b);
+    return knownRounds.slice(0, 2).map(round => {
+      const { waves, source } = groupForecastWaves(upcoming.filter(row => row.round === round));
+      return { ...waves[0], isBattle: source[0].kind === 'battle' };
+    });
   }, [report, liveRound]);
-
   const boardTracking = shopOverlay?.autoTrackBoardNonGold ?? true;
   const boardNonGold = useMemo(
     () => collectBoardTrackableOperators(report, { nonGoldenOnly: true }),
@@ -455,37 +430,28 @@ export function LiteCockpitView({
                 完整列表<ChevronRight size={13} />
               </button>
             </header>
-            {waveInfo ? (
+            {waveInfo.length ? (
               <div className="lite-wave-stack">
-                <div className="lite-wave-row is-current">
-                  <span className="lite-wave-tag">R{waveInfo.curRound} 当前</span>
-                  <div className="lite-enemy-chips">
-                    {waveInfo.curSpawns.length > 0 ? waveInfo.curSpawns.map(sp => (
-                      <span key={`c-${sp.id}-${sp.name}`} className="lite-enemy-chip" data-boss={Boolean(sp.boss)}>
-                        <EnemyAvatar id={sp.id} size={20} />
-                        <span>{sp.name}</span>
-                        {sp.count !== null && <b>×{sp.count}</b>}
-                      </span>
-                    )) : <span className="lite-muted">本波暂无预告条目</span>}
-                  </div>
-                </div>
-                {waveInfo.nextRound !== null && waveInfo.nextSpawns.length > 0 && (
-                  <div className="lite-wave-row">
-                    <span className="lite-wave-tag is-next">R{waveInfo.nextRound} 预告</span>
+                {waveInfo.map(wave => (
+                  <div key={wave.round} className={`lite-wave-row${wave.round === liveRound ? ' is-current' : ''}`}>
+                    <span className={`lite-wave-tag${wave.round !== liveRound ? ' is-next' : ''}`}>
+                      R{wave.round} {wave.isBattle ? '实战' : wave.round === liveRound ? '当前' : '预告'}
+                    </span>
                     <div className="lite-enemy-chips">
-                      {waveInfo.nextSpawns.map(sp => (
-                        <span key={`n-${sp.id}-${sp.name}`} className="lite-enemy-chip" data-boss={Boolean(sp.boss)}>
+                      {wave.enemies.slice(0, 8).map(sp => (
+                        <span key={`${sp.id}-${sp.name}-${Boolean(sp.boss)}`} className="lite-enemy-chip" data-boss={Boolean(sp.boss)}>
                           <EnemyAvatar id={sp.id} size={20} />
                           <span>{sp.name}</span>
                           {sp.count !== null && <b>×{sp.count}</b>}
                         </span>
                       ))}
+                      {wave.enemies.length > 8 && <button type="button" className="lite-link-btn" onClick={() => onJumpTab('preview')}>另 {wave.enemies.length - 8} 种</button>}
                     </div>
                   </div>
-                )}
+                ))}
               </div>
             ) : (
-              <div className="lite-empty-inline">等待服务端出怪预告帧…</div>
+              <div className="lite-muted">{report?.preview.length ? '本波及后续暂无预告，可查看完整列表。' : '等待对局同步出怪预告…'}</div>
             )}
           </section>
 

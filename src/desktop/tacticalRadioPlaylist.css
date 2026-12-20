@@ -1,0 +1,55 @@
+/* 青逝痕 Tenkinoko 制作 */
+.d-bgm-picker-dialog .d-dialog-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.d-bgm-picker-dialog .d-bgm-picker {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  gap: 10px;
+  padding-right: 4px;
+  scroll-padding-block: 82px 56px;
+}
+.d-radio-list-controls,
+.d-radio-list-footer {
+  position: sticky;
+  z-index: 1;
+  background: var(--tt-canvas, var(--bg-canvas));
+  padding: 10px;
+  display: flex;
+  gap: 8px;
+  border: 1px solid var(--tt-line, var(--border-hairline));
+  border-left: 3px solid var(--tt-accent, var(--accent-endfield));
+}
+.d-radio-list-controls {
+  top: 0;
+  flex-direction: column;
+  font-size: 12px;
+  color: var(--tt-text-sec, var(--text-secondary));
+  line-height: 1.45;
+}
+.d-radio-list-controls strong { color: var(--tt-accent, var(--accent-endfield)); }
+.d-radio-list-line, .d-radio-list-footer {
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+}
+.d-radio-list-line { display: flex; }
+.d-radio-list-line .d-radio-playback-mode { flex-wrap: wrap; max-width: 100%; }
+.d-radio-list-line .d-radio-playback-mode button { min-height: 28px; padding-inline: 9px; }
+.d-radio-list-footer { bottom: 0; justify-content: flex-end; }
+.d-radio-list-footer > button:first-child { margin-right: auto; }
+.d-radio-mode-note { flex: none; color: var(--tt-text-sec, var(--text-secondary)); font-size: 11px; }
+.d-bgm-picker-dialog .d-bgm-check { border-radius: 2px; }
+.d-bgm-picker-dialog .d-bgm-check::after { border-radius: 0; }
+.d-bgm-picker-dialog .d-bgm-item-main:focus-visible { outline: 2px solid var(--tt-accent, var(--accent-endfield)); }
+.d-bgm-picker-dialog .d-bgm-item-text strong { color: var(--tt-text, var(--text-primary)); }
+.d-bgm-picker-dialog .d-bgm-picker-label,
+.d-bgm-picker-dialog .d-bgm-item-text small { color: var(--tt-text-sec, var(--text-secondary)); }
+@media (max-height: 580px) {
+  .d-radio-list-controls { position: static; }
+}

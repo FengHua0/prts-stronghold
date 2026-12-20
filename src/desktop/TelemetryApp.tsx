@@ -97,7 +97,7 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import { applyFontScale, applyFontScaleKeyboardEvent, FONT_SCALES, readFontScale, subscribeFontScale, type FontScaleId } from '../shared/fontScale';
 import { CareerArchiveView } from './CareerArchiveView';
 import { useCareerLedger } from './useCareerLedger';
-import { WindowTitleBarControls } from './WindowTitleBarControls';
+import { ExitApplicationMenuItem, WindowTitleBarControls } from './WindowTitleBarControls';
 import './desktop.css';
 import './battleReports.css';
 import './careerArchive.css';
@@ -275,7 +275,6 @@ export default function TelemetryApp({
   const [openedKey, setOpenedKey] = useState<string | null>(null);
   const [roundSubMode, setRoundSubMode] = useState<'match' | 'career'>('match');
   const [tab, setTab] = useState<LiteTab>('cockpit');
-  const careerLedger = useCareerLedger({ records, storageDir: reportStorage.config?.dir });
   const availableReportIds = useMemo(() => {
     const ids = new Set<string>();
     if (records.live) ids.add(recordStorageId(records.live));
@@ -343,6 +342,8 @@ export default function TelemetryApp({
 
   const lanMenu = getLanSyncMenuPresentation(lanState);
   const [reportEnded, setReportEnded] = useState(false);
+  const careerLedger = useCareerLedger({ records, storageDir: reportStorage.config?.dir,
+    recording: status === 'listening' && !reportEnded });
   const [feedSession, setFeedSession] = useState<string>();
 
   useEffect(() => {
@@ -1052,6 +1053,7 @@ export default function TelemetryApp({
                       </span>
                     </button>
                   )}
+                  <ExitApplicationMenuItem />
                 </div>
               </div>
             )}
@@ -1194,7 +1196,7 @@ export default function TelemetryApp({
                     onSelectRecord={openRecord}
                     onSelectSeat={s => setPerspective({ key, seat: s })}
                     onResetPerspective={() => setPerspective(null)}
-                    onJumpTab={setTab}
+                    onJumpTab={next => next === 'preview' ? showPreview('all') : setTab(next)}
                     onOpenHud={desktopAPI?.hud ? () => void desktopAPI.hud?.setOpen(true) : undefined}
                     shopOverlay={hasShopOverlayUi ? shopOverlay.barState : undefined}
                   />
@@ -1264,6 +1266,7 @@ export default function TelemetryApp({
                 <LiteTabPanel active={activeTab === 'preview'}>
                   <SpawnPreview
                     key={key}
+                    active={activeTab === 'preview'}
                     report={report}
                     live={liveView}
                     filter={previewRound}

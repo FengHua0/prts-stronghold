@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
+import { formatFeedbackVersion, readFeedbackVersion } from '../shared/feedbackVersion';
 import {
   createFeedbackTicket,
   deleteFeedbackTicket,
@@ -227,6 +228,7 @@ export function FeedbackTicketModal({
         theme: activeTheme,
         viewport: `${window.innerWidth}x${window.innerHeight}`,
         platform: navigator.platform || 'unknown',
+        ...await readFeedbackVersion(window),
       };
       const res = await createFeedbackTicket(session.token, {
         category,
@@ -495,7 +497,7 @@ export function FeedbackTicketModal({
 
               <footer className="ft-form-foot">
                 <small>
-                  提交者：{session.user.nickname} · 自动附带终端版本与当前主题信息（不含隐私数据）
+                  {session.user.nickname} · 提交时附带平台、版本、主题及窗口尺寸
                 </small>
                 <button
                   type="submit"
@@ -572,7 +574,8 @@ export function FeedbackTicketModal({
                             <span>@{tk.authorNickname}</span>
                             {tk.authorEmail && <span>{tk.authorEmail}</span>}
                             <span>ID: {tk.id}</span>
-                            {tk.clientMeta?.product && <span>{tk.clientMeta.product} · {tk.clientMeta.theme || 'endfield'}</span>}
+                            {tk.clientMeta?.product && <span>{[tk.clientMeta.product, tk.clientMeta.theme].filter(Boolean).join(' · ')}</span>}
+                            {tk.clientMeta?.runtime && <span>{formatFeedbackVersion(tk.clientMeta)}</span>}
                           </div>
                         )}
 

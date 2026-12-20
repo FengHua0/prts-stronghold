@@ -343,8 +343,8 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       }
     };
 
-    const syncCalibrationState = ({ activeCalibration, pickTarget, pickId, pickDraft, pickReset, pickStandardInsets, visible }: CalibrationState & { visible?: boolean }) => {
-      setCalibrationState({ activeCalibration, pickTarget, pickId, pickDraft, pickReset, pickStandardInsets, visible });
+    const syncCalibrationState = ({ activeCalibration, pickTarget, pickId, pickDraft, pickReset, pickStandardInsets, pickResetSeq, pickAutoInsets, visible }: CalibrationState & { visible?: boolean }) => {
+      setCalibrationState({ activeCalibration, pickTarget, pickId, pickDraft, pickReset, pickStandardInsets, pickResetSeq, pickAutoInsets, visible });
     };
     const applyBridgeState = (state: GameOverlayBridgeState | null | undefined) => {
       if (!alive || !state) return;
@@ -446,7 +446,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   const shopUiScale = resolveOverlayUiScale(uiScale, shopInsets);
   // GameOverlay runs in an isolated Electron session partition ('prts-game-overlay'); NEVER read localStorage here!
   // Always trust authoritative calibration & lockVisible forwarded via IPC from mainWindow / HUD 2.0.
-  const { activeCalibration, pickTarget, pickId, pickDraft, pickReset, pickStandardInsets, visible } = calibrationState;
+  const { activeCalibration, pickTarget, pickId, pickDraft, pickReset, pickStandardInsets, pickResetSeq, pickAutoInsets, visible } = calibrationState;
   const profile = pickDraft ?? activeCalibration;
   const companionCalibration: CompanionCalibration = normalizeCompanionCalibration(profile ? {
     offsetX: profile.companionOffsetX, offsetY: profile.companionOffsetY, scale: profile.companionScale,
@@ -478,11 +478,15 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   // 标准边距也按物理画面取整后再投影，避免高 DPI 下预览和锁档差一个像素。
   const leftGrid: PickGrid = {
     ...viewport, target: 'left', theme: overlayTheme,
+    standardInsets: pickResetSeq === undefined ? null : pickStandardInsets,
+    autoInsets: pickAutoInsets?.left, configuredScale: uiScale,
     count: Math.min(4, companions?.rows?.length || companions?.portraitSlots || 4),
     uiScale: pickReset ? 100 : effectiveUiScale, insets: pickReset ? pickStandardInsets : autoInsets ?? pickStandardInsets,
   };
   const shopGrid: PickGrid = {
     ...viewport, target: 'shop', theme: overlayTheme,
+    standardInsets: pickResetSeq === undefined ? null : pickStandardInsets,
+    autoInsets: pickAutoInsets?.shop, configuredScale: uiScale,
     count: payload && Number.isInteger(totalSlots) && totalSlots >= 4 && totalSlots <= 6 ? totalSlots : 6,
     uiScale: pickReset ? 100 : shopUiScale, insets: pickReset ? pickStandardInsets : shopInsets ?? pickStandardInsets,
   };
@@ -505,7 +509,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   if (pickTarget && pickId !== undefined) {
     if (!visible && !pickDraft) return null;
     return <div className="go-root" data-theme={displayTheme}>
-      <FramePointPicker key={pickId} pickId={pickId} initialTarget={pickTarget}
+      <FramePointPicker key={pickId} pickId={pickId} initialTarget={pickTarget} resetSeq={pickResetSeq}
         left={{ ...leftGrid, count: Math.max(2, leftGrid.count) }} shop={shopGrid}
         initialLeft={pickReset && !pickDraft ? undefined : companionCalibration}
         initialShop={pickReset && !pickDraft ? undefined : shopCalibration} />

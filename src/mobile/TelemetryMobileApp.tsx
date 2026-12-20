@@ -34,8 +34,7 @@ import { applyDesktopTheme, readDesktopTheme, subscribeDesktopTheme, TERMINAL_TH
 import { applyFontScale, FONT_SCALES, readFontScale, subscribeFontScale, type FontScaleId } from '../shared/fontScale';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import { CareerArchiveView } from '../desktop/CareerArchiveView';
-import { extractCareerEntryFromMobileCapture } from '../desktop/careerLedger';
-import { useCareerLedger } from '../desktop/useCareerLedger';
+import { useMobileCareerLedger } from './useMobileCareerLedger';
 import { useMobileMetaTelemetryReporter } from '../desktop/useMetaTelemetryReporter';
 import { TelemetryPrivacyToggle } from '../shared/TelemetryPrivacyToggle';
 import { computeMobilePrepReadyState } from '../desktop/hudTelemetryViewModel';
@@ -51,6 +50,7 @@ import {
   MobileLeakEnemiesPanel,
   MobileNextWavesPanel,
   MobileSeatCards,
+  describeMobileWaveCoverage,
   resolveMobileLeakEnemies,
   resolveMobileWaves,
   useMobileCaptureSync,
@@ -133,35 +133,8 @@ function writeMobileLiteUiState(snapshot: MobileLiteUiSnapshot): void {
 
 export default function TelemetryMobileApp() {
   const { capture, supported, start, stop, restart, poll: pollCapture } = useMobileCaptureSync();
-  const careerLedger = useCareerLedger();
+  const { careerLedger, availableMobileReportIds } = useMobileCareerLedger(capture);
   useMobileMetaTelemetryReporter(capture);
-  const captureCareerAnchorRef = useRef<{ serial: number; startedAt: number }>({ serial: -1, startedAt: 0 });
-  const lastCareerSigRef = useRef<string>('');
-  const currentCaptureMatchKey = useMemo(() => {
-    if (!capture) return null;
-    if (captureCareerAnchorRef.current.serial !== capture.matchSerial || captureCareerAnchorRef.current.startedAt === 0) {
-      captureCareerAnchorRef.current = {
-        serial: capture.matchSerial,
-        startedAt: capture.updatedAt > 0 ? capture.updatedAt : Date.now(),
-      };
-    }
-    const entry = extractCareerEntryFromMobileCapture(capture, captureCareerAnchorRef.current.startedAt);
-    return entry?.matchKey ?? null;
-  }, [capture]);
-  useEffect(() => {
-    if (!capture) return;
-    const anchor = captureCareerAnchorRef.current.startedAt || capture.updatedAt || Date.now();
-    const entry = extractCareerEntryFromMobileCapture(capture, anchor);
-    if (!entry) return;
-    const sig = JSON.stringify(entry);
-    if (sig === lastCareerSigRef.current) return;
-    lastCareerSigRef.current = sig;
-    void careerLedger.upsertEntries([entry]);
-  }, [capture, careerLedger.upsertEntries]);
-  const availableMobileReportIds = useMemo(
-    () => (currentCaptureMatchKey ? new Set([currentCaptureMatchKey]) : new Set<string>()),
-    [currentCaptureMatchKey],
-  );
   const savedLiteUiRef = useRef<MobileLiteUiSnapshot | null | undefined>(undefined);
   if (savedLiteUiRef.current === undefined) {
     savedLiteUiRef.current = readMobileLiteUiState();
@@ -560,7 +533,7 @@ export default function TelemetryMobileApp() {
               waves={allWaves}
               currentRound={curRound}
               onOpenAllWaves={() => switchTab('waves')}
-              emptyText="等待服务端同步出怪清单…"
+              emptyText="尚未收到出怪预告，收到后会自动显示。"
               waveIconSize={14}
               iconClassName="mlite-enemy-icon"
             />
@@ -593,11 +566,11 @@ export default function TelemetryMobileApp() {
             <section className="mlite-panel" aria-label="全波次出怪总览">
               <div className="mlite-panel-head">
                 <span>// 全波次出怪总览（当前 R{String(curRound).padStart(2, '0')}）</span>
-                <span style={{ color: '#94a3b8', fontWeight: 600 }}>已同步 {allWaves.length} 波</span>
               </div>
+              {allWaves.length > 0 && <small className="mlite-wave-coverage">{describeMobileWaveCoverage(allWaves)}</small>}
               {allWaves.length > 0 ? (
                 allWaves.map(w => {
-                  const isBoss = w.round >= 14;
+                  const isBoss = w.bossWave;
                   const isCur = w.round === curRound;
                   const nextIdx = capture?.nextTwoWaves?.findIndex(nw => nw.round === w.round) ?? -1;
                   const isPast = w.round < curRound;
@@ -630,7 +603,7 @@ export default function TelemetryMobileApp() {
                   );
                 })
               ) : (
-                <div className="mlite-empty">尚未同步波次出怪表，进入卫戍对局后自动展开 R01–R15 怪物图标清单</div>
+                <div className="mlite-empty">尚未收到出怪预告。进入对局后，已知波次会在这里按回合显示。</div>
               )}
             </section>
           </div>

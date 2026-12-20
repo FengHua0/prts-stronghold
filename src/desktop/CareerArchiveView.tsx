@@ -11,13 +11,14 @@ import {
   Users,
 } from 'lucide-react';
 import {
-  computeCareerStats,
+  queryCareerArchive,
   listAvailableDifficulties,
   type CareerFilter,
   type CareerLedgerEntry,
   type CareerPlayType,
   type CareerSequence,
 } from './careerLedger';
+import { CareerBondPicker, CareerMatchHistory } from './CareerMatchHistory';
 import { exportCareerCardPng, resolveCareerRecordBackdrop } from './careerCardExport';
 import { readDesktopTheme } from './desktopTheme';
 
@@ -65,6 +66,9 @@ export function CareerArchiveView({
   const [sequence, setSequence] = useState<CareerSequence>(initialSequence);
   const [playType, setPlayType] = useState<'all' | CareerPlayType>('all');
   const [difficulty, setDifficulty] = useState<string>('all');
+  const [coreBonds, setCoreBonds] = useState<readonly string[]>([]);
+  const [bondMatch, setBondMatch] = useState<'any' | 'all'>('any');
+  const [result, setResult] = useState<CareerFilter['result']>('all');
   const [bottomTab, setBottomTab] = useState<'squad' | 'archetype'>('squad');
   const [exportBusy, setExportBusy] = useState(false);
   const [exportNotice, setExportNotice] = useState('');
@@ -84,18 +88,29 @@ export function CareerArchiveView({
       sequence,
       playType,
       difficulty: effectiveDifficulty,
+      coreBonds,
+      bondMatch,
+      result,
     }),
-    [effectiveDifficulty, playType, sequence],
+    [effectiveDifficulty, playType, sequence, coreBonds, bondMatch, result],
   );
 
-  const stats = useMemo(
-    () => computeCareerStats(entries, filter),
+  const { stats, matches, counts } = useMemo(
+    () => queryCareerArchive(entries, filter),
     [entries, filter],
   );
 
-  const handleSequenceChange = (nextSeq: CareerSequence) => {
-    setSequence(nextSeq);
+  const clearFilters = () => {
+    setPlayType('all');
     setDifficulty('all');
+    setCoreBonds([]);
+    setBondMatch('any');
+    setResult('all');
+  };
+  const handleSequenceChange = (nextSeq: CareerSequence) => {
+    if (sequence === nextSeq) return;
+    setSequence(nextSeq);
+    clearFilters();
   };
 
   const handlePlayTypeChange = (nextType: 'all' | CareerPlayType) => {
@@ -223,6 +238,13 @@ export function CareerArchiveView({
                 独立模拟
               </button>
             </div>
+            <div className="d-career-seg" role="group" aria-label="通关结果筛选">
+              {([['all', '全部结果'], ['cleared', '已通关'], ['uncleared', '未通关']] as const).map(([key, label]) => (
+                <button type="button" key={key} aria-pressed={result === key} onClick={() => setResult(key)}>
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="d-career-diff-chips" role="group" aria-label="官方难度筛选">
@@ -249,6 +271,7 @@ export function CareerArchiveView({
         </div>
 
         <div className="d-career-toolbar-actions">
+          <button type="button" className="d-career-guide-btn" onClick={clearFilters}>清空筛选</button>
           <button
             type="button"
             className="d-career-export-btn"
@@ -260,10 +283,18 @@ export function CareerArchiveView({
             <span>{exportBusy ? '正在生成…' : '导出生涯名片'}</span>
           </button>
         </div>
+        <CareerBondPicker
+          selected={coreBonds}
+          onSelect={setCoreBonds}
+          match={bondMatch}
+          onMatch={setBondMatch}
+          counts={counts}
+        />
       </header>
 
-      {(backfillCount > 0 || exportNotice || exportError) && (
+      {(result === 'uncleared' || backfillCount > 0 || exportNotice || exportError) && (
         <div className="d-career-notices" role="status">
+          {result === 'uncleared' && <span>未通关包含提前停止记录、没有通关凭据的对局。</span>}
           {backfillCount > 0 && (
             <span className="d-career-notice-tag">
               已自动同步 {backfillCount} 局历史战报入档
@@ -298,6 +329,17 @@ export function CareerArchiveView({
         </div>
       </dl>
 
+      <CareerMatchHistory
+        key={JSON.stringify(filter)}
+        matches={matches}
+        selected={coreBonds}
+        clearRate={formatPct(stats.finalClearRate)}
+        loading={loading}
+        formatDate={formatEndedAt}
+        availableReportIds={availableReportIds}
+        onJumpToReport={onJumpToReport}
+      />
+
       {/* 3. 个人纪录墙（双列工业卡片） */}
       <section className="d-career-section" aria-label="个人纪录墙">
         <header className="d-career-section-head">
@@ -306,7 +348,7 @@ export function CareerArchiveView({
             <Award size={14} aria-hidden="true" />
             <span>个人纪录墙</span>
           </h2>
-          <small>自动跨局永久留存，点击可溯源本地战报</small>
+          <small>保留本地原战报的对局可查看详情</small>
         </header>
         <div className="d-career-records-grid">
           {stats.recordsWall.map(item => {
@@ -367,7 +409,7 @@ export function CareerArchiveView({
                         <ExternalLink size={12} aria-hidden="true" />
                         <span>查看原战报</span>
                       </button>
-                    ) : (
+                    ) : item.sourceReportId ? (
                       <button
                         type="button"
                         className="d-career-jump-btn is-archived"
@@ -376,6 +418,8 @@ export function CareerArchiveView({
                       >
                         <span>原战报已归档轮转</span>
                       </button>
+                    ) : (
+                      <span className="d-career-record-sub">仅存摘要</span>
                     )
                   )}
                 </div>

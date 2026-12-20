@@ -48,7 +48,7 @@ export function WindowCloseDialog({ onPrefChanged }: WindowCloseDialogProps) {
     <DesktopDialog title={`关闭 ${PRODUCT_BRAND.shortName}`} onClose={() => void choose('cancel')}>
       <div className="d-close-dialog">
         <p className="d-close-dialog-desc">
-          请选择点击关闭按钮时的操作：
+          点击右上角 × 时，希望软件怎么做？
         </p>
 
         <div className="d-close-dialog-actions">
@@ -86,11 +86,11 @@ export function WindowCloseDialog({ onPrefChanged }: WindowCloseDialogProps) {
             disabled={busy}
             onChange={(e) => setRemember(e.target.checked)}
           />
-          <span>记住我的选择，下次点击关闭按钮不再提示</span>
+          <span>记住我的选择，下次点击右上角 × 不再提示</span>
         </label>
 
         <p className="d-close-dialog-hint">
-          勾选后可随时在顶栏「版本与热更新 → 点击关闭按钮行为」中重新修改。
+          可在「版本与热更新」中修改此选择，或从顶栏菜单直接退出软件。
         </p>
       </div>
     </DesktopDialog>

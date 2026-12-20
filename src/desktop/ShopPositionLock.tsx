@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import { useState } from 'react';
 import { Undo2 } from 'lucide-react';
+import { shopSceneReasonText } from '../shared/overlaySceneReasons';
 import { hasDetectedUiScale, resolveOverlayUiScale } from './shopOverlayGeometry';
 import { getGameOverlayBridge, type CalibrationTarget, type GameOverlayBridgeState, type GameOverlayPrefsPatch, type ShopOverlayPrefs } from './shopTargetStore';
 import './frameControls.css';
@@ -52,9 +53,12 @@ export function FrameSessionControls({ state, compact, onState }: {
     <div className="frame-session" data-active={active}>
       {active ? <>
         <button type="button" className={`${compact ? cls : 'st-cal-primary-btn'} frame-entry`} disabled={busy || !state.pickDraft || state.pickPartial}
-          onClick={() => void send({ pickId: state.pickId, pickAction: 'finish', confirmStandard: true })}>完成锁定</button>
+          onClick={() => void send({ pickId: state.pickId, pickAction: 'finish', pickResetSeq: state.pickResetSeq, confirmStandard: true })}>完成锁定</button>
         <button type="button" className={cls} disabled={busy}
-          onClick={() => void send({ pickId: state.pickId, pickAction: 'reset' })}>重置默认</button>
+          onClick={() => void send({ pickId: state.pickId, pickAction: 'reset',
+            ...(state.pickResetSeq === undefined ? {} : { pickTarget: state.pickTarget, pickResetSeq: state.pickResetSeq }) })}>
+          {state.pickResetSeq === undefined ? '重置默认' : state.pickTarget === 'left' ? '重置左框' : '重置商店'}
+        </button>
         <button type="button" className={cls} disabled={busy}
           onClick={() => void send({ pickId: state.pickId, pickTarget: null })}>取消</button>
       </> : (
@@ -104,7 +108,8 @@ export function frameStatus(state: FrameState, target: CalibrationTarget) {
   if (state.exitCovered) return '请移开遮住左上角的浮窗';
   if (state.sceneGuard && !(left ? state.companionUiVisible : state.shopUiVisible)) {
     if (!(left ? state.hasCompanionContent : state.hasShopContent)) return '等待识别';
-    return left ? '请回到己方棋盘，露出队友栏' : '请展开商店后再校准';
+    return left ? '请回到己方棋盘，露出队友栏'
+      : shopSceneReasonText(state.shopSceneReason) ?? '请展开商店后再校准';
   }
   const anchor = left ? state.autoInsets : state.shopInsets;
   const locked = left ? state.companionPositionLocked : state.shopPositionLocked;

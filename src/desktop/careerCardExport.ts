@@ -185,6 +185,10 @@ export function renderCareerCardHtml(options: {
   const seqLabel = filter.sequence === 'seq0' ? '序列 0 · 历史归档' : '序列 I · 当前活跃';
   const playLabel = filter.playType === 'ally' ? '同盟模拟' : filter.playType === 'solo' ? '独立模拟' : '全部方式';
   const diffLabel = filter.difficulty && filter.difficulty !== 'all' ? filter.difficulty : '全部难度';
+  const resultLabel = filter.result === 'cleared' ? '已通关' : filter.result === 'uncleared' ? '未通关' : '';
+  const bondLabel = filter.coreBonds?.length
+    ? `本人激活${filter.coreBonds.length > 1 ? (filter.bondMatch === 'all' ? '（全部）' : '（任一）') : ''} · ${filter.coreBonds.join('、')}`
+    : '';
 
   const clearKpiLabel = stats.isQuickOnly
     ? '极速通关率'
@@ -581,6 +585,8 @@ export function renderCareerCardHtml(options: {
         <span class="ca-tag">${escHtml(seqLabel)}</span>
         <span class="ca-tag">${escHtml(playLabel)}</span>
         <span class="ca-tag">${escHtml(diffLabel)}</span>
+        ${resultLabel ? `<span class="ca-tag">${escHtml(resultLabel)}</span>` : ''}
+        ${bondLabel ? `<span class="ca-tag">${escHtml(bondLabel)}</span>` : ''}
       </div>
       <h1>卫戍协议 · 个人生涯档案名片</h1>
     </div>

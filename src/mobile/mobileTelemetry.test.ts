@@ -38,6 +38,7 @@ const {
   resolveEnemyPortraitIndex,
   resolveMobileLeakEnemies,
   resolveMobileWaves,
+  describeMobileWaveCoverage,
   mobileWaveFocusKey,
   listenForWaveExpand,
   readMobileCapturePoll,
@@ -336,7 +337,11 @@ test('全程预告保留首尾和历史波次，焦点只跟随实际回合、�
   assert.notEqual(mobileWaveFocusKey(waves, 9, 0), key);
   assert.notEqual(mobileWaveFocusKey(waves, 8, 1), key);
   assert.notEqual(mobileWaveFocusKey([], 8, 0), key);
-  assert.deepEqual(resolveMobileWaves({ ...cap, allWaves: [] }), cap.nextTwoWaves);
+  const fallback = resolveMobileWaves({ ...cap, allWaves: [] });
+  assert.deepEqual(fallback, [cap.nextTwoWaves![0], { ...cap.nextTwoWaves![1], bossWave: true }]);
+  assert.equal(cap.nextTwoWaves![1].bossWave, undefined, '标记只用于显示，不回写采集快照');
+  assert.deepEqual(resolveMobileWaves({ ...cap, allWaves: [], bossRounds: [9] }).map(w => [w.round, !!w.bossWave]),
+    [[9, true], [14, false]]);
   assert.deepEqual(resolveMobileWaves({ ...cap, allWaves: [], nextTwoWaves: [] }),
     [{ round: 9, enemies: cap.forecastEnemies }]);
 });
@@ -379,9 +384,21 @@ test('配置中的首领补齐缺失波次，短局不补 R15，重复首领只�
     mode_id: 'mode_multi_hard', boss_id: 'boss_1', hidden_boss_id: 'boss_8' };
   const waves = resolveMobileWaves(cap);
   assert.deepEqual(waves.map(w => w.round), [14, 15]);
+  assert.equal(describeMobileWaveCoverage(waves), '仅有首领信息，尚未收到普通波次预告');
   assert.deepEqual(resolveMobileWaves({ ...cap, allWaves: waves }), waves);
   assert.deepEqual(resolveMobileWaves({ ...cap, mode_id: 'mode_training_2' }).map(w => w.round), [4]);
   assert.deepEqual(resolveMobileWaves({ ...cap, mode_id: 'mode_single_funny' }).map(w => w.round), [9]);
+});
+
+test('移动预告只统计有敌人数据的波次，空记录不覆盖同波有效预告，配置补首领不增加统计', () => {
+  const enemies = [{ id: 'example', name: '测试敌人', count: 2 }];
+  const waves = resolveMobileWaves({
+    ...buildTestCaptureState(), forecastRound: 2, forecastEnemies: enemies,
+    nextTwoWaves: [{ round: 4, enemies }], allWaves: [{ round: 2, enemies: [] }, { round: 3, enemies: [] }],
+    mode_id: 'mode_multi_hard', boss_id: 'boss_1', hidden_boss_id: 'boss_8',
+  });
+  assert.deepEqual(waves.map(w => w.round), [2, 4, 14, 15]);
+  assert.equal(describeMobileWaveCoverage(waves), '已收预告 2 波 · R02–R04 · 缺 R03');
 });
 
 test('TelemetryMobileApp renders leak monster icons, wave icons, boss icon and 999-stack +N covenants', () => {

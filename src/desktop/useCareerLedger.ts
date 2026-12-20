@@ -2,6 +2,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReportRecord, ReportRecords } from './battleReports';
 import {
+  careerHistoryEntries,
+  ongoingCareerKey,
   countCareerEntriesForSequence,
   extractCareerEntryFromRecord,
   mergeCareerLedgerEntries,
@@ -19,6 +21,8 @@ const HISTORY_UPSERT_DEBOUNCE_MS = 250;
 
 export interface UseCareerLedgerOptions {
   records?: ReportRecords;
+  recording?: boolean;
+  activeMobileKey?: string | null;
   storageDir?: string | null;
   disabled?: boolean;
 }
@@ -451,13 +455,12 @@ export function useCareerLedger(options?: UseCareerLedgerOptions): UseCareerLedg
     }
   }, [hasNativeCareer, storeApi]);
 
-  const activeCount = useMemo(
-    () => countCareerEntriesForSequence(entries, 'seq1'),
-    [entries],
-  );
+  const activeKey = options?.recording ? ongoingCareerKey(records?.live) : options?.activeMobileKey;
+  const history = useMemo(() => careerHistoryEntries(entries, activeKey), [entries, activeKey]);
+  const activeCount = useMemo(() => countCareerEntriesForSequence(history, 'seq1'), [history]);
 
   return {
-    entries,
+    entries: history,
     activeCount,
     loading,
     backfillCount,

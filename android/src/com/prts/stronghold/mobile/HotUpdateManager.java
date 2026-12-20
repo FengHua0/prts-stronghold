@@ -565,6 +565,7 @@ final class HotUpdateManager {
             JSONObject o = new JSONObject();
             o.put("nativeVersion", nativeVersion).put("uiVersion", uiVersion()).put("activeKind", kind)
                 .put("status", status).put("downloadProgress", progress);
+            if (builtinBuildId != null) o.put("builtinBuildId", builtinBuildId);
             nullable(o, "error", error); nullable(o, "lastCheckedAt", lastChecked);
             nullable(o, "availableUi", availableUi); nullable(o, "nativeUpdate", nativeUpdate);
             if (mirror != null) o.put("mirrorchyan", mirror.snapshot());
