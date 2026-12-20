@@ -1086,6 +1086,62 @@ test('rebuilding a native shell with a new builtinBuildId discards stale same-ve
   assert.equal(fixture.getSaved().activeUi, undefined);
 });
 
+test('startup state write failure uses builtin for this run without activating or losing any saved slot', async t => {
+  const fixture = workspace(t);
+  fs.mkdirSync(fixture.builtinDistDir, { recursive: true });
+  fs.writeFileSync(path.join(fixture.builtinDistDir, 'product.json'), JSON.stringify({ id: productId, builtinBuildId: 'current' }));
+  const slot = { ...fixture.makeSlot('2.1.0-p2'), builtinBuildId: 'current' };
+  const previousUi = { ...fixture.makeSlot('2.1.0-p1'), builtinBuildId: 'current' };
+  const rename = fs.renameSync;
+  let blocked = false;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (blocked && to === fixture.stateFile) throw Object.assign(new Error('read-only state'), { code: 'EPERM' });
+    return rename(from, to);
+  });
+  const traces = [];
+  let restarts = 0, requests = 0;
+  const options = {
+    ...fixture, product: { id: productId }, nativeVersion, publicKeyPem,
+    logStartup: (event, err) => traces.push([event, err?.code]),
+    relaunchApp: () => restarts++, fetchImpl: async () => { requests++; throw new Error('offline'); },
+  };
+  for (const [saved, expected] of [
+    [{ activeUi: { ...slot, builtinBuildId: 'previous' } }, 'builtin'],
+    [{ activeUi: slot, previousUi }, 'stable'],
+    [{ activeUi: { ...slot, failures: 3 }, previousUi }, 'stable'],
+    [{ pendingUi: slot, activeUi: previousUi }, 'pending'],
+  ]) {
+    fixture.writeSaved(saved);
+    const original = fs.readFileSync(fixture.stateFile);
+    blocked = true;
+    const manager = createHotUpdateManager(options);
+    try {
+      assert.equal(manager.getUiRoot(), fixture.builtinDistDir);
+      assert.equal(manager.getActiveUiDir(), null);
+      const current = manager.confirmHealthy();
+      assert.equal(current.activeKind, 'builtin');
+      assert.equal(current.uiVersion, nativeVersion);
+      assert.equal(current.status, 'error');
+      assert.equal(current.stagedUiVersion, null);
+      assert.equal(current.previousUiVersion, null);
+      assert.equal(manager.handleRendererGone({ reloadInProcess: false }), false);
+      await manager.checkForUpdates();
+      blocked = false;
+      manager.applyAndRestart();
+      manager.rollbackToPrevious();
+      assert.deepEqual(fs.readFileSync(fixture.stateFile), original);
+      assert.equal(fs.readdirSync(fixture.root).some(name => name.endsWith('.tmp')), false);
+    } finally { manager.dispose(); }
+    const retry = createHotUpdateManager(options);
+    assert.equal(retry.getPublicState().activeKind, expected);
+    retry.dispose();
+  }
+  assert.equal(requests, 0);
+  assert.equal(restarts, 0);
+  assert.deepEqual(traces.filter(([name]) => name === 'hot-update-startup-write-failed'),
+    Array(4).fill(['hot-update-startup-write-failed', 'EPERM']));
+});
+
 test('builtinMinUiByNative prevents newly rebuilt same-version base shell from downgrading to older online patches while accepting newer patches', async (t) => {
   const fixture = workspace(t);
   fs.mkdirSync(fixture.builtinDistDir, { recursive: true });

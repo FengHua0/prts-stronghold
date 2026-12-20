@@ -1389,7 +1389,7 @@ test('R3-Fix-1: LiteCockpit Boss lowerBound, BossContributionDonut spacing, long
   assert.match(longFilterHtml, /max-width:148px;overflow:hidden;text-overflow:ellipsis/);
   assert.match(longFilterHtml, /8\.5万\/s/);
 
-  // 4. R3A-P2-3: NpcapSetupBanner in installed ready state without message renders concise ready copy only
+  // 4. 安装结果仅确认驱动存在，实际收包通道由当前采集进程报告。
   const mockApi = {
     getState: async () => ({ status: 'listening' as const, report: null, reportRun: 1 }),
     showDiagnostics: async () => {},
@@ -1407,8 +1407,8 @@ test('R3-Fix-1: LiteCockpit Boss lowerBound, BossContributionDonut spacing, long
       installState: { status: 'installed' },
     }),
   );
-  assert.match(readyBannerHtml, /Npcap 驱动通道已就绪/);
-  assert.match(readyBannerHtml, /完整网络采集通道已就绪/);
+  assert.match(readyBannerHtml, /已检测到 Npcap 驱动/);
+  assert.doesNotMatch(readyBannerHtml, /通道已就绪|已自动切换/);
   assert.doesNotMatch(readyBannerHtml, /浏览器下 1\.80|本地安装包|默认安装高兼容版/);
 
   // 5. R3A-P1-9 & P2-7: HudStripApp leak alert badge uses dark ink (#0b0d11) on #ff7a00 in endfield theme and DPS rows omit full-height border-right

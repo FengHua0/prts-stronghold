@@ -24,6 +24,8 @@ public final class VpnPermissionActivity extends Activity {
         super.onCreate(savedInstanceState);
         forceTakeover = getIntent() != null
             && getIntent().getBooleanExtra(StrongholdVpnService.EXTRA_FORCE_TAKEOVER, false);
+        // 系统会把已发起的确认结果交给重建后的 Activity，保留接管选项并等待原请求。
+        if (savedInstanceState != null) return;
         if (!forceTakeover && StrongholdVpnService.blockExternalVpn(this)) {
             Toast.makeText(this, StrongholdVpnService.VPN_CONFLICT, Toast.LENGTH_LONG).show();
             finish();

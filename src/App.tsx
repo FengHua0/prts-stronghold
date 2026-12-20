@@ -696,6 +696,7 @@ export default function App() {
     let prevStatus: ReportStatus | undefined;
     let prevClientSource: ClientSource | undefined;
     let prevNpcapInstalled: boolean | undefined;
+    let prevTransport: ReportFeed['captureTransport'];
     let prevRestarting: boolean | undefined;
     let prevFailureReason: string | undefined;
     let prevMumuKey = '';
@@ -707,6 +708,7 @@ export default function App() {
       const metaChanged = latestEnded !== feed.reportEnded || prevStatus !== feed.status
         || prevClientSource !== feed.clientSource
         || prevNpcapInstalled !== feed.npcapInstalled
+        || prevTransport !== feed.captureTransport
         || prevRestarting !== feed.restarting
         || prevFailureReason !== feed.failureReason
         || prevMumuKey !== mumuKey
@@ -717,6 +719,7 @@ export default function App() {
       latestEnded = feed.reportEnded;
       prevClientSource = feed.clientSource;
       prevNpcapInstalled = feed.npcapInstalled;
+      prevTransport = feed.captureTransport;
       prevRestarting = feed.restarting;
       prevFailureReason = feed.failureReason;
       prevMumuKey = mumuKey;
@@ -1365,11 +1368,12 @@ export default function App() {
     storage: reportStorage,
     status: reportStatus,
     reportEnded: latestFeed?.reportEnded,
+    captureTransport: latestFeed?.captureTransport,
     npcapInstalled,
     npcapInstall,
     failureReason: latestFeed?.failureReason,
     restarting: latestFeed?.restarting,
-  }), [latestFeed?.failureReason, latestFeed?.restarting, latestFeed?.reportEnded, npcapInstall, npcapInstalled, records, reportStatus, reportStorage]);
+  }), [latestFeed?.failureReason, latestFeed?.restarting, latestFeed?.reportEnded, latestFeed?.captureTransport, npcapInstall, npcapInstalled, records, reportStatus, reportStorage]);
 
   const fallbackReportsApi = useMemo(() => ({
     getState: async () => latestFeed ?? { status: reportStatus, report: null, reportRun: 1 },
@@ -1378,13 +1382,15 @@ export default function App() {
     onState: () => () => {},
   }), [latestFeed, reportStatus]);
 
-  const telemetryTone = banSync.npcapInstalled === false ? 'warn'
+  const showMissingDriver = banSync.npcapInstalled === false && !latestFeed?.restarting
+    && (banSync.status === 'waiting' || banSync.status === 'connecting');
+  const telemetryTone = showMissingDriver ? 'warn'
     : latestFeed?.restarting ? 'warn'
       : banSync.status === 'listening' ? 'live'
         : ['permission', 'unavailable', 'incompatible', 'failed'].includes(banSync.status) ? 'error'
           : 'idle';
   const preMatchPhase = banSync.liveRound === null
-    && ['listening', 'connecting', 'waiting', 'permission'].includes(banSync.status)
+    && ['listening', 'connecting', 'waiting'].includes(banSync.status)
     ? deriveBanScanDisplay(banSync).phase
     : null;
   const preMatchOcrLabel = preMatchPhase === 'detected'
@@ -1402,7 +1408,7 @@ export default function App() {
                 ? `已识 ${banSync.ocrBannedOperatorCount} 禁选干员`
                 : `待补齐 Ban 位 · ${banSync.ocrSeenCount}/26`)
               : null;
-  const telemetryLabel = banSync.npcapInstalled === false ? '未装 Npcap'
+  const telemetryLabel = showMissingDriver ? '未装 Npcap'
     : latestFeed?.restarting ? '自动重连中…'
       : banSync.status === 'listening' && banSync.liveRound !== null
         ? `记录中 · R${String(banSync.liveRound).padStart(2, '0')}`
@@ -1437,6 +1443,7 @@ export default function App() {
               clientSource={clientSource}
               mumuWindow={mumuWindow}
               placement={mumuPlacement}
+              captureTransport={latestFeed?.captureTransport}
               npcapInstalled={npcapInstalled}
               npcapInstall={npcapInstall}
               reportsApi={desktopAPI?.battleReports}

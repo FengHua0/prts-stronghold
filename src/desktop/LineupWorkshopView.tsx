@@ -1,3 +1,4 @@
+import { clonePlainData } from '../shared/clonePlainData';
 // 青逝痕 Tenkinoko 制作
 import React, { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -322,7 +323,7 @@ const WORKSHOP_DERIVED_PREFIX_RE = /^\s*(?:【推导】|\[推导\]|（推导）|
 const WORKSHOP_STAGE_LINE_DERIVED_RE = /(?:^|\n)\s*(?:【推导】|\[推导\]|（推导）|\(推导\))\s*/g;
 
 function sanitizeWorkshopDerivedRounds(input: WorkshopLineup): WorkshopLineup {
-  const cloned = structuredClone(input);
+  const cloned = clonePlainData(input);
   const stages = cloned.stages.map(stage => ({
     ...stage,
     stageNote: stage.stageNote.replace(WORKSHOP_STAGE_LINE_DERIVED_RE, m => (m.startsWith('\n') ? '\n' : '')),

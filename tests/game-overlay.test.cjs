@@ -3857,6 +3857,19 @@ public static class OverlayRegression {
     for (int i=0;i<3;i++) board.Observe(w,right,left,right,ui,false);
     Require(board.Locked && board.Ui==pct,"relock with "+seats+" portraits at "+pct);
   }
+  static void ThickPortraitRim(int w, int margin) {
+    // A two-pixel rim at 96%. The inner edges also vote for the 95% grid.
+    const int width = 800, top = 165, sh = 640;
+    byte[] frame = new byte[width*sh*4];
+    for (int i=0; i<4; i++) {
+      int y = 221 + i*121 - top;
+      Fill(frame,width,margin+33,y,102,103,245,245,245);
+      Fill(frame,width,margin+35,y+2,98,99,86,73,111);
+    }
+    int left, ui;
+    bool hit = PrtsGameViewportWatcher.DetectPortraitAnchor(frame,width,sh,top,w,1080,margin,out left,out ui);
+    Require(hit && Math.Abs(left-margin)<=2 && ui==96,"outer rim at 96%: "+w+" -> "+left+"/"+ui);
+  }
   static void ExitRedWindow(byte[] board) {
     // On a bright board the glyph, edges and clock must survive the old red cutoff.
     var gate = new PrtsGameViewportWatcher.SceneGate();
@@ -4486,6 +4499,8 @@ public static class OverlayRegression {
     Require(PrtsGameViewportWatcher.SceneMask(scene,false)==2,"roster permits separate shelf probe");
     Fill(scene,384,6,5,22,19,56,20,20);
     Require(PrtsGameViewportWatcher.SceneMask(scene,false)==0,"dim glyph veto");
+    ThickPortraitRim(1920,0);
+    ThickPortraitRim(2560,195);
     foreach(int pct in new int[]{90,95,100,91,92,93,94,96,97,98,99}) {
       for(int n=2;n<=4;n++) {
         Portrait(1280,720,n,pct); Portrait(1920,1080,n,pct); Portrait(1920,1200,n,pct);

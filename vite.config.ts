@@ -246,6 +246,7 @@ export default defineConfig(({mode}) => {
       },
     },
     build: {
+      ...(mode === 'android' ? { target: 'chrome86' } : {}),
       rolldownOptions: {
         output: {
           codeSplitting: {

@@ -1741,6 +1741,7 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
     int step = Math.Max(2, (int)Math.Round(8 * unit));
     int endX = Math.Min(stripW - gap - 1, (int)Math.Round(w * 0.14 + 42 * unit));
     int best = 0;
+    double bestError = double.PositiveInfinity;
     for (int x = Math.Max(gap, (int)(14 * unit)); x <= endX; x++) {
       int votes = 0;
       for (int y = Math.Max(start, (int)(h * 0.5 - 270 * unit)); y < Math.Min(start + stripH, h * 0.5 + 148 * unit); y += step) {
@@ -1760,8 +1761,12 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
         // Two-player positions are the middle two rows of the four-player grid.
         for (int count = 4; count >= 3; count--) {
           int matches = 0, quality = 0;
+          double error = 0;
           for (int i = 0; i < count; i++) {
-            int top = (int)Math.Round(h * 0.5 + (207.5 + (i + (4-count)*0.5) * 126.4 - 540) * sc);
+            // Fit the rim, not the padded overlay. Keep the reference position
+            // fractional until sampling so adjacent scales can be distinguished.
+            double expectedTop = h * 0.5 + (207 + (i + (4-count)*0.5) * 126.67 - 540) * sc;
+            int top = (int)Math.Round(expectedTop);
             if (top - gap - tol < start || top + side + tol + gap >= start + stripH) continue;
             int vertical = 0, horizontal = 0, opposite = 0;
             for (int j = 1; j <= 9; j++) {
@@ -1769,11 +1774,9 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
               if (PortraitEdge(pixels, stride, start, x, top + pos, -gap, 0)) vertical++;
             }
             if (vertical < 5) continue;
-            // Broad tolerances still admit the original three scales. Rank
-            // coincident hits by residuals to both top and right edges.
-            // A thick rim can give identical votes across several pixels.
-            // Rank both the closest hit and the outer boundary, using the same scan.
-            int rowError = tol, colError = tol + 1, topEdge = 0, rightEdge = 0;
+            // For equal votes on a thick rim keep the outermost pixel on each
+            // side. The right boundary is exclusive, hence the extra pixel.
+            int topEdge = 0, rightEdge = 0;
             for (int d = -radius; d <= radius; d++) {
               int row = 0, col = 0;
               for (int j = 1; j <= 9; j++) {
@@ -1781,19 +1784,18 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
                 if (PortraitEdge(pixels, stride, start, x + pos, top + d, 0, -gap)) row++;
                 if (PortraitEdge(pixels, stride, start, x + side + d, top + pos, gap, 0)) col++;
               }
-              if (row > horizontal) { horizontal = row; rowError = Math.Abs(d); topEdge = d; }
-              else if (row == horizontal) rowError = Math.Min(rowError, Math.Abs(d));
-              if (col >= opposite) rightEdge = d + 1;
-              if (col > opposite) { opposite = col; colError = Math.Abs(d + 1); }
-              else if (col == opposite) colError = Math.Min(colError, Math.Abs(d + 1));
+              if (row > horizontal) { horizontal = row; topEdge = d; }
+              if (col >= opposite) { opposite = col; rightEdge = d + 1; }
             }
             if (horizontal >= 5 && opposite >= 4) {
               matches++;
-              quality += 32 * (vertical + horizontal + opposite) - rowError - colError - Math.Abs(topEdge) - Math.Abs(rightEdge);
+              quality += vertical + horizontal + opposite;
+              double dy = top + topEdge - expectedTop, dx = side + rightEdge - 107 * sc;
+              error += dy * dy + dx * dx;
             }
           }
-          if (matches >= 2 && quality > best) {
-            left = origin; ui = pct; best = quality;
+          if (matches >= 2 && (quality > best || (quality == best && error < bestError))) {
+            left = origin; ui = pct; best = quality; bestError = error;
           }
         }
       }

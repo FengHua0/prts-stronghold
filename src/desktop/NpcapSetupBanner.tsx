@@ -24,13 +24,13 @@ export function NpcapSetupBanner({ api, npcapInstalled, installState, compact = 
       <div className="d-npcap-copy">
         <strong>
           {done ? <CheckCircle2 size={14} /> : <ShieldAlert size={14} />}
-          {done ? 'Npcap 驱动通道已就绪' : '未检测到 Npcap 驱动'}
+          {done ? '已检测到 Npcap 驱动' : '未检测到 Npcap 驱动'}
         </strong>
         <p className={errored ? 'd-warning' : undefined}>
           {done
-            ? (installState?.message?.trim() || '完整网络采集通道已就绪，进入卫戍协议即可自动记录禁选、四人态势与首领伤害。')
+            ? '实际使用的采集通道可在「查看诊断」中确认。'
             : (installState?.message?.trim()
-                || <>默认安装高兼容版 Npcap 1.80。官方驱动固定安装在系统盘，约占 3 MB，无法更改路径。安装前可用内置通道记录基础结算，装好后自动切换，可获取开局 Ban 同步、4 人昵称与全队 Boss 伤害。
+                || <>默认安装高兼容版 Npcap 1.80。官方驱动固定安装在系统盘，约占 3 MB，无法更改路径。安装前可用内置通道记录基础结算，安装后会尝试使用驱动通道，补全开局 Ban、4 人昵称与全队 Boss 伤害。
                   {api.openNpcapPage && (api.installNpcapLocal
                     ? '内置下载受限时，可点「浏览器下 1.80」，再选「本地安装包」。'
                     : '内置下载受限时，可从官网下载 1.80，手动安装后重新检测。')}</>)}

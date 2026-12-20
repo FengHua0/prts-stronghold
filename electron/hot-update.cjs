@@ -317,21 +317,32 @@ function validSlot(entry, ...options) {
   }
 }
 
-function resolveActiveUiRoot({ userDataDir, builtinDistDir, productId, nativeVersion }) {
+function resolveActiveUiRoot({ userDataDir, builtinDistDir, productId, nativeVersion, logStartup }) {
   const stateFile = path.join(userDataDir, 'hot-update', 'state.json');
   const slotsDir = path.join(userDataDir, 'hot-update', 'slots');
   const { builtinBuildId, builtinMinUiVersion } = readBuiltinMeta(builtinDistDir, nativeVersion);
   const state = readJsonObject(stateFile) || {};
   let changed = false;
   let rolledBack = false;
+  const builtin = { uiRoot: builtinDistDir, activeKind: 'builtin', uiVersion: nativeVersion, rolledBack: false };
+  // A patch may only boot when its attempt was recorded. Never remove a locked
+  // state file or retry it in the background. The next launch can try again.
+  function commit(selection) {
+    try {
+      writeJson(stateFile, state);
+      return selection;
+    } catch (error) {
+      logStartup?.('hot-update-startup-write-failed', error);
+      return { ...builtin, stateWriteFailed: true };
+    }
+  }
   const verify = entry => validSlot(entry, slotsDir, productId, nativeVersion, builtinBuildId, builtinMinUiVersion);
   if (state.pendingUi) {
     const failures = safeFailureCount(state.pendingUi);
     const pendingRoot = failures < PENDING_STARTUP_FAILURE_LIMIT && verify(state.pendingUi);
     if (pendingRoot) {
       state.pendingUi.failures = failures + 1;
-      writeJson(stateFile, state);
-      return { uiRoot: pendingRoot, activeKind: 'pending', uiVersion: state.pendingUi.version, rolledBack: false };
+      return commit({ uiRoot: pendingRoot, activeKind: 'pending', uiVersion: state.pendingUi.version, rolledBack: false });
     }
     delete state.pendingUi;
     changed = true;
@@ -346,8 +357,7 @@ function resolveActiveUiRoot({ userDataDir, builtinDistDir, productId, nativeVer
     const stableRoot = !exhausted && verify(state.activeUi);
     if (stableRoot) {
       state.activeUi.failures = activeFailures + 1;
-      writeJson(stateFile, state);
-      return { uiRoot: stableRoot, activeKind: 'stable', uiVersion: state.activeUi.version, rolledBack };
+      return commit({ uiRoot: stableRoot, activeKind: 'stable', uiVersion: state.activeUi.version, rolledBack });
     }
     delete state.activeUi;
     changed = true;
@@ -356,8 +366,7 @@ function resolveActiveUiRoot({ userDataDir, builtinDistDir, productId, nativeVer
       state.activeUi = { ...state.previousUi, status: 'stable', failures: 1 };
       delete state.previousUi;
       state.lastRollbackReason = exhausted ? 'active-startup-failure-limit' : 'active-slot-invalid';
-      writeJson(stateFile, state);
-      return { uiRoot: previousRoot, activeKind: 'stable', uiVersion: state.activeUi.version, rolledBack: true };
+      return commit({ uiRoot: previousRoot, activeKind: 'stable', uiVersion: state.activeUi.version, rolledBack: true });
     }
     delete state.previousUi;
     if (exhausted) {
@@ -365,8 +374,7 @@ function resolveActiveUiRoot({ userDataDir, builtinDistDir, productId, nativeVer
       rolledBack = true;
     }
   }
-  if (changed) writeJson(stateFile, state);
-  return { uiRoot: builtinDistDir, activeKind: 'builtin', uiVersion: nativeVersion, rolledBack };
+  return changed ? commit({ ...builtin, rolledBack }) : builtin;
 }
 
 function isProxyOrRefusedError(error) {
@@ -447,10 +455,15 @@ function createHotUpdateManager({
   const stateFile = path.join(root, 'state.json');
   const slotsDir = path.join(root, 'slots');
   const dataDir = path.join(root, 'data');
-  const selection = { userDataDir, builtinDistDir, productId: product.id, nativeVersion };
+  const selection = { userDataDir, builtinDistDir, productId: product.id, nativeVersion, logStartup };
   const { builtinBuildId, builtinMinUiVersion } = readBuiltinMeta(builtinDistDir, nativeVersion);
   let current = resolveActiveUiRoot(selection);
-  let state = readJsonObject(stateFile) || {};
+  function readStartupState() {
+    const saved = readJsonObject(stateFile) || {};
+    // Do not advertise "restart to apply" for a slot we could not select.
+    return current.stateWriteFailed ? { activeData: saved.activeData } : saved;
+  }
+  let state = readStartupState();
   let stableConfirmed = false;
   if (current.rolledBack) {
     logStartup('hot-update-startup-rollback', {
@@ -513,6 +526,7 @@ function createHotUpdateManager({
   function getPublicState() {
     return {
       nativeVersion, uiVersion: current.uiVersion, activeKind: current.activeKind, ...update,
+      ...(current.stateWriteFailed ? { status: 'error', error: '无法保存更新状态，已使用内置界面。请检查数据目录权限和磁盘空间后重启。' } : {}),
       ...(builtinBuildId ? { builtinBuildId } : {}),
       mirrorchyan: mirrorChyan.snapshot(),
       lastRollbackReason: state.lastRollbackReason ?? null,
@@ -842,6 +856,7 @@ function createHotUpdateManager({
   }
 
   function run(status, operation) {
+    if (current.stateWriteFailed) return Promise.resolve(getPublicState());
     if (inFlight || lifetime.signal.aborted) return inFlight || Promise.resolve(getPublicState());
     update.status = status;
     update.error = null;
@@ -1005,7 +1020,7 @@ function createHotUpdateManager({
     const { pendingUi, ...rest } = state;
     save({ ...rest, lastRollbackReason: reason });
     current = resolveActiveUiRoot(selection);
-    state = readJsonObject(stateFile) || {};
+    state = readStartupState();
     cachedPreviousUiKey = null;
     stableConfirmed = false;
     update.status = update.availableUi || update.nativeUpdate ? 'available' : 'idle';
@@ -1104,6 +1119,7 @@ function createHotUpdateManager({
   }
 
   function rollbackToBuiltin() {
+    if (current.stateWriteFailed) return getPublicState();
     const { pendingUi, activeUi, previousUi, ...rest } = state;
     save({ ...rest, lastRollbackReason: 'manual-rollback' });
     clearTimeout(watchdog);

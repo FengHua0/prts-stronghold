@@ -120,7 +120,7 @@ const SHORT_STATUS: Record<ReportStatus, string> = {
   starting: '启动中',
   waiting: '待游戏',
   connecting: '待进局',
-  listening: '记录中',
+  listening: '待开局',
   permission: '需管理员',
   paused: '已暂停',
   unavailable: '不可用',
@@ -289,6 +289,7 @@ export default function TelemetryApp({
   const [restarting, setRestarting] = useState(false);
   const [clientSource, setClientSource] = useState<ClientSource>('none');
   const [mumuPlacement, setMumuPlacement] = useState<'outside-right' | 'inside-right' | 'screen-right' | null>(null);
+  const [captureTransport, setCaptureTransport] = useState<ReportFeed['captureTransport']>();
   const [npcapInstalled, setNpcapInstalled] = useState<boolean | undefined>(undefined);
   const [npcapInstall, setNpcapInstall] = useState<NpcapInstallState | undefined>(undefined);
   const [perspective, setPerspective] = useState<{ key: string; seat: ReportSeat } | null>(null);
@@ -354,6 +355,7 @@ export default function TelemetryApp({
     let latestRun: number | undefined;
     const accept = (feed: ReportFeed) => {
       setStatus(feed.status);
+      setCaptureTransport(feed.captureTransport);
       setReportEnded(Boolean(feed.reportEnded));
       setFeedSession(feed.overlaySession);
       setFailureReason(feed.failureReason ?? '');
@@ -600,9 +602,10 @@ export default function TelemetryApp({
   const isEmulator = isEmulatorClientSource(clientSource);
   const emulatorLabel = emulatorShortLabel(clientSource);
 
+  const showMissingDriver = npcapInstalled === false && !restarting && (status === 'waiting' || status === 'connecting');
   const statusTone = replay
     ? 'replay'
-    : npcapInstalled === false || restarting
+    : showMissingDriver || restarting
       ? 'warn'
       : liveView
         ? 'live'
@@ -646,7 +649,7 @@ export default function TelemetryApp({
   const hasDenseTools = hasMumuTools || (showHotUpdateBtn && showUnlockHudBtn);
   const statusText = replay
     ? '回放'
-    : npcapInstalled === false
+    : showMissingDriver
       ? '未装 Npcap'
       : restarting
         ? '自动重连中…'
@@ -1192,6 +1195,7 @@ export default function TelemetryApp({
                     live={liveView}
                     status={status}
                     npcapInstalled={npcapInstalled}
+                    captureTransport={captureTransport}
                     history={records.history}
                     onSelectRecord={openRecord}
                     onSelectSeat={s => setPerspective({ key, seat: s })}

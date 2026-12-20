@@ -331,7 +331,7 @@ function installBattleReports({
   let diagnostics;
   let details;
   let bossDetails, unknownDetails, bondDetails, lastBossSummary;
-  let backend, traffic;
+  let traffic;
   let installingNpcap = false;
   let disposed = false;
 
@@ -453,13 +453,13 @@ function installBattleReports({
     return state;
   }
 
-  function hotSwitchToNpcap(message, shouldResume = state.status !== 'paused') {
+  function hotSwitchToNpcap(message = '已检测到 Npcap 驱动。', shouldResume = state.status !== 'paused') {
     const installed = checkNpcap();
     if (!installed) return publish({ npcapInstalled: false });
     stop();
     publish({
       npcapInstalled: true,
-      npcapInstall: { status: 'installed', message: message || 'Npcap 已安装，已自动切换至驱动采集通道。' },
+      npcapInstall: { status: 'installed', message },
     });
     if (shouldResume) start(false);
     return state;
@@ -467,7 +467,7 @@ function installBattleReports({
 
   const onWindowFocus = () => {
     if (!disposed && !installingNpcap && !state.npcapInstalled && checkNpcap()) {
-      hotSwitchToNpcap('检测到 Npcap 已就绪，已自动切换至驱动采集通道。');
+      hotSwitchToNpcap();
     }
   };
   mainWindow.on('focus', onWindowFocus);
@@ -489,11 +489,11 @@ function installBattleReports({
       try { previous.stdin.destroy(); } catch {}
       try { previous.kill(); } catch {}
     }
-    if (state.clientSource !== 'none' || state.mumuWindow !== null) {
+    if (state.clientSource !== 'none' || state.mumuWindow !== null || state.captureTransport) {
       if (disposed) {
-        state = { ...state, clientSource: 'none', mumuWindow: null, restarting: false };
+        state = { ...state, clientSource: 'none', mumuWindow: null, captureTransport: undefined, restarting: false };
       } else {
-        publish({ clientSource: 'none', mumuWindow: null, restarting: false });
+        publish({ clientSource: 'none', mumuWindow: null, captureTransport: undefined, restarting: false });
       }
     }
   }
@@ -591,7 +591,7 @@ function installBattleReports({
     bossDetails = lastBossSummary = undefined;
     unknownDetails = undefined;
     bondDetails = undefined;
-    backend = traffic = undefined;
+    traffic = undefined;
     lastStderrErrors = [];
     const childRun = ++run;
     let pending = '';
@@ -667,7 +667,12 @@ function installBattleReports({
       else if (UNKNOWN_DETAILS.test(line)) unknownDetails = parseUnknownDetails(line);
       else if (BOND_DETAILS.test(line)) bondDetails = parseBondDetails(line);
       else if (/^PRTS_REPORT_BYTES(?: [0-9]{1,16}){2}$/.test(line)) traffic = line.split(' ').slice(1).map(Number);
-      else if (/^PRTS_CAPTURE_SOURCE (winsock|npcap|mixed)$/.test(line)) backend = line.split(' ')[1];
+      else if (/^PRTS_CAPTURE_SOURCE (winsock|npcap|mixed|none)$/.test(line)) {
+        // 驱动文件只说明装过。仅在当前采集进程报告实际通道变更时通知界面。
+        const value = line.split(' ')[1];
+        const captureTransport = value === 'none' ? undefined : value;
+        if (state.captureTransport !== captureTransport) publish({ captureTransport });
+      }
       else if (line && line.trim() && !line.startsWith('PRTS_')) {
         lastStderrErrors.push(line.trim().slice(0, 140));
         if (lastStderrErrors.length > 6) lastStderrErrors.shift();
@@ -822,12 +827,13 @@ function installBattleReports({
       }
     }
     detail += `\n游戏客户端：${CLIENT_SOURCE_LABELS[state.clientSource] || CLIENT_SOURCE_LABELS.none}`;
+    const backend = state.captureTransport;
     if (backend) detail += `\n采集通道：${{ winsock: 'Windows 内置', npcap: 'Npcap', mixed: 'Npcap / Windows 内置' }[backend]}`;
     if (traffic) detail += `\n游戏连接字节：下行 ${traffic[0]} / 上行 ${traffic[1]}`;
     if (details && !details[0] && !details[1] && (details[3] || details[4])) {
       detail += '\n目前只取得客户端上行结算，尚未收到服务端下行场景。';
       if (backend === 'winsock') {
-        detail += '\n提示：当前使用 Windows 内置通道，系统防火墙可能拦截入站游戏包导致缺失场景、队友昵称与 Boss 结算；安装 Npcap 后以管理员重启本应用将自动切换驱动通道。';
+        detail += '\n提示：当前使用 Windows 内置通道，系统防火墙可能拦截入站游戏包导致缺失场景、队友昵称与 Boss 结算；可检查 Npcap 安装情况和管理员权限，重新启动采集后在此确认实际通道。';
       }
     }
     if (details && !details[0] && !details[1] && diagnostics?.[0] > 0 && traffic?.[0] === diagnostics[0])
@@ -867,7 +873,7 @@ function installBattleReports({
   mainWindow.webContents.on('before-input-event', onBeforeInputEvent);
   async function installNpcap(local, preferCompat180 = true) {
     if (installingNpcap) return state;
-    if (checkNpcap()) return hotSwitchToNpcap('Npcap 已安装，已切换至驱动采集通道。');
+    if (checkNpcap()) return hotSwitchToNpcap();
     installingNpcap = true;
     let shouldResumeWorker = false;
     let installSucceeded = false;
@@ -893,7 +899,7 @@ function installBattleReports({
       if (result?.installed) {
         installSucceeded = true;
         return hotSwitchToNpcap(
-          `Npcap ${result.version ? `v${result.version} ` : ''}安装完成，已自动切换至驱动采集通道（无需重启软件）。`,
+          `Npcap ${result.version ? `v${result.version} ` : ''}安装完成。`,
           shouldResumeWorker && state.status !== 'paused',
         );
       }
@@ -925,7 +931,7 @@ function installBattleReports({
   const handlers = {
     'battle-reports-get': () => {
       if (!state.npcapInstalled && checkNpcap()) {
-        return hotSwitchToNpcap('检测到 Npcap 已就绪，已自动切换至驱动采集通道。');
+        return hotSwitchToNpcap();
       }
       return state;
     },
@@ -942,7 +948,7 @@ function installBattleReports({
     'battle-reports-install-npcap': (options) => installNpcap(false, options?.preferCompat180 !== false),
     'battle-reports-install-npcap-local': () => installNpcap(true),
     'battle-reports-recheck-npcap': () => {
-      if (checkNpcap()) return hotSwitchToNpcap('检测到 Npcap 已安装，已自动切换至驱动采集通道。');
+      if (checkNpcap()) return hotSwitchToNpcap();
       return publish({
         npcapInstalled: false,
         npcapInstall: { status: 'idle', message: '尚未检测到 Npcap（wpcap.dll）。' },

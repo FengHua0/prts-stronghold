@@ -17,7 +17,7 @@ import { isSoloStageMode } from './combatTelemetry';
 import { isCombatRound, summarizeBattleReport, type ReportSummary } from './battleReportExport';
 import type { WorkshopLineup } from './lineupWorkshopModel';
 import { hasCloneableSeat, WorkshopCloneFromReportModal } from './WorkshopCloneFromReportModal';
-import { recordStorageId, reportWithPlayerNames, setReportPlayerNames, setReportSelfSeat, updateLiveReport, type BattleReportsBridge, type NpcapInstallState, type ReportFeed,
+import { captureChannel, recordStorageId, reportWithPlayerNames, setReportPlayerNames, setReportSelfSeat, updateLiveReport, type BattleReportsBridge, type NpcapInstallState, type ReportFeed,
   type ReportRecords, type ReportSeat, type ReportStatus } from './battleReports';
 import { CareerArchiveView } from './CareerArchiveView';
 import { useCareerLedger } from './useCareerLedger';
@@ -108,6 +108,7 @@ function BattleReportsViewInner({
     status: ReportStatus;
     reportEnded?: boolean;
     npcapInstalled?: boolean;
+    captureTransport?: ReportFeed['captureTransport'];
     npcapInstall?: NpcapInstallState;
     failureReason?: string;
     restarting?: boolean;
@@ -135,6 +136,7 @@ function BattleReportsViewInner({
   const [localEnded, setLocalEnded] = useState(false);
   const [localFailureReason, setLocalFailureReason] = useState('');
   const [localRestarting, setLocalRestarting] = useState(false);
+  const [localTransport, setLocalTransport] = useState<ReportFeed['captureTransport']>();
   const [localNpcapInstalled, setLocalNpcapInstalled] = useState<boolean | undefined>(undefined);
   const [localNpcapInstall, setLocalNpcapInstall] = useState<NpcapInstallState | undefined>(undefined);
   const [localPerspective, setLocalPerspective] = useState<{ key: string; seat: ReportSeat } | null>(null);
@@ -172,6 +174,7 @@ function BattleReportsViewInner({
   const restarting = shared ? Boolean(shared.restarting) : localRestarting;
   const npcapInstalled = shared ? shared.npcapInstalled : localNpcapInstalled;
   const npcapInstall = shared ? shared.npcapInstall : localNpcapInstall;
+  const channel = captureChannel(status, npcapInstalled, shared ? shared.captureTransport : localTransport);
 
   useEffect(() => {
     if (shared) return;
@@ -181,6 +184,7 @@ function BattleReportsViewInner({
     let latestRun: number | undefined;
     const accept = (feed: ReportFeed) => {
       setLocalStatus(feed.status);
+      setLocalTransport(feed.captureTransport);
       setLocalEnded(Boolean(feed.reportEnded));
       setLocalFailureReason(feed.failureReason ?? '');
       setLocalRestarting(Boolean(feed.restarting));
@@ -429,7 +433,7 @@ function BattleReportsViewInner({
                   <span className="d-report-standby-title">
                     <b className="d-prts-slash">//</b>
                     <Radio size={14} />
-                    <span>实时战报已待命 · {shortStatus[status]}</span>
+                    <span>实时战报 · {shortStatus[status]}</span>
                   </span>
                   <small>{STATUS[status]}</small>
                 </header>
@@ -439,21 +443,18 @@ function BattleReportsViewInner({
                     <div>
                       <strong>1. 进局自动开记</strong>
                       <p>
-                        {status === 'connecting' || status === 'listening'
-                          ? '已检测到游戏连接，进入卫戍协议对局后自动同步四席漏兜、出怪预告与 Boss 伤害。'
-                          : '保持本工具开启并启动电脑版明日方舟（或受支持模拟器），进入卫戍协议即可自动记录，无需手动按键。'}
+                        {status === 'listening'
+                          ? '已连接游戏，进入卫戍协议对局后自动同步四席漏兜、出怪预告与 Boss 伤害。'
+                          : status === 'waiting' ? '启动电脑版明日方舟或受支持的模拟器，进入卫戍协议即可自动记录。'
+                            : STATUS[status]}
                       </p>
                     </div>
                   </div>
-                  <div className="d-report-standby-item" data-state={npcapInstalled === false ? 'warn' : 'ok'}>
+                  <div className="d-report-standby-item" data-state={channel.tone}>
                     <ShieldCheck size={15} />
                     <div>
                       <strong>2. 采集通道状态</strong>
-                      <p>
-                        {npcapInstalled === false
-                          ? '未检测到 Npcap 驱动，建议点击上方引导一键安装以同步完整队友昵称、牌库与 Boss 结算。'
-                          : '纯网络抓包零注入安全模式已就绪，自动解析当局共享牌池余量、盟约状态与全队伤害数据。'}
-                      </p>
+                      <p>{channel.detail}</p>
                     </div>
                   </div>
                   <div className="d-report-standby-item" data-state="ok">

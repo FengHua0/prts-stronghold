@@ -47,7 +47,7 @@ import { normalizeOperatorName } from './covenantBonds';
 import { EquipIcon } from './EquipIcon';
 import { useDesktopTheme } from './desktopTheme';
 import { getThemeChartPalette, resolveSeatChartColor } from './prtsChartKit';
-import type { ReportRecord, ReportSeat, ReportStatus } from './battleReports';
+import { captureChannel, type ReportFeed, type ReportRecord, type ReportSeat, type ReportStatus } from './battleReports';
 import { ShopTargetInlineBar } from './ShopTargetModal';
 import {
   collectBoardTrackableOperators,
@@ -89,6 +89,7 @@ export function LiteCockpitView({
   live,
   status,
   npcapInstalled,
+  captureTransport,
   history,
   onSelectRecord,
   onSelectSeat,
@@ -102,6 +103,7 @@ export function LiteCockpitView({
   live: boolean;
   status: ReportStatus;
   npcapInstalled?: boolean;
+  captureTransport?: ReportFeed['captureTransport'];
   history: ReportRecord[];
   onSelectRecord(key: string | null): void;
   onSelectSeat(seat: ReportSeat): void;
@@ -291,39 +293,43 @@ export function LiteCockpitView({
 
   // Standby / Pre-match Panel
   if (!report) {
-    const adminOk = status !== 'permission';
-    const npcapOk = npcapInstalled !== false;
-    const gameOk = status === 'listening' || status === 'connecting';
+    const channel = captureChannel(status, npcapInstalled, captureTransport);
+    const adminOk = status === 'waiting' || status === 'connecting' || status === 'listening';
+    const gameOk = status === 'listening';
+    const gameText = gameOk ? '已连接游戏，进入卫戍协议后自动记录'
+      : status === 'connecting' ? '已检测到游戏，正在等待连接'
+        : status === 'waiting' ? '启动游戏后自动连接'
+          : status === 'paused' ? '恢复采集后重新检测' : '等待采集组件确认连接';
     return (
       <section className="lite-standby" aria-label="等待对局">
         <div className="lite-standby-col">
           <div className="lite-card lite-standby-status">
             <header className="lite-card-head">
               <span><b className="lite-slash">//</b>运行环境</span>
-              <small>{status === 'listening' ? '就绪' : '待机'}</small>
+              <small>{gameOk ? '已连接' : status === 'paused' ? '已暂停' : '待机'}</small>
             </header>
             <div className="lite-checks">
-              <div className="lite-check-row" data-state={adminOk ? 'ok' : 'error'}>
+              <div className="lite-check-row" data-state={adminOk ? 'ok' : status === 'permission' ? 'error' : 'pending'}>
                 <ShieldCheck size={15} />
                 <div>
                   <strong>管理员权限</strong>
-                  <span>{adminOk ? '已获取' : '请以管理员身份重新打开'}</span>
+                  <span>{adminOk ? '已通过采集权限检查' : status === 'permission' ? '请以管理员身份重新打开' : '等待采集组件确认权限'}</span>
                 </div>
-                <em>{adminOk ? '正常' : '未获取'}</em>
+                <em>{adminOk ? '正常' : status === 'permission' ? '未获取' : '待确认'}</em>
               </div>
-              <div className="lite-check-row" data-state={npcapOk ? 'ok' : 'warn'}>
+              <div className="lite-check-row" data-state={channel.tone}>
                 <Radio size={15} />
                 <div>
-                  <strong>Npcap 驱动</strong>
-                  <span>{npcapOk ? '已安装，可正常读取对局数据' : '未检测到，点上方按钮一键安装'}</span>
+                  <strong>采集通道</strong>
+                  <span>{channel.detail}</span>
                 </div>
-                <em>{npcapOk ? '正常' : '未安装'}</em>
+                <em>{channel.label}</em>
               </div>
               <div className="lite-check-row" data-state={gameOk ? 'ok' : 'pending'}>
                 <Activity size={15} />
                 <div>
                   <strong>游戏连接</strong>
-                  <span>{status === 'connecting' ? '已检测到游戏，进入卫戍协议后自动开始记录' : '打开电脑版明日方舟，进入卫戍协议即可自动记录'}</span>
+                  <span>{gameText}</span>
                 </div>
                 <em>{gameOk ? '已连接' : '等待中'}</em>
               </div>

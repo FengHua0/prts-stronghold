@@ -13,7 +13,7 @@ import { demoReport } from './demo/battleReportFixture';
 import { BattleReportRoster } from './BattleReportRoster';
 import { defaultBossRound, detectWorkerCatalogOrigin, groupForecastWaves, hasBossDamage, ownLeakKinds, ownLeakPower, ownRoundLeaks, readBattleReport, repairReportDiyOperators, reportProgress, resolvePreviewRound,
   roundMetrics, visibleSpawnRows, type BattleReport, type ReportRoundFilter } from './battleReportData';
-import { isArchivedBattleReport, reportWithPlayerNames, setReportPlayerNames, setReportSelfSeat, updateLiveReport } from './battleReports';
+import { captureChannel, isArchivedBattleReport, reportWithPlayerNames, setReportPlayerNames, setReportSelfSeat, updateLiveReport } from './battleReports';
 import { BOND_ID_TO_COVENANT, mapBannedBondsToCovenants } from './covenantBonds';
 import { ALL_CORE_COVENANT_NAMES, ALL_SUB_COVENANT_NAMES } from '../data/strongholdData';
 import portraits from './enemyPortraits.json';
@@ -714,7 +714,7 @@ test('spawn preview defaults to merged summary for multi-round views and shows p
   assert.match(single, /第 1 批.*宿主士兵.*×5.*第 2 批.*宿主士兵.*×5/);
 });
 
-test('round matrix shows match strip, missing round gaps, inferred skipped-assist outcome and Npcap Boss hint', () => {
+test('round matrix shows match strip, missing rounds, skipped assists and a platform-neutral settlement hint only after the boss', () => {
   const data = report(1, 0, {
     3: { self_leaks: 0, assists_status: 'reported', uncovered_status: 'reported' },
     5: { self_leaks: 1, assists_status: 'reported', assist_pairs: [{ killer: 2, owner: 4, count: 1 }], uncovered_status: 'reported' },
@@ -738,13 +738,15 @@ test('round matrix shows match strip, missing round gaps, inferred skipped-assis
     report: data, number: 14, onRound: () => {}, onPreview: () => {}, reference: null,
   }));
   assert.match(bossPreHtml, /当前对局进行至 R9/);
-  assert.doesNotMatch(bossPreHtml, /Npcap/);
+  assert.doesNotMatch(bossPreHtml, /Npcap|暂未收到房间结算数据/);
 
   const r14Data = report(1, 0, { 14: { phase: 'boss' } }, 4);
   const bossHtml = renderToStaticMarkup(createElement(BossDamage, {
     report: r14Data, number: 14, onRound: () => {}, onPreview: () => {}, reference: null,
   }));
-  assert.match(bossHtml, /Npcap/);
+  assert.match(bossHtml, /暂未收到房间结算数据（仅实时统计）/);
+  assert.match(bossHtml, /下一局开始前确认采集已开启/);
+  assert.doesNotMatch(bossHtml, /Npcap|自动切换驱动/);
 });
 
 test('all 26 V3_1 bond IDs map cleanly to covenant names and defeated Boss rounds render badges', () => {
@@ -801,7 +803,8 @@ test('all 26 V3_1 bond IDs map cleanly to covenant names and defeated Boss round
   const doneHtml = renderToStaticMarkup(createElement(NpcapSetupBanner, {
     api: mockApi, npcapInstalled: true, installState: { status: 'installed', message: '已自动切换至驱动采集通道' },
   }));
-  assert.match(doneHtml, /Npcap 驱动通道已就绪/);
+  assert.match(doneHtml, /已检测到 Npcap 驱动/);
+  assert.doesNotMatch(doneHtml, /已就绪|已自动切换/);
   assert.doesNotMatch(doneHtml, /一键安装 Npcap/);
 });
 
@@ -970,6 +973,7 @@ test('BossDamage displays Npcap downlink hint when only uplink boss damage is pr
   }));
   assert.match(uplinkHtml, /d-report-npcap-hint/);
   assert.match(uplinkHtml, /暂未收到房间结算数据（仅实时统计）/);
+  assert.doesNotMatch(uplinkHtml, /Npcap|自动切换驱动/);
 
   const normalReport = readBattleReport({
     capture: { match: 9, round: 14, self: 1 },
@@ -3248,4 +3252,18 @@ test('legacy 10/10/1 and cold restart after deletion retain monotonic local numb
     if (prior) Object.defineProperty(globalThis, 'localStorage', prior);
     else Reflect.deleteProperty(globalThis, 'localStorage');
   }
+});
+
+test('采集通道由组件回报，安装标记和旧通道都不能掩盖暂停或失败', () => {
+  for (const status of ['permission', 'failed', 'unavailable', 'paused', 'incompatible', 'starting', 'waiting'] as const) {
+    for (const installed of [false, true, undefined]) {
+      const channel = captureChannel(status, installed, 'npcap');
+      assert.notEqual(channel.tone, 'ok');
+      assert.doesNotMatch(channel.detail, /正在使用|已就绪|已自动切换/);
+    }
+  }
+  assert.equal(captureChannel('listening', true).label, '待确认');
+  assert.equal(captureChannel('listening', true, 'winsock').label, '内置');
+  assert.equal(captureChannel('listening', false, 'npcap').label, '驱动');
+  assert.equal(captureChannel('connecting', true, 'mixed').label, '混合');
 });

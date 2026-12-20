@@ -1711,7 +1711,7 @@ html:not(.prts-hud-transparent, .prts-hud-safe-gpu) .d-guide.has-shop-bar,
   padding: 12px 16px 14px;
   min-height: 0;
   flex: 1 1 auto;
-  overflow: hidden;
+  overflow-y: auto;
 }
 
 /* Row 1: Quick Actions */
@@ -2239,7 +2239,8 @@ html:not(.prts-hud-transparent, .prts-hud-safe-gpu) .d-guide.has-shop-bar,
 
 .st-catalog-scroll {
   flex: 1 1 auto;
-  min-height: 180px;
+  /* 小窗大字时给目录保留一整行，额外的筛选项可随弹窗内容滚动。 */
+  min-height: 96px;
   overflow-y: auto;
   padding: 2px 4px 4px 2px;
 }
@@ -2773,6 +2774,12 @@ html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .st-ca
   .st-pill-list {
     max-height: 108px;
   }
+}
+
+@media (max-height: 620px) {
+  .st-modal-body { gap: 6px; }
+  .st-active-panel { gap: 4px; padding-block: 6px; }
+  .st-active-empty { padding-block: 0; }
 }
 
 @media (max-width: 720px) {

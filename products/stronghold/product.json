@@ -65,7 +65,7 @@
   },
   "android": {
     "package": "com.prts.stronghold.mobile",
-    "versionCode": 36,
+    "versionCode": 37,
     "versionName": "2.0.1",
     "icon": "@mipmap/ic_prts",
     "roundIcon": "@mipmap/ic_prts",

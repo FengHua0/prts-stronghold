@@ -780,3 +780,23 @@ test('NSIS old-version switch verifies Win32 process exit (never aborts on trans
   const safeRetryIdx = runAppMatch[0].indexOf('StrCpy $prtsRetriedSafe "1"');
   assert.ok(switchCheckIdx > 0 && switchCheckIdx < safeRetryIdx, 'PrtsRunApp must check PrtsIsSwitchingNow before safe-GPU auto-retry');
 });
+
+test('old WebView can load indexed catalogs before the entry module, without replacing native methods', () => {
+  const vm = require('node:vm');
+  const startup = fs.readFileSync(path.join(__dirname, '../public/js/startup.js'), 'utf8');
+  const card = {};
+  const env = vm.createContext({
+    URLSearchParams, location: { search: '?mobile=1' }, window: {},
+    document: { documentElement: { dataset: {} }, querySelector: () => card, addEventListener: (_, fn) => fn() },
+  });
+  const run = code => vm.runInContext(code, env);
+  run('const originalAt = Array.prototype.at, originalOwn = Object.hasOwn;');
+  run(startup);
+  assert.ok(run('Array.prototype.at === originalAt && Object.hasOwn === originalOwn'));
+  run('delete Array.prototype.at; delete Object.hasOwn; delete String.prototype.replaceAll;');
+  run(startup);
+  assert.ok(run('Object.hasOwn({value: 0}, "value") && !Object.hasOwn({}, "toString") && !Object.hasOwn(Object.create(null), "x")'));
+  assert.ok(run('[1, 2].at(-1) === 2 && [1, 2].at(0.9) === 1 && [].at(-1) === undefined && [1].at(-2) === undefined'));
+  assert.equal(run('Object.prototype.propertyIsEnumerable.call(Array.prototype, "at")'), false);
+  assert.match(card.textContent, /WebView/);
+});

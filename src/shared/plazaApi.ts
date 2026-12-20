@@ -1,3 +1,4 @@
+import { clonePlainData } from './clonePlainData';
 // 青逝痕 Tenkinoko 制作
 import { validLineup, type WorkshopLineup } from './lineupSchema';
 import { formatPlazaNetworkError } from './networkErrorFormat';
@@ -530,7 +531,7 @@ export async function resolveCloudShareCode(code: string, signal?: AbortSignal):
   const key = code.trim().toUpperCase().replace(/^PRTS#/, '');
   if (!/^[A-Z0-9]{6,16}$/.test(key)) throw new Error('阵容短分享码格式无效');
   const cached = resolvedShareCodes.get(key);
-  if (cached) return structuredClone(cached);
+  if (cached) return clonePlainData(cached);
   const data = await requestJson<ResolvedShareCode & { createdAt: string }>(`/v1/share-codes/${key}`, { signal });
   const lineup = { ...data.lineup, id: 'share-' + key, updatedAt: data.createdAt };
   if (!data.ok || data.code !== key || data.shortCode !== 'PRTS#' + key || !validLineup(lineup)) {
@@ -538,7 +539,7 @@ export async function resolveCloudShareCode(code: string, signal?: AbortSignal):
   }
   const result = { ok: true as const, code: key, shortCode: data.shortCode, lineup };
   resolvedShareCodes.set(key, result);
-  return structuredClone(result);
+  return clonePlainData(result);
 }
 
 export async function sendEmailCode(

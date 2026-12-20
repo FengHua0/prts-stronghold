@@ -2472,6 +2472,61 @@ test('manualScan discards stale resolved or rejected OCR results when reset() ru
   }
 });
 
+test('reset accepts an immediate new window or clipboard scan and a late OCR cannot unlock or replace it', async () => {
+  const std = buildStandardScreen(new Set(['炎', '精准']));
+  const image = {
+    isEmpty: () => false, getSize: () => ({ width: std.width, height: std.height }),
+    toBitmap: () => std.bgra, toPNG: () => Buffer.from('synthetic window'),
+  };
+  for (const mode of ['window', 'clipboard']) {
+    const handlers = new Map(), jobs = [], events = [];
+    let stops = 0, reads = 0;
+    const sender = { mainFrame: { url: 'prts://app/' }, send: (_, s) => events.push(s) };
+    const call = name => handlers.get('covenant-ocr-' + name)({ sender, senderFrame: sender.mainFrame });
+    const ocr = installCovenantOcr({
+      mainWindow: { webContents: sender, isDestroyed: () => false },
+      ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), removeHandler: ch => handlers.delete(ch) },
+      getGameWindowState: () => ({ detected: true, sourceKey: '1/1/50', foreground: true, minimized: false }),
+      captureGameFrame: async ({ sourceKey }) => ({ isWindow: true, sourceKey, image, bgra: std.bgra }),
+      cancelGameFrame() {}, clipboard: { readImage: () => { reads++; return image; } },
+      getActiveUiDir: () => null, globalShortcut: null, warmupMs: 0, autoPollMs: 60_000,
+      ocrRunner: {
+        recognizePng: () => new Promise(resolve => jobs.push(resolve)),
+        // Simulate an already-dispatched result arriving after stop().
+        stop: () => { stops++; },
+      },
+    });
+    try {
+      const old = call('window');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(jobs.length, 1);
+      const cleared = call('reset');
+      assert.equal(cleared.status, 'idle');
+      const next = call(mode);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(jobs.length, 2);
+      assert.equal(stops, 1);
+      const current = call('get');
+      assert.ok(current.requestSeq > cleared.requestSeq);
+      assert.equal(current.status, 'scanning');
+      const count = events.length;
+      jobs[0]({ lines: [] });
+      await old;
+      assert.equal(events.length, count);
+      assert.equal((await call('clipboard')).id, current.id);
+      assert.equal(reads, mode === 'clipboard' ? 1 : 0);
+      assert.equal(jobs.length, 2);
+      jobs[1]({ lines: std.lines });
+      const accepted = await next;
+      assert.equal(accepted.id, current.id);
+      assert.equal(accepted.status, 'ready');
+      assert.deepEqual(accepted.bannedCovenants, ['炎', '精准']);
+      call('reset');
+      assert.equal(stops, 1, 'idle reset should not kill a warm worker');
+    } finally { ocr.dispose(); }
+  }
+});
+
 test('Solo sub-grid inference handles scrolled sub-only screens & split 2-row cores, and quick-mode 17/18 retries before marking banned', async () => {
   // 1a. Scrolled Solo sub-only screen (coreHits empty, 9 in subRow0 + 6 in subRow1, missing '精准' in subRow0) -> infers all 16 sub covenants!
   const scrolledSub = buildStandardScreen(new Set(['精准', '奇迹']), {

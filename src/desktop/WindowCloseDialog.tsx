@@ -61,7 +61,7 @@ export function WindowCloseDialog({ onPrefChanged }: WindowCloseDialogProps) {
             <span className="d-close-choice-icon"><Minimize2 size={18} /></span>
             <span className="d-close-choice-body">
               <strong>最小化到任务栏</strong>
-              <small>保持后台战报抓包、悬浮窗与电台运行，可随时从任务栏恢复</small>
+              <small>已开启的采集和悬浮窗会继续运行，可随时从任务栏恢复</small>
             </span>
           </button>
 

@@ -52,6 +52,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 /**
  * 免 Root 本机回环分流 VpnService：
@@ -492,21 +493,22 @@ public final class StrongholdVpnService extends VpnService {
             if (seenDns.add("223.5.5.5")) builder.addDnsServer("223.5.5.5");
             if (seenDns.add("119.29.29.29")) builder.addDnsServer("119.29.29.29");
 
-            List<String> matchedPackages = findInstalledArknights();
-            if (matchedPackages.isEmpty()) {
-                String msg = "未检测到已安装的明日方舟客户端（若已安装，请在系统权限中允许本应用读取应用列表）";
+            boolean allowed = addAllowedGames(findInstalledArknights(), pkg -> {
+                try {
+                    builder.addAllowedApplication(pkg);
+                    return true;
+                } catch (PackageManager.NameNotFoundException ignored) {
+                    return false;
+                }
+            });
+            if (!allowed) {
+                String msg = "未能添加明日方舟客户端，已停止本机抓包。请检查游戏安装状态和读取应用列表权限后重试";
                 BattleCaptureState.setStatus(false, "error", msg);
                 showToast(msg);
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
                 return;
             }
-            for (String pkg : matchedPackages) {
-                try {
-                    builder.addAllowedApplication(pkg);
-                } catch (PackageManager.NameNotFoundException ignored) {}
-            }
-
             if ((currentRun == null || !currentRun.open) && !forceTakeover && blockExternalVpn(this)) {
                 showToast(VPN_CONFLICT);
                 stopForeground(STOP_FOREGROUND_REMOVE);
@@ -548,6 +550,15 @@ public final class StrongholdVpnService extends VpnService {
             shutdownTunnel("启动本机抓包失败：" + error.getMessage(), "error", true, true);
             stopSelf();
         }
+    }
+
+    // 查询到的游戏可能在加入白名单前被卸载。必须有实际加入的包，且不能在首个成功后跳过其他渠道。
+    static boolean addAllowedGames(List<String> games, Predicate<String> tryAdd) {
+        boolean added = false;
+        for (String pkg : games) {
+            if (tryAdd.test(pkg)) added = true;
+        }
+        return added;
     }
 
     private List<String> findInstalledArknights() {

@@ -26,6 +26,7 @@ public final class VpnTransportTest {
     }
 
     public static void main(String[] args) throws Exception {
+        testGameAllowlist();
         testTunWait();
         TcpSession flow = session(20, null);
         java.util.List<TcpSession> flows = Arrays.asList(flow);
@@ -49,6 +50,20 @@ public final class VpnTransportTest {
         testStrongholdClosing();
         testDatagrams();
         System.out.println("PASS VpnTransportTest (" + checks + " checks)");
+    }
+
+    private static void testGameAllowlist() {
+        check(!addAllowedGames(java.util.Collections.emptyList(), pkg -> true), "no game must not start VPN");
+        java.util.List<String> games = Arrays.asList("first", "second");
+        check(!addAllowedGames(games, pkg -> false), "all games vanished before allowlist registration");
+        for (String installed : games) {
+            java.util.List<String> tried = new java.util.ArrayList<>();
+            check(addAllowedGames(games, pkg -> {
+                tried.add(pkg);
+                return installed.equals(pkg);
+            }), "one successful registration is sufficient");
+            check(tried.equals(games), "register every game even after one succeeds");
+        }
     }
 
     private static TcpSession gameSession(int port) throws Exception {

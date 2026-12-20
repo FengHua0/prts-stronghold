@@ -85,7 +85,9 @@ import {
   reportWithPlayerNames,
   subscribeHudAutoPassthrough,
   writeHudAutoPassthrough,
+  captureChannel,
   type BattleReportsBridge,
+  type ReportFeed,
   type ClientSource,
   type HudOverlayState,
   type MumuWindowBounds,
@@ -155,6 +157,7 @@ export interface MumuDrawerAppProps {
   clientSource: ClientSource;
   mumuWindow?: MumuWindowBounds | null;
   placement?: 'outside-right' | 'inside-right' | 'screen-right' | null;
+  captureTransport?: ReportFeed['captureTransport'];
   npcapInstalled?: boolean;
   npcapInstall?: NpcapInstallState;
   reportsApi?: BattleReportsBridge;
@@ -204,6 +207,7 @@ export default function MumuDrawerApp({
   restarting,
   clientSource,
   placement,
+  captureTransport,
   npcapInstalled,
   npcapInstall,
   reportsApi,
@@ -631,22 +635,17 @@ export default function MumuDrawerApp({
   const showUnlockHud = Boolean(window.electronAPI?.hud && hudState?.open && hudState?.locked && !hudAutoPassthrough);
   const hasFooterUrgentAction = showRestartCapture || showUnlockHud;
 
-  const footerTone = npcapInstalled === false || restarting || reportStatus === 'failed' || reportStatus === 'permission'
-    ? 'warn'
-    : isEmulator && reportStatus === 'listening'
-      ? 'live'
-      : 'idle';
-  const footerText = npcapInstalled === false
-    ? '待装 Npcap（仅采基础结算）'
-    : restarting
-      ? (failureReason || '采集自动重连中…')
-      : reportStatus === 'failed'
-        ? '采集中断（不影响游戏）'
-        : isEmulator
-          ? (reportStatus === 'listening' ? `${emulatorLabel} 监听中` : reportStatus === 'permission' ? '需管理员权限' : `${emulatorLabel} 待进局`)
-          : reportStatus === 'listening'
-            ? '协议监听中'
-            : '待进局';
+  const channel = captureChannel(reportStatus, npcapInstalled, captureTransport);
+  const footerTone = restarting || channel.tone === 'error' || channel.tone === 'warn'
+    ? 'warn' : isEmulator && reportStatus === 'listening' ? 'live' : 'idle';
+  const footerText = restarting ? (failureReason || '采集自动重连中…')
+    : reportStatus === 'permission' ? '需管理员权限'
+    : reportStatus === 'failed' ? '采集中断（不影响游戏）'
+    : reportStatus === 'paused' || reportStatus === 'unavailable' || reportStatus === 'incompatible'
+      ? `采集${channel.label}`
+    : reportStatus === 'listening' ? `${isEmulator ? emulatorLabel : '协议'}监听中 · ${channel.label}`
+    : reportStatus === 'connecting' ? `连接中 · ${channel.label}`
+    : npcapInstalled === false ? '未检测到 Npcap' : isEmulator ? `${emulatorLabel} 待进局` : '待进局';
 
   const toggleBanCovenant = (name: string) => {
     onChangeBanState(prev => ({
@@ -1859,7 +1858,7 @@ export default function MumuDrawerApp({
 
       {/* 4. 28px Bottom Bar */}
       <footer className="mumu-footer">
-        <span className="mumu-foot-status" data-tone={footerTone} title={footerText}>
+        <span className="mumu-foot-status" data-tone={footerTone} title={restarting ? footerText : channel.detail}>
           <span className="mumu-dot" aria-hidden="true" />
           <span className="mumu-foot-status-text">{footerText}</span>
         </span>

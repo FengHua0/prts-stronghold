@@ -1,3 +1,4 @@
+import { clonePlainData } from '../shared/clonePlainData';
 import { matchesOperatorQuery } from '../data/operatorSearchAlias';
 import { getActiveSeasonCatalog, romanTiers, type SeasonCatalog, type SeasonOperatorEntry } from '../data/seasonCatalog';
 import type { MetaCompGuide, TileKind } from '../data/strongholdData';
@@ -112,7 +113,7 @@ export function addWorkshopStage(lineup: WorkshopLineup, afterStageId?: string, 
   if (!target) return {...lineup};
   const mid = Math.floor((target.startRound + target.endRound) / 2);
   const id = nextId('stage', lineup.stages.map(s => s.id));
-  const split = {...structuredClone(target), id, name: stageName(0, mid + 1, target.endRound), startRound: mid + 1};
+  const split = {...clonePlainData(target), id, name: stageName(0, mid + 1, target.endRound), startRound: mid + 1};
   const result = withStages(lineup, lineup.stages.flatMap(s => s === target ? [{...s, endRound: mid}, split] : [s]));
   return withAlliances(result, id, catalog);
 }
@@ -321,7 +322,7 @@ export function copyUnitToNextStage(lineup: WorkshopLineup, stageId: string, opI
   const unit = lineup.stages[i]?.units.find(u => u.opId === opId);
   const next = lineup.stages[i+1];
   if (!unit || !next || next.units.some(u => u.opId === opId)) return {...lineup};
-  return editUnits(lineup, next.id, units => [...units, structuredClone(unit)], catalog);
+  return editUnits(lineup, next.id, units => [...units, clonePlainData(unit)], catalog);
 }
 export function toggleEquipOnUnit(lineup: WorkshopLineup, stageId: string, opId: string, equipName: string, catalog = getActiveSeasonCatalog()) {
   return editUnits(lineup, stageId, units => units.map(u => u.opId !== opId ? u : {...u,

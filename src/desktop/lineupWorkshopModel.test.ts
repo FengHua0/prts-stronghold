@@ -1896,3 +1896,19 @@ test('3.1.2: buildWorkshopLineupFromReport generates valid 15-round 3-stage cert
   assert.ok(legacyCloned.stages[0].units.some(u => u.opId === '砾'));
   assert.equal(legacyCloned.stages[2].units.length, 3);
 });
+
+test('旧 WebView 缺少 structuredClone 时仍能独立构造赛季目录和阵容数据', async () => {
+  const { clonePlainData } = await import('../shared/clonePlainData');
+  const original = globalThis.structuredClone;
+  try {
+    Reflect.deleteProperty(globalThis, 'structuredClone');
+    const a = buildSeasonCatalog();
+    const b = buildSeasonCatalog();
+    assert.ok(a.maps.length && a.operators.length);
+    assert.notEqual(a.maps[0].boardQuad, b.maps[0].boardQuad);
+    const input = { stages: [{ units: [{ name: '测试' }] }] };
+    const draft = clonePlainData(input);
+    draft.stages[0].units[0].name = '编辑后';
+    assert.equal(input.stages[0].units[0].name, '测试');
+  } finally { globalThis.structuredClone = original; }
+});

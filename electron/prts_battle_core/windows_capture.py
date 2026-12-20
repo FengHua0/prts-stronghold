@@ -609,7 +609,9 @@ def segments(
                     if result is not None:
                         yield result
             if not receivers:
-                last_backend = ''
+                if last_backend:
+                    print('PRTS_CAPTURE_SOURCE none', file=sys.stderr, flush=True)
+                    last_backend = ''
                 yield None
                 stopped.wait(1.0 if unavailable_streak >= 8 else 0.25)
                 continue

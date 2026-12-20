@@ -263,6 +263,7 @@ test('product manifests isolate stronghold and pure telemetry branding, IDs and 
   assert.ok(!telemetry.publicAssetDirs.desktop.includes('boss-routes'));
   assert.ok(!telemetry.publicAssetDirs.desktop.includes('strategies'));
   assert.ok(telemetry.publicAssetDirs.desktop.includes('avatars'));
+  assert.ok(telemetry.publicAssetDirs.android.includes('avatars'));
   assert.ok(!telemetry.publicAssetDirs.android.includes('boss-routes'));
 });
 
@@ -2869,4 +2870,53 @@ test('overlay headers collapse only; mobile keeps separate exit while desktop HU
     }
   }
   assert.match(read('src/desktop/HudStripApp.tsx'), /hudApi\.recall\?\.\(\)[\s\S]*?重置悬浮窗位置/);
+});
+
+test('actual transport follows only the active worker and is cleared on pause or receiver loss', () => {
+  const frame = { url: 'prts://app/' };
+  const states = [], handlers = new Map();
+  const webContents = Object.assign(new EventEmitter(), { mainFrame: frame, send() {} });
+  const mainWindow = Object.assign(new EventEmitter(), { webContents, isDestroyed: () => false });
+  const control = enabled => handlers.get('battle-reports-enable')({ sender: webContents, senderFrame: frame }, enabled);
+  let child, installed = false;
+  const manager = installBattleReports({
+    app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
+    mainWindow, product: loadProduct('stronghold'), screenApi: null, hasNpcapFn: () => installed,
+    ipcMain: { handle: (k, fn) => handlers.set(k, fn), removeHandler: k => handlers.delete(k) },
+    spawnFn: () => child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {},
+    }),
+    onPublish: state => states.push(state),
+  });
+  const report = type => child.stderr.write('PRTS_CAPTURE_SOURCE ' + type + '\n');
+  try {
+    manager.start();
+    report('winsock');
+    assert.equal(states.at(-1).captureTransport, 'winsock');
+    const count = states.length;
+    report('winsock');
+    report('other');
+    assert.equal(states.length, count);
+    report('mixed');
+    assert.equal(states.at(-1).captureTransport, 'mixed');
+    report('none');
+    assert.equal(states.at(-1).captureTransport, undefined);
+    report('npcap');
+    assert.equal(states.at(-1).captureTransport, 'npcap');
+    const old = child;
+    control(false);
+    installed = true;
+    mainWindow.emit('focus');
+    assert.equal(states.at(-1).status, 'paused');
+    assert.equal(states.at(-1).captureTransport, undefined);
+    assert.doesNotMatch(states.at(-1).npcapInstall.message, /已自动切换|已就绪/);
+    const recheck = handlers.get('battle-reports-recheck-npcap')({ sender: webContents, senderFrame: frame });
+    assert.equal(recheck.status, 'paused');
+    assert.equal(recheck.captureTransport, undefined);
+    assert.equal(recheck.npcapInstall.message, '已检测到 Npcap 驱动。');
+    control(true);
+    report('winsock');
+    old.stderr.write('PRTS_CAPTURE_SOURCE npcap\n');
+    assert.equal(states.at(-1).captureTransport, 'winsock');
+  } finally { manager.dispose(); }
 });

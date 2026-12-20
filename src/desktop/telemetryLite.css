@@ -29,6 +29,7 @@
 
 .lite-app button:not(:disabled) { cursor: pointer; }
 .lite-app button:disabled { cursor: default; opacity: 0.42; }
+.lite-app .d-npcap-actions { max-width: 100%; }
 
 /* 1. 40px Single-Row Master Instrument Bar */
 .lite-topbar {
@@ -1249,6 +1250,44 @@ html[data-merged-titlebar="1"] .lite-tools {
   html[data-merged-titlebar="1"] .lite-brand-name { display: none; }
   html[data-merged-titlebar="1"] .lite-win-controls .d-win-ctrl-btn,
   html[data-merged-titlebar="1"] .lite-topbar .d-win-ctrl-btn { width: 28px; }
+  /* 菜单跟随按钮定位，给换行后的工具栏和窗口底边留出空间。 */
+  .lite-app .d-sysmenu-popover {
+    max-height: min(520px, calc(100vh - 108px));
+    z-index: 120;
+  }
+}
+/* 给窗口控制留出完整宽度；模拟器、热更新等附加工具按剩余空间换行。 */
+@container lite (width > 620px) {
+  html[data-merged-titlebar="1"] .lite-app[data-window-mode="wide"] .lite-topbar {
+    flex: none;
+    height: auto;
+    min-height: 40px;
+  }
+  html[data-merged-titlebar="1"] .lite-app[data-window-mode="wide"] :is(.lite-nav, .lite-win-controls) {
+    height: 39px;
+  }
+  html[data-merged-titlebar="1"] .lite-app[data-window-mode="wide"] .lite-tools {
+    flex: 0 1 auto;
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-content: center;
+    padding-block: 4px;
+  }
+}
+@container lite (620px < width <= 820px) {
+  html[data-merged-titlebar="1"] .lite-app[data-window-mode="wide"] .lite-topbar {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  html[data-merged-titlebar="1"] .lite-app[data-window-mode="wide"] .lite-tools { flex: 1 1 0; }
+  html[data-merged-titlebar="1"] .lite-app[data-window-mode="wide"] .lite-nav {
+    order: 1;
+    width: 100%;
+    height: 30px;
+    justify-content: space-evenly;
+    border-top: 1px solid var(--lite-line-soft);
+  }
 }
 @container lite (max-width: 620px) {
   html[data-merged-titlebar="1"] .lite-topbar {
@@ -1270,27 +1309,5 @@ html[data-merged-titlebar="1"] .lite-tools {
     width: 100%;
     padding-right: 8px;
     align-self: center;
-  }
-}
-
-/* 460px 窄轨 / 窄容器下系统菜单固定贴右内收，落在第二行工具栏下方，不遮挡菜单按钮且不向左溢出裁切 */
-.lite-app[data-window-mode="rail"] .d-sysmenu-popover {
-  position: fixed;
-  top: 66px;
-  right: 8px;
-  left: auto;
-  width: min(296px, calc(100vw - 16px));
-  max-height: calc(100vh - 76px);
-  z-index: 120;
-}
-@container lite (max-width: 620px) {
-  .d-sysmenu-popover {
-    position: fixed;
-    top: 66px;
-    right: 8px;
-    left: auto;
-    width: min(296px, calc(100vw - 16px));
-    max-height: calc(100vh - 76px);
-    z-index: 120;
   }
 }

@@ -48,11 +48,28 @@ export interface ReportFeed {
   clientSource?: ClientSource;
   mumuWindow?: MumuWindowBounds | null;
   npcapInstalled?: boolean;
+  captureTransport?: 'winsock' | 'npcap' | 'mixed';
   npcapInstall?: NpcapInstallState;
   failureReason?: string;
   autoRestartCount?: number;
   restarting?: boolean;
 }
+// 安装、进程状态、实际收包通道是三个不同信号。旧底壳未报告通道时保持待确认。
+export function captureChannel(status: ReportStatus, installed?: boolean, transport?: ReportFeed['captureTransport']) {
+  if (status === 'paused') return { tone: 'pending', label: '已暂停', detail: '已暂停采集，恢复后重新确认通道。' };
+  if (status === 'permission') return { tone: 'error', label: '权限不足', detail: '请以管理员身份重新打开，当前无法采集。' };
+  if (status === 'failed') return { tone: 'error', label: '未启动', detail: '采集组件未启动，请重启采集或查看诊断。' };
+  if (status === 'unavailable') return { tone: 'error', label: '不可用', detail: '当前网络无法采集，请检查连接。' };
+  if (status === 'incompatible') return { tone: 'warn', label: '未识别', detail: '当前游戏数据未能识别，请检查版本。' };
+  if (status === 'listening' || status === 'connecting') {
+    if (transport === 'npcap') return { tone: 'ok', label: '驱动', detail: '正在使用 Npcap 驱动采集。' };
+    if (transport === 'mixed') return { tone: 'ok', label: '混合', detail: '正在使用 Npcap 和 Windows 内置通道。' };
+    if (transport === 'winsock') return { tone: 'warn', label: '内置', detail: '正在使用 Windows 内置通道，部分对局数据可能缺失。' };
+  }
+  if (installed === false) return { tone: 'warn', label: '未装驱动', detail: '未检测到 Npcap，可尝试内置通道。' };
+  return { tone: 'pending', label: '待确认', detail: installed ? '已检测到 Npcap，等待确认实际采集通道。' : '等待采集组件报告实际通道。' };
+}
+
 export interface BattleReportsBridge {
   getState(): Promise<ReportFeed>;
   showDiagnostics(): Promise<void>;

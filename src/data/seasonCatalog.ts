@@ -1,3 +1,4 @@
+import { clonePlainData } from '../shared/clonePlainData';
 import { buildOperatorSearchIndex } from './operatorSearchAlias';
 import officialBattlefields from './officialBattlefields.json';
 import { ASSIST_OPERATORS } from './assistOperators';
@@ -105,7 +106,7 @@ const baselineEquips: SeasonEquipEntry[] = PACT_WEAPONS.map(w => {
   };
 });
 function mergeEntries<T extends {id: string}>(base: readonly T[], overlay: readonly T[] = []): T[] {
-  return structuredClone([...new Map([...base, ...overlay].map(item => [item.id, item])).values()]);
+  return clonePlainData([...new Map([...base, ...overlay].map(item => [item.id, item])).values()]);
 }
 export function buildSeasonCatalog(patch: SeasonDataPatch | null = {}): SeasonCatalog {
   const p = patch ?? {};
@@ -141,7 +142,7 @@ export function buildSeasonCatalog(patch: SeasonDataPatch | null = {}): SeasonCa
     covenantThresholds: {...Object.fromEntries(PACT_COVENANTS.map(c => [c.name, c.activeCount])), ...p.covenantThresholds},
     operators, operatorByName: new Map(operators.map(op => [op.name, op])),
     equips: mergeEntries(baselineEquips, p.equips), strategists: mergeEntries<SeasonStrategistEntry>(PACT_STRATEGIES, p.strategists),
-    maps: officialBattlefields.battlefields.map(map => structuredClone({
+    maps: officialBattlefields.battlefields.map(map => clonePlainData({
       ...map,
       isBossArena: true,
       tiles: map.tiles as TileKind[][],

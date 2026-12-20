@@ -2140,6 +2140,8 @@ test('MumuDrawerApp shows unlocked prompt in overview when guideStage=picker and
       createElement(MumuDrawerApp, {
         records: { live: { key: 'live-picker-check', report, label: '本局', seenAt: Date.now() }, history: [] },
         reportStatus: 'listening',
+        npcapInstalled: true,
+        captureTransport: 'winsock',
         clientSource: 'mumu',
         banState: { bannedCovenants: [], bannedOperators: [] },
         onChangeBanState: () => {},
@@ -2177,6 +2179,8 @@ test('MumuDrawerApp shows unlocked prompt in overview when guideStage=picker and
       }),
     ),
   );
+  assert.match(drawerPickerHtml, /监听中 · 内置/);
+  assert.doesNotMatch(drawerPickerHtml, /仅采基础结算|已自动切换/);
   assert.match(drawerPickerHtml, /未锁定跟打阵容/);
   assert.match(drawerPickerHtml, /点此按本局禁选挑一套推荐阵容/);
   assert.doesNotMatch(drawerPickerHtml, new RegExp(comp.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
@@ -2412,7 +2416,9 @@ test('P1-7 & P2-6 & P2 wishlist pruning: ShopTargetModal filters 5 non-shop fusi
           live: { key: 'live-1', label: '当前对局', seenAt: Date.now(), report: drawerReport },
           history: [],
         },
-        reportStatus: 'listening',
+        reportStatus: 'paused',
+        npcapInstalled: false,
+        captureTransport: 'npcap',
         clientSource: 'mumu',
         banState: { bannedCovenants: [], bannedOperators: [] },
         onChangeBanState: () => {},
@@ -2460,6 +2466,8 @@ test('P1-7 & P2-6 & P2 wishlist pruning: ShopTargetModal filters 5 non-shop fusi
       }),
     ),
   );
+  assert.match(drawerWithTargetsHtml, /采集已暂停/);
+  assert.doesNotMatch(drawerWithTargetsHtml, /监听中 · 驱动|仅采基础结算/);
   assert.match(drawerWithTargetsHtml, /心仪牌池 · 4本/);
   assert.match(drawerWithTargetsHtml, /幽灵鲨/);
 
@@ -3304,6 +3312,25 @@ test('两点校准反解与最终绘制同源，含 2–4 人、4–6 槽、中�
       }
     }
   }
+});
+
+test('左框低估一个百分点时，两点取样可以在原基准上纠正头像中心', async () => {
+  const { fitFramePlacement, frameBoxes } = await import('./framePointFit');
+  const grid = { width: 1280, height: 720, target: 'left' as const, count: 4, theme: 'closure' as const, uiScale: 94 };
+  const points = [184, 263.5, 343, 423].map(y => ({ x: 55.5, y }));
+  const picked = fitFramePlacement(grid, { x: 56, y: 184 }, { x: 56, y: 423 });
+  assert.ok(picked);
+  const boxes = frameBoxes(picked.grid, picked.fit);
+  assert.equal(picked.grid.uiScale, 94);
+  // Pixel rounding can correct a visible displacement without changing the integer scale.
+  const maxError = (rects: typeof boxes) => Math.max(...rects.map((box, i) =>
+    Math.hypot(box.x + box.width / 2 - points[i].x, box.y + box.height / 2 - points[i].y)));
+  assert.ok(maxError(frameBoxes(grid, { scale: 100, offsetX: 0, offsetY: 0 })) > 1);
+  assert.ok(maxError(boxes) < 1);
+  const ideal = frameBoxes({ ...grid, uiScale: 95 }, { scale: 100, offsetX: 0, offsetY: 0 });
+  const center = (r: typeof boxes[number]) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
+  const fitted = fitFramePlacement(grid, center(ideal[0]), center(ideal[3]));
+  assert.equal(fitted?.fit.scale, 101);
 });
 
 test('超宽屏校准按物理边距跨越微调上限，左框和商店可独立从贴边切到居中或反向切换', async () => {

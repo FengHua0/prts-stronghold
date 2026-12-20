@@ -197,6 +197,7 @@ function RoundPreviewLink({ report, number, open }: { report?: BattleReport; num
   return count ? <button type="button" className="d-button d-small" onClick={() => open(number)}>查看 R{number} 出怪预告 · {count} 条</button> : null;
 }
 
+const missingSettlementTip = '暂未收到房间结算数据（仅实时统计），队友昵称、头像和部分首领伤害可能缺失。请在下一局开始前确认采集已开启。';
 const bossSourceLabels: Record<number, string> = { 0: '未知', 1: '干员', 2: '法术／陷阱', 3: '无攻击实例' };
 
 interface BossDonutSlice {
@@ -552,7 +553,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
 
           {uplinkOnlyNoDownlink && (
             <div className="d-report-npcap-hint" role="note">
-              暂未收到房间结算数据（仅实时统计），队友昵称/头像与部分队友首领伤害可能缺失。建议安装 Npcap 后以管理员身份重启应用，将自动切换驱动通道获取完整首领战报。
+              {missingSettlementTip}
             </div>
           )}
 
@@ -992,7 +993,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
           </span>
           {report && !report.current && reachedBossRound && (
             <span className="d-report-npcap-hint">
-              暂未收到房间结算数据（仅获取到实时统计，Windows 内置通道可能受防火墙拦截）。建议安装 Npcap 后以管理员身份重启应用，将自动切换驱动通道获取完整首领伤害与队友昵称。
+              {missingSettlementTip}
             </span>
           )}
           <RoundPreviewLink report={report} number={number} open={onPreview} />

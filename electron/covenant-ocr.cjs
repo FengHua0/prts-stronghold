@@ -3330,7 +3330,7 @@ function installCovenantOcr({
         if (shouldFastRetry && seqAtStart === manualRequestSeq) {
           scheduleFastRetry();
         }
-        if (!disposed && autoPollEnabled) {
+        if (!disposed && autoPollEnabled && seqAtStart === manualRequestSeq) {
           scheduleNextPoll();
         }
       }
@@ -3510,8 +3510,8 @@ function installCovenantOcr({
         message: err instanceof Error ? err.message : 'OCR 识别失败，请重试或手动点选。',
       });
     } finally {
-      manualBusy = false;
-      if (!disposed && autoPollEnabled) {
+      if (seqAtStart === manualRequestSeq) {
+        manualBusy = false;
         scheduleNextPoll();
       }
     }
@@ -3536,8 +3536,13 @@ function installCovenantOcr({
   }
 
   function reset() {
-    cancelGameFrame?.();
     manualRequestSeq++;
+    cancelGameFrame?.();
+    // Invalidate the old owner before stopping WinRT. Its late completion
+    // must neither block the next click nor release the new scan's lock.
+    if (manualBusy || pollPromise) runner.stop();
+    manualBusy = false;
+    pollPromise = null;
     rearmedAfterLeave = false;
     pendingManualBaseline = null;
     clearFastRetry();
