@@ -27,38 +27,74 @@ function SearchBox({ value, change }: { value: string; change(query: string): vo
     placeholder="名字 / 拼音 / 简称" onChange={e => change(e.target.value)} /></label>;
 }
 
+export type Filter = { query: string; bond: string; role: string };
+export const allOperators = { query: '', bond: '', role: '' };
+const roleLabels = { '': '全部职能', amp: '叠层增幅', battle: '战斗叠层', prep: '休整与招募' };
+
 export function Recruit({ state, pick, hire = false, hand = false, bond }: {
   state: Formation; pick(id: string): void; hire?: boolean; hand?: boolean; bond?: string;
 }) {
   const [query, setQuery] = useState('');
+  const [role, setRole] = useState('');
+  const [selectedBond, setSelectedBond] = useState(bond ?? '');
+  const [showBonds, setShowBonds] = useState(false);
+  const stackFilter = state.tool === 'stacks' && !hire;
   const candidates = hire ? units.filter(u => !hasBond(u.charId, aegir) && matchesOperatorQuery(u.search, query, u.charId))
-    : pool(state.tool, query, bond);
+    : pool(state.tool, query, selectedBond || undefined, stackFilter ? (role || undefined) : undefined);
   const unavailable = hand ? [...state.team, ...state.reserve] : state.team;
   const available = candidates.filter(u => !unavailable.some(c => c.id === u.charId));
+  const filtered = Boolean(query || role || selectedBond);
   return <>
-    <div className="fc-row">{hire && <span className="fc-inline">
-      <TransferEquipmentSvg itemKey="变形同构体" size={30} />转职球 +
-      <TransferEquipmentSvg itemKey={bondById.get(aegir)!.recipe!.name} size={30} />{bondById.get(aegir)!.recipe!.name}
-    </span>}<SearchBox value={query} change={setQuery} /></div>
-    <div className="fc-choices">{available.map(u => <button key={u.charId} onClick={() => pick(u.charId)}>
+    <div className="fc-row fc-recruit-bar">
+      {hire && <span className="fc-inline">
+        <TransferEquipmentSvg itemKey="变形同构体" size={30} />转职球 +
+        <TransferEquipmentSvg itemKey={bondById.get(aegir)!.recipe!.name} size={30} />{bondById.get(aegir)!.recipe!.name}
+      </span>}
+      <SearchBox value={query} change={setQuery} />
+      {stackFilter && <>
+        <div className="fc-switch fc-recruit-roles" role="group" aria-label="叠层类型筛选">
+          {Object.entries(roleLabels).map(([key, label]) =>
+            <button type="button" key={key} aria-pressed={role === key} onClick={() => setRole(key)}>{label}</button>)}
+        </div>
+        <button type="button" aria-expanded={showBonds} aria-pressed={!!selectedBond} onClick={() => setShowBonds(v => !v)}>
+          {selectedBond ? <><Emblem id={selectedBond} />{bondNames[selectedBond]}</> : <><ListFilter size={15} />全部盟约</>}
+        </button>
+      </>}
+    </div>
+    {stackFilter && showBonds && <div className="fc-recruit-bonds">
+      <BondChoices current={selectedBond} choose={id => { setSelectedBond(id); setShowBonds(false); }} />
+    </div>}
+    <div className="fc-choices">{available.map(u => <button type="button" key={u.charId} onClick={() => pick(u.charId)}>
       <Avatar id={u.charId} />{u.name}
     </button>)}</div>
-    {!available.length && <p>暂无符合条件的干员</p>}
+    {!available.length && <div className="fc-inline">
+      <span>暂无符合条件的干员</span>
+      {filtered && <button type="button" onClick={() => { setQuery(''); setRole(''); setSelectedBond(''); setShowBonds(false); }}>清除筛选</button>}
+    </div>}
   </>;
 }
 
-export type Filter = { query: string; bond: string; role: string };
-export const allOperators = { query: '', bond: '', role: '' };
-const roleLabels = { '': '全部职能', amp: '叠层增幅', battle: '战斗叠层', prep: '休整与招募' };
 type PoolProps = {
   state: Formation; selected?: Piece; filter: Filter; update(filter: Filter): void;
   select(id: string, bonus?: string): void; reserve(id: string): void;
-  drag(e: DragEvent, id: string): void; open: OpenDialog; close(): void;
+  drag(e: DragEvent, id: string, source: 'board' | 'reserve' | 'pool'): void;
+  dragSource: 'board' | 'reserve' | 'pool' | null;
+  dropRetreat(): void;
+  dropReserve(): void;
+  open: OpenDialog; close(): void;
 };
 
-export function OperatorPool({ state, selected, filter, update, drag, select, reserve, open, close }: PoolProps) {
+export function OperatorPool({
+  state, selected, filter, update, drag, dragSource, dropRetreat, dropReserve, select, reserve, open, close,
+}: PoolProps) {
+  const [retreatOver, setRetreatOver] = useState(false);
+  const [handOver, setHandOver] = useState(false);
   const stack = state.tool === 'stacks';
   const list = pool(state.tool, filter.query, filter.bond, filter.role);
+  const canRetreat = dragSource === 'board' || dragSource === 'reserve';
+  const canReserveDrop = stack && (dragSource === 'board' || dragSource === 'pool') && state.reserve.length < 9;
+  const showRetreatOver = retreatOver && canRetreat;
+  const showHandOver = handOver && canReserveDrop;
   const filterBonds = () => open('筛选盟约', <BondChoices current={filter.bond} choose={bond => {
     update({ ...filter, bond }); close();
   }} />);
@@ -69,33 +105,44 @@ export function OperatorPool({ state, selected, filter, update, drag, select, re
     const key = hand ? id : chosen?.id ?? id;
     const detail = unit(id), name = operatorName(id);
     const status = hand || held ? '整备区' : deployed.length ? deployed.map(c => position(c.p)).join(' / ') : detail.high ? '远程' : '近战';
-    return <button key={id} aria-label={`${name} · ${status}`} aria-pressed={selected?.id === key}
+    return <button type="button" key={id} aria-label={`${name} · ${status}`} aria-pressed={selected?.id === key}
       title={`${name} · ${status} · ${detail.bonds.map(b => bondNames[b]).join(' / ')}`}
-      draggable={hand || !chosen?.lock} onDragStart={e => drag(e, key)} onClick={() => select(key)}>
+      draggable={hand || !chosen?.lock} onDragStart={e => drag(e, key, hand ? 'reserve' : 'pool')} onClick={() => select(key)}>
       <span className="fc-portrait" style={{ borderBottomColor: `var(--tier-${detail.tier})` }}>
         <Avatar id={id} />
         {!hand && (detail.pending ? <b>待适配</b> : held ? <b>备</b> : deployed.length > 1 ? <b>×2</b> : deployed.length === 1 && <Check />)}
-      </span>{name}
+      </span><span className="fc-op-name">{name}</span>
     </button>;
   }
   return <>
-    {stack && <div className="fc-hand"><strong>整备区 {state.reserve.length}/9</strong>
+    {stack && <div className={`fc-hand${showHandOver ? ' is-drop-over' : ''}`}
+      onDragOver={e => { if (canReserveDrop && e.dataTransfer.types.includes('application/x-fc-piece')) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setHandOver(true); } }}
+      onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHandOver(false); }}
+      onDrop={e => { if (canReserveDrop) { e.preventDefault(); setHandOver(false); dropReserve(); } }}>
+      <strong>整备区 {state.reserve.length}/9</strong>
       {state.reserve.map(c => card(c.id, true))}
       <IconButton icon={CirclePlus} label="添加手牌" disabled={state.reserve.length >= 9}
-        onClick={() => open('添加手牌', <Recruit state={state} hand pick={id => { reserve(id); close(); }} />)} />
+        onClick={() => open('添加手牌', <Recruit state={state} hand pick={id => { reserve(id); close(); }} />, true)} />
+      {showHandOver && <span className="fc-drop-hint">松开放入整备区</span>}
     </div>}
-    <div className="fc-bar">
-      <h3>{stack ? '叠层' : '阿戈尔'}干员池</h3><small>{list.length} 名</small>
-      <SearchBox value={filter.query} change={query => update({ ...filter, query })} />
-      {stack ? <button onClick={filterBonds}><ListFilter size={15} />{filter.bond ? bondNames[filter.bond] : '全部盟约'}</button> :
-        <button onClick={() => open('转职上阵 · 阿戈尔', <Recruit state={state} hire pick={id => { select(id, aegir); close(); }} />, true)}>
-          <CirclePlus size={15} />转职上阵</button>}
-    </div>
-    {stack && <div className="fc-switch fc-roles">{Object.entries(roleLabels).map(([role, label]) =>
-      <button key={role} aria-pressed={filter.role === role} onClick={() => update({ ...filter, role })}>{label}</button>)}</div>}
-    <div className="fc-roster" key={`${filter.query}/${filter.role}/${filter.bond}`}>
-      {list.map(u => card(u.charId))}
-      {!list.length && <div className="fc-inline">没有符合条件的干员 <button onClick={() => update(allOperators)}>清除筛选</button></div>}
+    <div className={`fc-pool-zone${canRetreat ? ' is-retreat-ready' : ''}${showRetreatOver ? ' is-retreat-over' : ''}`}
+      onDragOver={e => { if (canRetreat && e.dataTransfer.types.includes('application/x-fc-piece')) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setRetreatOver(true); } }}
+      onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setRetreatOver(false); }}
+      onDrop={e => { if (canRetreat) { e.preventDefault(); setRetreatOver(false); dropRetreat(); } }}>
+      <div className="fc-bar">
+        <h3>{stack ? '叠层' : '阿戈尔'}干员池</h3><small>{list.length} 名</small>
+        {canRetreat && <span className="fc-drop-hint">{showRetreatOver ? '松开自动离场' : '拖到此处自动离场'}</span>}
+        <SearchBox value={filter.query} change={query => update({ ...filter, query })} />
+        {stack ? <button type="button" onClick={filterBonds}><ListFilter size={15} />{filter.bond ? bondNames[filter.bond] : '全部盟约'}</button> :
+          <button type="button" onClick={() => open('转职上阵 · 阿戈尔', <Recruit state={state} hire pick={id => { select(id, aegir); close(); }} />, true)}>
+            <CirclePlus size={15} />转职上阵</button>}
+      </div>
+      {stack && <div className="fc-switch fc-roles">{Object.entries(roleLabels).map(([role, label]) =>
+        <button type="button" key={role} aria-pressed={filter.role === role} onClick={() => update({ ...filter, role })}>{label}</button>)}</div>}
+      <div className="fc-roster" key={`${filter.query}/${filter.role}/${filter.bond}`}>
+        {list.map(u => card(u.charId))}
+        {!list.length && <div className="fc-inline">没有符合条件的干员 <button type="button" onClick={() => update(allOperators)}>清除筛选</button></div>}
+      </div>
     </div>
   </>;
 }

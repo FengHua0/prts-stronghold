@@ -45,7 +45,7 @@ type Interaction = {
   selected?: Piece;
   sim: Simulation;
   click(p: number): void;
-  drag(e: DragEvent, id: string): void;
+  drag(e: DragEvent, id: string, source: 'board' | 'reserve' | 'pool'): void;
   drop(p: number): void;
 };
 
@@ -85,9 +85,9 @@ export function Battlefield({ state, controls }: { state: Formation; controls?: 
       </div>;
       return <button key={p} className={className} style={style} aria-label={label} title={label}
         data-position={position(p)} data-unit={c?.id} aria-pressed={!!c && c.id === selected}
-        draggable={!!c && !c.lock} onDragStart={e => controls.drag(e, c!.id)}
+        draggable={!!c && !c.lock} onDragStart={e => controls.drag(e, c!.id, 'board')}
         onClick={() => controls.click(p)}
-        onDragOver={e => { if (!c?.lock && e.dataTransfer.types.includes('application/x-fc-piece')) { e.preventDefault(); setHover(p); } }}
+        onDragOver={e => { if (!c?.lock && e.dataTransfer.types.includes('application/x-fc-piece')) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setHover(p); } }}
         onDrop={e => { e.preventDefault(); setHover(undefined); controls.drop(p); }}>
         {body || <Plus />}
       </button>;

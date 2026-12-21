@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import {
-  ArrowLeftRight, ArrowRight, ChevronDown, ChevronLeft, ChevronRight, ClipboardPaste, Database, FilePlus2,
+  ArrowRight, ChevronDown, ChevronLeft, ChevronRight, ClipboardPaste, Database, FilePlus2,
   Grid2X2, Layers3, Redo2, RotateCcw, Save, Share2, Sparkles, Trash2, Undo2, UsersRound, Waves,
 } from 'lucide-react';
 import { DesktopDialog } from '../DesktopDialog';
@@ -46,8 +46,8 @@ export default function FunCalculatorsPanel({ active }: FunToolProps) {
   const [work, setWork] = useState(() => ({ stacks: initial('stacks'), aegir: initial('aegir') }));
   const [dialog, setDialog] = useState<{ title: string; body: ReactNode; wide: boolean }>();
   const [notice, setNotice] = useState('');
-  const [swapping, setSwapping] = useState(false);
-  const dragging = useRef<string | null>(null);
+  const dragging = useRef<{ id: string; source: 'board' | 'reserve' | 'pool' } | null>(null);
+  const [dragSource, setDragSource] = useState<'board' | 'reserve' | 'pool' | null>(null);
   const { current, past, future, filter } = work[tool];
   const { state, baseline, draft } = current;
   const selected = draft ?? [...state.team, ...state.reserve].find(c => c.id === state.focus);
@@ -59,7 +59,6 @@ export default function FunCalculatorsPanel({ active }: FunToolProps) {
 
   function update(patch: Partial<Workspace>, target = tool) {
     setWork(old => ({ ...old, [target]: { ...old[target], ...patch } }));
-    setSwapping(false);
     setNotice('');
   }
   function record(next: Frame, resetFilter = false) {
@@ -91,7 +90,7 @@ export default function FunCalculatorsPanel({ active }: FunToolProps) {
   function deselect() {
     update({ current: { state: { ...state, focus: null }, baseline } });
   }
-  useEscapeLayer(active && (!!draft || swapping), ESCAPE_PRIORITY.POPOVER, deselect);
+  useEscapeLayer(active && !!draft, ESCAPE_PRIORITY.POPOVER, deselect);
   function patch(values: Parameters<typeof editPiece>[2]) {
     if (draft) record({ ...current, draft: { ...draft, ...values } });
     else apply(editPiece(state, selected!.id, values));
@@ -100,6 +99,20 @@ export default function FunCalculatorsPanel({ active }: FunToolProps) {
     let next = reservePiece(state, id);
     if (draft?.id === id) next = editPiece(next, id, { elite: draft.elite, bonus: draft.bonus, gained: draft.gained });
     apply({ ...next, focus: id }, false);
+  }
+  function moveToReserve(id: string) {
+    const onBoard = state.team.find(c => c.id === id);
+    if (onBoard) {
+      if (onBoard.lock) { setNotice('站位已锁定'); return; }
+      if (state.reserve.length >= 9) { setNotice('整备区已满'); return; }
+      const cleared = removePiece(state, id);
+      const reserved = reservePiece(cleared, id);
+      if (reserved === cleared) return;
+      const next = editPiece(reserved, id, { elite: onBoard.elite, bonus: onBoard.bonus, gained: onBoard.gained });
+      apply({ ...next, focus: id }, false);
+      return;
+    }
+    reserve(id);
   }
   function deploy(id: string, p: number) {
     const piece = draft?.id === id ? draft : undefined;
@@ -113,20 +126,39 @@ export default function FunCalculatorsPanel({ active }: FunToolProps) {
   }
   function click(p: number) {
     const other = state.team.find(c => c.p === p);
-    if (other && !swapping) { select(other.id); return; }
+    if (other) { select(other.id); return; }
     if (selected && !selected.lock) { deploy(selected.id, p); return; }
     if (state.team.length === cap) { setNotice(`已达到 ${cap} 人上限`); return; }
     open(`${position(p)} · 选择干员`, <Recruit state={state} pick={id => deploy(id, p)} />, true);
   }
-  function drag(e: DragEvent, id: string) {
-    dragging.current = id;
+  function drag(e: DragEvent, id: string, source: 'board' | 'reserve' | 'pool') {
+    dragging.current = { id, source };
+    setDragSource(source);
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('application/x-fc-piece', id);
   }
-  function drop(p: number) {
-    const id = dragging.current;
-    if (id && !state.team.some(c => c.id === id && c.p === p)) deploy(id, p);
+  function endDrag() {
     dragging.current = null;
+    setDragSource(null);
+  }
+  function drop(p: number) {
+    const item = dragging.current;
+    if (item && !state.team.some(c => c.id === item.id && c.p === p)) deploy(item.id, p);
+    endDrag();
+  }
+  function dropRetreat() {
+    const item = dragging.current;
+    if (item && (item.source === 'board' || item.source === 'reserve')) {
+      const piece = state.team.find(c => c.id === item.id);
+      if (piece?.lock) setNotice('站位已锁定');
+      else apply(removePiece(state, item.id), false);
+    }
+    endDrag();
+  }
+  function dropReserve() {
+    const item = dragging.current;
+    if (item && (item.source === 'board' || item.source === 'pool')) moveToReserve(item.id);
+    endDrag();
   }
   function bite(index: number) {
     const focus = sim.marks[index].from;
@@ -142,7 +174,7 @@ export default function FunCalculatorsPanel({ active }: FunToolProps) {
     <Confirm text="清空站位" accept={() => apply(clearBoard(state), false)} cancel={close} />
   </>);
   const controls = { state, selected, select, drag, open, close, reserve, sim, bite };
-  return <div className="fc-workspace" onDragEnd={() => { dragging.current = null; }}>
+  return <div className="fc-workspace" onDragEnd={endDrag}>
     <div className="fc-toolbar">
       <div className="fc-switch fc-modes">
         <button aria-pressed={tool === 'stacks'} onClick={() => switchTool('stacks')}><Layers3 size={16} />{names.stacks}</button>
@@ -154,7 +186,7 @@ export default function FunCalculatorsPanel({ active }: FunToolProps) {
       <IconButton icon={Save} label="保存到本地预设" onClick={save} />
       <button onClick={() => open('分享阵容', <SharePlan state={state} />)}><Share2 size={14} />分享</button>
       <button onClick={() => open('导入阵容', <ImportPlan load={load} close={close} />)}><ClipboardPaste size={14} />导入</button>
-      <div className="fc-inline fc-round">回合<Stepper label="回合" min={1} max={15} value={state.round} set={round => apply({ ...state, round })} /></div>
+      <div className="fc-inline fc-round">当前回合<Stepper label="当前回合" min={1} max={15} value={state.round} set={round => apply({ ...state, round })} /></div>
       <div className="fc-switch">
         <IconButton label="撤销" icon={Undo2} disabled={!past.length}
           onClick={() => update({ current: past.at(-1)!, past: past.slice(0, -1), future: [current, ...future] })} />
@@ -179,17 +211,12 @@ export default function FunCalculatorsPanel({ active }: FunToolProps) {
           <IconButton icon={Trash2} label="清空站位" disabled={!state.team.length} onClick={clear} />
         </div>
         <Battlefield state={state} controls={{ selected, sim, click, drag, drop }} />
-        <div className="fc-legend">
-          <span>地面</span><span>高台</span><span>精锐</span>{map.terrain && <span>{map.terrain}</span>}
-          {tool === 'aegir' && <span>吞噬顺序</span>}
-          {selected && !selected.lock && <button aria-pressed={swapping} onClick={() => setSwapping(!swapping)}>
-            <ArrowLeftRight size={14} />{swapping ? '取消换位' : selected.p < 0 ? '替换上阵' : '交换站位'}</button>}
-        </div>
         {notice && <div className="fc-warn" role="status">{notice}</div>}
         {selected ? <Inspector {...controls} c={selected} patch={patch}
           remove={() => draft ? deselect() : apply(removePiece(state, selected.id))} reserve={() => reserve(selected.id)} /> :
           <div className="fc-inspector">暂无选中干员</div>}
-        <OperatorPool {...controls} filter={filter} update={filter => update({ filter })} />
+        <OperatorPool {...controls} filter={filter} update={filter => update({ filter })}
+          dragSource={dragSource} dropRetreat={dropRetreat} dropReserve={dropReserve} />
       </section>
       <Settlement key={tool} {...controls} apply={apply} />
     </div>
