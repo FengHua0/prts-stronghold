@@ -19,6 +19,7 @@ import {
   flushPendingMobileMetaQueue,
   getRemainingBackfillDailyQuota,
   hasMetaMatchSubmitted,
+  isMetaMatchDeferred,
   isMetaTelemetryEnabled,
   isMobileCaptureTerminalForMeta,
   isReportTerminalForMeta,
@@ -90,7 +91,7 @@ export function useMetaTelemetryReporter({
         void processDesktopAiTraceRecord(entry).catch(() => {});
       });
     }
-    if (inFlightKeysRef.current.has(key) || hasMetaMatchSubmitted(key)) return;
+    if (inFlightKeysRef.current.has(key) || isMetaMatchDeferred(key) || hasMetaMatchSubmitted(key)) return;
     inFlightKeysRef.current.add(key);
     void buildAnonymousMetaPayloadFromRecord(entry)
       .then(payload => {
@@ -114,7 +115,7 @@ export function useMetaTelemetryReporter({
       key: liveKey,
       prepTraceLength: records.live.report.prepTrace?.length ?? 0,
       metaSubmitted: hasMetaMatchSubmitted(liveKey),
-      metaInFlight: inFlightKeysRef.current.has(liveKey),
+      metaInFlight: inFlightKeysRef.current.has(liveKey) || isMetaMatchDeferred(liveKey),
       aiTraceEnabled: isAiTraceEnabled(),
       aiTraceAttempted: aiTraceAttemptedKeysRef.current.has(liveKey),
     });
@@ -147,7 +148,7 @@ export function useMetaTelemetryReporter({
         key,
         prepTraceLength: item.report.prepTrace?.length ?? 0,
         metaSubmitted: hasMetaMatchSubmitted(key),
-        metaInFlight: inFlightKeysRef.current.has(key),
+        metaInFlight: inFlightKeysRef.current.has(key) || isMetaMatchDeferred(key),
         aiTraceEnabled: isAiTraceEnabled(),
         aiTraceAttempted: aiTraceAttemptedKeysRef.current.has(key),
       });
@@ -331,7 +332,7 @@ export function useMobileMetaTelemetryReporter(
           }
         }
       }
-      if (inFlightKeysRef.current.has(key) || hasMetaMatchSubmitted(key)) return;
+      if (inFlightKeysRef.current.has(key) || isMetaMatchDeferred(key) || hasMetaMatchSubmitted(key)) return;
       inFlightKeysRef.current.add(key);
       void buildAnonymousMetaPayloadFromMobileCapture(targetCap, startedAt)
         .then(async payload => {
@@ -339,7 +340,7 @@ export function useMobileMetaTelemetryReporter(
           const outcome = await sendAnonymousMetaPayloadDetailed(key, payload);
           if (outcome === 'network_error' || outcome === 'rate_limited' || outcome === 'throttled') {
             enqueuePendingMobileMeta(key, payload);
-          } else {
+          } else if (outcome !== 'skipped') {
             removePendingMobileMeta(key);
           }
         })

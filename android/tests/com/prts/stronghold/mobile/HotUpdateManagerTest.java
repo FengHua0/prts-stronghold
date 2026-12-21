@@ -87,6 +87,25 @@ public final class HotUpdateManagerTest {
         check("ready-to-restart".equals(settled(m).getString("status")), "verified slot staged");
         check(m.hasUpdate() && !m.snapshot(false).isNull("stagedUiVersion"), "badge stays until activation");
     }
+    private static void bridgeCheckModes(File root) throws Exception {
+        List<String> urls = new ArrayList<>();
+        HotUpdateManager manager = new HotUpdateManager(root, "fixture", "3.2.5", "https://api.prts325.top/v1/manifest.json", PEM,
+            (url, limit, progress) -> { throw new AssertionError(url); }, () -> {}, null, (url, limit) -> {
+                urls.add(url);
+                if (url.contains("/v1/manifest.json")) throw new IOException("offline");
+                return utf("{\"schemaVersion\":1,\"product\":\"fixture\",\"platform\":\"android\"}");
+            }, "https://oss.example");
+        GuideWebView.UpdateBridge bridge = new GuideWebView.UpdateBridge(manager, null);
+        for (int mode = 0; mode < 3; mode++) {
+            urls.clear();
+            if (mode == 2) bridge.check();
+            else bridge.checkWithMode(mode == 1);
+            check("up-to-date".equals(settled(manager).getString("status")), "bridge check " + mode);
+            check(urls.size() == 2 && urls.get(0).contains("?product=fixture&platform=android&native=3.2.5")
+                && urls.get(1).contains("/manifests/fixture-android-stable.json"), "primary and OSS");
+            for (String url : urls) check(url.contains("_t=") == (mode != 0), "cache key for mode " + mode);
+        }
+    }
     private static void explicitNullManifestFields(File root) throws Exception {
         Fixture f = new Fixture(root);
         f.manifest.getJSONObject("ui").put("maxNativeVersion", JSONObject.NULL)
@@ -720,6 +739,7 @@ public final class HotUpdateManagerTest {
             rangeAndGzip();
             largeSlotAndLazyVerification(new File(root, "large-slot"));
             deltaAndManifest(new File(root, "delta"));
+            bridgeCheckModes(new File(root, "bridge-checks"));
             explicitNullManifestFields(new File(root, "explicit-null"));
             mirrorUrlsFallbackAndValidation(new File(root, "mirrors"));
             check(HotUpdateManager.compareVersions("2.4.0", "2.2.3") > 0 && HotUpdateManager.compareVersions("2.2.3", "2.2.0") > 0, "rollout ordering");

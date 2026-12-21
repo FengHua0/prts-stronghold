@@ -437,9 +437,15 @@ function installLanSync({ mainWindow, ipcMain, product, getUiRoot, builtinDistDi
   }
   function closeSocket(current) {
     clearTimeout(current.connectTimer);
+    current.connecting = false;
     for (const remove of current.listeners.splice(0)) remove();
     try { current.ws?.close(); } catch {}
     current.ws = null;
+  }
+  function setCloudHeartbeat(current, interval) {
+    clearInterval(current.heartbeat);
+    current.heartbeat = setInterval(scheduleCloud, interval);
+    current.heartbeat.unref?.();
   }
   function closeCloud() {
     if (!room) return;
@@ -459,21 +465,31 @@ function installLanSync({ mainWindow, ipcMain, product, getUiRoot, builtinDistDi
     const current = room;
     if (!current || disposed) return;
     current.dirty = true;
-    if (current.pushTimer || current.pushing || state.cloudRelay.status === 'connecting') return;
+    if (current.pushTimer || current.pushing || current.connecting) return;
+    const interval = current.ws ? 500 : Math.min(30_000, 3000 * 2 ** current.httpFailures);
     current.pushTimer = setTimeout(() => {
       current.pushTimer = null;
+      // HTTP 推帧会使中继关闭旧主机 WS，只在两次推帧之间尝试恢复。
+      if (!current.ws && nowFn() >= current.retryWsAt) {
+        connectCloudSocket(current);
+        return;
+      }
       void pushCloud(current);
-    }, Math.max(0, current.lastAttempt + 500 - Date.now()));
+    }, Math.max(0, current.lastAttempt + interval - nowFn()));
   }
   function fallback(current) {
     if (current !== room) return;
     closeSocket(current);
+    clearTimeout(current.pushTimer);
+    current.pushTimer = null;
+    current.retryWsAt = nowFn() + 60_000;
+    setCloudHeartbeat(current, 30_000);
     cloudState(current, { status: 'fallback-http', transport: 'http', error: null });
     scheduleCloud();
   }
   async function pushCloud(current) {
     if (current !== room || disposed) return;
-    current.lastAttempt = Date.now();
+    current.lastAttempt = nowFn();
     current.dirty = false;
     current.pushing = true;
     try {
@@ -492,17 +508,16 @@ function installLanSync({ mainWindow, ipcMain, product, getUiRoot, builtinDistDi
         });
         if (!response.ok) throw new Error(`Cloud relay HTTP ${response.status}`);
         const count = Number(response.headers?.get('X-PRTS-Peer-Count') ?? 0);
-        current.failoverTried = false;
+        current.httpFailures = 0;
         cloudState(current, { status: 'fallback-http', transport: 'http', peerCount: [0, 1, 2].includes(count) ? count : 0, lastPushAt: nowFn(), error: null });
       }
     } catch (error) {
       if (current === room) {
         cloudState(current, { status: 'error', error: error.message });
         current.baseIndex = (current.baseIndex + 1) % cloudBases.length;
-        if (cloudBases.length > 1 && !current.failoverTried) {
-          current.failoverTried = true;
+        if (!current.ws) {
+          current.httpFailures = Math.min(4, current.httpFailures + 1);
           current.dirty = true;
-          current.lastAttempt = Date.now() - 450;
         }
       }
     } finally {
@@ -515,11 +530,14 @@ function installLanSync({ mainWindow, ipcMain, product, getUiRoot, builtinDistDi
     if (enabled && room && !refresh) return state;
     closeCloud();
     if (!enabled) return publish({ cloudRelay: idleCloud });
-    const current = room = { ...createCloudRoomCredentials(), frameSeq: 0n, lastAttempt: 0, baseIndex: 0,
+    const current = room = { ...createCloudRoomCredentials(), frameSeq: 0n, lastAttempt: 0, baseIndex: 0, httpFailures: 0,
       controller: new AbortController(), listeners: [], ws: null };
     publish({ cloudRelay: { ...idleCloud, enabled: true, status: 'connecting', roomId: current.roomId, keyBase64Url: current.keyBase64Url } });
-    current.heartbeat = setInterval(scheduleCloud, 10_000);
-    current.heartbeat.unref?.();
+    connectCloudSocket(current);
+    return state;
+  }
+  function connectCloudSocket(current) {
+    current.connecting = true;
     try {
       const url = new URL('/v1/companion/ws', cloudBases[0]);
       url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
@@ -531,6 +549,9 @@ function installLanSync({ mainWindow, ipcMain, product, getUiRoot, builtinDistDi
       };
       listen('open', () => {
         clearTimeout(current.connectTimer);
+        current.connecting = false;
+        current.httpFailures = 0;
+        setCloudHeartbeat(current, 10_000);
         cloudState(current, { status: 'live', transport: 'ws', error: null });
         scheduleCloud();
       });
@@ -544,7 +565,6 @@ function installLanSync({ mainWindow, ipcMain, product, getUiRoot, builtinDistDi
       listen('error', () => fallback(current));
       current.connectTimer = setTimeout(() => fallback(current), 3000);
     } catch { fallback(current); }
-    return state;
   }
 
   function isRateLimited(ip, now = Date.now()) {

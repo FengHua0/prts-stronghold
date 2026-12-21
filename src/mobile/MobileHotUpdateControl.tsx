@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import type { HotUpdatePatchInfo, HotUpdateState } from '../desktop/battleReports';
+import { checkMobileUpdate, HOT_UPDATE_POLL_MS, silentCheckDue } from '../shared/hotUpdateChecks';
 import {
   formatHotPatchLabel,
   formatHotUpdateError,
@@ -34,6 +35,7 @@ import './mobileMirrorChyan.css';
 interface UpdateBridge {
   getState(): string;
   check(): void;
+  checkWithMode?(manual: boolean): void;
   downloadUi(): void;
   applyRestart(): void;
   confirmHealthy?(): void;
@@ -132,7 +134,7 @@ export function MobileHotUpdateControl({
     if (silent || !bridge || !dialog.current) return false;
     const next = sync();
     if (next?.status === 'idle') {
-      bridge.check();
+      checkMobileUpdate(bridge, true);
       sync();
     }
     if (!dialog.current.open) {
@@ -150,31 +152,30 @@ export function MobileHotUpdateControl({
     bridge.confirmHealthy?.();
     if (silent || !visible) return;
     sync();
-    const silentCheck = (minGapMs: number) => {
+    const silentCheck = () => {
       const now = Date.now();
-      if (now - lastCheckAt.current < minGapMs) return;
+      const current = sync();
+      if (!silentCheckDue(now, lastCheckAt.current, current?.lastCheckedAt)
+        || current?.status === 'checking' || current?.status === 'downloading' || current?.stagedUiVersion) return;
       lastCheckAt.current = now;
-      bridge.check();
+      checkMobileUpdate(bridge, false);
       sync();
     };
-    const initial = window.setTimeout(() => silentCheck(60_000), 1500);
-    const poll = window.setInterval(() => silentCheck(150_000), 180_000);
+    const initial = window.setTimeout(silentCheck, 1500);
+    const poll = window.setInterval(silentCheck, HOT_UPDATE_POLL_MS);
     const onVisible = () => {
-      if (document.visibilityState === 'visible') silentCheck(60_000);
-    };
-    const onFocus = () => {
-      silentCheck(60_000);
+      if (document.visibilityState === 'visible') silentCheck();
     };
     document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('focus', onFocus);
-    window.addEventListener('prts-overlay-expanded', onFocus);
+    window.addEventListener('focus', onVisible);
+    window.addEventListener('prts-overlay-expanded', onVisible);
     return () => {
       setOverlayFocusableSafe(overlay, false);
       window.clearTimeout(initial);
       window.clearInterval(poll);
       document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('focus', onFocus);
-      window.removeEventListener('prts-overlay-expanded', onFocus);
+      window.removeEventListener('focus', onVisible);
+      window.removeEventListener('prts-overlay-expanded', onVisible);
       window.clearTimeout(timer.current);
     };
   }, [bridge, overlay, silent, sync, visible]);
@@ -485,7 +486,7 @@ export function MobileHotUpdateControl({
             )}
           </div>
         )}
-        <button type="button" disabled={busy} onClick={() => { bridge.check(); sync(); }}>
+        <button type="button" disabled={busy} onClick={() => { checkMobileUpdate(bridge, true); sync(); }}>
           <RefreshCw size={15} />{state.status === 'checking' || mcChecking ? '正在检查…' : '检查更新'}
         </button>
         {state.activeKind !== 'builtin' && (

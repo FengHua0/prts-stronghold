@@ -15,7 +15,7 @@ import { TacticalRichText } from '../components/TacticalRichText';
 import { tokenizeTacticalText } from '../shared/tacticalTextHighlight';
 import { TacticalOperatorCard } from '../components/TacticalOperatorCard';
 import { CompCommentsPanel } from '../components/CompCommentsPanel';
-import { prefetchCompComments, type PlazaSession } from '../shared/plazaApi';
+import type { PlazaSession } from '../shared/plazaApi';
 import { createPreferredShareCode } from '../shared/lineupShareCode';
 import { ESCAPE_PRIORITY, hasBlockingEscapeLayer, useEscapeLayer } from '../shared/escapeStack';
 import type { BattleReport } from './battleReportData';
@@ -179,7 +179,7 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
     }
   }, [active]);
   const [tab, setTab] = useState<GuideTab>(() => resolveGuideTab(defaultTab));
-  const [hasVisitedComments, setHasVisitedComments] = useState(() => resolveGuideTab(defaultTab) === '阵容评论');
+  const [commentsCompId, setCommentsCompId] = useState(() => tab === '阵容评论' ? comp.id : null);
   const [refTab, setRefTab] = useState<'map' | 'image'>('map');
   const [generatedInfographic, setGeneratedInfographic] = useState<string>(() => sessionGeneratedInfographicCache.get(comp.id) ?? '');
   const [generatingInfographic, setGeneratingInfographic] = useState(false);
@@ -359,7 +359,7 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
     }
     const nextTab = resolveGuideTab(defaultTab);
     setTab(nextTab);
-    setHasVisitedComments(nextTab === '阵容评论');
+    setCommentsCompId(nextTab === '阵容评论' ? comp.id : null);
     setRefTab(hasCustomMaps ? 'map' : 'image');
     setGeneratedInfographic(sessionGeneratedInfographicCache.get(comp.id) ?? '');
     setGeneratingInfographic(false);
@@ -392,18 +392,6 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
       confirmUnpublishTimerRef.current = null;
     }
   }, []);
-  useEffect(() => {
-    if (tab === '阵容评论') setHasVisitedComments(true);
-  }, [tab]);
-  useEffect(() => {
-    if (!active || isLocalCommentsOnly) return;
-    const targetId = comp.cloudCompId || comp.id;
-    if (!targetId) return;
-    const timer = window.setTimeout(() => {
-      prefetchCompComments(targetId, plazaSession?.token);
-    }, 120);
-    return () => window.clearTimeout(timer);
-  }, [active, comp.cloudCompId, comp.id, isLocalCommentsOnly, plazaSession?.token]);
   useEffect(() => { setPhaseOverride(null); }, [round]);
   useEffect(() => { if (active && tab === '全回合轴') activeRound.current?.scrollIntoView({ block: 'center' }); }, [active, tab, round, comp.id]);
 
@@ -1038,7 +1026,12 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
           </div>
         </section>
         <section className="d-panel d-strategy-panel">
-          <div className="d-guide-tabs" aria-label="战术资料">{(isPreviewMode ? guideTabs.filter(label => label !== '阵容评论') : guideTabs).map(label => <button key={label} className="ak-skew-tag" aria-pressed={tab === label} onClick={() => setTab(label)}>{label}</button>)}</div>
+          <div className="d-guide-tabs" aria-label="战术资料">{(isPreviewMode ? guideTabs.filter(label => label !== '阵容评论') : guideTabs).map(label => (
+            <button key={label} className="ak-skew-tag" aria-pressed={tab === label} onClick={() => {
+              setTab(label);
+              if (label === '阵容评论') setCommentsCompId(comp.id);
+            }}>{label}</button>
+          ))}</div>
           {tab === '全局思路' && (
             <div className="d-guide-tab-content d-idea-tab-content">
               {hasBanConflict && (
@@ -1099,7 +1092,7 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
               </button>
             </div>
           )}
-          {(hasVisitedComments || tab === '阵容评论') && (
+          {commentsCompId === comp.id && (
             <div className="d-guide-tab-content is-comments" hidden={tab !== '阵容评论'}>
               <CompCommentsPanel
                 compId={comp.cloudCompId || comp.id}

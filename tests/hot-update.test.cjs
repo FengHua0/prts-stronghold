@@ -1052,6 +1052,37 @@ test('static manifest selects native entry and delta reuses active, previous and
   }
 });
 
+test('preload forwards checks to trusted IPC and only explicit manual checks bypass cache', async t => {
+  const urls = [], handlers = new Map();
+  const manager = createHotUpdateManager({ ...workspace(t), product: { id: productId }, nativeVersion, publicKeyPem,
+    retryDelayMs: 0, fetchImpl: async raw => {
+      const url = new URL(raw);
+      urls.push(url);
+      return url.pathname === '/v1/manifest.json'
+        ? new Response(null, { status: 503 }) : Response.json({ schemaVersion: 1, product: productId });
+    } });
+  t.after(() => manager.dispose());
+  const sender = {};
+  manager.installHotUpdateIpc({ handle: (key, handler) => handlers.set(key, handler) }, event => event === sender);
+  let api;
+  require('node:vm').runInNewContext(fs.readFileSync(require.resolve('../electron/preload.cjs'), 'utf8'), {
+    process,
+    require: () => ({
+      contextBridge: { exposeInMainWorld: (_, value) => { api = value.hotUpdate; } },
+      ipcRenderer: { invoke: (key, ...args) => handlers.get(key)(sender, ...args) },
+    }),
+  });
+  assert.equal(handlers.get('hot-update-check')({}, { manual: true }), undefined);
+  for (const options of [{ manual: false }, { manual: true }, undefined]) {
+    urls.length = 0;
+    assert.equal((await api.check(options)).status, 'up-to-date');
+    assert.equal(urls.length, 2);
+    assert.equal(urls[0].pathname, '/v1/manifest.json');
+    assert.match(urls[1].pathname, /^\/manifests\//);
+    for (const url of urls) assert.equal(url.searchParams.has('_t'), options?.manual === true);
+  }
+});
+
 test('localhost manifest checks stay local, and an explicit OSS base can serve a static manifest', async t => {
   for (const custom of [false, true]) {
     const calls = [];

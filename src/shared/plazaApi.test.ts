@@ -7,6 +7,7 @@ import {
   fetchBoardPosts,
   fetchFeedbackTickets,
   fetchMe,
+  listCompComments,
   loadStoredPlazaSession,
   loginAccount,
   PlazaApiError,
@@ -18,6 +19,44 @@ import {
   votePlazaComp,
 } from './plazaApi';
 import { formatPlazaNetworkError } from './networkErrorFormat';
+
+test('评论和留言板只给游客附加 guest=1，保留原筛选及登录凭证', async t => {
+  const seen: { url: URL; auth: string | null; credentials?: RequestCredentials }[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
+    seen.push({ url: new URL(input), auth: new Headers(init.headers).get('Authorization'), credentials: init.credentials });
+    return Response.json({ ok: true, items: [], posts: [] });
+  });
+  for (const token of [null, 'viewer-token']) {
+    await listCompComments('comp-test', token);
+    await fetchBoardPosts({ category: 'chat', limit: 10, offset: 0, token });
+  }
+  assert.equal(seen.length, 4);
+  for (const [index, { url, auth, credentials }] of seen.entries()) {
+    assert.equal(url.pathname, index % 2 ? '/v1/board/posts' : '/v1/comps/comp-test/comments');
+    if (index % 2) assert.equal(url.searchParams.get('category'), 'chat');
+    assert.equal(url.searchParams.get('guest'), index < 2 ? '1' : null);
+    assert.equal(auth, index < 2 ? null : 'Bearer viewer-token');
+    if (index < 2) assert.equal(credentials, 'omit');
+  }
+});
+
+test('Electron 直连返回 HTTP 日期格式 Retry-After 时传递剩余秒数', async t => {
+  resetPreferredPlazaApiBaseForTests();
+  const globals = globalThis as { window?: unknown };
+  const previous = globals.window;
+  t.after(() => {
+    if (previous === undefined) delete globals.window;
+    else globals.window = previous;
+    resetPreferredPlazaApiBaseForTests();
+  });
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-21T00:00:00.000Z'));
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('ECONNREFUSED'); });
+  globals.window = { electronAPI: { plazaNet: { request: async () => ({
+    ok: false, status: 429, headers: { 'retry-after': 'Mon, 21 Dec 2026 00:02:00 GMT' }, bodyText: '{}',
+  }) } } };
+  await assert.rejects(fetchBoardPosts(), (err: unknown) =>
+    err instanceof PlazaApiError && err.status === 429 && err.retryAfterSeconds === 120);
+});
 
 test('plazaApi falls back from primary prts325.top to ggff.net and caches preferred working host', async (t) => {
   resetPreferredPlazaApiBaseForTests();

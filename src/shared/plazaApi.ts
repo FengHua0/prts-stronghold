@@ -212,6 +212,7 @@ function parseJsonObjectStrict(rawText: string): Record<string, unknown> {
 interface ElectronPlazaNetResponse {
   ok: boolean;
   status: number;
+  headers?: Record<string, string>;
   bodyText?: string;
   errorCode?: string;
   errorMessage?: string;
@@ -323,7 +324,7 @@ async function fetchWithAttemptTimeout(
   init: RequestInit,
   timeoutMs: number,
   callerSignal?: AbortSignal,
-): Promise<{ ok: boolean; status: number; text: string }> {
+): Promise<{ ok: boolean; status: number; text: string; retryAfter: string | null }> {
   throwIfCallerAborted(callerSignal);
   const controller = new AbortController();
   let timedOut = false;
@@ -350,7 +351,7 @@ async function fetchWithAttemptTimeout(
     const text = typeof resp.text === 'function'
       ? await Promise.race([resp.text(), abortPromise])
       : JSON.stringify(await Promise.race([resp.json(), abortPromise]));
-    return { ok: resp.ok, status: resp.status, text };
+    return { ok: resp.ok, status: resp.status, text, retryAfter: resp.ok ? null : resp.headers.get('Retry-After') };
   } catch (err) {
     void resp?.body?.cancel?.().catch(() => {});
     throwIfCallerAborted(callerSignal);
@@ -382,6 +383,7 @@ async function requestJson<T>(
     baseUrl?: string;
     signal?: AbortSignal;
     timeoutMs?: number;
+    credentials?: RequestCredentials;
   } = {},
 ): Promise<T> {
   const method = options.method ?? 'GET';
@@ -404,13 +406,17 @@ async function requestJson<T>(
   const skippedGatewayBases = new Set<string>();
   let lastNetworkDetail = '';
 
-  const buildHttpError = (status: number, data: { error?: string; message?: string; retryAfterSeconds?: number }) =>
-    new PlazaApiError(
+  const buildHttpError = (status: number, data: { error?: string; message?: string; retryAfterSeconds?: number }, retryAfter?: string | null) => {
+    const header = retryAfter?.trim();
+    const delay = header && /^\d+$/.test(header) ? Number(header)
+      : header ? Math.ceil((Date.parse(header) - Date.now()) / 1000) : NaN;
+    return new PlazaApiError(
       data.message || `请求失败（HTTP ${status}）`,
       status,
       data.error || `http_${status}`,
-      typeof data.retryAfterSeconds === 'number' ? data.retryAfterSeconds : undefined,
+      Number.isFinite(delay) && delay >= 0 ? delay : typeof data.retryAfterSeconds === 'number' ? data.retryAfterSeconds : undefined,
     );
+  };
 
   for (let i = 0; i < plan.length; i++) {
     const { base, transport } = plan[i];
@@ -436,7 +442,7 @@ async function requestJson<T>(
       try {
         const resp = await fetchWithAttemptTimeout(
           url,
-          { method, headers, body: serializedBody },
+          { method, headers, body: serializedBody, credentials: options.credentials },
           attemptTimeoutMs,
           options.signal,
         );
@@ -456,7 +462,7 @@ async function requestJson<T>(
           skippedGatewayBases.add(base);
           continue;
         }
-        throw buildHttpError(resp.status, data);
+        throw buildHttpError(resp.status, data, resp.retryAfter);
       } catch (err) {
         if (err instanceof PlazaApiError) throw err;
         throwIfCallerAborted(options.signal);
@@ -492,7 +498,7 @@ async function requestJson<T>(
           skippedGatewayBases.add(base);
           continue;
         }
-        throw buildHttpError(direct.status, data);
+        throw buildHttpError(direct.status, data, direct.headers?.['retry-after']);
       }
       const directDetail = direct.errorMessage || direct.errorCode || '';
       if (directDetail) lastNetworkDetail = directDetail;
@@ -642,6 +648,14 @@ export async function logoutAccount(token: string): Promise<void> {
   }
 }
 
+export async function probePlazaVersion(signal?: AbortSignal): Promise<string | null> {
+  const version = await requestJson<{ ok: boolean; season: string | null; maxUpdatedAt: string | null }>(
+    '/v1/comps/version', { signal, credentials: 'omit', timeoutMs: 2500 },
+  );
+  return version.ok && version.season === null && typeof version.maxUpdatedAt === 'string'
+    ? version.maxUpdatedAt : null;
+}
+
 export async function syncPlazaComps(
   options: { since?: string; season?: string; token?: string | null; signal?: AbortSignal } = {},
 ): Promise<PlazaSyncResponse> {
@@ -751,7 +765,9 @@ export async function listCompComments(
     signal?.throwIfAborted();
     return result;
   }
-  const request = requestJson<CommentList>(`/v1/comps/${encodeURIComponent(compId)}/comments`, { token, signal });
+  const request = requestJson<CommentList>(`/v1/comps/${encodeURIComponent(compId)}/comments${token ? '' : '?guest=1'}`, {
+    token, signal, credentials: token ? undefined : 'omit',
+  });
   pendingComments.set(key, { request, signal });
   try {
     const result = await request;
@@ -1228,6 +1244,7 @@ export async function fetchBoardPosts(options?: {
   if (options?.q) qs.set('q', options.q);
   if (options?.limit !== undefined) qs.set('limit', String(options.limit));
   if (options?.offset !== undefined) qs.set('offset', String(options.offset));
+  if (!options?.token) qs.set('guest', '1');
   const query = qs.toString();
   const data = await requestJson<{
     ok: true;
@@ -1235,7 +1252,9 @@ export async function fetchBoardPosts(options?: {
     counts?: Partial<BoardCategoryCounts>;
     total?: number;
     posts?: BoardPost[];
-  }>(`/v1/board/posts${query ? '?' + query : ''}`, { token: options?.token, signal: options?.signal });
+  }>(`/v1/board/posts${query ? '?' + query : ''}`, {
+    token: options?.token, signal: options?.signal, credentials: options?.token ? undefined : 'omit',
+  });
   if (!data || !Array.isArray(data.posts)) {
     throw new PlazaApiError('留言列表响应异常，请稍后重试', 502, 'INVALID_BOARD_PAYLOAD');
   }

@@ -140,6 +140,70 @@ test('mergePlazaSyncDelta and buildPlazaGuidesAndMaps preserve object references
   assert.equal(built3.plazaGuides.find(g => g.id === 'plaza-ref1')?.commentCount, 15);
 });
 
+test('冷启干净游客与同登录态热同步走匿名探测；旧版本不推进游标，更新、空库、404、超时均回退', async t => {
+  const serverTime = '2026-12-21T10:00:00.000Z';
+  const cached = { ...EMPTY_PLAZA_CACHE, lastSyncAt: '2026-12-20T01:00:00.000Z' };
+  await saveCachedPlazaState(cached);
+  t.after(() => saveCachedPlazaState(EMPTY_PLAZA_CACHE));
+  const calls: { url: URL; auth: string | null; credentials?: RequestCredentials }[] = [];
+  let probe: string | null = cached.lastSyncAt;
+  t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
+    const url = new URL(input);
+    const auth = new Headers(init.headers).get('authorization');
+    calls.push({ url, auth, credentials: init.credentials });
+    if (url.pathname === '/v1/comps/version') {
+      if (probe === '404') return new Response(null, { status: 404 });
+      if (probe === 'timeout') return new Promise<Response>(() => {});
+      return Response.json({ ok: true, season: null, maxUpdatedAt: probe });
+    }
+    return Response.json({ ok: true, serverTime, items: [], deletedIds: [], viewerVotes: { likedIds: ['v'], favoritedIds: [] } });
+  });
+  const sync = (token: string | null, forceFull = false) => syncPlazaCacheIncremental({ token, forceFull });
+  const paths = () => calls.splice(0).map(c => c.url.pathname);
+  const full = '/v1/comps/sync', version = '/v1/comps/version';
+  // 冷启游客若本地无残留登录投票且游标未落后，首次启动即可直接命中边缘版本探测。
+  assert.equal((await sync(null)).lastSyncAt, cached.lastSyncAt);
+  assert.equal(calls[0].auth, null);
+  assert.equal(calls[0].credentials, 'omit');
+  assert.deepEqual(paths(), [version]);
+  probe = serverTime;
+  await sync('first');
+  assert.equal(calls[0].url.searchParams.get('since'), cached.lastSyncAt);
+  assert.deepEqual(paths(), [full]);
+  for (probe of [serverTime, cached.lastSyncAt]) {
+    assert.equal((await sync('first')).lastSyncAt, serverTime);
+    assert.equal(calls[0].url.search, '');
+    assert.equal(calls[0].auth, null);
+    assert.equal(calls[0].credentials, 'omit');
+    assert.deepEqual(paths(), [version]);
+  }
+  for (probe of ['2026-12-21T10:00:00.001Z', null, '1', 'invalid', '404', 'timeout']) {
+    assert.equal((await sync('first')).lastSyncAt, serverTime);
+    assert.equal(calls[1].auth, 'Bearer first');
+    assert.equal(calls[1].url.searchParams.get('since'), serverTime);
+    assert.deepEqual(paths(), [version, full]);
+  }
+  probe = serverTime;
+  await sync('first', true);
+  assert.equal(calls[0].url.search, '');
+  assert.deepEqual(paths(), [full]);
+  await sync('second');
+  assert.equal(calls[0].auth, 'Bearer second');
+  assert.deepEqual(paths(), [full]);
+  assert.deepEqual((await sync(null)).likedIds, []);
+  assert.deepEqual(paths(), [full]);
+  await sync(null);
+  assert.deepEqual(paths(), [version]);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(syncPlazaCacheIncremental({ signal: controller.signal }), { name: 'AbortError' });
+  assert.deepEqual(paths(), []);
+  await saveCachedPlazaState({ ...cached, lastSyncAt: '2026' });
+  await sync(null);
+  assert.equal(calls[0].url.search, '');
+  assert.deepEqual(paths(), [full]);
+});
+
 test('syncPlazaCacheIncremental protects in-flight sync from reverting concurrent vote mutations and accepts newer sync afterwards', async (t) => {
   const originalFetch = globalThis.fetch;
   const originalWindow = (globalThis as { window?: unknown }).window;
@@ -201,7 +265,7 @@ test('syncPlazaCacheIncremental protects in-flight sync from reverting concurren
 
   // Verify clearPlazaVoteMutationIfCurrent only clears matching sequence
   let resolveRound3!: (res: Response) => void;
-  globalThis.fetch = (async () => await new Promise<Response>(resolve => {
+  globalThis.fetch = (async input => String(input).endsWith('/version') ? new Response(null, { status: 404 }) : await new Promise<Response>(resolve => {
     resolveRound3 = resolve;
   })) as typeof fetch;
 
@@ -227,7 +291,7 @@ test('syncPlazaCacheIncremental protects in-flight sync from reverting concurren
 
   // Rolling back current seqB clears protection for a new in-flight sync
   let resolveRound4!: (res: Response) => void;
-  globalThis.fetch = (async () => await new Promise<Response>(resolve => {
+  globalThis.fetch = (async input => String(input).endsWith('/version') ? new Response(null, { status: 404 }) : await new Promise<Response>(resolve => {
     resolveRound4 = resolve;
   })) as typeof fetch;
 

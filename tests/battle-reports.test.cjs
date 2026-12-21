@@ -72,6 +72,13 @@ test('cloud IPC pushes encrypted snapshots over WS, coalesces updates, falls bac
   assert.equal(requests[0].init.headers['X-PRTS-Host-Token'], new URL(url).searchParams.get('token'));
   assert.equal(requests[0].init.body.readBigUInt64BE(8), 3n);
   assert.equal(service.getState().cloudRelay.transport, 'http');
+  const lan = await handlers.get('lan-sync-enable')(sender, true);
+  for (const currentRound of [6, 7]) {
+    service.updateGuideState({ currentRound });
+    const local = await fetch(`http://127.0.0.1:${lan.port}/api/v1/state?pin=${lan.pin}`);
+    assert.equal((await local.json()).guide.currentRound, currentRound);
+  }
+  assert.equal(requests.length, 1, 'LAN reads do not wait for the next cloud frame');
   const second = refresh(sender).cloudRelay;
   assert.notEqual(second.roomId, first.roomId);
   assert.notEqual(second.keyBase64Url, first.keyBase64Url);
@@ -81,6 +88,71 @@ test('cloud IPC pushes encrypted snapshots over WS, coalesces updates, falls bac
   service.dispose();
   assert.equal(handlers.size, 0);
   assert.ok(sockets.every(({ s }) => s.closed));
+});
+
+test('cloud HTTP backs off, coalesces changes, and resumes the original WS cadence without rotating the room', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1_000_000 });
+  const advance = async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const main = { isDestroyed: () => false, webContents: { mainFrame: { url: 'prts://app/' }, send() {} } };
+  const sender = { sender: main.webContents, senderFrame: main.webContents.mainFrame };
+  const handlers = new Map(), sockets = [], frames = [], http = [];
+  const service = installLanSync({ mainWindow: main, product: loadProduct('stronghold'),
+    ipcMain: { handle: (k, v) => handlers.set(k, v), removeHandler: k => handlers.delete(k) },
+    options: {
+      cloudWebSocketFactory(url) {
+        const socket = Object.assign(new EventTarget(), { url, send: frame => frames.push(frame), close() {} });
+        sockets.push(socket);
+        return socket;
+      },
+      async cloudFetchImpl(url, init) {
+        if (url.pathname.endsWith('/frame')) http.push(init.body);
+        return new Response(null, { status: http.length === 2 ? 503 : 200 });
+      },
+    },
+  });
+  t.after(() => service.dispose());
+  const { cloudRelay } = handlers.get('lan-sync-cloud-enable')(sender, true);
+  sockets[0].dispatchEvent(new Event('error'));
+  await advance(1);
+  assert.equal(http.length, 1);
+  for (const currentRound of [4, 5, 6]) service.updateGuideState({ currentRound });
+  await advance(2999);
+  assert.equal(http.length, 1);
+  await advance(1);
+  assert.equal(http.length, 2);
+  assert.equal(decryptCompanionFrame({ roomId: cloudRelay.roomId, keyBytes: Buffer.from(cloudRelay.keyBase64Url, 'base64url'),
+    frame: http[1] }).guide.currentRound, 6);
+  service.updateGuideState({ currentRound: 7 });
+  await advance(5999);
+  assert.equal(http.length, 2);
+  await advance(1);
+  assert.equal(http.length, 3);
+  await advance(20_000);
+  assert.equal(http.length, 3, 'no 10s HTTP heartbeat');
+  await advance(1000);
+  await advance(1);
+  assert.equal(http.length, 4);
+  await advance(30_000);
+  await advance(1);
+  assert.equal(sockets.length, 2);
+  assert.equal(sockets[1].url, sockets[0].url);
+  sockets[1].dispatchEvent(new Event('open'));
+  await advance(1);
+  assert.equal(service.getState().cloudRelay.transport, 'ws');
+  assert.equal(frames.length, 1);
+  service.updateGuideState({ currentRound: 8 });
+  await advance(499);
+  assert.equal(frames.length, 1);
+  await advance(1);
+  assert.equal(frames.length, 2);
+  assert.equal(http.length, 4);
+  handlers.get('lan-sync-cloud-enable')(sender, false);
+  await advance(90_000);
+  assert.equal(sockets.length, 2);
+  assert.equal(http.length, 4);
 });
 
 const {

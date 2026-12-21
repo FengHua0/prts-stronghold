@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { formatFeedbackVersion, readFeedbackVersion } from './feedbackVersion';
+import { checkMobileUpdate, HOT_UPDATE_POLL_MS, silentCheckDue } from './hotUpdateChecks';
+
+test('四端静默巡检 30 分钟，最近尝试和原生检查都抑制 15 分钟内的补检，旧桥只收无参调用', () => {
+  const now = Date.parse('2026-12-21T12:00:00Z');
+  assert.equal(HOT_UPDATE_POLL_MS, 1_800_000);
+  assert.equal(silentCheckDue(now, 0, null), true);
+  assert.equal(silentCheckDue(now, now - 899_999), false);
+  assert.equal(silentCheckDue(now, now - 900_000), true);
+  assert.equal(silentCheckDue(now, 0, '2026-12-21T11:45:01Z'), false);
+  const modes: boolean[] = [];
+  const legacy = { check() { assert.equal(arguments.length, 0); modes.push(true); } };
+  const current = { ...legacy, checkWithMode(manual: boolean) { modes.push(manual); } };
+  for (const bridge of [current, legacy]) {
+    checkMobileUpdate(bridge, false);
+    checkMobileUpdate(bridge, true);
+  }
+  assert.deepEqual(modes, [false, true, true, true]);
+});
 
 test('工单只取当前运行的界面和内置构建标识，不带待安装版本或其他更新状态', async () => {
   const current = { nativeVersion: '3.3.2', uiVersion: '3.3.2-p3', activeKind: 'stable', builtinBuildId: 'bca09d3fe171bccf' };

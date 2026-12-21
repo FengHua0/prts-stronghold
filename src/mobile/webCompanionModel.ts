@@ -6,6 +6,12 @@ import type { MobileLanBridgeState } from './MobileLanPanel';
 
 export const DEFAULT_COMPANION_PORT = 39527;
 export const WEB_COMPANION_ORIENT_KEY = 'prts-web-companion-orient-v1';
+
+export function cloudPollDelayMs(hidden: boolean, failures: number, lastPollAt: number, now: number): number {
+  const interval = Math.min(60_000, (hidden ? 9000 : 3000) * 2 ** Math.min(failures, 5));
+  return Math.max(0, lastPollAt + interval - now);
+}
+
 const MAX_EXTRA_SAFE_BYTES = 14 * 1024;
 const CLOUD_ROOM_ID_RE = /^[0-9a-f]{32}$/;
 const CLOUD_KEY_B64U_RE = /^[A-Za-z0-9_-]{43}$/;

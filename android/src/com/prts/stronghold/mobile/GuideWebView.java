@@ -270,13 +270,14 @@ final class GuideWebView {
             + (initialAction.isEmpty() ? "" : "&open=" + Uri.encode(initialAction));
     }
 
-    private static final class UpdateBridge {
+    static final class UpdateBridge {
         private final HotUpdateManager manager;
         private final Context context;
         private volatile java.io.File documentSlot;
         UpdateBridge(HotUpdateManager manager, Context context) { this.manager = manager; this.context = context; }
         @JavascriptInterface public String getState() { return manager.getStateJson(); }
-        @JavascriptInterface public void check() { manager.checkForUpdates(true); }
+        @JavascriptInterface public void check() { checkWithMode(true); }
+        @JavascriptInterface public void checkWithMode(boolean manual) { manager.checkForUpdates(manual); }
         @JavascriptInterface public void downloadUi() { manager.downloadAndStageUi(); }
         @JavascriptInterface public void applyRestart() { manager.applyPendingAndReload(); }
         @JavascriptInterface public void confirmHealthy() { manager.confirmHealthy(documentSlot); }

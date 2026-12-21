@@ -17,6 +17,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
+import { HOT_UPDATE_POLL_MS, silentCheckDue } from '../shared/hotUpdateChecks';
 import {
   formatHotPatchLabel,
   formatHotUpdateError,
@@ -143,11 +144,11 @@ export function HotUpdateControl({
         }
       }
     };
-    const triggerSilentCheck = (minIntervalMs: number) => {
+    const triggerSilentCheck = () => {
       if (!mounted) return;
       const now = Date.now();
-      if (now - lastAutoCheckAtRef.current < minIntervalMs) return;
       const cur = latestStateRef.current;
+      if (!silentCheckDue(now, lastAutoCheckAtRef.current, cur?.lastCheckedAt)) return;
       const mcCur = cur?.mirrorchyan?.configured ? cur.mirrorchyan : null;
       if (
         cur && (
@@ -164,7 +165,7 @@ export function HotUpdateControl({
       }
       lastAutoCheckAtRef.current = now;
       if (typeof api.check === 'function') {
-        void Promise.resolve(api.check()).then(applyState).catch(() => {});
+        void Promise.resolve(api.check({ manual: false })).then(applyState).catch(() => {});
       }
     };
 
@@ -178,11 +179,8 @@ export function HotUpdateControl({
     void bootPromise
       .then((res) => {
         applyState(res);
-        // 若距上次检查已超过 60s（含页面重载或挂机场景），2 秒后自动补检一次，保证新推补丁能自动弹出
-        const checkedMs = res?.lastCheckedAt ? Date.parse(res.lastCheckedAt) : NaN;
-        if (!Number.isFinite(checkedMs) || Date.now() - checkedMs > 60_000) {
-          initialTimer = window.setTimeout(() => triggerSilentCheck(15_000), 2000);
-        }
+        // 主进程在加载后第 4 秒检查，等其状态广播后才决定是否补检。
+        if (mounted) initialTimer = window.setTimeout(triggerSilentCheck, 6000);
       })
       .catch(() => {
         if (typeof api.getState === 'function') {
@@ -190,11 +188,10 @@ export function HotUpdateControl({
         }
       });
 
-    // 运行期间每 3 分钟静默巡检一次，切回窗口时按 60 秒节流复检；仅在发现全新补丁或当日首次时自动弹窗
-    const pollTimer = window.setInterval(() => triggerSilentCheck(150_000), 180_000);
+    const pollTimer = window.setInterval(triggerSilentCheck, HOT_UPDATE_POLL_MS);
     const onFocusOrVisible = () => {
       if (document.visibilityState === 'visible') {
-        triggerSilentCheck(60_000);
+        triggerSilentCheck();
       }
     };
     window.addEventListener('focus', onFocusOrVisible);
@@ -239,7 +236,7 @@ export function HotUpdateControl({
       || mcDownloadingFlag,
     );
     if (!hasUpdate && state.status !== 'checking' && state.status !== 'downloading' && !mcCheckingFlag && !mcDownloadingFlag && state.status !== 'error') {
-      void api.check().then(res => {
+      void api.check({ manual: true }).then(res => {
         if (res && typeof res === 'object' && typeof res.status === 'string' && 'uiVersion' in res) {
           setState(res);
         } else {
@@ -312,7 +309,7 @@ export function HotUpdateControl({
     setLocalError(null);
     setOpen(true);
     if (!hasActionableUpdate && !isChecking && !isDownloading && !mcChecking && !mcDownloading && state.status !== 'error') {
-      void runAction('check', () => api.check());
+      void runAction('check', () => api.check({ manual: true }));
     }
   };
 
@@ -699,7 +696,7 @@ export function HotUpdateControl({
                   type="button"
                   className="d-button d-hotupdate-util-btn"
                   disabled={isChecking || isDownloading || mcChecking || mcDownloading || busyAction !== null}
-                  onClick={() => void runAction('check', () => api.check())}
+                  onClick={() => void runAction('check', () => api.check({ manual: true }))}
                 >
                   <RefreshCw size={12} className={isChecking || mcChecking ? 'd-hotupdate-spin' : undefined} />
                   <span>{isChecking || mcChecking ? '检查中…' : '检查更新'}</span>

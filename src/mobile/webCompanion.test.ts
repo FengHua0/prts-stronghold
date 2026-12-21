@@ -48,6 +48,7 @@ import {
   buildCloudCompanionUrl,
   buildLanCompanionUrl,
   buildSlimCompSnapshot,
+  cloudPollDelayMs,
   extractCloudCompanionCredentials,
   extractInitialWebPin,
   normalizeCompanionOrientation,
@@ -59,6 +60,18 @@ import {
   resolveCompanionStageLayout,
   toggleCompanionOrientation,
 } from './webCompanionModel';
+
+test('云端 HTTP 在前后台限频，唤醒不抢跑，连续失败指数退避并封顶', () => {
+  const last = 1_000_000;
+  assert.equal(cloudPollDelayMs(false, 0, 0, last), 0);
+  assert.equal(cloudPollDelayMs(false, 0, last, last), 3000);
+  assert.equal(cloudPollDelayMs(true, 0, last, last), 9000);
+  assert.equal(cloudPollDelayMs(false, 0, last, last + 1000), 2000);
+  assert.equal(cloudPollDelayMs(false, 0, last, last + 4000), 0);
+  assert.deepEqual([1, 2, 3, 4, 5, 10].map(count => cloudPollDelayMs(false, count, last, last)),
+    [6000, 12000, 24000, 48000, 60000, 60000]);
+  assert.equal(cloudPollDelayMs(true, 2, last, last + 5000), 31000);
+});
 
 test('buildLanCompanionUrl and parseLanCompanionInput handle multi-NIC IPs, schemes, and PIN extraction', () => {
   assert.equal(buildLanCompanionUrl('192.168.124.65', 39527, '4829'), 'http://192.168.124.65:39527/?pin=4829');

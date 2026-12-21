@@ -1157,7 +1157,7 @@ function createHotUpdateManager({
   function installHotUpdateIpc(ipcMain, isTrustedMainSender) {
     const handlers = {
       'hot-update-get': getPublicState,
-      'hot-update-check': () => checkForUpdates({ manual: true }),
+      'hot-update-check': (options) => checkForUpdates({ manual: options?.manual === true }),
       'hot-update-download-ui': downloadAndStageUi,
       'hot-update-apply-restart': applyAndRestart,
       'hot-update-confirm-healthy': confirmHealthy,
@@ -1182,13 +1182,13 @@ function createHotUpdateManager({
     registeredIpcMain = ipcMain;
     registeredIpcChannels = Object.keys(handlers);
     for (const [channel, handler] of Object.entries(handlers)) {
-      ipcMain.handle(channel, (event, cdk) => {
+      ipcMain.handle(channel, (event, arg) => {
         if (!isTrustedMainSender(event)) return undefined;
         if (channel.startsWith('hot-update-mirrorchyan-')) {
-          const action = channel === 'hot-update-mirrorchyan-set-cdk' ? handler(cdk) : handler();
+          const action = channel === 'hot-update-mirrorchyan-set-cdk' ? handler(arg) : handler();
           return action.then(getPublicState);
         }
-        return handler();
+        return channel === 'hot-update-check' ? handler(arg) : handler();
       });
     }
   }

@@ -767,40 +767,51 @@ function readErrorHttpStatus(err: unknown): number {
   return 0;
 }
 
+// 实时快照、归档和移动端待发队列共享本次运行的退避；不把配额拒绝记作已上传。
+const metaRetries = new Map<string, { failures: number; nextAt: number }>();
+const metaSending = new Set<string>();
+
+export function isMetaMatchDeferred(key: string): boolean {
+  return metaSending.has(key) || (metaRetries.get(key)?.nextAt ?? 0) > Date.now();
+}
+
+function deferMetaMatch(key: string, outcome: 'throttled' | 'rate_limited' | 'network_error', retryAfterSeconds = 0): MetaSubmitOutcome {
+  const failures = (metaRetries.get(key)?.failures ?? 0) + 1;
+  const delayMs = Math.max(retryAfterSeconds * 1000, 60_000 * 2 ** (failures - 1));
+  const nextAt = outcome === 'throttled' || failures >= 3 ? Infinity : Date.now() + delayMs;
+  metaRetries.set(key, { failures, nextAt });
+  return outcome;
+}
+
 export async function sendAnonymousMetaPayloadDetailed(
   dedupeKey: string,
   payload: AnonymousMetaSubmitPayload,
   submitImpl: (p: AnonymousMetaSubmitPayload) => Promise<AnonymousMetaSubmitResponse> = submitAnonymousMetaTelemetry,
 ): Promise<MetaSubmitOutcome> {
   if (!isMetaTelemetryEnabled()) return 'skipped';
-  if (!dedupeKey || hasMetaMatchSubmitted(dedupeKey)) return 'skipped';
+  if (!dedupeKey || isMetaMatchDeferred(dedupeKey) || hasMetaMatchSubmitted(dedupeKey)) return 'skipped';
+  metaSending.add(dedupeKey);
   try {
     const res = await submitImpl(payload);
-    if (!res || !res.ok) return 'network_error';
+    if (!res || !res.ok) return deferMetaMatch(dedupeKey, 'network_error');
     if (res.throttled || res.reason === 'daily_cap_reached') {
-      // Do NOT mark submitted so the match can be uploaded on a later day/session
-      return 'throttled';
+      return deferMetaMatch(dedupeKey, 'throttled');
     }
-    if (res.duplicate) {
-      markMetaMatchSubmitted(dedupeKey);
-      return 'duplicate';
-    }
-    if (res.ignored) {
-      markMetaMatchSubmitted(dedupeKey);
-      return 'ignored';
-    }
+    metaRetries.delete(dedupeKey);
     markMetaMatchSubmitted(dedupeKey);
-    return 'submitted';
+    return res.duplicate ? 'duplicate' : res.ignored ? 'ignored' : 'submitted';
   } catch (err) {
     const status = readErrorHttpStatus(err);
-    if (status === 429) return 'rate_limited';
     if (status === 400 || status === 413) {
       // Permanent schema rejection: mark handled so a malformed local file will not loop forever
+      metaRetries.delete(dedupeKey);
       markMetaMatchSubmitted(dedupeKey);
       return 'invalid';
     }
-    // Silent drop on network/server failure: never block gameplay or spin retries
-    return 'network_error';
+    return deferMetaMatch(dedupeKey, status === 429 ? 'rate_limited' : 'network_error',
+      err instanceof PlazaApiError ? err.retryAfterSeconds : undefined);
+  } finally {
+    metaSending.delete(dedupeKey);
   }
 }
 
@@ -843,7 +854,7 @@ export function selectLocalRecordsForMetaBackfill(
     if (!storageId || seenIds.has(storageId)) continue;
     seenIds.add(storageId);
 
-    if (excludeKeys?.has(storageId) || hasMetaMatchSubmitted(storageId)) continue;
+    if (excludeKeys?.has(storageId) || isMetaMatchDeferred(storageId) || hasMetaMatchSubmitted(storageId)) continue;
     if (!Number.isFinite(entry.seenAt) || entry.seenAt <= 0) continue;
     if (entry.seenAt < minSeenAt || entry.seenAt > maxSeenAt) continue;
 
@@ -1180,7 +1191,6 @@ export async function flushPendingMobileMetaQueue(options?: {
 
     const outcome = await sendAnonymousMetaPayloadDetailed(item.key, item.payload, options?.submitImpl);
     if (outcome === 'skipped') {
-      removePendingMobileMeta(item.key, now());
       summary.skipped += 1;
       continue;
     }

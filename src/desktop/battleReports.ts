@@ -402,7 +402,7 @@ export interface HotUpdateState {
 
 export interface HotUpdateBridge {
   getState(): Promise<HotUpdateState>;
-  check(): Promise<HotUpdateState>;
+  check(options?: { manual: boolean }): Promise<HotUpdateState>;
   downloadUi(): Promise<HotUpdateState>;
   applyRestart(): Promise<void>;
   confirmHealthy(): Promise<HotUpdateState>;

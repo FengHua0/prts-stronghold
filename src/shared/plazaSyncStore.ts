@@ -2,7 +2,7 @@
 import type { MetaCompGuide } from '../data/strongholdData';
 import type { SeasonCatalog } from '../data/seasonCatalog';
 import { workshopLineupToMetaCompGuide, type WorkshopFormation } from '../desktop/lineupWorkshopModel';
-import { syncPlazaComps, type PlazaCompRecord, type PlazaSyncResponse } from './plazaApi';
+import { probePlazaVersion, syncPlazaComps, type PlazaCompRecord, type PlazaSyncResponse } from './plazaApi';
 
 const DB_NAME = 'prts-stronghold-plaza-v1';
 const STORE_NAME = 'sync_state';
@@ -23,6 +23,8 @@ export const EMPTY_PLAZA_CACHE: PlazaCacheState = {
 };
 
 let memoryFallback: PlazaCacheState = EMPTY_PLAZA_CACHE;
+// 只在本次启动、同一登录态已实同步后允许跳过，不把凭证写入 IndexedDB。
+let syncSession: { token: string | null; synced: boolean } | undefined;
 
 type PlazaVoteKind = 'upvote' | 'favorite';
 
@@ -163,8 +165,8 @@ export function mergePlazaSyncDelta(
       nextMap[item.id] = item;
     }
   }
-  const rawLiked = options.hasSession ? (delta.viewerVotes?.likedIds ?? []) : prev.likedIds;
-  const rawFavorited = options.hasSession ? (delta.viewerVotes?.favoritedIds ?? []) : prev.favoritedIds;
+  const rawLiked = options.hasSession ? (delta.viewerVotes?.likedIds ?? []) : [];
+  const rawFavorited = options.hasSession ? (delta.viewerVotes?.favoritedIds ?? []) : [];
   return {
     lastSyncAt: delta.serverTime || prev.lastSyncAt,
     itemsById: nextMap,
@@ -173,19 +175,43 @@ export function mergePlazaSyncDelta(
   };
 }
 
+// D1 按 UTC 时间文本比较游标，Date.parse 单独使用还会接受 "1" 等非时间值。
+function syncTime(value: string): number {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(value) ? Date.parse(value) : NaN;
+}
+
 export async function syncPlazaCacheIncremental(options: {
   token?: string | null;
   forceFull?: boolean;
   signal?: AbortSignal;
 } = {}): Promise<PlazaCacheState> {
   const syncStartClock = voteMutationClock;
+  const token = options.token || null;
+  if (syncSession?.token !== token) syncSession = { token, synced: false };
+  const session = syncSession;
   const current = await loadCachedPlazaState();
-  const isFullRefresh = Boolean(options.forceFull || !current.lastSyncAt);
+  const lastSyncMs = syncTime(current.lastSyncAt);
+  const isFullRefresh = Boolean(options.forceFull || !Number.isFinite(lastSyncMs));
+  const canProbeColdGuest = !token && current.likedIds.length === 0 && current.favoritedIds.length === 0;
+  if (!isFullRefresh && (session.synced || canProbeColdGuest)) {
+    const version = await probePlazaVersion(options.signal).catch(error => {
+      if (options.signal?.aborted) throw error;
+      return null;
+    });
+    if (session !== syncSession) return loadCachedPlazaState();
+    // 探测期间可能发生本地点赞或收藏，不回写旧快照，也不推进服务端游标。
+    if (version !== null && syncTime(version) <= lastSyncMs) {
+      session.synced = true;
+      return loadCachedPlazaState();
+    }
+  }
+  if (session !== syncSession) return loadCachedPlazaState();
   const delta = await syncPlazaComps({
     since: isFullRefresh ? undefined : current.lastSyncAt,
-    token: options.token,
+    token,
     signal: options.signal,
   });
+  if (session !== syncSession) return loadCachedPlazaState();
   let merged = mergePlazaSyncDelta(current, delta, {
     isFullRefresh,
     hasSession: Boolean(options.token),
@@ -199,6 +225,7 @@ export async function syncPlazaCacheIncremental(options: {
     }
   }
   await saveCachedPlazaState(merged);
+  session.synced = true;
   return merged;
 }
 

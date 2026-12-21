@@ -15,7 +15,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   hotUpdate: {
     getState: () => ipcRenderer.invoke('hot-update-get'),
-    check: () => ipcRenderer.invoke('hot-update-check'),
+    check: (options) => ipcRenderer.invoke('hot-update-check', options),
     downloadUi: () => ipcRenderer.invoke('hot-update-download-ui'),
     applyRestart: () => ipcRenderer.invoke('hot-update-apply-restart'),
     confirmHealthy: () => ipcRenderer.invoke('hot-update-confirm-healthy'),

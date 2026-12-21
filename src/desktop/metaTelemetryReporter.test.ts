@@ -13,6 +13,7 @@ import {
   getBackfillDailyUsed,
   getRemainingBackfillDailyQuota,
   hasMetaMatchSubmitted,
+  isMetaMatchDeferred,
   isMetaTelemetryEnabled,
   isMobileCaptureTerminalForMeta,
   isReportTerminalForMeta,
@@ -283,7 +284,9 @@ test('isReportTerminalForMeta does not fire early at R14 on 15-round modes, but 
   assert.equal(isReportTerminalForMeta(elim.report), true);
 });
 
-test('sendAnonymousMetaPayloadOnce deduplicates and silently drops errors without marking failed keys submitted', async () => {
+test('sendAnonymousMetaPayloadOnce deduplicates and retries a failed key only after cooldown', async t => {
+  let now = SEQ1_TS;
+  t.mock.method(Date, 'now', () => now);
   const orig = globalThis.localStorage;
   Object.defineProperty(globalThis, 'localStorage', { value: makeMemoryLocalStorage(), configurable: true });
   try {
@@ -297,6 +300,8 @@ test('sendAnonymousMetaPayloadOnce deduplicates and silently drops errors withou
     });
     assert.equal(failed, false);
     assert.equal(hasMetaMatchSubmitted('k-1'), false);
+    assert.equal(isMetaMatchDeferred('k-1'), true);
+    now += 60_000;
 
     // Success -> marks submitted and blocks subsequent duplicate calls
     const ok1 = await sendAnonymousMetaPayloadOnce('k-1', payload, async () => {
@@ -319,6 +324,48 @@ test('sendAnonymousMetaPayloadOnce deduplicates and silently drops errors withou
   } finally {
     Object.defineProperty(globalThis, 'localStorage', { value: orig, configurable: true });
   }
+});
+
+test('周报 429 尊重 Retry-After，网络失败按局最多三次，配额 202 保留待发但本次不再请求', async t => {
+  const orig = globalThis.localStorage;
+  Object.defineProperty(globalThis, 'localStorage', { value: makeMemoryLocalStorage(), configurable: true });
+  t.after(() => Object.defineProperty(globalThis, 'localStorage', { value: orig, configurable: true }));
+  let now = SEQ1_TS;
+  t.mock.method(Date, 'now', () => now);
+  const payload = (await buildAnonymousMetaPayloadFromRecord(makeSampleRecord()))!;
+  const requests: string[] = [];
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    requests.push(new URL(url).pathname);
+    assert.equal(init.method, 'POST');
+    assert.deepEqual(JSON.parse(String(init.body)), JSON.parse(JSON.stringify(payload)));
+    return Response.json({ error: 'rate_limited' }, { status: 429, headers: { 'Retry-After': '180' } });
+  });
+  const send = (key: string) => sendAnonymousMetaPayloadDetailed(key, payload);
+  assert.equal(await send('match-a'), 'rate_limited');
+  now += 179_999;
+  assert.equal(await send('match-a'), 'skipped');
+  assert.deepEqual(requests, ['/api/v1/meta/submit']);
+  fetchMock.mock.mockImplementation(async () => Response.json({
+    ok: true, accepted: false, throttled: true, reason: 'daily_write_budget',
+  }, { status: 202 }));
+  const mobile = 'mobile:4:300';
+  assert.equal(await send(mobile), 'throttled');
+  enqueuePendingMobileMeta(mobile, payload);
+  assert.equal((await flushPendingMobileMetaQueue()).attempted, 0);
+  assert.equal(readPendingMobileMetaQueue()[0].key, mobile);
+  now++;
+  fetchMock.mock.mockImplementation(async () => { throw new Error('ECONNRESET'); });
+  assert.equal(await send('match-a'), 'network_error');
+  now += 119_999;
+  assert.equal(await send('match-a'), 'skipped');
+  now++;
+  assert.equal(await send('match-a'), 'network_error');
+  now += 86_400_000;
+  assert.equal(await send('match-a'), 'skipped');
+  assert.equal(await send(mobile), 'skipped');
+  assert.equal(fetchMock.mock.callCount(), 4);
+  assert.equal(hasMetaMatchSubmitted(mobile), false);
+  assert.equal(hasMetaMatchSubmitted('match-a'), false);
 });
 
 test('mobile capture payload builder handles valid mode and gracefully skips missing mode', async () => {
@@ -589,7 +636,7 @@ test('runLocalHistoryMetaBackfill paces uploads, enforces session/daily UTC caps
     assert.equal(hasMetaMatchSubmitted('m-1'), true);
 
     // Throttled / 429 / consecutive network errors stop immediately without marking failed matches submitted
-    const extra = [10, 11, 12].map(i =>
+    const extra = [10, 11, 12, 13].map(i =>
       makeSampleRecord({ key: `saved:x-${i}`, storageId: `x-${i}`, match: i, seenAt: nextDayMs - i * 60_000 }),
     );
     const resThrottled = await runLocalHistoryMetaBackfill({
@@ -612,7 +659,7 @@ test('runLocalHistoryMetaBackfill paces uploads, enforces session/daily UTC caps
     });
     assert.equal(res429.stoppedReason, 'rate_limited');
     assert.equal(res429.attempted, 1);
-    assert.equal(hasMetaMatchSubmitted('x-10'), false);
+    assert.equal(hasMetaMatchSubmitted('x-11'), false);
 
     let netCalls = 0;
     const resNet = await runLocalHistoryMetaBackfill({
@@ -627,8 +674,8 @@ test('runLocalHistoryMetaBackfill paces uploads, enforces session/daily UTC caps
     });
     assert.equal(resNet.stoppedReason, 'network_error');
     assert.equal(netCalls, 2);
-    assert.equal(hasMetaMatchSubmitted('x-10'), false);
-    assert.equal(hasMetaMatchSubmitted('x-11'), false);
+    assert.equal(hasMetaMatchSubmitted('x-12'), false);
+    assert.equal(hasMetaMatchSubmitted('x-13'), false);
     assert.equal(consumeBackfillDailyQuota(nextDayMs, 0), 1);
   } finally {
     Object.defineProperty(globalThis, 'localStorage', { value: orig, configurable: true });

@@ -42,6 +42,7 @@ import {
   DEFAULT_COMPANION_PORT,
   WEB_COMPANION_ORIENT_KEY,
   buildCloudCompanionUrl,
+  cloudPollDelayMs,
   extractCloudCompanionCredentials,
   extractInitialWebPin,
   isSecondScreenActive,
@@ -74,6 +75,12 @@ const CLOUD_API_BASES = [PRIMARY_API_BASE, FALLBACK_API_BASE] as const;
 const CLOUD_WS_BASE = PRIMARY_API_BASE.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
 const CLOUD_WS_CONNECT_TIMEOUT_MS = 3500;
 const CLOUD_HTTP_TIMEOUT_MS = 4200;
+
+function disconnectCloudPeer(base: string, roomId: string, peerId: string, signal?: AbortSignal) {
+  return fetch(`${base}/v1/companion/room/${encodeURIComponent(roomId)}/disconnect?peer=${encodeURIComponent(peerId)}`, {
+    method: 'POST', cache: 'no-store', keepalive: !signal, signal,
+  });
+}
 
 function getOrCreateCloudPeerId(): string {
   const existing = safeSessionGet(CLOUD_PEER_ID_SESSION_KEY);
@@ -500,14 +507,7 @@ export default function WebCompanionApp() {
     if (cloudToDisconnect) {
       const peerId = getOrCreateCloudPeerId();
       const base = CLOUD_API_BASES[cloudBaseIndexRef.current] || PRIMARY_API_BASE;
-      void fetch(
-        `${base}/v1/companion/room/${encodeURIComponent(cloudToDisconnect.roomId)}/disconnect?peer=${encodeURIComponent(peerId)}`,
-        {
-          method: 'POST',
-          cache: 'no-store',
-          keepalive: true,
-        },
-      ).catch(() => {});
+      void disconnectCloudPeer(base, cloudToDisconnect.roomId, peerId).catch(() => {});
     } else if (pinToDisconnect) {
       void fetch(`${endpoint.origin}/api/v1/disconnect?pin=${encodeURIComponent(pinToDisconnect)}`, {
         method: 'GET',
@@ -527,7 +527,9 @@ export default function WebCompanionApp() {
     let wsConnectTimer: number | null = null;
     let httpTimer: number | null = null;
     let httpActive = false;
-    let settledToHttp = false;
+    let httpRequest: AbortController | null = null;
+    let lastPollAt = 0;
+    let retryWsAt = 0;
     let httpFailures = 0;
     let decryptFailures = 0;
     let frameQueue: Promise<void> = Promise.resolve();
@@ -539,13 +541,13 @@ export default function WebCompanionApp() {
       }
     };
 
-    const scheduleHttp = (delayMs: number) => {
+    const scheduleHttp = () => {
       if (disposed || !httpActive) return;
       if (httpTimer !== null) window.clearTimeout(httpTimer);
       httpTimer = window.setTimeout(() => {
         httpTimer = null;
         void pollHttpOnce();
-      }, delayMs);
+      }, cloudPollDelayMs(document.hidden, httpFailures, lastPollAt, Date.now()));
     };
 
     const enqueueBinaryFrame = (rawBuf: ArrayBuffer | Uint8Array) => {
@@ -670,18 +672,24 @@ export default function WebCompanionApp() {
 
     const pollHttpOnce = async () => {
       if (disposed || !httpActive) return;
-      if (inFlightRef.current) {
-        scheduleHttp(500);
+      if (!document.hidden && Date.now() >= retryWsAt && typeof WebSocket === 'function') {
+        // 中继分开计算 HTTP 和 WS 席位，先释放自己的 HTTP 席位再重连。
+        httpActive = false;
+        const controller = httpRequest = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), CLOUD_HTTP_TIMEOUT_MS);
+        await disconnectCloudPeer(CLOUD_API_BASES[cloudBaseIndexRef.current], creds.roomId, peerId, controller.signal).catch(() => {});
+        window.clearTimeout(timeout);
+        httpRequest = null;
+        if (!disposed) connectWs();
         return;
       }
-      inFlightRef.current = true;
       try {
         const startIdx = cloudBaseIndexRef.current % CLOUD_API_BASES.length;
         for (let attempt = 0; attempt < CLOUD_API_BASES.length; attempt++) {
           if (disposed || !httpActive) return;
           const candidateIdx = (startIdx + attempt) % CLOUD_API_BASES.length;
           const base = CLOUD_API_BASES[candidateIdx];
-          const controller = new AbortController();
+          const controller = httpRequest = new AbortController();
           const timeout = window.setTimeout(() => controller.abort(), CLOUD_HTTP_TIMEOUT_MS);
           try {
             const url = `${base}/v1/companion/room/${encodeURIComponent(creds.roomId)}/frame?since=${cloudLastFrameSeqRef.current}&peer=${encodeURIComponent(peerId)}`;
@@ -690,7 +698,6 @@ export default function WebCompanionApp() {
               cache: 'no-store',
               signal: controller.signal,
             });
-            window.clearTimeout(timeout);
             if (disposed || !httpActive) return;
 
             if (res.status === 204) {
@@ -726,21 +733,20 @@ export default function WebCompanionApp() {
                   error: '',
                 }));
               }
-              scheduleHttp(document.hidden ? 3500 : 1100);
               return;
             }
 
             if (res.status === 200) {
               cloudBaseIndexRef.current = candidateIdx;
-              httpFailures = 0;
               const buf = await res.arrayBuffer();
               if (disposed || !httpActive) return;
+              httpFailures = 0;
               enqueueBinaryFrame(buf);
-              scheduleHttp(document.hidden ? 3500 : 1100);
               return;
             }
 
             if (res.status === 400) {
+              httpActive = false;
               safeSessionSet(CLOUD_SESSION_KEY, '');
               setCloudWaitingRoom(false);
               setActiveCloudCreds(null);
@@ -762,6 +768,7 @@ export default function WebCompanionApp() {
 
             if (res.status === 404) {
               cloudBaseIndexRef.current = candidateIdx;
+              httpFailures += 1;
               if (!cloudHasPayloadRef.current) {
                 setCloudWaitingRoom(true);
                 setLan(prev => ({
@@ -770,7 +777,6 @@ export default function WebCompanionApp() {
                   status: 'connecting',
                   error: '',
                 }));
-                scheduleHttp(document.hidden ? 4000 : 1800);
               } else {
                 setLan(prev => ({
                   ...prev,
@@ -778,7 +784,6 @@ export default function WebCompanionApp() {
                   status: 'reconnecting',
                   error: '电脑端暂停推送或网络切换中，正在自动重连…',
                 }));
-                scheduleHttp(document.hidden ? 4000 : 2200);
               }
               return;
             }
@@ -788,48 +793,40 @@ export default function WebCompanionApp() {
               return;
             }
           } catch {
+            // 当前线路失败，继续尝试另一条。
+          } finally {
             window.clearTimeout(timeout);
           }
         }
 
         if (disposed || !httpActive) return;
         httpFailures += 1;
-        if (cloudHasPayloadRef.current) {
+        if (cloudHasPayloadRef.current || httpFailures >= 3) {
           setLan(prev => ({
             ...prev,
             active: true,
             status: 'reconnecting',
             error: '跨网中继网络波动，正在自动切换线路重连…',
           }));
-          scheduleHttp(document.hidden ? 4000 : 1800);
-        } else if (httpFailures < 3) {
-          scheduleHttp(1200);
-        } else {
-          setCloudWaitingRoom(false);
-          setActive(false);
-          setLan(prev => ({
-            ...prev,
-            active: false,
-            status: 'error',
-            error: '无法连接跨网加密中继（请检查手机网络后点击重试，或重新扫码）',
-          }));
         }
       } finally {
-        inFlightRef.current = false;
+        httpRequest = null;
+        lastPollAt = Date.now();
+        scheduleHttp();
       }
     };
 
     const startHttpPolling = () => {
       if (disposed || httpActive) return;
       httpActive = true;
+      retryWsAt = Date.now() + 60_000;
       cloudTransportRef.current = 'http';
       setCloudTransport('http');
-      void pollHttpOnce();
+      scheduleHttp();
     };
 
     const fallbackToHttp = () => {
-      if (disposed || settledToHttp) return;
-      settledToHttp = true;
+      if (disposed || httpActive) return;
       clearWsTimer();
       if (ws) {
         ws.onopen = null;
@@ -855,12 +852,11 @@ export default function WebCompanionApp() {
       startHttpPolling();
     };
 
-    if (typeof WebSocket === 'function') {
-      cloudTransportRef.current = 'ws';
-      setCloudTransport('ws');
+    function connectWs() {
+      const recovering = cloudTransportRef.current === 'http';
       try {
         const wsUrl = `${CLOUD_WS_BASE}/v1/companion/ws?room=${encodeURIComponent(creds.roomId)}&role=peer`;
-        ws = new WebSocket(wsUrl);
+        const socket = ws = new WebSocket(wsUrl);
         ws.binaryType = 'arraybuffer';
         cloudWsRef.current = ws;
 
@@ -871,15 +867,18 @@ export default function WebCompanionApp() {
         }, CLOUD_WS_CONNECT_TIMEOUT_MS);
 
         ws.onopen = () => {
-          if (disposed || settledToHttp) return;
+          if (disposed || ws !== socket) return;
           clearWsTimer();
+          httpFailures = 0;
+          cloudTransportRef.current = 'ws';
+          setCloudTransport('ws');
           if (!cloudHasPayloadRef.current) {
             setCloudWaitingRoom(true);
           }
         };
 
         ws.onmessage = event => {
-          if (disposed || settledToHttp) return;
+          if (disposed || ws !== socket) return;
           const raw = event.data;
           if (raw instanceof ArrayBuffer) {
             enqueueBinaryFrame(raw);
@@ -887,7 +886,7 @@ export default function WebCompanionApp() {
             enqueueBinaryFrame(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength));
           } else if (typeof Blob !== 'undefined' && raw instanceof Blob) {
             void raw.arrayBuffer().then(buf => {
-              if (!disposed && !settledToHttp) enqueueBinaryFrame(buf);
+              if (!disposed && ws === socket) enqueueBinaryFrame(buf);
             }).catch(() => {});
           }
         };
@@ -901,7 +900,7 @@ export default function WebCompanionApp() {
             stopForClosedRoom();
             return;
           }
-          if (ev.code === 4429) {
+          if (ev.code === 4429 && !recovering) {
             stopForRoomFull();
             return;
           }
@@ -910,14 +909,12 @@ export default function WebCompanionApp() {
       } catch {
         fallbackToHttp();
       }
-    } else {
-      startHttpPolling();
     }
+    if (typeof WebSocket === 'function') connectWs();
+    else startHttpPolling();
 
     const onWake = () => {
-      if (!document.hidden && !disposed && httpActive) {
-        void pollHttpOnce();
-      }
+      if (httpTimer !== null) scheduleHttp();
     };
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('online', onWake);
@@ -926,6 +923,7 @@ export default function WebCompanionApp() {
     return () => {
       disposed = true;
       clearWsTimer();
+      httpRequest?.abort();
       if (httpTimer !== null) window.clearTimeout(httpTimer);
       document.removeEventListener('visibilitychange', onWake);
       window.removeEventListener('online', onWake);
