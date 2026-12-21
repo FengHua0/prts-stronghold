@@ -3169,6 +3169,85 @@ test('plazaPagesWorker returns 404 no-store for missing static assets and serves
   assert.equal(postRes.headers.get('Cache-Control'), 'no-store');
 });
 
+test('0009 preserves existing totals and older databases keep serving sponsors without a visit counter', async () => {
+  const { db, send } = sqlitePlazaFixture();
+  db.exec(`DROP TABLE site_visits;
+    INSERT INTO sponsors (id, source, external_key, display_name, amount, created_at, updated_at)
+    VALUES ('a', 'manual', 'a', '博士', 20, '2026-12-01', '2026-12-01')`);
+  const oldList = await send('/v1/sponsors');
+  assert.equal(oldList.status, 200);
+  const oldBody = await oldList.json();
+  assert.deepEqual(oldBody.items, [{ name: '博士', amount: 20, source: 'manual' }]);
+  assert.equal('siteVisits' in oldBody, false);
+  const oldVisit = await send('/v1/site/visit', { method: 'POST' });
+  assert.equal(oldVisit.status, 200);
+  assert.equal(oldVisit.headers.get('Cache-Control'), 'private, no-store');
+  assert.deepEqual(await oldVisit.json(), { ok: true, siteVisits: null, counted: false });
+
+  const migration = fs.readFileSync(new URL('./migrations/0009_site_visits.sql', import.meta.url), 'utf8');
+  db.exec(migration);
+  const row = () => db.prepare('SELECT * FROM site_visits').get();
+  assert.equal(row().base_offset, 16345);
+  assert.equal(row().recorded_visits, 0);
+  const migrated = await send('/v1/sponsors', { headers: { 'If-None-Match': oldList.headers.get('ETag') } });
+  assert.equal(migrated.status, 200);
+  assert.deepEqual(await migrated.json(), { ...oldBody, siteVisits: 16345 });
+  await send('/v1/site/visit', { method: 'POST' });
+  const recorded = row();
+  assert.equal(recorded.recorded_visits, 1);
+  db.exec(migration);
+  assert.deepEqual(row(), recorded);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM site_visits').get().n, 1);
+});
+
+test('site visits cost one row, reset the UTC budget and change the sponsors ETag without changing sponsors', async () => {
+  const { db, send } = sqlitePlazaFixture();
+  const changes = () => db.prepare('SELECT total_changes() AS n').get().n;
+  db.exec("UPDATE site_visits SET day_utc = date('now', '-1 day'), day_writes = 5000, recorded_visits = 5000");
+  const before = changes();
+  const list = await send('/v1/sponsors');
+  assert.match(list.headers.get('Cache-Control'), /s-maxage=300/);
+  assert.equal((await list.json()).siteVisits, 21345);
+  const etag = list.headers.get('ETag');
+  const revalidate = tag => send('/v1/sponsors', { headers: { 'If-None-Match': tag } });
+  assert.equal((await revalidate(etag)).status, 304);
+  const response = await send('/api/v1/site/visit', { method: 'POST' });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
+  assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
+  assert.deepEqual(await response.json(), { ok: true, siteVisits: 21346, counted: true });
+  const row = db.prepare('SELECT * FROM site_visits').get();
+  assert.equal(row.day_utc, new Date().toISOString().slice(0, 10));
+  assert.equal(row.day_writes, 1);
+  const changed = await revalidate(etag);
+  assert.equal(changed.status, 200);
+  assert.equal((await changed.json()).siteVisits, 21346);
+  assert.notEqual(changed.headers.get('ETag'), etag);
+  assert.equal((await revalidate(changed.headers.get('ETag'))).status, 304);
+  assert.equal(changes() - before, 1);
+});
+
+test('concurrent site visits respect configured and hard caps; once full total_changes() stays flat', async () => {
+  for (const [config, cap] of [[undefined, 5000], ['99999', 5000], ['3', 3]]) {
+    const { db, send } = sqlitePlazaFixture({ MAX_DAILY_SITE_VISITS: config });
+    const changes = () => db.prepare('SELECT total_changes() AS n').get().n;
+    db.prepare("UPDATE site_visits SET day_utc = date('now'), day_writes = ?, recorded_visits = ?").run(cap - 2, cap - 2);
+    const before = changes();
+    const visit = async () => {
+      const response = await send('/v1/site/visit', { method: 'POST' });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const results = await Promise.all(Array.from({ length: 12 }, visit));
+    assert.deepEqual(results.filter(r => r.counted).map(r => r.siteVisits), [16345 + cap - 1, 16345 + cap]);
+    assert.equal(changes() - before, 2);
+    assert.equal(db.prepare('SELECT day_writes FROM site_visits').get().day_writes, cap);
+    const full = changes();
+    assert.deepEqual(await visit(), { ok: true, siteVisits: 16345 + cap, counted: false });
+    assert.equal(changes() - full, 0);
+  }
+});
+
 test('sponsors API handles public sanitized listing, ETag 304, auth guard, increment, hide retention and uid placeholder migration', async () => {
   const { send } = sqlitePlazaFixture();
 
@@ -3176,7 +3255,7 @@ test('sponsors API handles public sanitized listing, ETag 304, auth guard, incre
   const emptyRes = await send('/v1/sponsors');
   assert.equal(emptyRes.status, 200);
   const emptyJson = await emptyRes.json();
-  assert.deepEqual(emptyJson, { ok: true, source: 'd1', updatedAt: null, count: 0, items: [] });
+  assert.deepEqual(emptyJson, { ok: true, source: 'd1', updatedAt: null, count: 0, items: [], siteVisits: 16345 });
 
   // 2. Admin routes require valid ADMIN_TOKEN
   assert.equal((await send('/v1/admin/sponsors')).status, 401);

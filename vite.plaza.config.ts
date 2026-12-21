@@ -93,6 +93,7 @@ function mirrorChyanPlazaBrand() {
 
 function plazaPagesPlugin(): Plugin {
   const iconSource = path.resolve(ROOT_DIR, 'products/stronghold/public', STRONGHOLD_MANIFEST.faviconFile);
+  const equipSprite = path.resolve(ROOT_DIR, 'src/plaza/assets/equipPortraits.webp');
   const outDir = path.resolve(ROOT_DIR, 'dist-plaza');
   const convertScript = path.resolve(ROOT_DIR, 'scripts/convert-plaza-webp.py');
 
@@ -112,11 +113,10 @@ function plazaPagesPlugin(): Plugin {
           buildSlimTacticalDataSource(),
         );
       }
-      // 1. Replace 555 KB PNG equip sprite with 80% smaller WebP sprite in plaza CSS bundle
-      if (normalized.endsWith('/src/desktop/lineupWorkshop.css') || normalized.endsWith('/src/desktop/desktop.css')) {
-        if (code.includes('equipPortraits.png')) {
-          return code.replace(/equipPortraits\.png/g, '../plaza/assets/equipPortraits.webp');
-        }
+      // 广场复用多个目录的样式，须从每个 CSS 模块重新定位整条雪碧图路径。
+      if (/\.css(?:\?|$)/.test(normalized) && code.includes('equipPortraits.png')) {
+        const relative = path.relative(path.dirname(normalized.split('?')[0]), equipSprite).replace(/\\/g, '/');
+        return code.replace(/(url\(\s*["']?)(?:[^"'():?#]*\/)?equipPortraits\.png(?=[?#"')\s])/g, `$1${relative}`);
       }
       return null;
     },

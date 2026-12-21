@@ -7,6 +7,7 @@ const MAX_SYNC_BODY_BYTES = 128 * 1024;
 const MAX_SYNC_ITEMS = 500;
 const MAX_DELETE_IDS = 200;
 const MAX_AMOUNT = 1_000_000;
+const MAX_DAILY_SITE_VISITS = 5000;
 const PUBLIC_CACHE_CONTROL = 'public, max-age=60, s-maxage=300, stale-while-revalidate=600';
 const PRIVATE_NO_STORE = { 'Cache-Control': 'private, no-store' };
 const CORS = { 'Access-Control-Allow-Origin': '*' };
@@ -230,6 +231,38 @@ function mapAdminSponsorRow(row) {
   };
 }
 
+async function siteVisitSnapshot(env, increment) {
+  try {
+    if (increment) {
+      const configured = Number(env.MAX_DAILY_SITE_VISITS ?? MAX_DAILY_SITE_VISITS);
+      const limit = Number.isSafeInteger(configured) ? Math.min(configured, MAX_DAILY_SITE_VISITS) : MAX_DAILY_SITE_VISITS;
+      // 用数据库的 UTC 时钟在同一行判额、换日和自增，避免并发超额或额外写 rate_limits。
+      const updated = await env.DB.prepare(`
+        UPDATE site_visits
+        SET recorded_visits = recorded_visits + 1,
+            day_writes = CASE WHEN day_utc = date('now') THEN day_writes + 1 ELSE 1 END,
+            day_utc = date('now'),
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE id = 'plaza' AND (CASE WHEN day_utc = date('now') THEN day_writes ELSE 0 END) < ?
+        RETURNING base_offset + recorded_visits AS siteVisits
+      `).bind(limit).first();
+      if (updated) return { siteVisits: updated.siteVisits, counted: true };
+    }
+    const row = await env.DB.prepare(
+      "SELECT base_offset + recorded_visits AS siteVisits FROM site_visits WHERE id = 'plaza'",
+    ).first();
+    return { siteVisits: row?.siteVisits, counted: false };
+  } catch (err) {
+    if (!/no such table: (?:main\.)?site_visits\b/i.test(err.message)) throw err;
+    return { siteVisits: undefined, counted: false };
+  }
+}
+
+export async function handleSiteVisit(env) {
+  const { siteVisits, counted } = await siteVisitSnapshot(env, true);
+  return json({ ok: true, siteVisits: siteVisits ?? null, counted }, 200, PRIVATE_NO_STORE);
+}
+
 export async function handleListSponsors(request, url, env, ctx) {
   const bypassCache = url.searchParams.has('_t');
   const cache = !bypassCache ? globalThis.caches?.default : null;
@@ -286,6 +319,7 @@ export async function handleListSponsors(request, url, env, ctx) {
     updatedAt,
     count: items.length,
     items,
+    siteVisits: (await siteVisitSnapshot(env, false)).siteVisits,
   };
   const bodyText = JSON.stringify(payload);
   const etag = `W/"sp-${(await sha256Hex(bodyText)).slice(0, 16)}"`;

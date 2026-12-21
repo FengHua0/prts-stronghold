@@ -932,6 +932,39 @@ html[data-boot-shown="true"] .wp-boot-overlay .wp-boot-mark-group {
   padding-top: 4px;
 }
 
+.wp-hero-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.wp-site-visits {
+  --wp-visit-accent: var(--wp-yellow);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline-start: 14px;
+  border-inline-start: 1px solid color-mix(in srgb, currentColor 42%, transparent);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.wp-site-visits svg {
+  color: var(--wp-visit-accent);
+}
+
+.wp-site-visits strong {
+  color: var(--wp-visit-accent);
+  font-family: var(--font-mono);
+  font-size: 17px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 9px color-mix(in srgb, currentColor 34%, transparent);
+}
+
 .wp-hero-kicker {
   display: inline-flex;
   align-items: center;
@@ -6620,6 +6653,10 @@ html[data-theme="closure"] .wp-hero-grid-overlay {
   background-image:
     linear-gradient(rgba(28, 242, 255, 0.06) 1px, transparent 1px),
     linear-gradient(90deg, rgba(255, 46, 147, 0.055) 1px, transparent 1px);
+}
+
+html[data-theme="closure"] .wp-site-visits {
+  --wp-visit-accent: var(--wp-cyan);
 }
 
 html[data-theme="closure"] .wp-hero-kicker {

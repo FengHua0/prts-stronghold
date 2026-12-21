@@ -5,6 +5,7 @@ import {
   fetchLiveSponsors,
   getSponsorEntriesSignature,
   readCachedLiveSponsors,
+  reportSiteVisit,
   RESOLVED_SPONSOR_ENTRIES,
   type ResolvedSponsorEntry,
 } from './plazaSponsors';
@@ -80,12 +81,14 @@ function SponsorTierSigil({ tier, isTopSponsor }: { tier: ResolvedSponsorEntry['
 export interface PlazaSponsorMarqueeProps {
   afdianUrl: string;
   motionEnabled: boolean;
+  onSiteVisits: (count: number) => void;
   entries?: readonly ResolvedSponsorEntry[];
 }
 
 export const PlazaSponsorMarquee = memo(function PlazaSponsorMarquee({
   afdianUrl,
   motionEnabled,
+  onSiteVisits,
   entries: externalEntries,
 }: PlazaSponsorMarqueeProps) {
   const [liveEntries, setLiveEntries] = useState<readonly ResolvedSponsorEntry[]>(() => {
@@ -104,7 +107,11 @@ export const PlazaSponsorMarquee = memo(function PlazaSponsorMarquee({
     if (externalEntries) return undefined;
     const controller = new AbortController();
     void fetchLiveSponsors({ signal: controller.signal }).then(result => {
-      if (!result || controller.signal.aborted || result.entries.length === 0) return;
+      if (!result || controller.signal.aborted) return;
+      if (result.siteVisits !== undefined) {
+        void reportSiteVisit(result.apiBase, result.siteVisits, onSiteVisits);
+      }
+      if (result.entries.length === 0) return;
       setLiveEntries(prev => (
         getSponsorEntriesSignature(prev) === getSponsorEntriesSignature(result.entries)
           ? prev
@@ -112,7 +119,7 @@ export const PlazaSponsorMarquee = memo(function PlazaSponsorMarquee({
       ));
     });
     return () => controller.abort();
-  }, [externalEntries]);
+  }, [externalEntries, onSiteVisits]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;

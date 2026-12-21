@@ -263,6 +263,10 @@ html:is([data-theme="protocol"], [data-theme="ursus"]) .wp-hero-scrim {
 html:is([data-theme="protocol"], [data-theme="ursus"]) .wp-hero-grid-overlay {
   background-image: var(--wpt-grid-bg);
 }
+html:is([data-theme="protocol"], [data-theme="ursus"]) .wp-site-visits {
+  --wp-visit-accent: var(--wpt-accent);
+  color: var(--wpt-text-sec);
+}
 html:is([data-theme="protocol"], [data-theme="ursus"]) .wp-hero-kicker {
   background: var(--wpt-accent-soft);
   border-color: var(--wpt-accent-border);

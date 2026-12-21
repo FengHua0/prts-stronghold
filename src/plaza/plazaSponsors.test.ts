@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import {
   buildSponsorWallEntries,
   fetchLiveSponsors,
   formatSponsorAmount,
   getSponsorEntriesSignature,
   parseSponsorApiResponse,
+  reportSiteVisit,
   RESOLVED_SPONSOR_ENTRIES,
   resolveSponsorTier,
   SPONSOR_RECORDS,
@@ -136,6 +137,7 @@ test('parseSponsorApiResponse & fetchLiveSponsors: 云端拉取成功、主域�
     ],
   });
   assert.equal(parsed.updatedAt, '2026-12-11T04:00:00.000Z');
+  assert.equal(parsed.siteVisits, undefined);
   assert.equal(parsed.records.length, 1);
   assert.equal(parsed.records[0].name, '新赞助博士');
 
@@ -151,6 +153,7 @@ test('parseSponsorApiResponse & fetchLiveSponsors: 云端拉取成功、主域�
       }
       return Response.json({
         ok: true,
+        siteVisits: 16345,
         updatedAt: '2026-12-11T05:00:00.000Z',
         items: [
           { name: '新赞助博士', amount: 50, source: 'afdian' },
@@ -161,6 +164,8 @@ test('parseSponsorApiResponse & fetchLiveSponsors: 云端拉取成功、主域�
   });
   assert.equal(visited.length, 2);
   assert.ok(live);
+  assert.equal(live.siteVisits, 16345);
+  assert.equal(live.apiBase, new URL(visited[1]).origin);
   assert.equal(live.entries.length, 2);
   assert.equal(live.entries[0].name, '新赞助博士');
   assert.equal(live.entries[0].tier, 'apex');
@@ -175,4 +180,86 @@ test('parseSponsorApiResponse & fetchLiveSponsors: 云端拉取成功、主域�
     fetchImpl: (async () => Response.json({ ok: true, updatedAt: null, count: 0, items: [] })) as typeof fetch,
   });
   assert.equal(emptyRes, null);
+});
+
+test('访问量独立于赞助名单，仅接受非负安全整数，旧接口与非法值不显示计数', async () => {
+  for (const siteVisits of [null, undefined, '16345', false, -1, 1.5, NaN, Infinity, 2 ** 53]) {
+    assert.equal(parseSponsorApiResponse({ siteVisits }).siteVisits, undefined);
+  }
+  const result = await fetchLiveSponsors({
+    fetchImpl: async () => Response.json({ ok: true, items: [], siteVisits: 0 }),
+  });
+  assert.equal(result?.siteVisits, 0);
+  assert.deepEqual(result?.entries, []);
+});
+
+function visitStorage(t: TestContext) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => store.set(key, value),
+    removeItem: (key: string) => store.delete(key),
+  };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  return storage;
+}
+
+test('访问上报复用可达备域，刷新、并发和 30 分钟冷却内复用较新的数字，熔断响应也冷却', async t => {
+  visitStorage(t);
+  let now = Date.parse('2026-12-21T00:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const requests: string[] = [];
+  const fetchImpl: typeof fetch = async (url, options) => {
+    requests.push(`${options?.method} ${url}`);
+    if (requests.length === 1) throw new TypeError('offline');
+    if (options?.method === 'GET') return Response.json({ ok: true, items: [], siteVisits: 16345 });
+    return Response.json({ ok: true, siteVisits: 16346, counted: requests.length === 3 });
+  };
+  const live = await fetchLiveSponsors({ fetchImpl });
+  assert.ok(live && live.siteVisits !== undefined);
+  const shown: number[] = [];
+  const visit = (value: number) => reportSiteVisit(live.apiBase, value, n => shown.push(n), fetchImpl);
+  await Promise.all([visit(live.siteVisits), visit(live.siteVisits)]);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2], `POST ${new URL(requests[1].slice(4)).origin}/v1/site/visit`);
+  assert.ok(shown.includes(16346));
+  now += 30 * 60 * 1000 - 1;
+  await visit(16345);
+  assert.equal(shown.at(-1), 16346);
+  await visit(16347);
+  assert.equal(shown.at(-1), 16347);
+  assert.equal(requests.length, 3);
+  now += 1;
+  await visit(16346);
+  await visit(16346);
+  assert.equal(requests.length, 4);
+});
+
+test('访问上报失败不跨域重试、不误锁冷却；禁用存储时只展示 GET 数字', async t => {
+  const storage = visitStorage(t);
+  const shown: number[] = [];
+  let posts = 0;
+  const visit = () => reportSiteVisit('https://example.test', 16345, n => shown.push(n), async () => {
+    posts++;
+    if (posts === 1) throw new TypeError('offline');
+    if (posts === 2) return new Response(null, { status: 503 });
+    if (posts === 3) return Response.json({ ok: true, siteVisits: null, counted: false });
+    return Response.json({ ok: true, siteVisits: 16346, counted: true });
+  });
+  for (let i = 1; i <= 3; i++) {
+    await visit();
+    assert.equal(posts, i);
+    assert.equal(shown.at(-1), 16345);
+  }
+  await visit();
+  assert.equal(shown.at(-1), 16346);
+  t.mock.method(storage, 'getItem', () => { throw new Error('storage denied'); });
+  await visit();
+  assert.equal(posts, 4);
+  assert.equal(shown.at(-1), 16345);
 });

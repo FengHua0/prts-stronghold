@@ -40,6 +40,7 @@ export interface LiveSponsorsResult {
   entries: ResolvedSponsorEntry[];
   updatedAt: string | null;
   apiBase: string;
+  siteVisits?: number;
 }
 
 export interface FetchLiveSponsorsOptions {
@@ -88,6 +89,8 @@ const LIVE_SPONSORS_SESSION_KEY = 'prts_plaza_live_sponsors_v1';
 const LIVE_SPONSORS_SESSION_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_SPONSOR_FETCH_TIMEOUT_MS = 4000;
 const MAX_SPONSOR_TOTAL_BUDGET_MS = 8500;
+const SITE_VISIT_KEY = 'prts_plaza_site_visit_v1';
+const SITE_VISIT_COOLDOWN_MS = 30 * 60 * 1000;
 
 export function resolveSponsorTier(amount: number): SponsorTierId {
   const safe = Number.isFinite(amount) ? Math.max(0, amount) : 0;
@@ -191,7 +194,11 @@ export function resolveSponsorApiCandidates(baseUrlOverride?: string): string[] 
   return [PRIMARY_API_BASE, FALLBACK_API_BASE];
 }
 
-export function parseSponsorApiResponse(raw: unknown): { records: SponsorRecord[]; updatedAt: string | null } {
+function isVisitCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function parseSponsorApiResponse(raw: unknown): { records: SponsorRecord[]; updatedAt: string | null; siteVisits?: number } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { records: [], updatedAt: null };
   }
@@ -215,7 +222,7 @@ export function parseSponsorApiResponse(raw: unknown): { records: SponsorRecord[
     records.push(record);
   }
   const updatedAt = typeof obj.updatedAt === 'string' && obj.updatedAt.trim() ? obj.updatedAt.trim() : null;
-  return { records, updatedAt };
+  return { records, updatedAt, siteVisits: isVisitCount(obj.siteVisits) ? obj.siteVisits : undefined };
 }
 
 export function readCachedLiveSponsors(nowMs = Date.now()): ResolvedSponsorEntry[] | null {
@@ -253,6 +260,7 @@ async function fetchSponsorCandidate(
   attemptTimeoutMs: number,
   callerSignal: AbortSignal | undefined,
   fetchImpl: typeof fetch,
+  method: 'GET' | 'POST' = 'GET',
 ): Promise<{ ok: boolean; json: unknown }> {
   if (callerSignal?.aborted) {
     throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
@@ -267,7 +275,7 @@ async function fetchSponsorCandidate(
   let resp: Response | undefined;
   try {
     resp = await fetchImpl(url, {
-      method: 'GET',
+      method,
       headers: { Accept: 'application/json' },
       signal: attemptController.signal,
     });
@@ -288,7 +296,7 @@ async function fetchSponsorCandidate(
 }
 
 /**
- * 静默拉取云端实时赞助鸣谢名单（主备回退 + 独立单跳超时），失败或空表时返回 null 交由静态基线兜底。
+ * 赞助名单与访问量独立可用，空名单不覆盖本地鸣谢基线。
  */
 export async function fetchLiveSponsors(
   options: FetchLiveSponsorsOptions = {},
@@ -315,16 +323,65 @@ export async function fetchLiveSponsors(
         fetchImpl,
       );
       if (!res.ok) continue;
-      const { records, updatedAt } = parseSponsorApiResponse(res.json);
-      if (records.length === 0) return null;
+      const { records, updatedAt, siteVisits } = parseSponsorApiResponse(res.json);
+      if (records.length === 0 && siteVisits === undefined) return null;
       const entries = buildSponsorWallEntries(records);
-      if (entries.length === 0) return null;
       writeCachedLiveSponsors(records);
-      return { entries, updatedAt, apiBase: base };
+      return { entries, updatedAt, siteVisits, apiBase: base };
     } catch {
       if (options.signal?.aborted) return null;
     }
   }
 
   return null;
+}
+
+export async function reportSiteVisit(
+  apiBase: string,
+  siteVisits: number,
+  onVisits: (count: number) => void,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  const reserve = () => {
+    const now = Date.now();
+    const raw = localStorage.getItem(SITE_VISIT_KEY);
+    if (raw) {
+      let cached: { at: number; siteVisits: unknown } | null = null;
+      try {
+        cached = JSON.parse(raw);
+      } catch {
+        // 损坏的本地记录由本次预约覆盖。
+      }
+      if (cached && Number.isSafeInteger(cached.at) && now >= cached.at && now - cached.at < SITE_VISIT_COOLDOWN_MS
+        && isVisitCount(cached.siteVisits)) {
+        return Math.max(siteVisits, cached.siteVisits);
+      }
+    }
+    // 先占用冷却窗口，刷新或另一个标签页无需等待网络返回。
+    localStorage.setItem(SITE_VISIT_KEY, JSON.stringify({ at: now, siteVisits }));
+    return null;
+  };
+
+  let cached: number | null;
+  try {
+    cached = navigator.locks ? await navigator.locks.request(SITE_VISIT_KEY, reserve) : reserve();
+  } catch {
+    // 无法跨页去重时只展示 GET 的值。
+    onVisits(siteVisits);
+    return;
+  }
+  onVisits(cached ?? siteVisits);
+  if (cached !== null) return;
+
+  // 只向赞助 GET 已验证可达的主/备域发一次，非幂等 POST 不跨域重试。
+  const res = await fetchSponsorCandidate(`${apiBase}/v1/site/visit`, DEFAULT_SPONSOR_FETCH_TIMEOUT_MS, undefined, fetchImpl, 'POST');
+  const data = res.json as { ok?: boolean; siteVisits?: unknown } | null;
+  const total = data?.ok === true && isVisitCount(data.siteVisits) ? data.siteVisits : undefined;
+  if (total !== undefined) onVisits(total);
+  try {
+    if (total === undefined) localStorage.removeItem(SITE_VISIT_KEY);
+    else localStorage.setItem(SITE_VISIT_KEY, JSON.stringify({ at: Date.now(), siteVisits: total }));
+  } catch {
+    // 请求期间存储权限或配额可能变化，不影响已显示的数字。
+  }
 }

@@ -12,6 +12,7 @@ import {
   Crown,
   Download,
   ExternalLink,
+  Eye,
   MessageSquare,
   Monitor,
   Plus,
@@ -544,6 +545,7 @@ export function PlazaApp() {
   }, [localFavorites]);
 
   // Home Hero & Pulse State
+  const [siteVisits, setSiteVisits] = useState<number>();
   const [heroConsoleTab, setHeroConsoleTab] = useState<'ban' | 'telemetry'>('ban');
   const [heroSequenceManual, setHeroSequenceManual] = useState<CompSequenceId | null>(null);
   const [pulseStart, setPulseStart] = useState(0);
@@ -2021,9 +2023,18 @@ export function PlazaApp() {
               <div className="wp-hero-split">
                 {/* Left Portal Intro */}
                 <div className="wp-hero-intro">
-                  <div className="wp-hero-kicker">
-                    <span className="wp-kicker-dot" />
-                    <span>明日方舟 · 卫戍协议 · 序列 I</span>
+                  <div className="wp-hero-status">
+                    <div className="wp-hero-kicker">
+                      <span className="wp-kicker-dot" />
+                      <span>明日方舟 · 卫戍协议 · 序列 I</span>
+                    </div>
+                    {siteVisits !== undefined && (
+                      <span className="wp-site-visits">
+                        <Eye size={15} aria-hidden="true" />
+                        访问
+                        <strong>{siteVisits.toLocaleString('zh-CN')}</strong>
+                      </span>
+                    )}
                   </div>
 
                   <h1 className="wp-landing-title">
@@ -2346,7 +2357,7 @@ export function PlazaApp() {
             </section>
 
             {/* Full-Bleed Sponsor Appreciation Marquee Ribbon */}
-            <PlazaSponsorMarquee afdianUrl={AFDIAN_URL} motionEnabled={motionEnabled} />
+            <PlazaSponsorMarquee afdianUrl={AFDIAN_URL} motionEnabled={motionEnabled} onSiteVisits={setSiteVisits} />
 
             <div className="wp-home-body">
               {/* 1. 5-Column Stats Ribbon */}

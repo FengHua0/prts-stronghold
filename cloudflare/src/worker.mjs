@@ -8,6 +8,7 @@ import {
   handleAdminListSponsors,
   handleAdminSyncSponsors,
   handleListSponsors,
+  handleSiteVisit,
 } from './sponsorRoutes.mjs';
 import {
   handleAdminPullAfdianSponsors,
@@ -324,6 +325,7 @@ export default {
       if (method === 'GET' && (pathname === '/api/v1/ai-traces/list' || pathname === '/v1/ai-traces/list')) return await handleListAiTraces(request, url, env);
       if (method === 'GET' && (pathname === '/api/v1/ai-traces/object' || pathname === '/v1/ai-traces/object')) return await handleGetAiTraceObject(request, url, env);
       if (method === 'GET' && (pathname === '/v1/sponsors' || pathname === '/api/v1/sponsors')) return await handleListSponsors(request, url, env, ctx);
+      if (method === 'POST' && (pathname === '/v1/site/visit' || pathname === '/api/v1/site/visit')) return await handleSiteVisit(env);
       if (method === 'POST' && (pathname === '/v1/webhooks/afdian' || pathname === '/api/v1/webhooks/afdian')) return await handleAfdianWebhook(request, url, env, ctx);
       if (pathname.startsWith('/v1/companion/')) return await relayRequest(request, env);
       if ((method === 'GET' || method === 'HEAD') && pathname === '/health') {
