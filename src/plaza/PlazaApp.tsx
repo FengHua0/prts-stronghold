@@ -85,7 +85,6 @@ import {
   fetchPlazaCompDetail,
   loadStoredPlazaSession,
   PlazaApiError,
-  prefetchCompComments,
   saveStoredPlazaSession,
   votePlazaComp,
   type PlazaCompRecord,
@@ -1557,11 +1556,6 @@ export function PlazaApp() {
     setShareExportModal(shareResult);
   }, [ensureCatalogAndWorkshop, notify]);
 
-  const handlePrefetchComp = useCallback((comp: MetaCompGuide) => {
-    if (comp.sourceKind === 'custom' && !comp.cloudCompId) return;
-    prefetchCompComments(comp.cloudCompId || comp.id, plazaSession?.token);
-  }, [plazaSession?.token]);
-
   const handleDeleteLocalLineup = useCallback((compId: string) => {
     const bareId = compId.replace(/^workshop-/, '');
     const current = loadSavedWorkshopLineups();
@@ -2424,7 +2418,6 @@ export function PlazaApp() {
                       onToggleFavorite={handleToggleFavorite}
                       onCopyShareCode={c => void handleCopyShareCode(c)}
                       onDeleteLocal={handleDeleteLocalLineup}
-                      onPrefetch={handlePrefetchComp}
                       onSelect={handleSelectComp}
                     />
                   ))}
@@ -2892,7 +2885,6 @@ export function PlazaApp() {
                   onToggleFavorite={handleToggleFavorite}
                   onCopyShareCode={c => void handleCopyShareCode(c)}
                   onDeleteLocal={handleDeleteLocalLineup}
-                  onPrefetch={handlePrefetchComp}
                   onSelect={handleSelectComp}
                 />
               ))}

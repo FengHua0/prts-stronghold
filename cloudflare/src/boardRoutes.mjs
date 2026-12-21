@@ -1,6 +1,6 @@
 import { containsBlockedWord, sanitizeUserText, validateCleanText } from '../../src/shared/blockedWords.mjs';
 import { randomToken } from './cryptoAuth.mjs';
-import { isSuperAdminUser, resolveSessionUser } from './plazaRoutes.mjs';
+import { hasPlazaCredentials, isSuperAdminUser, resolveSessionUser } from './plazaRoutes.mjs';
 import { hasBlockedClientMeta, sanitizeClientMeta } from './ticketRoutes.mjs';
 
 const PRIMARY_CDN_MEDIA_ORIGIN = 'https://cdn.prts325.top/media/';
@@ -105,7 +105,8 @@ function findVote(env, postId, userId) {
 }
 
 export async function handleListBoardPosts(request, url, env) {
-  const user = await resolveSessionUser(request, env);
+  const guest = url.searchParams.get('guest') === '1' && !hasPlazaCredentials(request);
+  const user = guest ? null : await resolveSessionUser(request, env);
   const isAdmin = isSuperAdminUser(user, env);
   const category = url.searchParams.get('category');
   const q = (url.searchParams.get('q') || '').trim().slice(0, 40);
@@ -128,13 +129,15 @@ export async function handleListBoardPosts(request, url, env) {
   const offset = Math.max(0, Number(url.searchParams.get('offset') || 0) || 0);
   const { results: rows } = await env.DB.prepare(`SELECT * FROM board_posts ${where} ORDER BY ${order} LIMIT ? OFFSET ?`)
     .bind(...params, limit, offset).all();
-  const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM board_posts ${where}`).bind(...params).first();
   const counts = { all: 0, chat: 0, suggest: 0, bug: 0 };
   const groups = await env.DB.prepare('SELECT category, COUNT(*) AS cnt FROM board_posts GROUP BY category').all();
   for (const group of groups.results) {
     counts[group.category] = Number(group.cnt);
     counts.all += Number(group.cnt);
   }
+  const total = q
+    ? Number((await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM board_posts ${where}`).bind(...params).first()).cnt)
+    : counts[VALID_CATEGORIES.has(category) ? category : 'all'];
   const votedIds = new Set();
   if (user && rows.length) {
     const ids = rows.map(row => row.id);
@@ -144,7 +147,10 @@ export async function handleListBoardPosts(request, url, env) {
     for (const vote of votes.results) votedIds.add(vote.post_id);
   }
   const posts = rows.map(row => formatBoardPostRow(row, votedIds.has(row.id), user, isAdmin));
-  return json({ ok: true, isAdmin, counts, total: Number(totalRow.cnt), posts });
+  return json({ ok: true, isAdmin, counts, total, posts }, 200, guest ? {
+    'Cache-Control': 'public, max-age=0, s-maxage=60',
+    Vary: 'Authorization, Cookie',
+  } : {});
 }
 
 export async function handleCreateBoardPost(request, env) {

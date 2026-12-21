@@ -49,7 +49,7 @@ import {
 import { useResolvedLineupImage } from '../desktop/lineupImageStore';
 import { metaCompGuideToWorkshopLineup, type WorkshopFormation } from '../desktop/lineupWorkshopModel';
 import { getConfiguredWorkshopMaps, WorkshopMapPreview } from '../desktop/WorkshopMapPreview';
-import { prefetchCompComments, type PlazaSession } from '../shared/plazaApi';
+import type { PlazaSession } from '../shared/plazaApi';
 import { advanceMediaElementFallback } from '../shared/prtsEndpoints';
 import { extractCompFeaturedEquips, extractCovenantDisplayName, isOfficialPlazaComp } from './WebCompCard';
 
@@ -725,16 +725,6 @@ export function WebCompDetailView({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onRound, operatorDialog, round]);
-
-  useEffect(() => {
-    if (isLocalOnly) return;
-    const targetId = comp.cloudCompId || comp.id;
-    if (!targetId) return;
-    const timer = window.setTimeout(() => {
-      prefetchCompComments(targetId, plazaSession?.token);
-    }, 120);
-    return () => window.clearTimeout(timer);
-  }, [comp.cloudCompId, comp.id, isLocalOnly, plazaSession?.token]);
 
   useEffect(() => {
     if (stageMode === 'focus') {

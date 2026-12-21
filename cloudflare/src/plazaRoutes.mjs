@@ -642,88 +642,107 @@ export async function handleUploadMedia(request, env) {
   return json({ ok: true, key, url: `${CDN_MEDIA_ORIGIN}${key}`, size: bytes.byteLength }, 201);
 }
 
-export async function handleGetMedia(url, env, ctx, request = null) {
+// 续片一次预扣 4 次读取。余量仅在同一实例、同一 D1 和同一 UTC 月复用，实例回收只会损失余量。
+const mediaReadCredits = new WeakMap();
+
+async function reserveMediaRead(env, continuation) {
+  const month = utcMonth();
+  const cap = Math.min(1500000, Number(env.MAX_MONTHLY_R2_CLASS_B ?? 1500000));
+  if (!Number.isSafeInteger(cap) || cap < 1) return false;
+  let pool = mediaReadCredits.get(env.DB);
+  if (!pool || pool.month !== month || pool.cap !== cap) {
+    pool = { month, cap, left: 0, reserving: false };
+    mediaReadCredits.set(env.DB, pool);
+  }
+  if (pool.left > 0) {
+    pool.left--;
+    return true;
+  }
+  const reserve = env.DB.prepare(`INSERT INTO rate_limits(actor_id, bucket, count)
+    VALUES ('__global_r2_class_b__', ?, ?)
+    ON CONFLICT(actor_id, bucket) DO UPDATE SET count = count + excluded.count
+    WHERE count + excluded.count <= ?`);
+  if (continuation && cap >= 4 && !pool.reserving) {
+    pool.reserving = true;
+    try {
+      if (affectedChanges(await reserve.bind(month, 4, cap).run())) {
+        pool.left = 3;
+        return true;
+      }
+    } finally {
+      pool.reserving = false;
+    }
+  }
+  return affectedChanges(await reserve.bind(month, 1, cap).run()) === 1;
+}
+
+function parseMediaRange(header, size) {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header.trim());
+  if (!match) return null;
+  const [, from, to] = match;
+  const offset = from ? Number(from) : Math.max(0, size - Number(to));
+  const last = from ? (to ? Number(to) : offset + 2 * 1024 * 1024 - 1) : size - 1;
+  const end = Math.min(size - 1, last);
+  return offset <= end ? { offset, length: end - offset + 1 } : null;
+}
+
+export async function handleGetMedia(url, env, ctx, request) {
   const filename = url.pathname.slice('/media/'.length);
   if (!MEDIA_FILENAME_RE.test(filename)) {
     return json({ error: 'invalid_media_key' }, 400);
   }
-  const rangeHeader = request?.headers?.get?.('Range') || null;
-  const cache = !rangeHeader ? globalThis.caches?.default : null;
+  const rangeHeader = request.headers.get('Range');
+  const cache = globalThis.caches?.default;
   const cacheKey = new Request(`${url.origin}${url.pathname}`);
   const cached = await cache?.match(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    if (!rangeHeader || cached.status === 404) return cached;
+    const slice = await cache.match(new Request(cacheKey, { headers: { Range: rangeHeader } }));
+    if (slice?.status === 206) return slice;
+  }
 
   if (!env.MEDIA) return json({ error: 'media_unavailable' }, 503);
 
   // Guard R2 Class B reads: verify existence in D1 before touching R2 so random 404 probes cost 0 Class B ops
-  const indexed = await env.DB.prepare('SELECT key, content_type, size_bytes FROM media_objects WHERE key = ?').bind(filename).first();
+  const indexed = await env.DB.prepare('SELECT content_type, size_bytes FROM media_objects WHERE key = ?').bind(filename).first();
   if (!indexed) {
     return json({ error: 'not_found' }, 404, { 'Cache-Control': 'public, max-age=60' });
   }
 
-  const month = utcMonth();
-  const maxClassB = Number(env.MAX_MONTHLY_R2_CLASS_B || 1500000);
-  if (await getRateCount(env, '__global_r2_class_b__', month) >= maxClassB) {
+  const totalSize = indexed.size_bytes;
+  const range = rangeHeader ? parseMediaRange(rangeHeader, totalSize) : null;
+  if (rangeHeader && !range) {
+    return new Response(null, { status: 416, headers: { ...CORS, 'Content-Range': `bytes */${totalSize}` } });
+  }
+  if (!await reserveMediaRead(env, range?.offset > 0)) {
     return json({ error: 'media_class_b_limit', message: '本月免费回源读配额已触发零扣费熔断保护' }, 503, { 'Retry-After': '3600' });
   }
-  await incrementRateCount(env, '__global_r2_class_b__', month, 1);
-
-  const ext = filename.split('.').pop();
-  const fallbackMime = ext === 'webp'
-    ? 'image/webp'
-    : ext === 'png'
-      ? 'image/png'
-      : ext === 'jpg'
-        ? 'image/jpeg'
-        : ext === 'mp4'
-          ? 'video/mp4'
-          : 'video/webm';
-
-  // Range request support for MP4/WebM video scrubbing in <video controls>
-  if (rangeHeader) {
-    const m = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader.trim());
-    const totalSize = Number(indexed.size_bytes || 0);
-    if (m && totalSize > 0) {
-      const start = Math.max(0, Math.min(totalSize - 1, Number(m[1])));
-      const requestedEnd = m[2] ? Number(m[2]) : Math.min(totalSize - 1, start + 2 * 1024 * 1024 - 1);
-      const end = Math.max(start, Math.min(totalSize - 1, requestedEnd));
-      const length = end - start + 1;
-      const obj = await env.MEDIA.get(filename, { range: { offset: start, length } });
-      if (!obj) return json({ error: 'not_found' }, 404);
-      const contentType = obj.httpMetadata?.contentType || indexed.content_type || fallbackMime;
-      return new Response(obj.body, {
-        status: 206,
-        headers: {
-          ...CORS,
-          'Accept-Ranges': 'bytes',
-          'Content-Range': `bytes ${start}-${end}/${totalSize}`,
-          'Content-Length': String(length),
-          'Cache-Control': 'public, max-age=31536000, immutable',
-          'Content-Type': contentType,
-          'X-Content-Type-Options': 'nosniff',
-          'Content-Security-Policy': "default-src 'none'",
-          'X-PRTS-Asset-Origin': 'r2',
-        },
-      });
+  const obj = await env.MEDIA.get(filename, range ? { range } : undefined);
+  if (!obj) {
+    const miss = json({ error: 'not_found' }, 404, { 'Cache-Control': 'public, max-age=30' });
+    if (cache) {
+      const write = cache.put(cacheKey, miss.clone()).catch(() => {});
+      if (ctx?.waitUntil) ctx.waitUntil(write);
+      else await write;
     }
+    return miss;
   }
-
-  const obj = await env.MEDIA.get(filename);
-  if (!obj) return json({ error: 'not_found' }, 404);
-
-  const contentType = obj.httpMetadata?.contentType || indexed.content_type || fallbackMime;
   const headers = new Headers({
     ...CORS,
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'public, max-age=31536000, immutable',
-    'Content-Type': contentType,
+    'Content-Type': obj.httpMetadata?.contentType || indexed.content_type,
+    'Content-Length': String(range ? range.length : totalSize),
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'",
     'X-PRTS-Asset-Origin': 'r2',
   });
-  if (indexed.size_bytes) headers.set('Content-Length', String(indexed.size_bytes));
+  if (range) {
+    headers.set('Content-Range', `bytes ${range.offset}-${range.offset + range.length - 1}/${totalSize}`);
+    return new Response(obj.body, { status: 206, headers });
+  }
   const response = new Response(obj.body, { status: 200, headers });
-  if (cache && (ext === 'webp' || ext === 'png' || ext === 'jpg')) {
+  if (cache && indexed.content_type.startsWith('image/')) {
     const write = cache.put(cacheKey, response.clone()).catch(() => {});
     if (ctx?.waitUntil) ctx.waitUntil(write);
     else await write;
@@ -749,6 +768,29 @@ function formatCompRow(row) {
     updatedAt: row.updated_at,
     lineup: JSON.parse(row.comp_json),
   };
+}
+
+export function hasPlazaCredentials(request) {
+  return request.headers.has('Authorization') || request.headers.has('Cookie');
+}
+
+export async function handleGetCompsVersion(request, url, env) {
+  const seasons = url.searchParams.getAll('season');
+  const season = seasons.length ? seasons[0].trim() : null;
+  if (seasons.length > 1 || (season !== null && !/^[A-Za-z0-9._-]{1,80}$/.test(season))) {
+    return privateJson({ ok: false, error: 'invalid_season' }, 400);
+  }
+  // 与增量同步同范围，隐藏和删除也必须推进版本。
+  const stmt = season
+    ? env.DB.prepare('SELECT MAX(updated_at) AS maxUpdatedAt FROM comps WHERE season_id = ?').bind(season)
+    : env.DB.prepare('SELECT MAX(updated_at) AS maxUpdatedAt FROM comps');
+  const { maxUpdatedAt } = await stmt.first();
+  return json({ ok: true, season, maxUpdatedAt }, 200, {
+    'Cache-Control': hasPlazaCredentials(request)
+      ? 'private, no-store'
+      : 'public, max-age=0, s-maxage=60, stale-while-revalidate=120',
+    Vary: 'Authorization, Cookie',
+  });
 }
 
 export async function handleSyncComps(request, url, env, ctx = null) {
@@ -790,8 +832,8 @@ export async function handleSyncComps(request, url, env, ctx = null) {
   let rowsResult;
   if (since) {
     const stmt = season
-      ? env.DB.prepare('SELECT * FROM comps WHERE updated_at > ? AND season_id = ? ORDER BY updated_at ASC LIMIT 500').bind(since, season)
-      : env.DB.prepare('SELECT * FROM comps WHERE updated_at > ? ORDER BY updated_at ASC LIMIT 500').bind(since);
+      ? env.DB.prepare('SELECT * FROM comps WHERE updated_at > ? AND season_id = ? ORDER BY updated_at ASC, id ASC LIMIT 500').bind(since, season)
+      : env.DB.prepare('SELECT * FROM comps WHERE updated_at > ? ORDER BY updated_at ASC, id ASC LIMIT 500').bind(since);
     rowsResult = await stmt.all();
   } else {
     const stmt = season

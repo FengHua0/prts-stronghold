@@ -265,27 +265,22 @@ function normalizeSubmitPayload(input) {
 
 const getChanges = res => Number(res?.meta?.changes ?? res?.changes ?? 0);
 
-async function consumeQuota(db, actorId, bucket, cap) {
-  const numericCap = Number(cap);
-  if (!Number.isFinite(numericCap) || numericCap <= 0) return false;
-  const res = await db
-    .prepare(
-      `INSERT INTO rate_limits(actor_id, bucket, count)
-       VALUES (?, ?, 1)
-       ON CONFLICT(actor_id, bucket) DO UPDATE SET count = count + 1 WHERE count < ?`,
-    )
-    .bind(actorId, bucket, numericCap)
-    .run();
-  return getChanges(res) > 0;
+export async function cleanupMetaDedupe(db) {
+  const cutoff = new Date(Date.now() - 7 * DAY_MS).toISOString().slice(0, 10);
+  return db.prepare(`DELETE FROM meta_match_dedupe WHERE rowid IN (
+    SELECT rowid FROM meta_match_dedupe WHERE day_utc < ? ORDER BY day_utc LIMIT 64
+  )`).bind(cutoff).run();
 }
 
-function buildRollupStatement(db, day, sample, stamp, dimType, dimKey, damageValue) {
+function buildRollupStatement(db, day, sample, stamp, dims) {
   return db
     .prepare(
       `INSERT INTO meta_daily_rollup
         (day_utc, catalog_version, play_type, difficulty_bucket, dim_type, dim_key,
          sample_count, clear_count, r14_clear_count, r15_clear_count, boss_damage_sum, max_round_sum, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+       SELECT ?, ?, ?, ?, json_extract(value, '$[0]'), json_extract(value, '$[1]'),
+              1, ?, ?, ?, json_extract(value, '$[2]'), ?, ?
+       FROM json_each(?) WHERE changes() > 0
        ON CONFLICT(day_utc, catalog_version, play_type, difficulty_bucket, dim_type, dim_key) DO UPDATE SET
          sample_count = sample_count + 1,
          clear_count = clear_count + excluded.clear_count,
@@ -300,14 +295,12 @@ function buildRollupStatement(db, day, sample, stamp, dimType, dimKey, damageVal
       sample.season,
       sample.playType,
       sample.bucket,
-      dimType,
-      dimKey,
       sample.clear,
       sample.r14,
       sample.r15,
-      damageValue,
       sample.maxRound,
       stamp,
+      JSON.stringify(dims),
     );
 }
 
@@ -322,49 +315,56 @@ export async function submitMeta(request, env, json) {
   }
   if (!sample) return reply({ ok: true, ignored: true, reason: 'excluded_mode' }, 202);
 
-  const now = new Date();
-  const stamp = now.toISOString();
+  const db = env.DB;
+  const seen = await db.prepare(`SELECT
+    EXISTS(SELECT 1 FROM meta_match_dedupe WHERE dedupe_key = ?) AS seat,
+    EXISTS(SELECT 1 FROM meta_match_dedupe WHERE dedupe_key = ?) AS game`)
+    .bind(sample.seatKey, sample.matchKey).first();
+  const duplicate = () => reply({ ok: true, accepted: false, duplicate: true });
+  if (seen.seat) return duplicate();
+
+  const stamp = new Date().toISOString();
   const day = stamp.slice(0, 10);
   const actor = await hashClientIp(request, env);
-  const db = env.DB;
+  // 按全新行连同索引保守计费：4 个配额各 2，席位/维度各 3，新局另计整局键和 overview。
+  const cost = 4 * 2 + (1 + sample.dims.length + (seen.game ? 0 : 2)) * 3;
+  const quotas = [
+    [actor, `meta_min:${stamp.slice(0, 16)}`, 1, env.MAX_MINUTE_META_PER_IP ?? 12, 'rate_limited'],
+    [actor, `meta_day:${day}`, 1, env.MAX_DAILY_META_PER_IP ?? 60, 'rate_limited'],
+    ['meta_global', `meta_day:${day}`, 1, env.MAX_DAILY_META ?? 5000, 'daily_cap_reached'],
+    ['meta_global', `meta_writes:${day}`, cost, Math.min(60000, env.MAX_DAILY_META_WRITES ?? 60000), 'daily_write_budget'],
+  ];
+  const quotaArgs = quotas.flatMap(([id, bucket, delta, cap, reason]) =>
+    [id, bucket, delta, Number.isSafeInteger(Number(cap)) ? Number(cap) : 0, reason]);
+  const limits = `WITH quotas(actor_id, bucket, delta, cap, reason) AS (VALUES ${quotas.map(() => '(?,?,?,?,?)').join(',')})`;
+  const blocked = `${limits} SELECT q.reason FROM quotas q
+    LEFT JOIN rate_limits r ON r.actor_id = q.actor_id AND r.bucket = q.bucket
+    WHERE COALESCE(r.count, 0) + q.delta > q.cap LIMIT 1`;
 
-  const minuteCap = Number(env.MAX_MINUTE_META_PER_IP ?? 12);
-  const dailyIpCap = Number(env.MAX_DAILY_META_PER_IP ?? 60);
-  const globalDailyCap = Number(env.MAX_DAILY_META ?? 5000);
-
-  const minuteOk = await consumeQuota(db, actor, `meta_min:${stamp.slice(0, 16)}`, minuteCap);
-  if (!minuteOk) return reply({ ok: false, error: 'rate_limited' }, 429);
-
-  const dailyIpOk = await consumeQuota(db, actor, `meta_day:${day}`, dailyIpCap);
-  if (!dailyIpOk) return reply({ ok: false, error: 'rate_limited' }, 429);
-
-  const globalOk = await consumeQuota(db, 'meta_global', `meta_day:${day}`, globalDailyCap);
-  if (!globalOk) return reply({ ok: true, accepted: false, throttled: true, reason: 'daily_cap_reached' }, 202);
-
-  const seatRes = await db
-    .prepare('INSERT OR IGNORE INTO meta_match_dedupe(dedupe_key, kind, day_utc, created_at) VALUES (?, ?, ?, ?)')
-    .bind(sample.seatKey, 'seat', day, stamp)
-    .run();
-  if (getChanges(seatRes) === 0) {
-    return reply({ ok: true, accepted: false, duplicate: true });
+  // 同一 batch 内以席位抢占结果依次放行配额、各维度和整局。并发同局也只记一次 overview。
+  const stmts = [
+    db.prepare(`INSERT OR IGNORE INTO meta_match_dedupe(dedupe_key, kind, day_utc, created_at)
+      SELECT ?, 'seat', ?, ? WHERE NOT EXISTS (${blocked})`).bind(sample.seatKey, day, stamp, ...quotaArgs),
+    db.prepare(`${limits} INSERT INTO rate_limits(actor_id, bucket, count)
+      SELECT actor_id, bucket, delta FROM quotas WHERE changes() = 1
+      ON CONFLICT(actor_id, bucket) DO UPDATE SET count = count + excluded.count`).bind(...quotaArgs),
+    buildRollupStatement(db, day, sample, stamp, sample.dims),
+  ];
+  if (!seen.game) {
+    stmts.push(
+      db.prepare(`INSERT OR IGNORE INTO meta_match_dedupe(dedupe_key, kind, day_utc, created_at)
+        SELECT ?, 'match', ?, ? WHERE changes() > 0`).bind(sample.matchKey, day, stamp),
+      buildRollupStatement(db, day, sample, stamp, [['overview', 'total', sample.damage]]),
+    );
   }
-
-  const matchRes = await db
-    .prepare('INSERT OR IGNORE INTO meta_match_dedupe(dedupe_key, kind, day_utc, created_at) VALUES (?, ?, ?, ?)')
-    .bind(sample.matchKey, 'match', day, stamp)
-    .run();
-  const matchCounted = getChanges(matchRes) > 0;
-
-  const stmts = sample.dims.map(([dimType, dimKey, dmg]) =>
-    buildRollupStatement(db, day, sample, stamp, dimType, dimKey, dmg),
-  );
-  if (matchCounted) {
-    stmts.push(buildRollupStatement(db, day, sample, stamp, 'overview', 'total', sample.damage));
+  const [seatRes, , , matchRes] = await db.batch(stmts);
+  if (!getChanges(seatRes)) {
+    if (await db.prepare('SELECT 1 FROM meta_match_dedupe WHERE dedupe_key = ?').bind(sample.seatKey).first()) return duplicate();
+    const { reason } = await db.prepare(blocked).bind(...quotaArgs).first();
+    if (reason === 'rate_limited') return reply({ ok: false, error: reason }, 429);
+    return reply({ ok: true, accepted: false, throttled: true, reason }, 202);
   }
-  const cutoff7d = new Date(now.getTime() - 7 * DAY_MS).toISOString().slice(0, 10);
-  stmts.push(db.prepare('DELETE FROM meta_match_dedupe WHERE day_utc < ?').bind(cutoff7d));
-
-  await db.batch(stmts);
+  const matchCounted = !seen.game && getChanges(matchRes) > 0;
   return reply({ ok: true, accepted: true, matchCounted, bucket: sample.bucket });
 }
 

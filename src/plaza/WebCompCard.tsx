@@ -78,7 +78,6 @@ export interface WebCompCardProps {
   onToggleFavorite(compId: string): void;
   onCopyShareCode?(comp: MetaCompGuide): void;
   onDeleteLocal?(compId: string): void;
-  onPrefetch?(comp: MetaCompGuide): void;
   onSelect(compId: string): void;
   previewMode?: boolean;
 }
@@ -92,7 +91,6 @@ export const WebCompCard: React.FC<WebCompCardProps> = React.memo(({
   onToggleFavorite,
   onCopyShareCode,
   onDeleteLocal,
-  onPrefetch,
   onSelect,
   previewMode = false,
 }) => {
@@ -135,10 +133,9 @@ export const WebCompCard: React.FC<WebCompCardProps> = React.memo(({
       className={`wc-card${previewMode ? ' is-preview' : ''}`}
       role={previewMode ? undefined : 'button'}
       tabIndex={previewMode ? undefined : 0}
-      onMouseEnter={previewMode ? undefined : () => onPrefetch?.(comp)}
-      onFocus={previewMode ? undefined : () => onPrefetch?.(comp)}
       onClick={previewMode ? undefined : () => onSelect(comp.id)}
       onKeyDown={previewMode ? undefined : e => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           onSelect(comp.id);

@@ -916,6 +916,115 @@ test('Zero-billing hard fuses block unknown media probes, R2 Class A/B overage, 
   assert.equal(g2.status, 503);
   assert.equal((await g2.json()).error, 'media_class_b_limit');
   assert.equal(r2GetCalls, 1);
+
+  env.MAX_MONTHLY_R2_CLASS_A = '200000';
+  db.prepare('UPDATE media_objects SET size_bytes = ? WHERE key = ?').run(8 * 1024 ** 3, key1);
+  for (const path of ['/v1/media', '/v1/tickets/media']) {
+    const full = await send(path, { method: 'POST', headers: { Authorization: `Bearer ${rawToken}` }, body: webp2 });
+    assert.equal(full.status, 507);
+    assert.equal((await full.json()).error, 'media_storage_full');
+  }
+  assert.equal(r2PutCalls, 1);
+});
+
+test('media Range credits bound every R2 get, amortize continuations and reject invalid slices before writes', async t => {
+  const { db, send, env } = sqlitePlazaFixture({ MAX_MONTHLY_R2_CLASS_B: '6' });
+  t.after(() => db.close());
+  const key = `tk-${'d'.repeat(64)}.mp4`;
+  const bytes = Uint8Array.from({ length: 20 }, (_, i) => i);
+  db.prepare("INSERT INTO media_objects VALUES (?, 'u', ?, 'video/mp4', 'now')").run(key, bytes.length);
+  await env.MEDIA.put(key, bytes);
+  const read = t.mock.method(env.MEDIA, 'get');
+  const get = range => send(`/media/${key}`, { headers: { Range: range } });
+  const writes = () => db.prepare('SELECT total_changes() AS n').get().n;
+  const baseline = writes();
+  for (const invalid of ['bytes=20-', 'bytes=5-2', 'bytes=-', 'bytes=0-1,3-4', 'bogus']) {
+    const res = await get(invalid);
+    assert.equal(res.status, 416);
+    assert.equal(res.headers.get('Content-Range'), 'bytes */20');
+  }
+  assert.equal(writes(), baseline);
+  assert.equal(read.mock.callCount(), 0);
+  for (const start of [0, 4, 8, 12, 16]) {
+    const res = await get(`bytes=${start}-${start + 3}`);
+    assert.equal(res.status, 206);
+    assert.equal(res.headers.get('Content-Range'), `bytes ${start}-${start + 3}/20`);
+    assert.deepEqual(new Uint8Array(await res.arrayBuffer()), bytes.slice(start, start + 4));
+  }
+  assert.equal(writes() - baseline, 2);
+  assert.equal(read.mock.callCount(), 5);
+  const tail = await get('bytes=-2');
+  assert.deepEqual(new Uint8Array(await tail.arrayBuffer()), bytes.slice(-2));
+  assert.equal((await get('bytes=8-')).status, 503);
+  assert.equal((await send(`/media/${key}`)).status, 503);
+  assert.equal(read.mock.callCount(), 6);
+  assert.equal(writes() - baseline, 3);
+  assert.equal(db.prepare("SELECT count FROM rate_limits WHERE actor_id = '__global_r2_class_b__'").get().count, 6);
+});
+
+test('indexed R2 misses share a short negative cache; concurrent cold reads never overspend', async t => {
+  const { db, send, env } = sqlitePlazaFixture({ MAX_MONTHLY_R2_CLASS_B: '2' });
+  const cache = new Map();
+  const previous = globalThis.caches;
+  globalThis.caches = { default: {
+    async match(req) { return cache.get(req.url)?.clone(); },
+    async put(req, response) { cache.set(req.url, response); },
+  } };
+  t.after(() => {
+    db.close();
+    if (previous === undefined) delete globalThis.caches;
+    else globalThis.caches = previous;
+  });
+  const key = `tk-${'b'.repeat(64)}.mp4`;
+  const path = `/media/${key}`;
+  const read = t.mock.method(env.MEDIA, 'get');
+  assert.equal((await send(path)).status, 404);
+  assert.equal(read.mock.callCount(), 0);
+  db.prepare("INSERT INTO media_objects VALUES (?, 'u', 12, 'video/mp4', 'now')").run(key);
+  const miss = await send(path, { headers: { Range: 'bytes=0-' } });
+  assert.equal(miss.status, 404);
+  assert.equal(miss.headers.get('Cache-Control'), 'public, max-age=30');
+  assert.equal((await send(path + '?retry=1')).status, 404);
+  assert.equal((await send(path, { headers: { Range: 'bytes=4-' } })).status, 404);
+  assert.equal(read.mock.callCount(), 1);
+  cache.clear();
+  await env.MEDIA.put(key, new Uint8Array(12));
+  const reads = await Promise.all(Array.from({ length: 5 }, () => send(path, { headers: { Range: 'bytes=4-' } })));
+  assert.deepEqual(reads.map(res => res.status).sort(), [206, 503, 503, 503, 503]);
+  assert.equal(read.mock.callCount(), 2);
+});
+
+test('media cached ranges need no quota and unused prepayments never cross UTC months', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-31T23:59:59Z') });
+  const { db, send, env } = sqlitePlazaFixture({ MAX_MONTHLY_R2_CLASS_B: '4' });
+  t.after(() => db.close());
+  const key = `${'f'.repeat(64)}.png`;
+  const bytes = Uint8Array.from([1, 2, 3, 4]);
+  db.prepare("INSERT INTO media_objects VALUES (?, 'u', 4, 'image/png', 'now')").run(key);
+  await env.MEDIA.put(key, bytes);
+  const get = () => send(`/media/${key}`, { headers: { Range: 'bytes=1-2' } });
+  const read = t.mock.method(env.MEDIA, 'get');
+  assert.equal((await get()).status, 206);
+  t.mock.timers.tick(2000);
+  assert.equal((await get()).status, 206);
+  assert.deepEqual(db.prepare('SELECT bucket, count FROM rate_limits ORDER BY bucket').all().map(r => [r.bucket, r.count]),
+    [['2026-12', 4], ['2027-01', 4]]);
+  const previous = globalThis.caches;
+  globalThis.caches = { default: {
+    async match(req) {
+      return req.headers.get('Range') === 'bytes=1-2'
+        ? new Response(bytes.slice(1, 3), { status: 206, headers: { 'Content-Range': 'bytes 1-2/4' } })
+        : new Response(bytes);
+    },
+  } };
+  t.after(() => {
+    if (previous === undefined) delete globalThis.caches;
+    else globalThis.caches = previous;
+  });
+  const cached = await get();
+  assert.equal(cached.status, 206);
+  assert.deepEqual(new Uint8Array(await cached.arrayBuffer()), bytes.slice(1, 3));
+  assert.equal(read.mock.callCount(), 2);
 });
 
 test('POST /v1/comps blocks unmodified default template, same-author duplicates, and enforces 5 publishes per 5 hours', async (t) => {
@@ -1178,6 +1287,119 @@ test('Feedback tickets support image & MP4 video upload, 206 Range streaming, us
   })).status, 200);
   assert.equal(r2Map.has(imgData.key), false);
   assert.equal(r2Map.has(vidData.key), false);
+});
+
+test('0008 replaces sync scans and sorts with indexed seeks for the actual Worker SQL', async t => {
+  const { db, env, send } = sqlitePlazaFixture();
+  const prior = new DatabaseSync(':memory:');
+  t.after(() => { prior.close(); db.close(); });
+  const migrations = new URL('./migrations/', import.meta.url);
+  for (const file of fs.readdirSync(migrations).filter(name => /^000[2-7]_.*\.sql$/.test(name)).sort()) {
+    prior.exec(fs.readFileSync(new URL(file, migrations), 'utf8'));
+  }
+  const prepare = t.mock.method(env.DB, 'prepare');
+  const since = '2026-12-18T00:00:00.000Z';
+  const season = 'act3autochess-v3_1_1';
+  const queries = [];
+  for (const filter of ['', `season=${season}`]) {
+    const suffix = filter ? '_season' : '';
+    for (const [route, params, index] of [
+      [`sync?since=${since}&${filter}`, filter ? [since, season] : [since], `INDEX comps${suffix}_updated_id`],
+      [`version?${filter}`, filter ? [season] : [], `COVERING INDEX comps${suffix}_updated_id`],
+    ]) {
+      prepare.mock.resetCalls();
+      assert.equal((await send(`/v1/comps/${route}`)).status, 200);
+      assert.equal(prepare.mock.callCount(), 1);
+      queries.push([prepare.mock.calls[0].arguments[0], params, index]);
+    }
+  }
+  const explain = (database, sql, params) => database.prepare(`EXPLAIN QUERY PLAN ${sql}`)
+    .all(...params).map(row => row.detail).join('; ');
+  for (const [sql, params] of queries.filter(([sql]) => sql.includes('updated_at >'))) {
+    assert.match(sql, /ORDER BY updated_at ASC, id ASC LIMIT 500/);
+    const before = explain(prior, sql, params);
+    t.diagnostic(`0007: ${before}`);
+    assert.match(before, /SCAN comps/);
+    assert.match(before, /USE TEMP B-TREE/);
+  }
+  const migration = fs.readFileSync(new URL('0008_plaza_read_indexes.sql', migrations), 'utf8');
+  prior.exec(migration);
+  prior.exec(migration);
+  for (const table of ['board_posts', 'board_comments']) {
+    queries.push([`SELECT created_at FROM ${table} WHERE author_id = ? ORDER BY created_at DESC LIMIT 1`,
+      ['viewer'], `COVERING INDEX ${table}_author_created`]);
+  }
+  for (const [sql, params, index] of queries) {
+    const after = explain(prior, sql, params);
+    t.diagnostic(`0008: ${after}`);
+    assert.equal(explain(db, sql, params), after);
+    assert.match(after, new RegExp(`SEARCH \\w+ USING ${index}\\b`));
+    assert.doesNotMatch(after, /USE TEMP B-TREE/);
+  }
+});
+
+test('version is a public, season-scoped watermark including tombstones; legacy sync remains compatible', async t => {
+  const { db, send } = sqlitePlazaFixture();
+  t.after(() => db.close());
+  const version = async (query, season, maxUpdatedAt) => {
+    const response = await send(`/v1/comps/version${query}`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Cache-Control'), 'public, max-age=0, s-maxage=60, stale-while-revalidate=120');
+    assert.equal(response.headers.get('Vary'), 'Authorization, Cookie');
+    assert.deepEqual(await response.json(), { ok: true, season, maxUpdatedAt });
+  };
+  await version('', null, null);
+  const old = 'act3autochess-v3_1';
+  const current = 'act3autochess-v3_1_1';
+  const earlier = '2026-12-18T10:00:00.000Z';
+  const tied = '2026-12-19T10:00:00.000Z';
+  const latest = '2026-12-20T10:00:00.000Z';
+  const insert = db.prepare(`INSERT INTO comps (id, season_id, title, difficulty, comp_json, status, created_at, updated_at)
+    VALUES (?, ?, 'test', '进阶公式', ?, ?, ?, ?)`);
+  for (const [id, season, status, stamp] of [['old', old, 'visible', earlier], ['b', current, 'visible', tied],
+    ['a', current, 'visible', tied], ['hidden', old, 'hidden', tied], ['gone', current, 'deleted', latest]]) {
+    insert.run(id, season, JSON.stringify(makeValidLineup({ id, seasonId: season })), status, stamp, stamp);
+  }
+  await version('', null, latest);
+  await version(`?season=${current}`, current, latest);
+  await version(`?season=${old}`, old, tied);
+  await version('?season=2026-12-v2', '2026-12-v2', null);
+  for (const headers of [{ Authorization: 'Bearer invalid' }, { Cookie: 'session=abc' }]) {
+    const res = await send('/v1/comps/version', { headers });
+    assert.equal(res.headers.get('Cache-Control'), 'private, no-store');
+    assert.deepEqual(await res.json(), { ok: true, season: null, maxUpdatedAt: latest });
+  }
+  for (const query of ['', 'a%2Fb', 'a&season=b', 'x'.repeat(81)]) {
+    const bad = await send(`/v1/comps/version?season=${query}`);
+    assert.equal(bad.status, 400);
+    assert.equal(bad.headers.get('Cache-Control'), 'private, no-store');
+    assert.equal((await bad.json()).error, 'invalid_season');
+  }
+  const full = await (await send('/v1/comps/sync')).json();
+  assert.deepEqual(full.items.map(item => item.id).sort(), ['a', 'b', 'old']);
+  assert.deepEqual(full.deletedIds, []);
+  assert.deepEqual(full.viewerVotes, { likedIds: [], favoritedIds: [] });
+  assert.ok(Date.parse(full.serverTime));
+  const delta = await send(`/v1/comps/sync?since=${earlier}&season=${current}`);
+  assert.equal(delta.headers.get('Cache-Control'), 'no-store');
+  const body = await delta.json();
+  assert.deepEqual(body.items.map(item => item.id), ['a', 'b']);
+  assert.deepEqual(body.deletedIds, ['gone']);
+  const global = await (await send(`/v1/comps/sync?since=${earlier}`)).json();
+  assert.deepEqual(global.deletedIds, ['hidden', 'gone']);
+});
+
+test('web cards defer comments to the detail panel, with no focus, hover or delayed second request', () => {
+  const source = path => fs.readFileSync(new URL(`../src/${path}.tsx`, import.meta.url), 'utf8');
+  const card = source('plaza/WebCompCard');
+  const app = source('plaza/PlazaApp');
+  const detail = source('plaza/WebCompDetailView');
+  assert.doesNotMatch(card, /on(?:MouseEnter|PointerEnter|Focus|Prefetch)|listCompComments|fetchPlazaCompDetail/);
+  assert.doesNotMatch(app + detail, /prefetchCompComments|handlePrefetchComp/);
+  assert.match(card, /onClick=.*onSelect\(comp\.id\)/);
+  assert.match(app, /onSelect=\{handleSelectComp\}/);
+  assert.match(detail, /<CompCommentsPanel\s+compId=\{comp.cloudCompId \|\| comp.id\}/);
+  assert.match(source('components/CompCommentsPanel'), /void loadComments\(controller.signal, false\)/);
 });
 
 test('anonymous /v1/comps/sync uses edge cache + ETag/304, bypasses for authed users, and invalidates on write', async (t) => {
@@ -1755,6 +1977,24 @@ test('Board & tickets enforce private no-store headers, anonymize authorId/clien
   const guestPosts = await guestPostsRes.json();
   assert.equal(guestPosts.posts[0].authorId, '');
   assert.deepEqual(guestPosts.posts[0].clientMeta, {});
+
+  const guestPath = '/v1/board/posts?guest=1&category=bug&sort=votes&limit=40&offset=0';
+  const publicList = await send(guestPath);
+  assert.equal(publicList.headers.get('Cache-Control'), 'public, max-age=0, s-maxage=60');
+  assert.equal(publicList.headers.get('Vary'), 'Authorization, Cookie');
+  assert.deepEqual(await publicList.json(), guestPosts);
+  const filtered = await (await send(`${guestPath}&q=unmatched`)).json();
+  assert.equal(filtered.total, 0);
+  assert.equal(filtered.counts.bug, 1);
+  for (const headers of [{ Cookie: 'session=x' }, { Authorization: 'Bearer invalid' }, { Authorization: '' }]) {
+    const privateList = await send(guestPath, { headers });
+    assert.equal(privateList.headers.get('Cache-Control'), 'private, no-store');
+    assert.deepEqual(await privateList.json(), guestPosts);
+  }
+  const signedIn = await send(guestPath, { headers: { Authorization: `Bearer ${author.token}` } });
+  assert.equal(signedIn.headers.get('Cache-Control'), 'private, no-store');
+  assert.equal((await signedIn.json()).posts[0].clientMeta.platform, 'win');
+  assert.deepEqual(await (await send(guestPath)).json(), guestPosts);
 
   const otherUserPosts = await (await send('/v1/board/posts', { headers: { Authorization: `Bearer ${reader.token}` } })).json();
   assert.equal(otherUserPosts.posts[0].authorId, '');
@@ -2600,7 +2840,7 @@ test('Plaza Round 2B hardening: orphan R2/media_objects safety, hidden comment/c
 });
 
 function metaFixture(env) {
-  const { db, send } = sqlitePlazaFixture(env);
+  const { db, send, env: bindings } = sqlitePlazaFixture(env);
   let sequence = 0;
   const hash = n => n.toString(16).padStart(32, '0');
   const submit = (patch = {}, headers = {}) => {
@@ -2615,8 +2855,93 @@ function metaFixture(env) {
     }) });
   };
   const summary = (query = '') => send('/api/v1/meta/summary?' + query);
-  return { db, submit, summary, hash };
+  return { db, submit, summary, hash, env: bindings };
 }
+
+test('meta replays are read-only, concurrent seats share one overview, and only Cron prunes in bounded batches', async t => {
+  const { db, submit, summary, hash, env } = metaFixture();
+  t.after(() => db.close());
+  const insert = db.prepare("INSERT INTO meta_match_dedupe VALUES (?, 'seat', ?, 'old')");
+  for (let i = 0; i < 68; i++) insert.run(`expired-${i}`, '2001-01-01');
+  const boundary = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+  insert.run('keep', boundary);
+  const prepare = t.mock.method(env.DB, 'prepare');
+  const changes = () => db.prepare('SELECT total_changes() AS n').get().n;
+  const sample = { seatDedupeHash: hash(999), matchDedupeHash: hash(888) };
+  const replies = await Promise.all([sample, sample, { ...sample, seatDedupeHash: hash(998) }]
+    .map(async patch => (await submit(patch)).json()));
+  assert.equal(replies.filter(r => r.accepted).length, 2);
+  assert.equal(replies.filter(r => r.matchCounted).length, 1);
+  assert.equal(replies.filter(r => r.duplicate).length, 1);
+  assert.equal(db.prepare("SELECT count FROM rate_limits WHERE actor_id='meta_global' AND bucket LIKE 'meta_day:%'").get().count, 2);
+  const { overview } = await (await summary()).json();
+  assert.equal(overview.totalSeats, 2);
+  assert.equal(overview.totalMatches, 1);
+  assert.ok(!prepare.mock.calls.some(c => /\bDELETE\b/i.test(c.arguments[0])));
+  prepare.mock.resetCalls();
+  const before = changes();
+  assert.deepEqual(await (await submit(sample)).json(), { ok: true, accepted: false, duplicate: true });
+  assert.equal(changes(), before);
+  assert.equal(prepare.mock.callCount(), 1);
+  assert.match(prepare.mock.calls[0].arguments[0], /^SELECT/);
+  const expired = () => db.prepare("SELECT count(*) AS n FROM meta_match_dedupe WHERE day_utc='2001-01-01'").get().n;
+  assert.equal(expired(), 68);
+  for (const remaining of [4, 0]) {
+    const waits = [];
+    await worker.scheduled({ cron: '*/15 * * * *' }, env, { waitUntil: task => waits.push(task) });
+    await Promise.all(waits);
+    assert.equal(expired(), remaining);
+  }
+  assert.equal(db.prepare('SELECT count(*) AS n FROM meta_match_dedupe').get().n, 4);
+  assert.equal(db.prepare("SELECT day_utc FROM meta_match_dedupe WHERE dedupe_key='keep'").get().day_utc, boundary);
+});
+
+test('meta daily row budget charges the actual dimensions, throttles atomically and rolls over at UTC day boundaries', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-21T23:59:59Z') });
+  const { db, submit, summary, env, hash } = metaFixture({ MAX_DAILY_META_WRITES: '95' });
+  t.after(() => db.close());
+  const full = { coreOperators: Array.from({ length: 6 }, (_, i) => ({
+    operatorId: `op${i}`, equips: ['a', 'b', 'c'],
+  })) };
+  const responses = await Promise.all([submit(full), submit(full)]);
+  assert.deepEqual(responses.map(res => res.status).sort(), [200, 202]);
+  assert.deepEqual(await responses.find(res => res.status === 202).json(),
+    { ok: true, accepted: false, throttled: true, reason: 'daily_write_budget' });
+  assert.equal(db.prepare('SELECT count(*) AS n FROM meta_daily_rollup').get().n, 27);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM meta_match_dedupe').get().n, 2);
+  const quotas = () => db.prepare('SELECT count FROM rate_limits ORDER BY count').all().map(row => row.count);
+  assert.deepEqual(quotas(), [1, 1, 1, 95]);
+  const before = db.prepare('SELECT total_changes() AS n').get().n;
+  assert.equal((await submit()).status, 202);
+  assert.equal(db.prepare('SELECT total_changes() AS n').get().n, before);
+  t.mock.timers.tick(2000);
+  env.MAX_DAILY_META_WRITES = '52';
+  const match = { matchDedupeHash: hash(100) };
+  assert.equal((await (await submit(match)).json()).matchCounted, true);
+  assert.equal((await (await submit(match)).json()).matchCounted, false);
+  assert.deepEqual(quotas(), [1, 1, 1, 2, 2, 2, 52, 95]);
+  assert.equal((await submit(match)).status, 202);
+  assert.equal((await (await summary()).json()).overview.totalSeats, 3);
+  db.exec("UPDATE rate_limits SET count = 59999 WHERE bucket = 'meta_writes:2026-12-22'");
+  for (const cap of [undefined, '1000000', 'invalid']) {
+    env.MAX_DAILY_META_WRITES = cap;
+    assert.equal((await (await submit()).json()).reason, 'daily_write_budget');
+  }
+});
+
+test('meta transaction rolls back quota and dedupe when a rollup fails; a retry can still succeed', async t => {
+  const { db, submit, hash } = metaFixture();
+  t.after(() => db.close());
+  db.exec(`CREATE TRIGGER reject_rollup BEFORE INSERT ON meta_daily_rollup WHEN NEW.dim_type = 'overview'
+    BEGIN SELECT RAISE(ABORT, 'rollup rejected'); END`);
+  const sample = { matchDedupeHash: hash(777), seatDedupeHash: hash(777) };
+  assert.equal((await submit(sample)).status, 500);
+  for (const table of ['rate_limits', 'meta_match_dedupe', 'meta_daily_rollup']) {
+    assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0);
+  }
+  db.exec('DROP TRIGGER reject_rollup');
+  assert.equal((await (await submit(sample)).json()).accepted, true);
+});
 
 test('meta rejects unexpected fields, invalid types, modes and oversized bodies before writes', async () => {
   const { db, submit, summary } = metaFixture();
@@ -3316,7 +3641,7 @@ test('Afdian Worker auto-sync: pure-JS RFC 1321 MD5 parity, zero-write diff, Web
     );
     assert.equal(cronWaits.length, 1);
     await Promise.all(cronWaits);
-    assert.equal(d1WriteCount, 1);
+    assert.equal(d1WriteCount, 2); // One sponsor rename plus the bounded meta dedupe DELETE.
     const renamedRow = db.prepare('SELECT display_name FROM sponsors WHERE external_key = ?')
       .get(hashAfdianUserId('raw-afd-5csr'));
     assert.equal(renamedRow.display_name, '爱发电用户_5CSR_改名');

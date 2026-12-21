@@ -1,4 +1,4 @@
-import { submitMeta, summaryMeta } from './metaRoutes.mjs';
+import { cleanupMetaDedupe, submitMeta, summaryMeta } from './metaRoutes.mjs';
 import {
   handleGetAiTraceObject,
   handleListAiTraces,
@@ -27,6 +27,7 @@ import {
   handleDeleteComment,
   handleDeleteComp,
   handleGetCompDetail,
+  handleGetCompsVersion,
   handleGetMe,
   handleGetMedia,
   handleGetShareCode,
@@ -385,6 +386,7 @@ export default {
       if (method === 'POST' && pathname === '/v1/auth/logout') return await handleLogout(request, env);
 
       // Community Comps Plaza
+      if (method === 'GET' && pathname === '/v1/comps/version') return await handleGetCompsVersion(request, url, env);
       if (method === 'GET' && pathname === '/v1/comps/sync') return await handleSyncComps(request, url, env, ctx);
       if (method === 'POST' && pathname === '/v1/comps') return await handleCreateComp(request, env, ctx);
       const compVoteMatch = /^\/v1\/comps\/([A-Za-z0-9._-]{1,80})\/vote$/.exec(pathname);
@@ -432,10 +434,14 @@ export default {
     }
   },
   async scheduled(_event, env, ctx) {
-    const work = syncAfdianSponsorsFromOpenApi(env, null, ctx)
-      .catch(err => {
+    const work = Promise.all([
+      syncAfdianSponsorsFromOpenApi(env, null, ctx).catch(err => {
         console.error('[cron] afdian sponsor sync failed:', err?.message ?? err);
-      });
+      }),
+      cleanupMetaDedupe(env.DB).catch(err => {
+        console.error('[cron] meta dedupe cleanup failed:', err?.message ?? err);
+      }),
+    ]);
     if (ctx?.waitUntil) ctx.waitUntil(work);
     else await work;
   },

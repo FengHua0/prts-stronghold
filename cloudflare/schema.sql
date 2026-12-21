@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS comps (
 );
 
 CREATE INDEX IF NOT EXISTS comps_status_updated ON comps (status, updated_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS comps_updated_id ON comps (updated_at, id);
+CREATE INDEX IF NOT EXISTS comps_season_updated_id ON comps (season_id, updated_at, id);
 CREATE INDEX IF NOT EXISTS comps_status_likes ON comps (status, like_count DESC, updated_at DESC);
 CREATE INDEX IF NOT EXISTS comps_status_comments ON comps (status, comment_count DESC, updated_at DESC);
 CREATE INDEX IF NOT EXISTS comps_author_updated ON comps (author_id, updated_at DESC);
@@ -179,6 +181,7 @@ CREATE TABLE IF NOT EXISTS board_posts (
 CREATE INDEX IF NOT EXISTS board_posts_pin_votes ON board_posts (pinned DESC, vote_count DESC, created_at DESC);
 CREATE INDEX IF NOT EXISTS board_posts_pin_created ON board_posts (pinned DESC, created_at DESC);
 CREATE INDEX IF NOT EXISTS board_posts_cat_created ON board_posts (category, pinned DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS board_posts_author_created ON board_posts (author_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS board_votes (
   post_id TEXT NOT NULL REFERENCES board_posts (id) ON DELETE CASCADE,
@@ -198,6 +201,7 @@ CREATE TABLE IF NOT EXISTS board_comments (
 );
 
 CREATE INDEX IF NOT EXISTS board_comments_post_created ON board_comments (post_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS board_comments_author_created ON board_comments (author_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS meta_match_dedupe (
   dedupe_key TEXT PRIMARY KEY,
