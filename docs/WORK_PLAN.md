@@ -28,10 +28,10 @@
 - [ ] **暂缓实现**：现有一局 143 条本人余额可对照、13 轮有休整开场证据（缺两轮），常规基础表、两种玩偶、售出与老鲤触发仍需补证；按用户要求本版不新增资金界面、估算、采集字段或埋点，补齐证据后再立项。
 
 ### 1.4 `05｜发布总闸` 放行待办（未拍板严禁执行）
+- [x] **[网站与云端已上线 · 2026-12-21]** 远端 D1 已应用 `0008_plaza_read_indexes.sql` 与 `0009_site_visits.sql`，`prts-stronghold-api`（`86d380a6`）与 `prts-stronghold-plaza`（`556073ad`）已完成部署并实测通过（`/v1/comps/version`、`/v1/board/posts?guest=1`、`/v1/sponsors` + `POST /v1/site/visit`、装备 WebP 与 `404 no-store`）。
 - [ ] 实机验收通过后，由用户在 `05` 明确拍板：
   1. 发布 GitHub Release `v3.25.0`（上传 `release/v3.25.0/` 4 个英文无 `v` 附件 + 4 个 `.sha256`，勿传 `delta-bases/`；正文附 Mirror酱 引导行与 **GitHub `v3.2.5` 安卓换签先备份卸载再安装提示**），验证 `mirrorchyan_release.yml` 自动同步与客户端检查更新；
-  2. 同步部署 `37ab10c`（`prts-stronghold-api` 边缘缓存延长 + 游客评论隔离缓存键）；
-  3. 同步更新夸克网盘、`README.md`、`.github/readme/` 与广场下载页，实测下载/升级/回退后再联动结单（`tk-7d60f01b3ee3`、GH `#2`），并择机归档旧 [R4_AUDIT_HANDOFF.md](R4_AUDIT_HANDOFF.md)。
+  2. 同步更新夸克网盘、`README.md`、`.github/readme/` 与广场下载页，实测下载/升级/回退后再联动结单（`tk-7d60f01b3ee3`、GH `#2`），并择机归档旧 [R4_AUDIT_HANDOFF.md](R4_AUDIT_HANDOFF.md)。
 
 ### 1.5 Windows Full 趣味工具 · 双计算器（2026-12-21）
 - [x] **[单测/编译绿]** 序列 Ⅰ 静态规则目录（`scripts/build-fun-calc-catalog.mjs` → `src/data/funCalcCatalog.json`，砍除客户端直拉 GitHub 34 MB 解包表）、稳定 ID 纯 TS 推演与 `PRTSC1-` 分享码引擎（266 项测试并入 `npm test`）、React 四主题终端重绘与 `FUN_TOOLS` 懒加载注册（`calculators`，独立分包不进首屏）；`npm test`（TS 618+266 / Node 319+1 skip / Python 123 / Java 16 套）与三端构建全绿，`dist/` 留 `stronghold`，`check:overlay` 0 核心 / 0 关联，无原生改动。
