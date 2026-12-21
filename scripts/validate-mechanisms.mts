@@ -114,6 +114,8 @@ const falseClaims = wrongBonds.map(([op,bond]) => ({
 const plus = '(?:[+＋]|搭配|配合|配|加上|加)';
 const recipe = new RegExp(`博士投影${plus}变形同构体|变形同构体${plus}博士投影`);
 const switchSkill = /必切(?!换阵|换成阵)|切(?:换)?[回为成到至]?(?:[sS][123]|[123一二三](?:号?技能|技(?!力)|$|[，。；、/！）])|技能)|(?:局内|开战后|首领战|道中|入手后|R\d+).{0,7}?(?:更?换技能|换[为成回到]?[123一二三]技能|改用[123一二三]技能|切[回到]?[123一二三](?![本阶名星张]))/;
+const hypeWords = /(?:(?<!\d)999(?!\d)|(?<!\d)800层|零压力|稳兜|必稳|有手就行|无脑|经济永动|满神装|随便乱杀|闭眼通关|无限(?:技能|技力|再部署))/g;
+const hypeNo = /(?:禁止|切忌|严禁|切勿|不再|不能|不可|不要|无需|无法|没法|(?<!特)别|勿|不应|不必|不靠|不追(?:求)?|不求|不指望|不保证|不建议|并非|绝非|不是|非(?!常)|没有|不等于|不算)/;
 const early = /信仰搅拌机|搅拌机|献身护卫|昆图斯|不稳定要素|但书|条文修正/;
 const earlyAction = /(?:开启|使用|发动|启动|开动|激活|点[击下]|按下|开|用|按|交|开局点)(?:策略|指令|信仰搅拌机|搅拌机|昆图斯|但书|献身护卫|不稳定要素|条文修正)|(?:策略|指令|信仰搅拌机|搅拌机|昆图斯|但书|献身护卫|不稳定要素|条文修正).{0,6}(?:卖血|换钱|取钱|变牌|升[一1]?阶|升星|开机|启动|点名|变出|换血|抽血|变身|使用|发动|点|叠层|加9|叠9|变为|变成|拿钱|开一次|拖给)/;
 function beforeUnlock(sentence:string,round:number|undefined,strategist:string) {
@@ -162,6 +164,9 @@ function prose(l: WorkshopLineup, list: Field[], roster: Set<string>, report: Re
         hit('跨策略六盟约专属:'+strat);
       }
       for (const c of sentence.split(/[，,]/)) {
+        for (const m of c.matchAll(hypeWords)) {
+          if (!hypeNo.test(c.slice(Math.max(0, m.index! - 8), m.index!))) hit('夸大误导词:' + m[0]);
+        }
         targeting(c,l.strategist,roster.has('华法琳') && !/无华法琳|没有华法琳|未上华法琳/.test(sentence),hit,owner);
         if (/白铁.{0,10}(?:升级全队|将全队|把全队|全队装备升)|(?:将|把)全队.{0,7}升级为精锐/.test(c) && !/轮流|逐轮|轮换/.test(c) && !no.test(c)) hit('白铁升级范围');
         if (/投资人(?:高额资金|利息|高息|永动产金)/.test(c) && !no.test(c)) hit('投资人非利息');
@@ -182,6 +187,7 @@ function prose(l: WorkshopLineup, list: Field[], roster: Set<string>, report: Re
 function inspect(l: WorkshopLineup, report: Reporter) {
   if (!validLineup(l)) return report('validLineup','lineup','结构无效');
   if (l.seasonId!==season || !strategies.has(l.strategist)) report('序列或策略','strategist',`${l.seasonId}/${l.strategist}`);
+  if (!l.summary.build.startsWith('【门槛与风险】')) report('缺少门槛与风险','summary.build','summary.build 必须以【门槛与风险】开头');
   const list = fields(l);
   if (containsBlockedWord(list.map(f=>f.text).join('\n')) || containsBlockedWord(JSON.stringify(l))) report('屏蔽词','lineup','存在屏蔽词');
   const roster = new Set([...l.prepZone,...l.stages.flatMap(s=>s.units.map(u=>u.opId))].map(clean));
@@ -241,8 +247,12 @@ export function validate(rows: any[]): Issue[] {
     const report: Reporter=(rule,field,detail)=>issues.push({id,rule,field,detail});
     if (ids.has(id)) report('重复ID','id',id);
     ids.add(id);
-    if (row?.lineup && (row.id!==id || row.title!==l.title || row.strategist!==l.strategist || row.seasonId!==season ||
-        row.authorId!=null || row.authorNickname!=='官方' || row.difficulty!==l.category)) report('外层元数据','item',id);
+    if (row?.lineup) {
+      if (row.title !== l.title) report('外层元数据', 'title', `${row.title} !== ${l.title}`);
+      if (row.difficulty !== l.category) report('外层元数据', 'difficulty', `${row.difficulty} !== ${l.category}`);
+      if (row.id !== id || row.strategist !== l.strategist || row.seasonId !== season ||
+          row.authorId != null || row.authorNickname !== '官方') report('外层元数据', 'item', id);
+    }
     if (l?.author?.nickname && l.author.nickname!=='官方') report('非官方','author',id);
     inspect(l,report);
   }

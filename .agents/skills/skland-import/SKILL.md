@@ -2,14 +2,14 @@
 name: skland-import
 description: >-
   Automatically screen, deduplicate, enrich into 15-round 3-stage progression, validate, and import
-  Arknights Stronghold Protocol lineups from the Beijing-4 3-source radar candidate pool (Skland +
-  Baidu Tieba + NGA) or direct Skland scans into production Cloudflare D1 prts-stronghold-db.
+  Arknights Stronghold Protocol lineups from the Beijing-4 4-source radar candidate pool (Skland +
+  Baidu Tieba + NGA + Bilibili) or direct Skland scans into production Cloudflare D1 prts-stronghold-db.
 ---
 
 # 卫戍攻略全自动精筛优化与生产 D1 直推入库 SOP
 
 ## 适用触发场景
-- **模式 A（默认高频 · 发送「确定」一键全自动精筛优化入库）**：每日 `08:30` 北京四三源采编早报推送后（或任意时刻），用户在 `03｜阵容采编 & 图鉴运营`（或在 `01｜总控 & 四端客户端` 由 `01` 直接派发至 `03`）发送 **「确定」**（或「入库今日候选」「自动筛完入库」）。
+- **模式 A（默认高频 · 发送「确定」一键全自动精筛优化入库）**：每日 `08:30` 北京四四源采编早报推送后（或任意时刻），用户在 `03｜阵容采编 & 图鉴运营`（或在 `01｜总控 & 四端客户端` 由 `01` 直接派发至 `03`）发送 **「确定」**（或「入库今日候选」「自动筛完入库」）。
   - **免人工挑拣铁律**：触发模式 A 时，**严禁停下来输出预筛清单请用户二次确认或要求用户手挑 `#编号`**！必须由 `03` 一站式全自动完成「拉取待审池 → AI 深度精筛剔水与跨源合并 → 补全优化 15 回合三阶段运营节奏 → 本地四关零异常强校验 → D1 `strftime` 写库 → `?since=` 增量验收 → 回写北京四 `candidates-resolve` 结案防重」。
 - **模式 B（指定日期 / 森空岛专项巡检入库）**：用户指定抓取森空岛攻略站（`https://game.skland.com/arknights/stronghold-guide`）特定时间段或特定体系新阵批量入库（除用户显式要求“只列清单先别写库”外，同样默认自动精筛优化后直推入库）。
 
@@ -17,12 +17,14 @@ description: >-
 
 1. **拉取待审候选池与线上现网基线**：
    - 先用 `curl.exe -4 -sS "https://api.prts325.top/v1/comps/sync"`（经 stdin 管道给 `node -e`）拉取线上活跃序列（如 `seq1`）全量已有阵容骨架与 ID 集合；
-   - **模式 A**：执行 `ssh prts-bjs4 "/usr/local/bin/prts-ops candidates-pending"` 获取全部未结案的三源候选 JSON（每条已自带结构化 `detail`：森空岛含 `strategy_ids` / `applicable_scope` / `tabs`，贴吧与 NGA 含只看楼主多楼层 `full_text` 与高清 `images`；若个别长帖需深挖更多楼层，可按需调 `ssh prts-bjs4 "/usr/local/bin/prts-ops candidate-detail <uid>"`）；若 `pending_count === 0`，直接回执“当前待审候选池已全部处理完毕，暂无新增未审阵容”并结束；
+   - **模式 A**：执行 `ssh prts-bjs4 "/usr/local/bin/prts-ops candidates-pending"` 获取全部未结案的四源候选 JSON（森空岛 + 贴吧 + NGA + B 站；每条已自带结构化 `detail`：森空岛含 `strategy_ids` / `applicable_scope` / `tabs`，贴吧与 NGA 含只看楼主多楼层 `full_text` 与高清 `images`，B 站源自白名单配置 `/opt/prts-ops/radar/bilibili_whitelist.json`〔初始 9 位高口碑 UP 主：白樱iridescent、-录音机-、染雨阳、小鬼卡比、晓杰425、谷雨天歌、萧然Q、阿泽40K、修Kira〕及公开精选；若个别长帖需深挖更多楼层或 B 站需核验简介/分 P/Tags/UP 主置顶与前 10 条 WBI 高赞热评防毒，调 `ssh prts-bjs4 "/usr/local/bin/prts-ops candidate-detail <uid>"`，如 `candidate-detail bilibili:<BV号>`）；若 `pending_count === 0`，直接回执“当前待审候选池已全部处理完毕，暂无新增未审阵容”并结束；
    - **模式 B**：可通过 `ssh prts-bjs4` 调森空岛序列 I 公开接口或使用宿主共享浏览器抓取指定范围攻略详情，剔除线上已存在 `plaza-skland-*`。
 
 2. **AI 深度精筛、剔水与跨源同体系吸收合并（零人工打断）**：
    - **自动淘汰（标 `rejected`）**：
      - 纯情绪吐槽、求问求助、晒图无运营逻辑且无法还原完整 8 人终盘有效体系的残帖；
+     - **B 站宁缺毋滥铁律**：B 站视频若简介/置顶/热评无法还原完整 8 人文本构筑与运营框架，**严禁靠脑补凑齐强行入库**，统一标 `rejected`（可吸收其中单点避坑经验）；
+     - 违反下方「反胡局去毒 5 条硬标准」的天胡幸存者偏差帖；
      - 混入的历史归档序列（`seq0` / 旧版机制）老帖；
      - 与线上现网已有阵容核心干员骨架、策略家及主运营路线高度雷同、无实质新变体价值的重复帖。
    - **同批次跨源融合提优**：若同一批待审池中多条候选（例如 1 条森空岛配阵帖 + 1 条 NGA/贴吧深度长文）同属一套新流派，自动将长文中的升本时机、抓牌优先级、站位与防暴毙细节融合进最优主条目入库，其余同质条目统一记为 `rejected`（`reason: "merged_into:<主条目comp_id>"`），严禁同批刷入多套同质阵容。
@@ -32,6 +34,7 @@ description: >-
      - 森空岛（`skland:<guideId>`）：`id = 'plaza-skland-<guideId>'`
      - 百度贴吧（`tieba:<tid>`）：`id = 'plaza-official-tieba-<tid>'`
      - NGA 社区（`nga:<tid>`）：`id = 'plaza-official-nga-<tid>'`
+     - B 站（`bilibili:<BV号>`）：`id = 'plaza-official-bili-<BV号>'`
      - 统一设置：`source_kind = 'plaza'`、`author_id = NULL`、`author_nickname = '官方'`、`season_id = catalog.seasonId`（严格锚定当前活跃序列如 `seq1`，严禁串入 `seq0`）、`status = 'visible'`；
    - **深度优化补全（严禁原样照搬残缺草稿）**：结合仓库最新活跃序列解包表（`getActiveSeasonCatalog()`）与原帖实战逻辑，补全并润色清晰的 **前期 / 中期 / 后期 3 阶段（完整 15 回合节奏与推荐本数）**、核心主 C 与关键挂件装备分配、整备区替补摇摆位及策略家实战运营备注（严格区分策略家名称与关联干员名称，如 `band_pith` 策略家名为 `Pith` 而非干员名 `盟约·辅助干员`）。
 
@@ -43,9 +46,22 @@ description: >-
      4) `workshopLineupToMetaCompGuide()`：前端广场卡片与跟打详情转换零异常。
    - 导出幂等 `INSERT ... ON CONFLICT(id) DO UPDATE` SQL 至被 `.gitignore` 忽略的 `work/skland-import-<date>.sql`。
 
+### 入库前：反胡局去毒与难度分层硬标准
+
+在通过下方 V3_1_1 机制门禁（`scripts/validate-mechanisms.mts`）基础上，每条新入库或重修官方阵容必须满足以下 5 条硬标准：
+
+1. **禁止天胡前提当通用攻略**：凡默认要求 `>=3` 枚非策略白送转职球、强求多张 6 费卡追精锐、长驻低本裸赌双精锐无止损、或依赖组排队友发牌/持续吸血且无低胡退路的单局幸存者偏差帖，一律淘汰（`rejected` / `status='hidden'`），不得带病入库。
+2. **强制置顶 `【门槛与风险】` 体检句**：每套 `summary.build` 最前面必须以 `【门槛与风险】` 开头（45~110 字），明确写清：① 核心 Ban 位/发牌硬前提；② 最易翻车阶段与克星（前期脆/吸血/怕飞机/怕隐匿/缺奶）；③ 脸黑降配止损方案。
+3. **清零标题与正文的夸大误导词**：严禁在非否定语境下使用 `999`、`800层`、`零压力`、`稳兜`、`必稳`、`有手就行`、`无脑`、`经济永动`、`满神装`、`随便乱杀`、`闭眼通关`、`无限技能/技力/再部署` 等夸大词。
+4. **严格校准三档 `difficulty`（与 `lineup.category` 一致）**：
+   - `新手轮椅`（宁缺毋滥）：须同时满足 0~1 非赠转职、低 6 费依赖（四五本可闭环）、道中战力扎实不吸血、Ban 位容错高；凡倒转/999/多转职/多 6 费刚需/无奶脆皮一律禁标 `新手轮椅`；
+   - `进阶公式`：主流强势公式，1~2 转职或 1~2 张高费核心，有明确低胡兜底线；
+   - `高难上限`：涉及倒转、多随机转职、多 6 费精锐、前期吸血/高操作或极吃 Ban 位/怪池的上限构筑。
+5. **同体系去重淘汰与安全隐藏契约**：同大盟约同策略若被更稳、更全的上位阵容完全覆盖且无独立 Ban 位对策，不堆砌下位冗余；淘汰现网旧官方阵时，在 D1 中置 `status = 'hidden'` 与服务端 `updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`（不物理 `DELETE` 行，既触发 `/v1/comps/sync?since=` 自动下发 `deletedIds` 清理客户端，又确保 `share_codes` 历史短分享码 100% 持续可用；**严禁触碰 `author_id IS NOT NULL` 的社区玩家投稿**）。
+
 ### 入库前：序列 I（V3_1_1）机制门禁
 
-在本地四关后、生成 SQL 前执行。使用官方条目数组或裸 `WorkshopLineup[]`，非空、同序列、ID 唯一；任一硬错误必须修复并复跑，存疑条目暂缓。示例：`node --import tsx scripts/validate-mechanisms.mts <待验.json>`。本脚本仅校验，不联网、不写库。
+在本地四关后、生成 SQL 前执行。使用官方条目数组或裸 `WorkshopLineup[]`，非空、同序列、ID 唯一；任一硬错误必须修复并复跑，存疑条目暂缓。示例：`node --import tsx scripts/validate-mechanisms.mts <待验.json>`。本脚本仅校验，不联网、不写库（同步覆盖 `【门槛与风险】` 置顶体检句、非否定语境夸大误导词扫描与外层 `difficulty === lineup.category` / `title === lineup.title` 一致性断言）。
 
 1. **结构与派生数据**：按 `getActiveSeasonCatalog()` 核对干员、装备、策略和盟约；封面及禁选核心须在阶段或整备区。校对人口、同名、槽数、15 回合覆盖与升本顺序，重算 `recomputeDerivedRounds` 和末阶段 `computeLineupAlliances`，逐项核对 `allianceRequirements` 与必需盟约激活。`validLineup`、`workshopLineupToMetaCompGuide`、全文屏蔽词检查均须通过。
 2. **技能与装备**：按干员锁定全局技能，编号不得超 `operatorReference.abilities[姓名].skills.length`；特殊“暴躁铁皮”按解包固定技能。禁写局内切换、必切或切回技能。动态读取 `pactEncyclopediaData.weapons` 普通和精锐说明，装备时销毁、随目标销毁、下回合销毁（博士投影）均只作消耗说明，不占常驻槽。博士投影不是变形同构体底材。
@@ -65,7 +81,8 @@ description: >-
 
 ## 避坑检查点
 - [ ] 用户发送「确定」时是否做到了**全程零追问、零人工挑拣**直接完成精筛、15 回合优化、强校验与写库？
-- [ ] 三源官方入库 ID 是否严格遵循 `plaza-skland-<gid>` / `plaza-official-tieba-<tid>` / `plaza-official-nga-<tid>` 且锚定活跃 `seq1`？
-- [ ] 每条阵容是否均通过 `validLineup()`、`workshopLineupToMetaCompGuide()` 与 `scripts/validate-mechanisms.mts` 序列 I 机制门禁零异常强校验？
+- [ ] 四源官方入库 ID 是否严格遵循 `plaza-skland-<gid>` / `plaza-official-tieba-<tid>` / `plaza-official-nga-<tid>` / `plaza-official-bili-<BV>` 且锚定活跃 `seq1`？B 站无法还原完整 8 人文本构筑的是否严格标 `rejected`、零脑补入库？
+- [ ] 是否严格落实反胡局 5 条硬标准（禁天胡前提、`summary.build` 以 `【门槛与风险】` 开头、零夸大词、严控 `新手轮椅` 且 `difficulty === lineup.category`、淘汰置 `status='hidden'` 保老分享码并触 `deletedIds` 且零触碰社区玩家行）？
+- [ ] 每条阵容是否均通过 `validLineup()`、`workshopLineupToMetaCompGuide()` 与 `scripts/validate-mechanisms.mts` 序列 I 机制及反胡局门禁零异常强校验？
 - [ ] SQL 中 `updated_at` 与 `$.updatedAt` 是否全部由 D1 服务端 `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` 生成，并实测通过 `?since=` 增量接口？
 - [ ] 本批 `imported` 与 `rejected` 候选是否已回写 `prts-ops candidates-resolve` 归档，且本地 `work/` 临时文件已清理、零入 Git？
