@@ -31,6 +31,10 @@
   2. 同步部署 `37ab10c`（`prts-stronghold-api` 边缘缓存延长 + 游客评论隔离缓存键）；
   3. 同步更新夸克网盘、`README.md`、`.github/readme/` 与广场下载页，实测下载/升级/回退后再联动结单（`tk-7d60f01b3ee3`、GH `#2`），并择机归档旧 [R4_AUDIT_HANDOFF.md](R4_AUDIT_HANDOFF.md)。
 
+### 1.5 Windows Full 趣味工具 · 双计算器（2026-12-21）
+- [x] **[单测/编译绿]** 序列 Ⅰ 静态规则目录（`scripts/build-fun-calc-catalog.mjs` → `src/data/funCalcCatalog.json`，砍除客户端直拉 GitHub 34 MB 解包表）、稳定 ID 纯 TS 推演与 `PRTSC1-` 分享码引擎（266 项测试并入 `npm test`）、React 四主题终端重绘与 `FUN_TOOLS` 懒加载注册（`calculators`，独立分包不进首屏）；`npm test`（TS 618+266 / Node 319+1 skip / Python 123 / Java 16 套）与三端构建全绿，`dist/` 留 `stronghold`，`check:overlay` 0 核心 / 0 关联，无原生改动。
+- [x] **[Electron 离屏真窗已验]** 双计算器 × 四主题 × 三字号 × 两桌面尺寸及 820px 窄窗、转职、地图、吞噬、存档与导入共 59 组全通过（最低对比度 5.72:1，拼图抽审通过）；未在 `v3.2.5` / `v3.25.0` 实包热更槽安装实测，待随全批需求定稿后统一发版验证。
+
 ---
 
 ## 二、已封存历史里程碑（全部合入 `dc747eb` / `eecc0b8`，详细复盘见 Git 历史与 `docs/PROJECT_MEMORY.md`）

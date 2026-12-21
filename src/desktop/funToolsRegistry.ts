@@ -1,6 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import { createElement, lazy, type ComponentType } from 'react';
-import { HardDrive, Radio } from 'lucide-react';
+import { Calculator, HardDrive, Radio } from 'lucide-react';
 import type { TacticalRadioController } from './tacticalRadio';
 
 export type FunToolPlatform = 'desktop' | 'mobile' | 'web';
@@ -53,6 +53,12 @@ export const FUN_TOOLS: readonly FunToolDefinition[] = [
     description: '查看数据目录，迁移本地数据或清理缓存。',
     enabled: true, platforms: ['desktop', 'web'], requiredCapabilities: ['electron-storage'],
     entry: lazyFunTool(() => import('./StorageManagerPanel').then(m => ({ default: m.StorageManagerPanel }))),
+  },
+  {
+    id: 'calculators', name: '叠层 · 阿戈尔计算器', icon: Calculator, order: 30,
+    description: '编排站位与转职装备，推演盟约叠层和阿戈尔吞噬链。',
+    enabled: true, platforms: ['desktop'], keepAliveInBackground: false,
+    entry: lazyFunTool(() => import('./funCalc/FunCalculatorsPanel')),
   },
 ];
 

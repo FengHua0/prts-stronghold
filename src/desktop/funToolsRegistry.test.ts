@@ -9,6 +9,20 @@ import { FUN_TOOLS, resolveFunTools, type FunToolDefinition } from './funToolsRe
 
 const desktop = { platform: 'desktop', capabilities: ['canvas'], nativeVersion: '3.10.0' } as const;
 
+test('calculators are disposable, desktop only and require neither a native bridge capability nor a version check', () => {
+  for (const nativeVersion of ['3.2.5', '3.25.0', undefined]) {
+    const tool = resolveFunTools(FUN_TOOLS, { platform: 'desktop', capabilities: [], nativeVersion }).find(t => t.id === 'calculators')!;
+    assert.equal(tool.order, 30);
+    assert.equal(tool.minShellVersion, undefined);
+    assert.equal(tool.keepAliveInBackground, false);
+    assert.equal(tool.unavailableReason, null);
+    assert.equal(typeof tool.entry.retryLoad, 'function');
+  }
+  for (const platform of ['web', 'mobile'] as const) {
+    assert.ok(!resolveFunTools(FUN_TOOLS, { ...desktop, platform }).some(t => t.id === 'calculators'));
+  }
+});
+
 test('orders enabled tools for this platform without mutating the registry or reusing a key', () => {
   const [radio, storage] = FUN_TOOLS;
   const registry: FunToolDefinition[] = [
@@ -98,7 +112,7 @@ window.runChecks = async () => {
   render(true);
   await wait(() => get('.d-radio-console'), 'radio missing');
   const radio = get('.d-radio-console');
-  check(tabs().length === 2 && !overviewReads, 'unexpected production tool or eager mount');
+  check(tabs().length === 3 && !overviewReads && !get('.fc-workspace'), 'unexpected production tool or eager mount');
   get('.d-radio-subtabs button:nth-child(2)').click();
   select(1);
   await wait(() => get('.d-storage-mgr-path')?.textContent === 'Example', 'storage missing');
@@ -112,6 +126,12 @@ window.runChecks = async () => {
   await wait(() => overviewReads === 2, 'storage not refreshed');
   select(0);
   check(!get('.d-storage-mgr') && radio.offsetHeight && get('.d-radio-subtabs button:nth-child(2)').ariaSelected === 'true', 'radio state lost');
+  select(2);
+  await wait(() => get('.fc-workspace'), 'lazy calculators missing');
+  get('.fc-workspace button[aria-label="阵容预设"]').click();
+  await wait(() => get('.fc-dialog[open]'), 'calculator dialog missing');
+  select(0);
+  check(!get('.fc-workspace') && !get('.fc-dialog') && radio.offsetHeight, 'calculator panel or dialog leaked');
 
   let mounts = 0, cleanups = 0, loads = 0, fail = true;
   function Game({reportError}) {
@@ -130,7 +150,7 @@ window.runChecks = async () => {
     ...Array.from({ length:8 }, (_, i) => ({ ...sample, id:'extra'+i, name:'很长的工具名称'.repeat(9)+i })),
   ];
   render(true, registry);
-  select(2);
+  select(FUN_TOOLS.length);
   const retry = () => get('.d-fun-message[role="alert"] button');
   await wait(retry, 'no render isolation');
   check(get('#host') && radio.isConnected && !loads, 'failed tool affected siblings or eagerly loaded');
@@ -139,14 +159,14 @@ window.runChecks = async () => {
   await wait(() => mounts === 1, 'retry failed');
   get('#game').click();
   await wait(() => retry() && cleanups === 1, 'reported asset failure not isolated');
-  select(3);
+  select(FUN_TOOLS.length + 1);
   await wait(retry, 'no chunk isolation');
   retry().click();
   await wait(() => loads === 2 && mounts === 2, 'chunk retry failed');
-  select(4);
+  select(FUN_TOOLS.length + 2);
   await wait(() => get('.d-fun-message')?.textContent.includes('3.10.0'), 'native version ignored');
   check(cleanups === 2 && !get('#game') && radio.isConnected, 'tool cleanup on switch');
-  select(2);
+  select(FUN_TOOLS.length);
   render(false, registry);
   check(cleanups === 3 && radio.isConnected, 'tool cleanup on leave');
   render(true, registry);
