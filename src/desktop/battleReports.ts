@@ -3,6 +3,7 @@ import {
   mergeBossRound,
   repairReportDiyOperators,
   REPORT_SEATS,
+  withFallbackDeckPool,
   type BattleReport,
   type BattleRound,
   type BondStackCurve,
@@ -626,7 +627,7 @@ export function mergeLoadedHistory(current: ReportRecords, loaded: ReportRecord[
     const id = recordStorageId(item);
     if (seenIds.has(id)) continue;
     seenIds.add(id);
-    const repairedReport = repairReportDiyOperators(item.report, { seenAt: item.seenAt });
+    const repairedReport = withFallbackDeckPool(repairReportDiyOperators(item.report, { seenAt: item.seenAt }));
     archivedHistoryReports.add(repairedReport);
     const nextItem = repairedReport !== item.report ? { ...item, report: repairedReport } : item;
     merged.push(nextItem.storageId ? nextItem : { ...nextItem, storageId: id });

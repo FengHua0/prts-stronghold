@@ -11,6 +11,8 @@ import { SpawnPreview } from './BattleReportSpawns';
 import { laneKinds, laneLeaks, roundOutcome } from './battleRoundOutcome';
 import { demoReport } from './demo/battleReportFixture';
 import { BattleReportRoster } from './BattleReportRoster';
+import { readDeckPool } from './combatTelemetry';
+import { computeEquipOdds, computeOperatorOdds } from './deckPoolMath';
 import { defaultBossRound, detectWorkerCatalogOrigin, groupForecastWaves, hasBossDamage, ownLeakKinds, ownLeakPower, ownRoundLeaks, readBattleReport, repairReportDiyOperators, reportProgress, resolvePreviewRound,
   roundMetrics, visibleSpawnRows, type BattleReport, type ReportRoundFilter } from './battleReportData';
 import { captureChannel, isArchivedBattleReport, reportWithPlayerNames, setReportPlayerNames, setReportSelfSeat, updateLiveReport } from './battleReports';
@@ -198,12 +200,15 @@ test('observed zero, missing settlement, and a legacy unassigned local settlemen
   assert.deepEqual(capture.rounds.map(row => ownRoundLeaks(row, capture)), [0, undefined, 5]);
 });
 
+const assetHook = `export async function load(url, context, nextLoad) {
+  const path = url.split('?')[0];
+  if (path.endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
+  if (path.endsWith('.webp')) return { format: 'module', shortCircuit: true, source: 'export default ' + JSON.stringify(path) };
+  return nextLoad(url, context);
+}`;
+register(`data:text/javascript;base64,${Buffer.from(assetHook).toString('base64')}`, import.meta.url);
+
 test('Lite uses the selected lane metric without borrowing a local settlement for a teammate', async () => {
-  const cssStub = `export async function load(url, context, nextLoad) {
-    if (url.split('?')[0].endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
-    return nextLoad(url, context);
-  }`;
-  register(`data:text/javascript;base64,${Buffer.from(cssStub).toString('base64')}`, import.meta.url);
   const { LiteCockpitView } = await import('./LiteCockpitView');
   const mini = (data: BattleReport, seat = data.self) => renderToStaticMarkup(createElement(LiteCockpitView, {
     report: data, seat, live: true, status: 'listening', history: [],
@@ -1315,6 +1320,165 @@ test('readBattleReport repairs unresolved DIY #286/#298 placeholders from own an
   assert.equal(report.telemetry?.operators[0].name, '赤刃明霄陈');
   assert.equal(report.telemetry?.operators[1].name, '赤刃明霄陈');
   assert.equal(report.telemetry?.rounds[14]?.operators[0].name, '赤刃明霄陈');
+});
+
+// LanHostServer.report + BattleCaptureState.boardLineups: field 和 deployed 是同一批实例，未下发 copies、shop_goods。
+function androidLanReport(modeId = 'mode_multi_hard') {
+  const slot = (chess_id: string, char_id: string, name: string, bonds: string[] = [], is_banned = false) => ({
+    chess_id, char_id, name, bonds, is_banned, skill_index: 1, uniequip_id: '', potential: 1, slot_type: 0, tmpl_id: '', cultivate_id: '',
+  });
+  const astesi = slot('chess_char_2_18_a', 'char_274_astesi', '星极', ['arcaneShip']);
+  const pianist = slot('chess_char_3_01_a', 'char_4047_pianst', '车尔尼', ['lethaniaShip']);
+  const diy = slot('chess_char_5_diy1_a', 'char_2027_wang', '望');
+  const allyDiy = slot('chess_char_5_diy1_a', 'char_1035_wisdel', '维什戴尔');
+  const piece = (inst_id: number, identifier: number, s: typeof astesi, tier: number, is_golden = false) => ({
+    inst_id, identifier, chess_id: is_golden ? s.chess_id.replace(/_a$/, '_b') : s.chess_id,
+    char_id: s.char_id, name: s.name, tier, is_golden, equip_ids: [] as number[],
+    skill_index: 1, uniequip_id: '', potential: 1, tmpl_id: '', cultivate_id: '',
+  });
+  const helmet = { inst_id: 11, identifier: 321, chess_id: 'chess_item_3_05_e_a', trap_id: 'trap_1049_acarm049',
+    name: '歌利亚头盔', tier: 3, is_golden: false, item_type: 'EQUIP' };
+  const knife = { inst_id: 12, identifier: 312, chess_id: 'chess_item_3_03_e_a', trap_id: 'trap_1040_acarm040',
+    name: '炎国短刀', tier: 3, is_golden: false, item_type: 'EQUIP', give_bond_id: 'yanShip' };
+  const lineup = (squad: typeof astesi[], field: ReturnType<typeof piece>[], bench: ReturnType<typeof piece>[],
+    equips: (typeof helmet | typeof knife)[]) => ({
+    skill_id: '', strategist: '', squad, field, deployed: field, bench, equips, active_bonds: [], bond_round: 15,
+    piece_count: field.length + bench.length, deployed_count: field.length, shop_level: 6,
+  });
+  const rounds = Object.fromEntries(Array.from({ length: 15 }, (_, i) => {
+    const seats = (i < 12 ? [1, 2, 3] : [1, 2]).map(seat => ({
+      seat, leakKnown: true, assistKnown: true, escapeKnown: true, leaked: 0, assisted: 0, covered: 0, escaped: 0,
+    }));
+    const counts = Object.fromEntries(seats.map(s => [s.seat, 0]));
+    return [i + 1, {
+      phase: i === 14 ? 'end' : '', seats, leaks: counts, assists_others: counts, uncovered_leaks: counts, self_leaks: 0,
+      ...(i >= 13 ? { boss_hp: 100000, boss_live_hp: 0, boss_dealt_hp: 100000, boss_ended: true, boss_duration: 20,
+        boss_damage: { 1: 40000 - i, 2: 60000 + i }, boss_percent: { 1: 40, 2: 60 }, boss_official: [],
+        boss_countdown_sec: null, boss_cleared_enemies: null, boss_uplink: {}, boss_uplink_rows: [], boss_group_coverage: {} } : {}),
+    }];
+  }));
+  return {
+    capture: { match: 9, round: 15, phase: 'end', self: 2 }, self_seat: 2,
+    player_game_states: {}, player_conn_states: {}, prep_force_end_ts: null, prep_pace: null, prep_reminders: null,
+    seat_bond_stacks: {}, bond_stack_curves: [], stage_id: 'act3autochess_m03',
+    players: { 1: '', 2: '', 3: '' }, hp: { 1: 21, 2: 15, 3: 0 }, eliminated: { 3: 12 },
+    battle_config: { mode_id: modeId, stage_id: 'act3autochess_m03', banned_bonds: ['yanShip'], banned_operators: ['黍'], raw_banned_units: [] },
+    lineups: {
+      1: lineup([astesi, pianist, allyDiy], [piece(1, 230, astesi, 2), piece(2, 288, allyDiy, 5)], [], [helmet]),
+      2: lineup([astesi, pianist, diy, slot('chess_char_6_19_a', 'char_249_mlyss', '缪尔赛思'),
+        slot('chess_char_5_05_a', 'char_2025_shu', '黍', ['yanShip'], true)],
+        [{ ...piece(3, 231, astesi, 2, true), equip_ids: [13] }, piece(4, 3, pianist, 3, true)],
+        [piece(5, 300, diy, 5, true), piece(6, 2, pianist, 3)],
+        [{ ...helmet, inst_id: 13, identifier: 360, chess_id: 'chess_item_3_05_e_b', is_golden: true }, knife]),
+      3: lineup([astesi, slot('chess_char_4_01_a', 'char_4046_ebnhlz', '黑键')],
+        [piece(7, 231, astesi, 2, true)], [piece(8, 2, pianist, 3)], [{ ...helmet, inst_id: 14 }]),
+    },
+    shop_levels: { 1: 6, 2: 6, 3: 6 }, rounds, streaks: {}, self_operator_peaks: [], round_lineups: {},
+    defeated_boss_rounds: [14, 15], spawn_plan: [],
+  };
+}
+
+test('Android LAN: live holdings, personal slots, banned equips and odds reach the actual deck and second-screen views', async () => {
+  const raw = androidLanReport();
+  const data = readBattleReport(raw, { assumeCurrentSeason: true });
+  assert.equal(data.rounds.length, 15);
+  assert.deepEqual(data.rounds.slice(-2).map(row => row.bossDamage[2]), [60013, 60014]);
+  assert.equal(data.lineups[2].shopLevel, 6);
+  assert.deepEqual(data.bannedBonds, ['yanShip']);
+  const pool = data.deckPool;
+  assert.ok(pool);
+  assert.equal(pool.isSingle, false);
+  assert.deepEqual(pool.operators.map(o => [o.name, o.personalSeat, o.totalCopies, o.takenBy, o.remaining]), [
+    ['星极', undefined, 28, { 1: 1, 2: 2 }, 25], ['车尔尼', undefined, 36, { 2: 4 }, 32],
+    ['黑键', undefined, 32, {}, 32], ['望', 2, 8, { 2: 3 }, 5], ['缪尔赛思', undefined, 8, {}, 8],
+  ]);
+  assert.deepEqual(pool.operators[0].covenants, ['奥术']);
+  assert.deepEqual(pool.tierSummary.map(t => [t.tier, t.operatorKinds, t.totalCopies, t.takenCopies, t.remainingCopies, t.equipKinds]), [
+    [1, 0, 0, 0, 0, 7], [2, 1, 28, 3, 25, 10], [3, 1, 36, 4, 32, 15],
+    [4, 1, 32, 0, 32, 14], [5, 1, 8, 3, 5, 12], [6, 1, 8, 0, 8, 6],
+  ]);
+  assert.deepEqual(pool.shopSlots[6], { char: 5, item: 1, upgradePrice: 99 });
+  assert.equal(pool.equips.length, 64);
+  assert.ok(!pool.equips.some(eq => eq.giveBondId === 'yanShip'));
+  const helmet = pool.equips.find(eq => eq.trapId === 'trap_1049_acarm049')!;
+  assert.deepEqual(helmet.takenBy, { 1: 1, 2: 2 });
+  assert.equal(helmet.takenTotal, 3);
+  assert.ok([...pool.equips, ...pool.operators].every(row => !row.inShopSeats.length));
+  assert.equal(computeOperatorOdds(pool, pool.operators[0], 6, data.self).singleSlotProb, 25 / 102);
+  assert.equal(computeEquipOdds(pool, helmet, 6).perRollProb, 1 / 64);
+
+  const { MobileSecondScreen } = await import('../mobile/MobileSecondScreen');
+  for (const productMode of ['full', 'telemetry'] as const) {
+    const html = renderToStaticMarkup(createElement(MobileSecondScreen, {
+      lan: { active: true, status: 'connected', host: '', port: 39527, error: '', lastSyncAt: 1, peerProduct: '',
+        payload: { seq: 1, at: 1, hostKind: 'android', report: raw, reportEnded: true, guide: { currentRound: 15 } } },
+      productMode, onDisconnect: () => {},
+    }));
+    assert.match(html, /当局牌池速览/);
+    assert.match(html, /星极（II阶）· 剩余 25\/28 张/);
+    assert.doesNotMatch(html, /等待本局牌库数据同步/);
+  }
+});
+
+test('Android LAN: missing or unlisted modes keep observed copies but never invent remaining counts or odds', () => {
+  for (const mode of ['', 'mode_single_99', 'mode_multi_future']) {
+    const pool = readBattleReport(androidLanReport(mode), { assumeCurrentSeason: true }).deckPool!;
+    assert.equal(pool.modeId, mode);
+    assert.equal(pool.isSingle, false);
+    assert.equal(pool.operators[0].takenTotal, 3);
+    assert.ok(pool.operators.every(op => op.remaining === null));
+    assert.ok(pool.tierSummary.filter(t => t.operatorKinds).every(t => t.capacityUnverified && !t.remainingCopies));
+    assert.equal(computeOperatorOdds(pool, pool.operators[0], 6, 2).perRollProb, null);
+    assert.deepEqual(pool.shopSlots[4], { char: 5, item: 1, upgradePrice: 12 });
+  }
+});
+
+test('Android solo: exact catalog mode controls capacity and all shop levels; an overflow is unverified', () => {
+  const raw = androidLanReport();
+  const solo = (mode: string) => ({
+    ...raw, capture: { match: 1, self: 1, round: 1, phase: 'prep' }, self_seat: 1,
+    players: { 1: '' }, hp: { 1: 30 }, eliminated: {}, shop_levels: { 1: 6 }, rounds: {}, defeated_boss_rounds: [],
+    lineups: { 1: raw.lineups[2] }, battle_config: { ...raw.battle_config, mode_id: mode },
+  });
+  for (const mode of ['mode_single_1', 'mode_single_funny', 'mode_solo_stage']) {
+    const pool = readBattleReport(solo(mode), { assumeCurrentSeason: true }).deckPool!;
+    // mode_solo_stage 是单人作战遥测标识，不在 Python MODES_BY_ID 的牌库规则中。
+    const verified = mode !== 'mode_solo_stage';
+    assert.equal(pool.isSingle, verified);
+    assert.equal(pool.operators[0].remaining, verified ? 12 : null);
+    assert.equal(pool.operators.at(-1)?.totalCopies, verified ? 4 : 8);
+    assert.deepEqual(Object.values(pool.shopSlots).map(s => [s.char, s.item, s.upgradePrice]), mode === 'mode_single_funny'
+      ? [[3, 1, 1], [4, 1, 1], [4, 1, 5], [4, 1, 8], [4, 1, 10], [5, 1, 11]]
+      : [[3, 1, 5], [4, 1, 8], [4, 1, 11], [5, 1, 12], [5, 1, 13], [5, 1, 99]]);
+  }
+  const overflow = solo('mode_single_1');
+  const gold = overflow.lineups[1].bench[0];
+  overflow.lineups[1].bench.push({ ...gold, inst_id: 20 }, { ...gold, inst_id: 21 });
+  const pool = readBattleReport(overflow).deckPool!;
+  assert.equal(pool.operators.find(o => o.personalSeat === 1)?.remaining, null);
+  assert.equal(pool.tierSummary[4].capacityUnverified, true);
+  assert.equal(pool.tierSummary[4].takenCopies, 9);
+  assert.equal(computeOperatorOdds(pool, pool.operators[0], 6, 1).oddsReliable, false);
+});
+
+test('Android archives: prefer native pools, skip empty games, and rehydrate field-only and normalized snapshots', async () => {
+  const raw = androidLanReport();
+  const deck_pool = { mode_id: 'mode_multi_normal', operators: [
+    { char_id: 'char_274_astesi', tier: 2, total_copies: 28, remaining: 7, taken_total: 21, in_shop_seats: [2] },
+  ] };
+  assert.deepEqual(readBattleReport({ ...raw, deck_pool }).deckPool, readDeckPool(deck_pool));
+  assert.equal(readBattleReport({ ...raw, lineups: { 1: { squad: [], field: [], bench: [], equips: raw.lineups[1].equips } } }).deckPool, null);
+  const partial = readBattleReport({ ...raw, lineups: { 2: { field: raw.lineups[2].field } } });
+  assert.deepEqual(partial.deckPool?.operators.map(op => op.takenTotal), [2, 3]);
+  const unknownSelf = readBattleReport({ ...raw, self_seat: undefined, capture: { round: 15 } });
+  assert.ok(unknownSelf.deckPool?.operators.every(op => !op.personalSeat));
+  const saved = readBattleReport({ ...raw, capture: { round: 15 } });
+  assert.equal(saved.self, 2);
+  const { mergeLoadedHistory } = await import('./battleReports');
+  const hydrated = mergeLoadedHistory({ history: [] }, [{
+    key: 'saved:android', label: '历史战报', seenAt: 1796167000000, report: { ...saved, deckPool: null },
+  }]);
+  assert.deepEqual(hydrated.history[0].report.deckPool, saved.deckPool);
 });
 
 test('strongholdChessCatalog matches python stronghold_catalog.json 100%', async () => {

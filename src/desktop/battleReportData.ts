@@ -16,6 +16,7 @@ import {
   type ShopGood,
 } from './combatTelemetry';
 import { mapBannedBondsToCovenants, mapBondIdToCovenant, normalizeOperatorName } from './covenantBonds';
+import { buildDeckPoolFallback } from './deckPoolFallback';
 
 export const REPORT_SEATS = [1, 2, 3, 4] as const;
 export type ReportSeat = (typeof REPORT_SEATS)[number];
@@ -767,7 +768,7 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
   const rounds = object(root?.rounds);
   if (!root || !players || !rounds) throw new Error('战报快照缺少玩家或回合数据。');
   const capture = object(root.capture);
-  const self = seat(capture?.self);
+  const self = seat(capture?.self) ?? seat(root.self_seat);
   const eliminated = numberTable(root.eliminated);
   const config = object(root.battle_config);
   const mode = text(config?.mode_id);
@@ -1129,7 +1130,7 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
   const liveState = typeof liveStateRaw === 'number' && Number.isInteger(liveStateRaw) && liveStateRaw >= 0
     ? liveStateRaw
     : null;
-  return repairReportDiyOperators({ match: number(capture?.match), current: rawCurrentRound,
+  const report = repairReportDiyOperators({ match: number(capture?.match), current: rawCurrentRound,
     ...(/^[a-f0-9]{32}$/.test(text(capture?.continuity)) ? { continuity: text(capture?.continuity) } : {}),
     livePhase, liveState, self, mode, stageId,
     selfBySettlement: self !== null && capture?.self_basis === 'help',
@@ -1163,9 +1164,18 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
     deckPool,
     telemetry,
   }, options);
+  return root.deck_pool == null ? withFallbackDeckPool(report, players) : report;
 }
 
-type StrongholdChessCatalogShape = {
+export function withFallbackDeckPool(report: BattleReport, players?: ObjectData): BattleReport {
+  if (report.deckPool) return report;
+  // players 中的空昵称也算一席；历史 names 已补齐四个键，只取非空昵称或有阵容的席位。
+  const seatCount = REPORT_SEATS.filter(s => report.lineups[s] || (players ? s in players : report.names[s])).length;
+  const deckPool = buildDeckPoolFallback(report, seatCount);
+  return deckPool ? { ...report, deckPool } : report;
+}
+
+export type StrongholdChessCatalogShape = {
   version: string;
   v311StartMs: number;
   chess: Record<string, readonly [string, string, string, number, boolean]>;

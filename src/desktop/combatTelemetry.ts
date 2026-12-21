@@ -668,7 +668,7 @@ export function readSeatLineups(raw: unknown, currentRound: number | null = null
       strategist: asStr(entry.strategist),
       pieceCount: Math.trunc(asNum(entry.piece_count) ?? 0),
       deployedCount: Math.trunc(asNum(entry.deployed_count) ?? 0),
-      deployed: readPieces(entry.deployed).map(enrichFromSquad),
+      deployed: readPieces(entry.deployed ?? entry.field).map(enrichFromSquad),
       bench: readPieces(entry.bench).map(enrichFromSquad),
       equips: readEquips(entry.equips),
       shopGoods: readShopGoods(entry.shop_goods),
