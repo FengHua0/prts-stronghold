@@ -1,6 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import { OverlayDiagnosticButton } from '../shared/OverlayDiagnosticButton';
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Filter, Lock, PanelRightOpen, RotateCcw, Settings2, Skull, Unlock, X, Zap } from 'lucide-react';
 import { flyingWaveAlert } from '../shared/flyingWaveAlert';
 import { describeWaveCoverage } from '../shared/waveCoverage';
@@ -15,7 +15,6 @@ import { META_COMPS, type MetaCompGuide } from '../data/strongholdData';
 import { getPrimaryOperatorAvatar, resolveOperatorAvatars } from '../data/prtsAvatars';
 import { CURRENT_SEQUENCE_ID, resolveCompSequence } from '../data/seasonMeta';
 import { getActiveSeasonCatalog, subscribeSeasonCatalog } from '../data/seasonCatalog';
-import { roundGuideTargets } from '../mobile/guideContent';
 import { buildPlazaGuidesAndMaps, EMPTY_PLAZA_CACHE, loadCachedPlazaState, type PlazaCacheState } from '../shared/plazaSyncStore';
 import { evaluateCompUnderBans, getRecommendedPaceForRound } from '../utils/tacticalLogic';
 import {
@@ -33,10 +32,10 @@ import { buildDeckMatchKey, readPersistedWishlist, WISHLIST_STORAGE_PREFIX } fro
 import { seatDisplayText } from './BattleReportPanels';
 import { EnemyAvatar } from './BattleReportSpawns';
 import { CompactOperatorBadge } from './BattleReportTelemetry';
-import { buildStaticCompGuideTacticalBrief, transferRecipientLabel } from './compGuideTacticalBrief';
+import { buildRibbonSummary, buildStaticCompGuideTacticalBrief, fittingRibbonCovenants, transferRecipientLabel } from './compGuideTacticalBrief';
 import { EquipIcon } from './EquipIcon';
 import { workshopLineupToMetaCompGuide, type WorkshopLineup } from './lineupWorkshopModel';
-import { loadSavedWorkshopLineups } from './lineupWorkshopStorage';
+import { loadSavedWorkshopLineups, SAVED_WORKSHOP_LINEUPS_KEY } from './lineupWorkshopStorage';
 import { formatTelemetryRate, formatTelemetryTotal, isNonOperatorEnvRow, isSoloMode, type DeckPoolOperator } from './combatTelemetry';
 import { computeFlooredBossHpPct } from './bossAttribution';
 import { maxRoundForMode } from './battleBanSync';
@@ -715,6 +714,61 @@ function HudWaveList({ waves, showAll, anchor, roundNo, matchKey, bossRounds, on
   );
 }
 
+function HudRibbonSummary({ comp, banned }: { comp: MetaCompGuide; banned: readonly string[] }) {
+  const { strategist, avatar, covenants, title } = useMemo(() => buildRibbonSummary(comp, banned), [comp, banned]);
+  const rowRef = useRef<HTMLSpanElement>(null);
+  const moreRef = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(covenants.length);
+  useLayoutEffect(() => {
+    if (!covenants.length) return;
+    const row = rowRef.current!;
+    const more = moreRef.current!;
+    // 收纳项仍参与测量，换字号、字体加载或窗口变宽时可以原位恢复。
+    const badges = Array.from(row.querySelectorAll('.d-hud-v2-covenant'));
+    const measure = () => setVisible(fittingRibbonCovenants(
+      badges.map(el => el.getBoundingClientRect().width),
+      row.getBoundingClientRect().width,
+      parseFloat(getComputedStyle(row).columnGap),
+      more.getBoundingClientRect().width,
+    ));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    for (const badge of badges) observer.observe(badge, { box: 'border-box' });
+    return () => observer.disconnect();
+  }, [comp, covenants.length]);
+
+  if (!strategist && !covenants.length) return null;
+  const hidden = covenants.length - visible;
+  const tooltip = `${comp.title}\n${title}`;
+  return (
+    <span className="d-hud-v2-summary" data-testid="hud-v2-summary" title={tooltip} aria-label={title}>
+      {strategist && (
+        <span className="d-hud-v2-strategist">
+          {avatar && <img src={avatar} alt="" draggable={false} />}
+          <span>{strategist}</span>
+        </span>
+      )}
+      {covenants.length > 0 && (
+        <span ref={rowRef} className="d-hud-v2-covenants">
+          {covenants.map((cov, index) => (
+            <span
+              key={`${index}:${cov.name}`}
+              className={`d-hud-v2-covenant${cov.isCore ? ' is-core' : ''}${cov.isRequired ? ' is-required' : ''}${cov.hit ? ' is-hit' : ''}`}
+              aria-hidden={index >= visible}
+            >
+              {cov.count && <b>{cov.count}</b>}
+              {cov.name}
+              {cov.qual && <small>{cov.qual}</small>}
+            </span>
+          ))}
+          <span ref={moreRef} className="d-hud-v2-more" title={tooltip} aria-hidden={hidden <= 0}>{hidden > 0 && `+${hidden}`}</span>
+        </span>
+      )}
+    </span>
+  );
+}
+
 export default function HudStripApp({
   previewState,
   initialPage = 'intel',
@@ -1205,6 +1259,9 @@ export default function HudStripApp({
       if (event.key === HUD_V2_GUIDE_FONT_STORAGE_KEY) {
         setGuideFontPx(readHudV2GuideFontPx());
       }
+      if (!isLiteBrand && (event.key === SAVED_WORKSHOP_LINEUPS_KEY || event.key === null)) {
+        setSavedWorkshopLineups(loadSavedWorkshopLineups());
+      }
       if (
         !event.key
         || event.key.startsWith(WISHLIST_STORAGE_PREFIX)
@@ -1220,7 +1277,7 @@ export default function HudStripApp({
       window.removeEventListener('storage', onStorage);
       window.removeEventListener(SHOP_TARGETS_CHANGE_EVENT, bump);
     };
-  }, [previewState]);
+  }, [isLiteBrand, previewState]);
 
   const handleSelectTab = (tab: HudTab) => {
     if (isUiLocked) return;
@@ -1708,7 +1765,7 @@ export default function HudStripApp({
   const [localDock, setLocalDock] = useState<HudDockPosition>(() => state.dock ?? 'center');
   const [localLeftMode, setLocalLeftMode] = useState<HudLeftCompanionMode>(() => state.leftMode ?? 'auto');
   const [globalPhaseOverride, setGlobalPhaseOverride] = useState<number | null>(() => savedHudV2?.globalPhaseOverride ?? null);
-  const [localSelectedCompId, setLocalSelectedCompId] = useState<string>(() => state.guide.selectedCompId ?? '');
+  const selectedCompId = state.guide.selectedCompId;
   const [seasonCatalog, setSeasonCatalog] = useState(() => getActiveSeasonCatalog());
   const [savedWorkshopLineups, setSavedWorkshopLineups] = useState<WorkshopLineup[]>(() => (
     !isLiteBrand ? loadSavedWorkshopLineups() : []
@@ -1732,19 +1789,12 @@ export default function HudStripApp({
   }, [state.dock, state.leftMode]);
 
   useEffect(() => {
-    if (typeof state.guide.selectedCompId === 'string') {
-      setLocalSelectedCompId(state.guide.selectedCompId);
-    }
-  }, [state.guide.selectedCompId]);
-
-  useEffect(() => {
     setGlobalPhaseOverride(null);
-  }, [localSelectedCompId]);
+  }, [selectedCompId]);
 
   useEffect(() => {
     if (isLiteBrand) return;
     const unsub = subscribeSeasonCatalog(() => setSeasonCatalog(getActiveSeasonCatalog()));
-    setSavedWorkshopLineups(loadSavedWorkshopLineups());
     let alive = true;
     void loadCachedPlazaState().then((cached) => {
       if (alive && cached) setPlazaCache(cached);
@@ -1755,52 +1805,34 @@ export default function HudStripApp({
     };
   }, [isLiteBrand]);
 
-  const { seq1Comps, workshopByCompId } = useMemo(() => {
+  const { ribbonComps, workshopByCompId } = useMemo(() => {
     if (isLiteBrand) {
-      return { seq1Comps: [] as MetaCompGuide[], workshopByCompId: new Map<string, WorkshopLineup>() };
+      return { ribbonComps: [] as MetaCompGuide[], workshopByCompId: new Map<string, WorkshopLineup>() };
     }
     const wsMap = new Map<string, WorkshopLineup>();
     const customGuides: MetaCompGuide[] = [];
     for (const lineup of savedWorkshopLineups) {
       const g = workshopLineupToMetaCompGuide(lineup, seasonCatalog);
-      if (resolveCompSequence(g.seasonId) !== CURRENT_SEQUENCE_ID) continue;
       customGuides.push(g);
       wsMap.set(g.id, lineup);
       if (lineup.id) wsMap.set(lineup.id, lineup);
       if (lineup.cloudCompId) wsMap.set(lineup.cloudCompId, lineup);
     }
-    const builtinGuides = META_COMPS.filter(c => resolveCompSequence(c.seasonId) === CURRENT_SEQUENCE_ID);
     const { plazaGuides } = buildPlazaGuidesAndMaps(plazaCache, seasonCatalog);
-    const activePlazaGuides = plazaGuides.filter(c => resolveCompSequence(c.seasonId) === CURRENT_SEQUENCE_ID);
     for (const item of Object.values(plazaCache.itemsById)) {
       if (item?.id && item.lineup) wsMap.set(item.id, item.lineup);
     }
-    const merged: MetaCompGuide[] = [];
-    const seen = new Set<string>();
-    for (const comp of [...customGuides, ...builtinGuides, ...activePlazaGuides]) {
-      if (!comp.id || seen.has(comp.id)) continue;
-      seen.add(comp.id);
-      merged.push(comp);
-    }
-    return { seq1Comps: merged, workshopByCompId: wsMap };
+    return { ribbonComps: [...customGuides, ...plazaGuides, ...META_COMPS], workshopByCompId: wsMap };
   }, [isLiteBrand, plazaCache, savedWorkshopLineups, seasonCatalog]);
 
   const activeRibbonComp = useMemo<MetaCompGuide | null>(() => {
     if (isLiteBrand) return null;
-    if (localSelectedCompId) {
-      const exactSeq1 = seq1Comps.find(c => c.id === localSelectedCompId);
-      if (exactSeq1) return exactSeq1;
-      const exactLegacy = META_COMPS.find(c => c.id === localSelectedCompId);
-      if (exactLegacy) return exactLegacy;
-    }
-    if (state.guide.compTitle) {
-      const byTitleSeq1 = seq1Comps.find(c => c.title === state.guide.compTitle);
-      if (byTitleSeq1) return byTitleSeq1;
-      const byTitleLegacy = META_COMPS.find(c => c.title === state.guide.compTitle);
-      if (byTitleLegacy) return byTitleLegacy;
-    }
-    return null;
-  }, [isLiteBrand, localSelectedCompId, seq1Comps, state.guide.compTitle]);
+    // 仅按主窗明确选中的 ID 进入历史序列；旧桥只有标题时不跨序列猜阵容。
+    if (selectedCompId) return ribbonComps.find(c => c.id === selectedCompId) ?? null;
+    if (!state.guide.compTitle) return null;
+    return ribbonComps.find(c => resolveCompSequence(c.seasonId) === CURRENT_SEQUENCE_ID
+      && c.title === state.guide.compTitle) ?? null;
+  }, [isLiteBrand, selectedCompId, ribbonComps, state.guide.compTitle]);
 
   const activeRibbonWorkshop = useMemo<WorkshopLineup | null>(
     () => (activeRibbonComp ? (workshopByCompId.get(activeRibbonComp.id) ?? null) : null),
@@ -2019,13 +2051,6 @@ export default function HudStripApp({
       : null),
     [activeCompPhaseIndex, activeRibbonComp, ribbonBans, seasonCatalog],
   );
-
-  const roundPickOps = useMemo(() => {
-    if (!activeRibbonComp || !activeCompPace) return null;
-    const { field, bench } = roundGuideTargets(activeRibbonComp, activeCompPhase ?? undefined,
-      activeCompPace.currentAction || state.guide.paceTip || activeRibbonComp.strategistTip, activeCompPace.recommendedTier);
-    return [...new Set([...field, ...bench].map(op => normalizeOpName(op.name)).filter(Boolean))];
-  }, [activeCompPhase, activeCompPace, activeRibbonComp, state.guide.paceTip]);
 
   const { bannedCovenants: effectiveBannedCovs, bannedOperators: effectiveBannedOps, bannedCharIds } = ribbonBans;
   const bannedCovSet = useMemo(() => new Set(effectiveBannedCovs), [effectiveBannedCovs]);
@@ -2562,15 +2587,6 @@ export default function HudStripApp({
     setLocalLeftMode(nextMode);
     void hudApi?.setCompanionPrefs?.({ leftMode: nextMode });
   };
-
-  const ribbonOpChips = useMemo(() => {
-    if (isLiteBrand) return [];
-    // 已锁定攻略时，空名单也不能回填未限阶的终盘推荐或热门卡。
-    if (roundPickOps) return roundPickOps.slice(0, 3);
-    const fromGuide = (state.guide.suggestedOperators ?? []).map(normalizeOpName).filter(Boolean).slice(0, 3);
-    if (fromGuide.length > 0) return fromGuide;
-    return trackedOps.slice(0, 3).map(o => o.name);
-  }, [isLiteBrand, roundPickOps, state.guide.suggestedOperators, trackedOps]);
 
   if (isRibbonV2) {
     const ribbonLevelNum = parsed ? liveShopLevel : (activeCompPace?.recommendedTier ?? (effectiveRibbonRound >= 13 ? 6 : effectiveRibbonRound >= 10 ? 5 : 4));
@@ -3841,22 +3857,9 @@ export default function HudStripApp({
               </button>
             )}
 
-            {!isLiteBrand && !ribbonExpanded && !isLiveBossRibbon && !isLiveCombatLeakRibbon && ribbonOpChips.length > 0 && prepReminders.length === 0 && !prepReadyState?.soloBottleneckSeat && deckPoolAlerts.length === 0 && (
-              <span className="d-hud-v2-op-chips">
-                {ribbonOpChips.map((opName, idx) => {
-                  const avatar = getPrimaryOperatorAvatar(opName);
-                  return (
-                    <span
-                      key={`rib-op-${opName}`}
-                      className={`d-hud-v2-op-chip${idx === 0 ? ' is-key' : ''}`}
-                      title={`本回合优先拿牌：${opName}`}
-                    >
-                      {avatar && <img src={avatar} alt="" />}
-                      <span>{opName}</span>
-                    </span>
-                  );
-                })}
-              </span>
+            {!isLiteBrand && !ribbonExpanded && !isLiveBossRibbon && !isLiveCombatLeakRibbon && activeRibbonComp
+              && prepReminders.length === 0 && !prepReadyState?.soloBottleneckSeat && deckPoolAlerts.length === 0 && (
+              <HudRibbonSummary comp={activeRibbonComp} banned={effectiveBannedCovs} />
             )}
 
             {deckPoolAlerts.length > 0 && (

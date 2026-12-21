@@ -1,10 +1,47 @@
 import { TRANSFER_ITEM_RECIPES, ALL_CORE_COVENANT_NAMES, type MetaCompGuide, type TransferItemRecipe } from '../data/strongholdData';
+import { strategiesFor } from '../data/operatorReferenceMeta';
 import { getActiveSeasonCatalog, type SeasonCatalog } from '../data/seasonCatalog';
 import { computeLineupAlliances, metaCompGuideToWorkshopLineup, SHAPESHIFTER_EQUIP_NAME } from './lineupWorkshopModel';
 import { loadoutSummary } from '../components/guidePresentation';
 import { isCorrection, operatorMentionsInClause, tierRank } from '../mobile/guideContent';
 import type { BanPickState, CompBanEvaluation } from '../utils/tacticalLogic';
 import type { BattleReport } from './battleReportData';
+
+export function parseHeaderCovenant(raw: string, bannedCovenants: readonly string[]) {
+  const m = /^(\d+)?\s*([^（(]+?)(?:[（(]([^）)]+)[）)])?$/.exec(raw.trim());
+  const count = m?.[1] ?? '';
+  const name = (m?.[2] ?? raw).trim();
+  const qual = (m?.[3] ?? '').trim();
+  const isCore = ALL_CORE_COVENANT_NAMES.some(core => name.includes(core));
+  const isRequired = /刚需|核心|必选/.test(qual);
+  const hit = bannedCovenants.some(banned => raw.includes(banned));
+  return { count, name, qual, isCore, isRequired, hit, title: hit ? `${raw}（本局已禁选）` : raw };
+}
+
+export function buildRibbonSummary(comp: MetaCompGuide, bannedCovenants: readonly string[]) {
+  const strategist = comp.strategist.trim();
+  const entries = strategiesFor(strategist);
+  const covenants = comp.covenants.map(raw => parseHeaderCovenant(raw, bannedCovenants))
+    .sort((a, b) => Number(b.isRequired) - Number(a.isRequired));
+  return {
+    strategist: entries.length ? entries.map(s => s.name).join(' / ') : strategist,
+    avatar: entries[0]?.image,
+    covenants,
+    title: [strategist && `策略家：${strategist}`, ...covenants.map(c => c.title)].filter(Boolean).join('\n'),
+  };
+}
+
+export function fittingRibbonCovenants(widths: readonly number[], available: number, gap: number, moreWidth: number) {
+  let used = 0;
+  let visible = 0;
+  for (const [index, width] of widths.entries()) {
+    used += (index ? gap : 0) + width;
+    if (used > available) return visible;
+    if (used + gap + moreWidth <= available) visible++;
+  }
+  // 全部放得下时不为 +N 留空。
+  return widths.length;
+}
 
 export interface GuideStageCovenantChip {
   name: string;

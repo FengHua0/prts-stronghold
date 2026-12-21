@@ -1908,11 +1908,27 @@ test('HUD 2.0: HudStripApp renders draggable ribbon, ON/OFF [左标], and stream
   assert.match(foldedHtml, /data-hud-version="v2"/);
   assert.match(foldedHtml, /data-testid="hud-v2-ribbon"/);
   assert.match(foldedHtml, /data-testid="hud-v2-comp-title"/);
+  assert.match(foldedHtml, /data-testid="hud-v2-summary"/);
+  assert.match(foldedHtml, /class="d-hud-v2-strategist"><img src="\/assets\/strategies\//);
+  assert.doesNotMatch(foldedHtml, /本回合优先拿牌/);
   assert.match(foldedHtml, />左标开</);
   assert.match(foldedHtml, /阵容\/详情 ▾/);
   assert.doesNotMatch(foldedHtml, /换阵/);
   assert.doesNotMatch(foldedHtml, /左标:自动/);
   assert.doesNotMatch(foldedHtml, /data-testid="hud-v2-card"/);
+
+  const unlocked = renderToStaticMarkup(createElement(HudStripApp, {
+    previewState: { ...previewState, guide: { ...previewState.guide, selectedCompId: '', compTitle: '', suggestedOperators: ['铃兰'] } },
+    ribbonV2: true,
+  }));
+  assert.match(unlocked, /未锁阵/);
+  assert.doesNotMatch(unlocked, /hud-v2-summary|本回合优先拿牌/);
+
+  const staleId = renderToStaticMarkup(createElement(HudStripApp, {
+    previewState: { ...previewState, guide: { ...previewState.guide, selectedCompId: 'workshop-deleted' } },
+    ribbonV2: true,
+  }));
+  assert.doesNotMatch(staleId, /hud-v2-summary/);
 
   // Left toggle OFF state renders 左标关
   const leftOffHtml = renderToStaticMarkup(createElement(HudStripApp, {
@@ -1930,6 +1946,7 @@ test('HUD 2.0: HudStripApp renders draggable ribbon, ON/OFF [左标], and stream
     initialRibbonTab: 'round',
   }));
   assert.match(roundHtml, /data-testid="hud-v2-card"/);
+  assert.doesNotMatch(roundHtml, /hud-v2-summary/);
   assert.match(roundHtml, />本回合跟打<[\s\S]*?>出装<[\s\S]*?>出怪预告<[\s\S]*?>漏兜·DPS<[\s\S]*?>描框预选</);
   assert.doesNotMatch(roundHtml, /完整阵容/);
   assert.doesNotMatch(roundHtml, /站位·全程/);
@@ -1970,7 +1987,7 @@ test('HUD 2.0: HudStripApp renders draggable ribbon, ON/OFF [左标], and stream
   assert.match(targetsHtml, />干员</);
   assert.match(targetsHtml, />装备</);
 
-  // Boss stage (R15 live match): collapsed ribbon switches from shop picks to Boss ticker,
+  // Boss stage (R15 live match): collapsed ribbon switches from lineup summary to Boss ticker,
   // expanding auto-selects「漏兜·DPS → 首领 DPS」, and alive 0-damage teammate shows「伤害未能达到触发要求」
   const bossPreviewState = {
     ...previewState,
@@ -2010,7 +2027,7 @@ test('HUD 2.0: HudStripApp renders draggable ribbon, ON/OFF [左标], and stream
   assert.match(bossFoldedHtml, /data-testid="hud-v2-boss-ticker"/);
   assert.match(bossFoldedHtml, /首领战况 ▾/);
   assert.match(bossFoldedHtml, /34\.5万/);
-  assert.doesNotMatch(bossFoldedHtml, /class="d-hud-v2-op-chips"/);
+  assert.doesNotMatch(bossFoldedHtml, /hud-v2-summary/);
 
   const bossAutoExpandedHtml = renderToStaticMarkup(createElement(HudStripApp, {
     previewState: bossPreviewState,
@@ -2052,6 +2069,7 @@ test('HUD 2.0: HudStripApp renders draggable ribbon, ON/OFF [左标], and stream
     initialExpanded: false,
   }));
   assert.match(combatFoldedHtml, /data-testid="hud-v2-combat-ticker"[^>]*>⚠ 我漏-1 · 兜\+25</);
+  assert.doesNotMatch(combatFoldedHtml, /hud-v2-summary/);
   assert.doesNotMatch(combatFoldedHtml, /漏-76|兜\+56/);
 
   const combatSelfSteadyState = {
@@ -2876,6 +2894,17 @@ test('HudStripApp v2 renders 3-waiting-1 ribbon chip, prep reminder bar, and sta
     guide: { round: 7, compTitle: '', paceTip: '', suggestedOperators: [] },
   };
 
+  for (const report of [
+    { ...rawPrep, prep_reminders: undefined },
+    { ...rawPrep, player_game_states: undefined },
+  ]) {
+    const folded = renderToStaticMarkup(createElement(HudStripApp, {
+      previewState: { ...basePreview, report, guide: { ...basePreview.guide, selectedCompId: 'aegir-clemencia-erosion' } },
+      ribbonV2: true,
+    }));
+    assert.match(folded, report.prep_reminders ? /hud-v2-prep-reminders-toggle/ : /hud-v2-prep-solo/);
+    assert.doesNotMatch(folded, /hud-v2-summary/);
+  }
   const stacksHtml = renderToStaticMarkup(createElement(HudStripApp, {
     previewState: basePreview,
     ribbonV2: true,
@@ -3056,6 +3085,13 @@ test('HudStripApp v2 renders deck-pool alert chip & bar only in prep when empty/
   assert.match(alertFolded, /✕ 黑键 库空\(0\/5\)/);
   assert.match(alertFolded, /\+2/);
   assert.doesNotMatch(alertFolded, /data-testid="hud-v2-pool-alert-bar"/);
+  const locked = makePreview(alertReport);
+  const lockedAlert = renderToStaticMarkup(createElement(HudStripApp, {
+    previewState: { ...locked, guide: { ...locked.guide, selectedCompId: 'aegir-clemencia-erosion' } },
+    ribbonV2: true,
+  }));
+  assert.match(lockedAlert, /hud-v2-pool-alert-chip/);
+  assert.doesNotMatch(lockedAlert, /hud-v2-summary/);
 
   const alertExpanded = renderToStaticMarkup(createElement(HudStripApp, {
     previewState: makePreview(alertReport),
@@ -3249,9 +3285,9 @@ test('HUD v2 guide font size helpers clamp cleanly and persist in storage', () =
   assert.equal(writeHudV2GuideFontPx(14, brokenStorage), 14);
 });
 
-test('HUD 收起时 R1 只显示本阶段可拿的干员，空位不从终盘或建议名单补超本牌', async () => {
+test('HUD 收起时 R1 按所选归档阵容显示策略家和盟约，不从本阶段、终盘或建议名单回填干员', async () => {
   const { default: HudStripApp } = await import('./HudStripApp');
-  const picks = (id: string) => {
+  const ribbon = (id: string) => {
     const comp = META_COMPS.find(c => c.id === id)!;
     const html = renderToStaticMarkup(createElement(HudStripApp, {
       previewState: {
@@ -3262,11 +3298,12 @@ test('HUD 收起时 R1 只显示本阶段可拿的干员，空位不从终盘或
       ribbonV2: true, initialExpanded: false, initialRibbonTab: 'round',
     }));
     assert.match(html, /待开局/);
-    return [...html.matchAll(/title="本回合优先拿牌：([^"]+)"/g)].map(m => m[1]);
+    assert.doesNotMatch(html, /本回合优先拿牌|魔王|>锏<|>幽灵鲨<|>野鬃<|>折桠<|>暴躁铁皮</);
+    return html;
   };
-  assert.deepEqual(picks('aegir-clemencia-erosion'), ['幽灵鲨']);
-  assert.deepEqual(picks('ursus-gravel-machine'), ['野鬃', '折桠', '暴躁铁皮']);
-  assert.deepEqual(picks('fuzou-tier1-leithanien'), []);
+  assert.match(ribbon('aegir-clemencia-erosion'), /策略家：Pith（优等生）\n阿戈尔\n调和\n灵巧优先/);
+  assert.match(ribbon('ursus-gravel-machine'), /策略家：森蚺 \(Eunectes\)\n3卡西米尔\n3乌萨斯/);
+  assert.match(ribbon('fuzou-tier1-leithanien'), /策略家：复奏 \(二重奏\)\n3莱塔尼亚\n精准/);
 });
 
 test('HudStripApp v2 renders Plan-B guide font stepper and locked inner-scroll layout for global & round tabs', async () => {

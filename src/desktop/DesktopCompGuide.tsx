@@ -1,7 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Check, ChevronDown, ChevronLeft, ChevronRight, Heart, Map as MapIcon, Maximize2, Pencil, Search, Share2, Sparkles, Star, Trash2, X } from 'lucide-react';
-import { ALL_CORE_COVENANT_NAMES, TRANSFER_ITEM_RECIPES, type MetaCompGuide, type TransferItemRecipe } from '../data/strongholdData';
+import { TRANSFER_ITEM_RECIPES, type MetaCompGuide, type TransferItemRecipe } from '../data/strongholdData';
 import { CURRENT_SEQUENCE_ID, resolveCompSequence } from '../data/seasonCatalog';
 import { evaluateCompUnderBans, getRecommendedPaceForRound, matchesCovenantQuery, normalizeBanOperatorName, type BanPickState, type CompBanEvaluation } from '../utils/tacticalLogic';
 import { OperatorAvatar } from '../components/OperatorAvatar';
@@ -19,7 +19,7 @@ import { prefetchCompComments, type PlazaSession } from '../shared/plazaApi';
 import { createPreferredShareCode } from '../shared/lineupShareCode';
 import { ESCAPE_PRIORITY, hasBlockingEscapeLayer, useEscapeLayer } from '../shared/escapeStack';
 import type { BattleReport } from './battleReportData';
-import { buildCompGuideTransitionCard, buildStaticCompGuideTacticalBrief, computeFittingLoadoutCount, transferRecipientLabel } from './compGuideTacticalBrief';
+import { buildCompGuideTransitionCard, buildStaticCompGuideTacticalBrief, computeFittingLoadoutCount, parseHeaderCovenant, transferRecipientLabel } from './compGuideTacticalBrief';
 import { metaCompGuideToWorkshopLineup, type WorkshopFormation } from './lineupWorkshopModel';
 import { getConfiguredWorkshopMaps, WorkshopMapPreview } from './WorkshopMapPreview';
 import { useResolvedLineupImage } from './lineupImageStore';
@@ -139,16 +139,6 @@ type GuideTab = (typeof guideTabs)[number];
 function resolveGuideTab(value?: GuideTab | '打法与出装'): GuideTab {
   if (value === '阵容评论' || value === '全回合轴') return value;
   return '全局思路';
-}
-
-function parseHeaderCovenant(raw: string) {
-  const m = /^(\d+)?\s*([^（(]+?)(?:[（(]([^）)]+)[）)])?$/.exec(raw.trim());
-  const count = m?.[1] ?? '';
-  const name = (m?.[2] ?? raw).trim();
-  const qual = (m?.[3] ?? '').trim();
-  const isCore = ALL_CORE_COVENANT_NAMES.some(core => name.includes(core));
-  const isRequired = /刚需|核心|必选/.test(qual);
-  return { count, name, qual, isCore, isRequired };
 }
 
 interface Props {
@@ -661,10 +651,9 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
       </div>
       )}
       <div className="d-tags d-header-covenants">{comp.covenants.map(cov => {
-        const hit = bans.bannedCovenants.some(name => cov.includes(name));
-        const { count, name, qual, isCore, isRequired } = parseHeaderCovenant(cov);
+        const { count, name, qual, isCore, isRequired, hit, title } = parseHeaderCovenant(cov, bans.bannedCovenants);
         const cls = ['d-hcov-pill', isCore ? 'is-core' : 'is-sub', isRequired ? 'is-required' : 'is-optional', hit ? 'is-hit' : ''].filter(Boolean).join(' ');
-        return <span key={cov} className={cls} title={hit ? `${cov}（本局已禁选）` : cov}>
+        return <span key={cov} className={cls} title={title}>
           {count && <em className="d-hcov-count">{count}</em>}
           <strong className="d-hcov-name">{name}</strong>
           {qual && <small className="d-hcov-qual">{qual}</small>}

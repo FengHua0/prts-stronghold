@@ -7,8 +7,10 @@ import { createDefaultWorkshopLineup, workshopLineupToMetaCompGuide } from './li
 import { readBattleReport } from './battleReportData';
 import {
   buildCompGuideTacticalBrief,
+  buildRibbonSummary,
   computeFittingLoadoutCount,
   filterSupplementalEquipmentTips,
+  fittingRibbonCovenants,
   isRedundantEquipmentTip,
   transferRecipientLabel,
   type BuildCompGuideBriefInput,
@@ -38,6 +40,53 @@ function report(self: number | null) {
 }
 
 const op = (name: string, tier: string, role = '', note = '') => ({ name, tier, role, note });
+
+test('HUD 折叠条使用工坊完整推荐，刚需前置，同组保序且不改主窗顺序', () => {
+  const comp = workshopLineupToMetaCompGuide({
+    ...createDefaultWorkshopLineup(),
+    strategist: '铃兰 · 御守之力',
+    alliances: [
+      { name: '叙拉古', count: 6, required: true },
+      { name: '精准', count: 3, required: false },
+      { name: '迅捷', count: 2, required: true },
+      { name: '聚合', count: 2, required: false },
+    ],
+  });
+  const summary = buildRibbonSummary(comp, ['迅捷']);
+  assert.equal(summary.strategist, '铃兰');
+  assert.equal(summary.avatar, '/assets/strategies/26.png');
+  assert.deepEqual(summary.covenants.map(c => [c.count, c.name, c.qual, c.isCore, c.isRequired, c.hit]), [
+    ['6', '叙拉古', '刚需', true, true, false],
+    ['2', '迅捷', '刚需', false, true, true],
+    ['3', '精准', '', false, false, false],
+    ['2', '聚合', '', false, false, false],
+  ]);
+  assert.equal(summary.title, '策略家：铃兰 · 御守之力\n6叙拉古（刚需）\n2迅捷（刚需）（本局已禁选）\n3精准\n2聚合');
+  assert.deepEqual(comp.covenants, ['6叙拉古（刚需）', '3精准', '2迅捷（刚需）', '2聚合']);
+});
+
+test('HUD 折叠条允许只选策略家、只填盟约及空阵容，不臆造人数或头像', () => {
+  const empty = workshopLineupToMetaCompGuide(createDefaultWorkshopLineup());
+  assert.equal(buildRibbonSummary(empty, []).title, '');
+  const strategy = buildRibbonSummary({ ...empty, strategist: '变形者集群（复奏）' }, []);
+  assert.equal(strategy.strategist, '变形者集群');
+  assert.deepEqual(strategy.covenants, []);
+  const bonds = buildRibbonSummary({ ...empty, covenants: ['精准', '迅捷(核心)', '3炎（必选）'] }, []);
+  assert.equal(bonds.avatar, undefined);
+  assert.equal(bonds.strategist, '');
+  assert.deepEqual(bonds.covenants.map(c => [c.name, c.count, c.isRequired]), [
+    ['迅捷', '', true], ['炎', '3', true], ['精准', '', false],
+  ]);
+});
+
+test('HUD 折叠条按完整徽章宽度收纳，刚好容纳全部时不预留 +N', () => {
+  const widths = [73.5, 62, 36, 36];
+  assert.equal(fittingRibbonCovenants(widths, 213.5, 2, 22), 4);
+  assert.equal(fittingRibbonCovenants(widths, 213, 2, 22), 3);
+  assert.equal(fittingRibbonCovenants(widths, 161.5, 2, 22), 2);
+  assert.equal(fittingRibbonCovenants(widths, 161, 2, 22), 1);
+  assert.equal(fittingRibbonCovenants(widths, 76, 2, 22), 0);
+});
 
 test('中期合并目标盟约，保留完整配装说明，按核心优先列出换人', () => {
   const tip = '空弦装备谢拉格不融冰。冻结覆盖稳定后再给其他输出补装备。';

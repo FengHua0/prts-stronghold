@@ -8,6 +8,7 @@ import { isIdbImageRef, resolveLineupImageUrl } from './lineupImageStore';
 
 const DRAFT_KEY = 'stronghold.workshop.draft.v1';
 const SAVED_KEY = 'stronghold.workshop.lineups.v1';
+export { SAVED_KEY as SAVED_WORKSHOP_LINEUPS_KEY };
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 export interface WorkshopDraft { lineup: WorkshopLineup; savedAt: string }
 
