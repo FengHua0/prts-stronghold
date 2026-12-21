@@ -1,7 +1,7 @@
 # PRTS Stronghold 活体工作清单（Work Plan）
 
-> 当前主线：`eecc0b8` ｜ 应用运行代码基线：`dc747eb`（描框底层已冻结，改动四端前后必跑 `npm run check:overlay`）
-> 当前主发版候选：**`v3.25.0`**（公司签名四端包位于本机 `release/v3.25.0/`，含 4 份首次热更 `delta-bases`；未获 `05` 拍板不对外发布）
+> 当前主线：`0f072d8` ｜ 描框底层基线：`dc747eb`（已冻结，`npm run check:overlay` 保持 0 核心 / 0 关联差异）
+> 当前主发版候选：**`v3.25.0`**（基于 `0f072d8` 重打的公司签名四端包位于本机 `release/v3.25.0/`，含 4 份首次热更 `delta-bases`；未获 `05` 拍板不对外发布）
 > 验收红线：严格区分 **`[单测/编译绿]`** 与 **`[真机/实机已验]`**，未实机测试项严禁提前打真机勾。
 
 ---
@@ -10,8 +10,10 @@
 
 <a id="b13-332-transfer"></a>
 
-### 1.1 `v3.25.0` 四端本地构建与交付核验（2026-12-21）
-- [x] **[单测/编译/签名绿]** `npm run check:overlay` 0 核心 / 0 关联差异；全量 `npm test` 通过（TS 608 / Node 305+1 skip / Python 123 / Java 16 套）；Python 3.12 x64 离线重建双 Worker；Windows 双包复用经哈希锁定的 R4 `window-capture.dll`（`e2a3d2db...` / `70927d5d...`）；Android 双 APK 用公司签名签发并通过 `apksigner` v2+v3 与 `zipalign -c 4` 校验（Full `vc=39` `d891d4a70c2b...` / Lite `vc=18` `f91a34e9e448...`）；生成并往返核验 4 份 `delta-bases`（`100 / 51 / 46 / 35` 项）；`dist/` 留 `stronghold`。
+### 1.1 `v3.25.0` 四端本地构建与交付核验（2026-12-21 · 基于 `0f072d8` 全量重打）
+- [x] **[单测/编译/签名绿]** `npm run check:overlay` 0 核心 / 0 关联差异（并逐文件核验打包后 `app.asar` 中 8 份描框核心与规则文件与 `dc747eb` 内容完全一致）；全量 `npm test` 逐项通过（`lint` / TS 621+266 / Node 319+1 skip / Python 123 / Java 16 套）；包含全部近期更新（HUD 折叠顶栏策略家与前 3 推荐盟约、客户端与跨网副屏节流及静默去 `_t`、Windows Full 叠层/阿戈尔双计算器、安卓无线副屏与历史战报「当局牌库」同口径兜底）。
+- [x] **[四端包与增量基线]** Windows 双包复用经哈希锁定的 R4 `window-capture.dll`（Full `e2a3d2db...` / Lite `70927d5d...`），输出 Full `f5fc54cc...`（144.0 MB）/ Lite `17697889...`（126.4 MB）；Android 双 APK 用公司签名签发并通过 `apksigner` v2+v3 与 `zipalign -c 4` 校验（Full `vc=39` `d73845f8...` 证书 `d891d4a70c2b...` / Lite `vc=18` `f47353a2...` 证书 `f91a34e9e448...`）；基于实包重算并往返核验 4 份 `delta-bases`（`111 / 51 / 46 / 35` 项）；`build:telemetry → build:plaza → build` 均绿，`dist/` 留 `stronghold`。
+- [x] **[3.3.2 专项热更已推]** 已自隔离 worktree（`dc747eb + 0f072d8`）签发并上线安卓双端 `3.3.2-p1` 热更（Full `07aa0a02...` / Lite `b35e44ca...`），完成国内直连 EdgeOne、KV 主源（`x-prts-asset-origin: kv`）、OSS 镜像（`Accept-Ranges: bytes`）与 Ed25519 闭环验签；现网公开 `3.2.5-p5` 未触碰。
 - [x] **[对照备份]** 家里交接包 `01-公开渠道候选四端` 保留 `3.3.2 R4`（同代码 `dc747eb`，Android 持 GitHub `v3.2.5` 公开同签证书 `cb42d1e6a1d7` / `7cf5789d6909`），完整回执见 [CLIENT_332_R4_HANDOFF.md](CLIENT_332_R4_HANDOFF.md)。
 
 <a id="b13-332-r3"></a>
