@@ -1,10 +1,10 @@
 import { useState, type DragEvent } from 'react';
-import { ArrowDownToLine, Check, CirclePlus, Info, ListFilter, LockKeyhole, LockKeyholeOpen, Search, X } from 'lucide-react';
+import { ArrowDownToLine, Check, ChevronsUp, CirclePlus, Info, ListFilter, LockKeyhole, LockKeyholeOpen, Search, X } from 'lucide-react';
 import { TransferEquipmentSvg } from '../../components/StrongholdSvgIcons';
 import { matchesOperatorQuery } from '../../data/operatorSearchAlias';
 import {
-  aegir, bondById, bondNames, bonds, copies, equipped, hasBond, orbOnly, pool, position, primary,
-  traits, transferOptions, unit, units, type Formation, type Piece,
+  aegir, belongs, bondById, bondIds, bondNames, bonds, copies, equipped, hasBond, orbOnly, pool, position, primary,
+  reserveTrigger, traits, transferOptions, unit, units, type Formation, type Piece,
 } from './catalog';
 import { editPiece, rosterMember } from './formations';
 import { simulate, type Simulation } from './engine';
@@ -40,7 +40,7 @@ export function Recruit({ state, pick, hire = false, hand = false, bond }: {
   const [showBonds, setShowBonds] = useState(false);
   const stackFilter = state.tool === 'stacks' && !hire;
   const candidates = hire ? units.filter(u => !hasBond(u.charId, aegir) && matchesOperatorQuery(u.search, query, u.charId))
-    : pool(state.tool, query, selectedBond || undefined, stackFilter ? (role || undefined) : undefined);
+    : pool(state.tool, query, selectedBond, role, hand);
   const unavailable = hand ? [...state.team, ...state.reserve] : state.team;
   const available = candidates.filter(u => !unavailable.some(c => c.id === u.charId));
   const filtered = Boolean(query || role || selectedBond);
@@ -98,18 +98,20 @@ export function OperatorPool({
   const filterBonds = () => open('筛选盟约', <BondChoices current={filter.bond} choose={bond => {
     update({ ...filter, bond }); close();
   }} />);
-  function card(id: string, hand = false) {
+  function card(id: string, hand?: Piece) {
     const deployed = state.team.filter(c => primary(c.id) === id);
     const held = state.reserve.some(c => c.id === id);
     const chosen = selected && primary(selected.id) === id ? selected : deployed[0];
     const key = hand ? id : chosen?.id ?? id;
     const detail = unit(id), name = operatorName(id);
-    const status = hand || held ? '整备区' : deployed.length ? deployed.map(c => position(c.p)).join(' / ') : detail.high ? '远程' : '近战';
+    const status = hand ? `整备区 · ${hand.elite ? '精锐' : '普通'} · ${gearName(hand)}`
+      : held ? '整备区' : deployed.length ? deployed.map(c => position(c.p)).join(' / ') : detail.high ? '远程' : '近战';
     return <button type="button" key={id} aria-label={`${name} · ${status}`} aria-pressed={selected?.id === key}
       title={`${name} · ${status} · ${detail.bonds.map(b => bondNames[b]).join(' / ')}`}
-      draggable={hand || !chosen?.lock} onDragStart={e => drag(e, key, hand ? 'reserve' : 'pool')} onClick={() => select(key)}>
+      draggable={!!hand || !chosen?.lock} onDragStart={e => drag(e, key, hand ? 'reserve' : 'pool')} onClick={() => select(key)}>
       <span className="fc-portrait" style={{ borderBottomColor: `var(--tier-${detail.tier})` }}>
         <Avatar id={id} />
+        {!!hand?.elite && <ChevronsUp />}
         {!hand && (detail.pending ? <b>待适配</b> : held ? <b>备</b> : deployed.length > 1 ? <b>×2</b> : deployed.length === 1 && <Check />)}
       </span><span className="fc-op-name">{name}</span>
     </button>;
@@ -120,7 +122,7 @@ export function OperatorPool({
       onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHandOver(false); }}
       onDrop={e => { if (canReserveDrop) { e.preventDefault(); setHandOver(false); dropReserve(); } }}>
       <strong>整备区 {state.reserve.length}/9</strong>
-      {state.reserve.map(c => card(c.id, true))}
+      {state.reserve.map(c => card(c.id, c))}
       <IconButton icon={CirclePlus} label="添加手牌" disabled={state.reserve.length >= 9}
         onClick={() => open('添加手牌', <Recruit state={state} hand pick={id => { reserve(id); close(); }} />, true)} />
       {showHandOver && <span className="fc-drop-hint">松开放入整备区</span>}
@@ -147,23 +149,25 @@ export function OperatorPool({
   </>;
 }
 
-function Trait({ c }: { c: Piece }) {
+function Trait({ c, promote }: { c: Piece; promote?: () => void }) {
   const info = unit(c.id), [hp, atk, def, block] = info.panels[c.elite];
   return <>
-    <div className="fc-inline"><Avatar id={c.id} />{info.tier} 阶 · {info.bonds.map(id => bondNames[id]).join(' / ')} · {gearName(c)}</div>
+    <div className="fc-inline"><Avatar id={c.id} />{info.tier} 阶 · {c.elite ? '精锐' : '普通'} · {info.bonds.map(id => bondNames[id]).join(' / ')} · {gearName(c)}</div>
     <p>生命 {hp} · 攻击 {atk} · 防御 {def} · 阻挡 {block}</p>
     <h3>普通</h3><p>{info.normalDesc}</p><h3>精锐</h3><p>{info.eliteDesc}</p>
+    {promote && <div className="fc-actions"><button className="fc-primary" onClick={promote}><ChevronsUp size={16} />切换为精锐</button></div>}
     {info.pending && <p className="fc-warn">待适配机制未计入结果</p>}
   </>;
 }
 
 function Transfer({ state, c, equip, retire }: { state: Formation; c: Piece; equip(id: string): void; retire(): void }) {
-  const external = !rosterMember(state, c.id);
+  const held = state.reserve.includes(c);
+  const external = !rosterMember(state, c.id, held);
   const choices = transferOptions(state.tool, c.id).map(b => {
     const id = b.bondId;
     const sim = simulate(editPiece(state, c.id, { bonus: id })), set = sim.sets[id];
     const active = c.bonus === id;
-    const desc = c.p === -1 ? '待部署' : set.forced ? '预设激活' : set.on ?
+    const desc = held ? '整备区' : c.p === -1 ? '待部署' : set.forced ? '预设激活' : set.on ?
       `${sim.counts[id]} 人 · +${set.delta} 层` : `差 ${b.activeCount - sim.counts[id]} 人`;
     return { id, active, ready: set.on || active, desc, name: b.name, item: b.recipe!.name };
   }).sort((a, b) => Number(b.active) - Number(a.active) || Number(b.id === state.bond) - Number(a.id === state.bond));
@@ -192,6 +196,23 @@ function Transfer({ state, c, equip, retire }: { state: Formation; c: Piece; equ
   </>;
 }
 
+function reserveStatus(c: Piece, state: Formation, sim: Simulation) {
+  const rules = traits(c).filter(reserveTrigger);
+  if (!rules.length && !c.elite && traits({ ...c, elite: 1 }).some(reserveTrigger)) return '精锐后在整备区生效';
+  const affected = bondIds.filter(id => sim.sets[id].rows.some(row => row.source === c.id));
+  if (affected.length) {
+    const id = affected.includes(state.bond) ? state.bond : affected[0];
+    const value = sim.sets[id].rows.reduce((sum, row) => sum + (row.source === c.id ? row.value : 0), 0);
+    return `${bondNames[id]} +${value}${affected.length > 1 ? ` 等 ${affected.length} 项` : ''}`;
+  }
+  if (rules.some(r => r.event === 'GAIN')) return '仅获得时叠层';
+  if (rules.some(r => r.kind === 'GAIN_BOND_LAYER_BY_REFRESH_CNT' && state.events.refresh < r.p.refresh_cnt)) return '需主动刷新';
+  if (rules.length) return '暂无已激活的目标盟约';
+  const counted = bonds.find(b => b.countsReserve && belongs(c, b.bondId));
+  const effect = unit(c.id).roles.length ? '叠层特质需上场' : '特质不叠层';
+  return counted ? `${effect} · 计入${counted.name}` : effect;
+}
+
 export function Inspector({ state, c, patch, remove, select, open, close, reserve, sim, bite }: {
   state: Formation; c: Piece; patch(p: Parameters<typeof editPiece>[2]): void; remove(): void;
   select(id: string): void; open: OpenDialog; close(): void; reserve(): void; sim: Simulation; bite(index: number): void;
@@ -202,13 +223,15 @@ export function Inspector({ state, c, patch, remove, select, open, close, reserv
   const first = sim.marks.findIndex(m => m.from === c.id);
   const transfer = () => open(`${operatorName(c.id)} · 转职`, <Transfer state={state} c={c}
     equip={bonus => { patch({ bonus }); close(); }} retire={() => { remove(); close(); }} />, true);
-  return <div className="fc-inspector">
-    <button className="fc-who" onClick={() => open(`${operatorName(c.id)} · 特质`, <Trait c={c} />)} title="干员特质">
+  const promote = held && !c.elite ? () => patch({ elite: 1 }) : undefined;
+  return <div className={`fc-inspector${held ? ' fc-held' : ''}`}>
+    <button className="fc-who" onClick={() => open(`${operatorName(c.id)} · 特质`, <Trait c={c} promote={promote} />)} title="干员特质">
       <Avatar id={c.id} /><span><strong>{operatorName(c.id)}</strong>
         <small>{field ? position(c.p) : held ? '整备区' : '待部署'} · {gearName(c)}</small></span><Info size={14} />
     </button>
-    <div className="fc-switch">{([0, 1] as const).map(elite =>
+    <div className="fc-switch" role="group" aria-label="干员品阶">{([0, 1] as const).map(elite =>
       <button key={elite} aria-pressed={c.elite === elite} onClick={() => patch({ elite })}>{elite ? '精锐' : '普通'}</button>)}</div>
+    {held && <span className="fc-hand-status" role="status">{reserveStatus(c, state, sim)}</span>}
     {!held && <div className="fc-switch">{arrows.map((icon, d) => <IconButton key={d} icon={icon} label={directions[d]}
       disabled={c.lock} aria-pressed={c.d === d} onClick={() => patch({ d: d as Piece['d'] })} />)}</div>}
     <button onClick={transfer} aria-label="转职" title={gearName(c)} aria-pressed={equipped(c)}>

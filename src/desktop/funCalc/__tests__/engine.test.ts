@@ -7,8 +7,9 @@ import official from '../../../data/officialBattlefields.json';
 import { compileRule, validateCatalog } from '../../../../scripts/build-fun-calc-catalog.mjs';
 import {
   aegir, blank, biteGrowth, bondById, bonds, clearBoard, comparePreset, deployable, editPiece, fieldAt,
-  frontPosition, maps, optimize, orbOnly, pack, place, pool, presetGroups, project, removePiece,
-  reservePiece, sample, simulate, standing, stateAt, survivalThreshold, transferOptions, units, unpack, type Formation, type Tool,
+  frontPosition, maps, optimize, orbOnly, pack, place, pool, presetGroups, project, rankedBonds, removePiece,
+  reservePiece, sample, selectBondSlot, simulate, standing, stateAt, survivalThreshold, transferOptions, units, unpack,
+  type Formation, type Tool,
 } from '../index';
 
 const warfarin = 'char_171_bldsk', archet = 'char_332_archet', pallas = 'char_485_pallas';
@@ -200,6 +201,165 @@ test('主动获得仅本轮、铃兰重复触发、投资人整备区、乌萨�
   const ursus = simulate(bears).sets.ursusShip;
   assert.deepEqual([ursus.temp, ursus.convert], [16, 2]);
   assert.equal(project(bears, 'ursusShip')[1], 2);
+});
+
+const mirror = 'char_4169_caledo', quercus = 'char_492_quercu', astgenne = 'char_135_halo', ebenholz = 'char_4046_ebnhlz';
+const reprise = 'char_4031_liesel', lee = 'char_322_lmlee', silent = 'char_1031_slent2', flametail = 'char_420_flamtl';
+const hand = (s: Formation, ...ids: string[]) => ids.reduce(reservePiece, s);
+
+test('整备区镜匠仅精锐为已激活附加盟约各加一层，普通上场有效，转职不增加场上人数', () => {
+  const s = reservePiece(sample('stacks', 3), mirror);
+  const normal = simulate(s);
+  assert.equal(normal.sets.skillfulShip.end, 303);
+  assert.ok(Object.values(normal.sets).every(b => !b.rows.some(r => r.source === mirror)));
+  const upgraded = editPiece(s, mirror, { elite: 1, bonus: 'docShip' });
+  const sim = simulate(upgraded);
+  assert.deepEqual(sim.counts, normal.counts);
+  assert.equal(sim.results.length, 9);
+  assert.equal(sim.unit(mirror), undefined);
+  for (const id of ['skillfulShip', 'arcaneShip', 'preciShip']) {
+    assert.equal(sim.sets[id].end, 304);
+    assert.deepEqual(sim.sets[id].rows.filter(r => r.source === mirror),
+      [{ source: mirror, phase: 'rest', note: '休整结束时', value: 1 }]);
+  }
+  assert.equal(sim.sets.docShip.end, 0);
+  assert.deepEqual(project(upgraded), [304, 608]);
+  const core = editPiece(reservePiece(sample('stacks', 6), mirror), mirror, { elite: 1 });
+  assert.equal(simulate(core).sets.kjeragShip.end, 381);
+  const field = board('stacks', pallas, qiubai, mirror);
+  assert.equal(simulate(field).sets.skillfulShip.rows.find(r => r.source === mirror)!.value, 1);
+  assert.deepEqual(simulate(removePiece(upgraded, mirror)).sets, normal.sets);
+});
+
+test('夏栎、星源在整备区只加给已激活的最高层盟约，未激活时不叠，不凑助力', () => {
+  for (const [id, gain] of [[quercus, 1], [astgenne, 2]] as const) for (const elite of [0, 1] as const) {
+    const empty = editPiece(reservePiece(blank('stacks'), id), id, { elite });
+    assert.ok(Object.values(simulate(empty).sets).every(b => b.delta === 0));
+    const s = editPiece(reservePiece(sample('stacks'), id), id, { elite });
+    s.base.docShip = 500;
+    s.base.preciShip = 80;
+    const sim = simulate(s);
+    assert.equal(sim.counts.deputShip, 0);
+    assert.deepEqual(Object.entries(sim.sets).flatMap(([key, b]) => b.rows.filter(r => r.source === id).map(r => [key, r.value])),
+      [['preciShip', gain * (elite + 1)]]);
+  }
+});
+
+test('复奏在整备区仅首次主动刷新生效，不激活场上核心盟约', () => {
+  for (const elite of [0, 1] as const) {
+    const s = editPiece(reservePiece(board('stacks', degen, ebenholz, 'char_499_kaitou', 'char_140_whitew', 'char_427_vigil'), reprise),
+      reprise, { elite });
+    assert.ok(simulate(s).sets.lethaniaShip.rows.every(r => r.source !== reprise));
+    for (const refresh of [1, 5]) {
+      s.events.refresh = refresh;
+      const sim = simulate(s);
+      assert.deepEqual(sim.sets.lethaniaShip.rows.filter(r => r.source === reprise),
+        [{ source: reprise, phase: 'rest', note: '主动刷新', value: elite ? 6 : 3 }]);
+      assert.equal(sim.sets.siracusaShip.on, false);
+      assert.equal(sim.sets.siracusaShip.rest, 0);
+    }
+    const both = simulate(place(s, 'char_358_lisa', 16));
+    assert.equal(both.sets.siracusaShip.rest, elite ? 6 : 3);
+  }
+});
+
+test('复奏刷新先于休整结束，互换手牌顺序不改变夏栎和星源的最高层目标', () => {
+  const state = board('stacks', degen, ebenholz, 'char_4098_vvana', qiubai, 'char_4165_ctrail');
+  state.base.skillfulShip = 2;
+  state.events.refresh = 1;
+  for (const [id, value] of [[quercus, 1], [astgenne, 2]] as const) {
+    for (const s of [hand(state, id, reprise), hand(state, reprise, id)]) {
+      const { sets } = simulate(s);
+      assert.equal(sets.skillfulShip.rest, 0);
+      assert.equal(sets.lethaniaShip.rest, 3 + value);
+    }
+  }
+});
+
+test('仅远见、奇迹、投资人按不同手牌激活；老鲤资金不折算层数，手牌与战场分池', () => {
+  assert.deepEqual(bonds.filter(b => b.countsReserve).map(b => b.name), ['远见', '奇迹', '投资人']);
+  const fang = 'char_1036_fang2', mountain = 'char_264_f12yin', tin = 'char_4151_tinman';
+  const s = hand(blank('stacks'), fang, archet, archet + ':2', reprise, 'char_274_astesi', lee, mountain, tin, mirror);
+  assert.equal(s.reserve.length, 9);
+  assert.equal(reservePiece(s, quercus), s);
+  assert.equal(reservePiece(blank('aegir'), mirror).reserve.length, 0);
+  assert.equal(reservePiece(blank('stacks'), deep).reserve.length, 0);
+  assert.equal(place(s, lee, 11), s);
+  const normal = simulate(s);
+  for (const [id, n, remove] of [['visiShip', 2, fang], ['miraShip', 2, reprise], ['investShip', 3, lee]] as const) {
+    assert.equal(normal.counts[id], n);
+    assert.equal(normal.sets[id].on, true);
+    assert.equal(simulate(removePiece(s, remove)).sets[id].on, false);
+  }
+  assert.equal(normal.counts.preciShip, 0);
+  assert.ok(Object.values(normal.sets).every(b => !b.delta));
+  const upgraded = editPiece(editPiece(s, lee, { elite: 1, bonus: 'preciShip' }), mirror, { elite: 1 });
+  const sim = simulate(unpack(pack(upgraded)));
+  assert.deepEqual(sim.counts, normal.counts);
+  assert.deepEqual(Object.values(sim.sets).flatMap(b => b.rows.map(r => [r.source, r.value])), Array(3).fill([mirror, 1]));
+  const deployed = place({ ...upgraded, bond: 'visiShip' }, archet, 11);
+  assert.equal(deployed.bond, 'visiShip');
+  assert.equal(simulate(deployed).counts.visiShip, 2);
+  assert.equal(simulate(deployed).sets.visiShip.enter, 3);
+  const bad = pack(deployed);
+  bad.members[0][0] = 'char_430_fartth';
+  assert.throws(() => unpack(bad));
+});
+
+test('焰尾、淬羽赫默须在场才读取手牌数量与所属盟约；战斗替补取最右匹配者', () => {
+  const wild = 'char_496_wildmn', near = 'char_1014_nearl2', far = 'char_430_fartth', jack = 'char_347_jaksel';
+  const s = board('stacks', near, wild, flametail, 'char_113_cqbw', silent, 'char_423_blemsh');
+  const source = (state: Formation, bond: string, id: string) => simulate(state).sets[bond].rows.find(r => r.source === id);
+  for (const id of [near, silent, flametail]) assert.equal(source(s, 'kazimierzShip', id), undefined);
+  const held = hand(s, far, jack, mirror);
+  assert.equal(source(held, 'kazimierzShip', flametail)!.value, 6);
+  assert.equal(source(held, 'swiftShip', flametail)!.value, 3);
+  assert.equal(source(held, 'kazimierzShip', silent)!.value, 1);
+  assert.equal(source(held, 'raidShip', silent)!.value, 1);
+  assert.match(source(held, 'raidShip', near)!.note, /杰克/);
+  assert.equal(source(held, 'raidShip', near)!.value, 24);
+  assert.equal(source(held, 'kazimierzShip', near)!.value, 12);
+  assert.equal(source(removePiece(held, jack), 'kazimierzShip', near)!.value, 24);
+  assert.equal(source(editPiece(held, silent, { elite: 1 }), 'raidShip', silent)!.value, 2);
+  assert.equal(source(editPiece(held, flametail, { elite: 1 }), 'swiftShip', flametail)!.value, 6);
+  for (const id of [silent, flametail, near]) {
+    const moved = reservePiece(removePiece(held, id), id);
+    assert.ok(Object.values(simulate(moved).sets).every(b => b.rows.every(r => r.source !== id)));
+  }
+});
+
+test('全部 15 名获得叠层干员在手牌中仅按获得标记触发一次，部署与战斗特质不误触发', () => {
+  const recruits = units.filter(u => u.rules[0].some(r => r.event === 'GAIN'));
+  assert.equal(recruits.length, 15);
+  for (const { charId, name } of recruits) for (const elite of [0, 1] as const) {
+    const s = editPiece(reservePiece(blank('stacks'), charId), charId, { elite });
+    assert.ok(Object.values(simulate(s).sets).every(b => !b.delta), name);
+    const gained = editPiece(s, charId, { gained: true });
+    const positive = Object.entries(simulate(gained).sets).filter(([, b]) => b.delta > 0);
+    assert.ok(positive.length > 0, name);
+    for (const [key, b] of positive) {
+      assert.equal(b.rest, b.delta, name);
+      assert.equal(project(gained, key).at(-1), b.delta, name);
+    }
+  }
+});
+
+test('叠层盟约按激活、人数和固定顺序排列，切换高亮不换位，冷门盟约仅替换末位', () => {
+  const state = sample('stacks'), ranked = rankedBonds(simulate(state));
+  assert.deepEqual(ranked, ['skillfulShip', 'arcaneShip', 'preciShip', 'docShip']);
+  for (const bond of ranked) {
+    assert.deepEqual(rankedBonds(simulate({ ...state, bond })), ranked);
+    assert.equal(selectBondSlot(ranked, bond), ranked);
+  }
+  let slots = ranked;
+  for (const id of ['victoriaShip', 'investShip', 'docShip']) {
+    slots = selectBondSlot(slots, id);
+    assert.deepEqual(slots, [...ranked.slice(0, 3), id]);
+    for (const key of slots) assert.equal(selectBondSlot(slots, key), slots);
+  }
+  const empty = rankedBonds(simulate(blank('stacks')));
+  assert.equal(empty.length, 4);
+  assert.ok(!empty.includes(aegir));
 });
 
 test('阿戈尔外援链式吞噬只继承基础攻击；混合预设助力与封顶', () => {

@@ -81,10 +81,11 @@ export function unpack(d: unknown): Formation {
   requireField(Array.isArray(d.seed) && d.seed.length <= capacity(d.tool, d.preset) && Array.isArray(d.members)
     && d.members.length >= d.seed.length && d.members.length <= d.seed.length + (d.tool === 'stacks' ? 9 : 0)
     && int(d.focus, -1, d.members.length - 1));
-  const members: Piece[] = d.members.map(row => {
+  const teamSize = d.seed.length;
+  const members: Piece[] = d.members.map((row, i) => {
     requireField(Array.isArray(row) && row.length === 4);
     const [id, elite, bonus, gained] = row;
-    requireField(typeof id === 'string' && typeof bonus === 'string' && allowedMember(state, id, bonus)
+    requireField(typeof id === 'string' && typeof bonus === 'string' && allowedMember(state, id, bonus, i >= teamSize)
       && (elite === 0 || elite === 1) && int(gained, 0, 1));
     return { id, elite, bonus, gained: gained === 1, p: -1, d: 1, lock: false };
   });

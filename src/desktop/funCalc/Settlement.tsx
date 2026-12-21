@@ -3,10 +3,10 @@ import { ArrowRight, ChevronDown, CircleHelp, SlidersHorizontal } from 'lucide-r
 import { useDesktopTheme } from '../desktopTheme';
 import { contrastInkForHex } from '../prtsChartKit';
 import {
-  aegir, belongs, bondById, bondIds, bondNames, effects, equipped, eventLimits, position, traits,
+  aegir, belongs, bondById, bondNames, effects, equipped, eventLimits, position, traits,
   type Events, type Formation,
 } from './catalog';
-import { comparePreset, project, standing, survivalThreshold, type Combatant, type Simulation } from './engine';
+import { comparePreset, project, rankedBonds, selectBondSlot, standing, survivalThreshold, type Combatant, type Simulation } from './engine';
 import { editPiece, removePiece } from './formations';
 import { Avatar, Emblem, IconButton, Stepper, format, operatorName, type Apply, type OpenDialog } from './controls';
 import { BondChoices, Recruit } from './Operators';
@@ -83,7 +83,9 @@ function Sources({ state, sim, select, open }: Props) {
         onClick={() => global ? open(`${global.name} · 盟约`, <p>{global.formula}</p>) : select(source)}>
         <i style={{ width: `${value / set.rows[0].value * 100}%` }} />
         {global ? <Emblem id={source} /> : <Avatar id={source} />}
-        <span>{global ? global.name : operatorName(source)}<small>{owner && `${position(owner.c.p)} · `}{stages[phase]}</small></span>
+        <span>{global ? global.name : operatorName(source)}<small>
+          {!global && `${owner ? position(owner.c.p) : '整备区'} · `}{stages[phase]}
+        </small></span>
         <span>{note}</span><b>+{value}</b>
       </button>;
     })}
@@ -145,14 +147,28 @@ function Devour({ sim, state, bite, select }: Props) {
   </>;
 }
 
+function BondBar({ state, sim, apply, open, close, ranked }: Props & { ranked: string[] }) {
+  const [slots, setSlots] = useState(ranked);
+  const visible = selectBondSlot(slots, state.bond);
+  function pick(bond: string) {
+    if (bond === state.bond) { close(); return; }
+    setSlots(selectBondSlot(visible, bond));
+    apply({ ...state, bond });
+  }
+  return <div className="fc-bonds">
+    {visible.map(k => <button key={k} aria-pressed={state.bond === k} onClick={() => pick(k)}>
+      <Emblem id={k} /><span>{bondNames[k]}<small>{sim.counts[k]}{sim.sets[k].on ? ' 人' : ` / ${bondById.get(k)!.activeCount}`}</small></span>
+    </button>)}
+    <button aria-label="全部叠层盟约" onClick={() => open('叠层盟约', <BondChoices current={state.bond} sim={sim} choose={pick} />)}>
+      全部<ChevronDown size={13} /></button>
+  </div>;
+}
+
 export function Settlement(props: Props) {
   const { sim, state, apply, open, close, select } = props;
   const stack = state.tool === 'stacks', id = state.bond, bond = bondById.get(id)!, set = sim.sets[id];
   const ref = stack && comparePreset(state, id, set);
-  const options = bondIds.filter(key => key !== aegir);
-  const visible = [...new Set([id, ...options.filter(k => sim.sets[k].on || sim.sets[k].delta),
-    ...options.filter(k => sim.counts[k]), ...options])].slice(0, 4);
-  const pick = (bond: string) => { apply({ ...state, bond }); close(); };
+  const ranked = stack && rankedBonds(sim);
   const egir = effects.egirShip;
   return <section className="fc-results" aria-label={stack ? '叠层结算' : '吞噬结算'}>
     <div className="fc-bar"><h3>{stack ? '叠层结算' : '吞噬结算'}</h3>
@@ -163,13 +179,7 @@ export function Settlement(props: Props) {
           {set.on && <b>开战生命 +{format((egir.base_max_hp + egir.max_hp_per_stack * set.open) * 100)}%</b>}</span>}
     </div>
     {!!sim.pending.length && <p className="fc-warn">{sim.pending.map(operatorName).join('、')}：待适配机制未计入结果</p>}
-    {stack && <div className="fc-bonds">
-      {visible.map(k => <button key={k} aria-pressed={id === k} onClick={() => pick(k)}>
-        <Emblem id={k} /><span>{bondNames[k]}<small>{sim.counts[k]}{sim.sets[k].on ? ' 人' : ` / ${bondById.get(k)!.activeCount}`}</small></span>
-      </button>)}
-      <button aria-label="全部叠层盟约" onClick={() => open('叠层盟约', <BondChoices current={id} sim={sim} choose={pick} />)}>
-        全部<ChevronDown size={13} /></button>
-    </div>}
+    {ranked && <BondBar key={ranked.join(':')} {...props} ranked={ranked} />}
     <div className="fc-summary">
       <div className="fc-row">
         <div aria-live="polite">{stack ? <>

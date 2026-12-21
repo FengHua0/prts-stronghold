@@ -121,6 +121,7 @@ export function compileCatalog(activity, chars, patch, version = 'V3_1_1') {
   const items = recipes(v);
   const bonds = Object.values(v.bondInfoDict).filter(b => !b.noStack).map(b => ({
     bondId: b.bondId, name: b.name, activeCount: b.activeCount, core: b.identifier <= 10,
+    countsReserve: b.activeCondition === 'BOARD_AND_DECK',
     formula: plain(b.desc), recipe: items.get(b.bondId) ?? null,
   }));
   const labels = Object.fromEntries(Object.values(v.bondInfoDict).filter(b => b.noStack).map(b => [b.bondId, b.name]));

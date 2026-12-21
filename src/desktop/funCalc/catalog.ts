@@ -111,14 +111,17 @@ export function isPieceId(id: string) {
   return operators.has(charId) && (id === charId || copies.has(charId) && id === `${charId}:2`);
 }
 export const traits = (c: Piece) => unit(c.id).rules[c.elite].filter(r => r.kind !== 'pending');
+export const reserveTrigger = (r: Rule) => r.p.conditionkey !== 'character_target_inboard'
+  && (r.event === 'PREP_FIN' || r.event === 'REFRESH_SHOP' || r.event === 'GAIN');
 export const hasBond = (id: string, bond: string) => unit(id).bonds.includes(bond);
 export const belongs = (c: Piece, bond: string) => c.bonus === bond || hasBond(c.id, bond);
 export const equipped = (c: Piece) => c.bonus !== '';
 export const converted = (c: Piece) => equipped(c) && c.bonus !== orbOnly;
-export const inPool = (id: string, tool: Tool) => tool === 'aegir'
-  ? hasBond(id, aegir) : !hasBond(id, aegir) && unit(id).roles.length > 0;
-export function pool(tool: Tool, query = '', bond?: string, role?: string) {
-  return units.filter(u => inPool(u.charId, tool) && (!bond || u.bonds.includes(bond)) && (!role || u.roles.includes(role))
+// 非叠层干员也能在整备区凑人数、提供盟约或作为替补，不扩大战场干员池。
+export const inPool = (id: string, tool: Tool, hand = false) => tool === 'aegir'
+  ? hasBond(id, aegir) : !hasBond(id, aegir) && (hand || unit(id).roles.length > 0);
+export function pool(tool: Tool, query = '', bond?: string, role?: string, hand = false) {
+  return units.filter(u => inPool(u.charId, tool, hand) && (!bond || u.bonds.includes(bond)) && (!role || u.roles.includes(role))
     && matchesOperatorQuery(u.search, query, u.charId));
 }
 export const transferOptions = (tool: Tool, id: string) => bonds.filter(b => b.recipe
@@ -126,10 +129,12 @@ export const transferOptions = (tool: Tool, id: string) => bonds.filter(b => b.r
 
 export function classify(team: Piece[], reserve: Piece[] = []) {
   const harmony = team.some(c => belongs(c, 'maniShip'));
+  const owned = team.concat(reserve);
   return byBond(id => {
-    const members = id === 'investShip' ? team.concat(reserve) : team;
+    const bond = bondById.get(id)!;
+    const members = bond.countsReserve ? owned : team;
     const count = new Set(members.filter(c => belongs(c, id)).map(c => primary(c.id))).size;
-    return count && bondById.get(id)!.core && harmony ? count + 1 : count;
+    return count && bond.core && harmony ? count + 1 : count;
   });
 }
 export const active = (id: string, counts: Record<string, number>) => counts[id] >= bondById.get(id)!.activeCount;

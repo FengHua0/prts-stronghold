@@ -1,5 +1,5 @@
 import {
-  active, belongs, bondById, bondIds, byBond, classify, effects, equipped, position, traits, unit,
+  active, belongs, bondById, bondIds, byBond, classify, effects, equipped, position, reserveTrigger, traits, unit,
   type BattleParams, type Formation, type Piece, type Reference, type Rule,
 } from './catalog';
 import { frontPosition, target } from './formations';
@@ -14,6 +14,7 @@ export interface BondSet {
 }
 export const limit = (n: number) => Math.min(999, Math.max(0, Math.trunc(n)));
 const price = (c: Piece) => unit(c.id).price[c.elite];
+const restTraits = (c: Piece) => c.p < 0 ? traits(c).filter(reserveTrigger) : traits(c);
 const recipients = (c: Piece, ids?: string) => !ids || ids === 'SELF'
   ? bondIds.filter(id => belongs(c, id)) : ids.split(',').filter(id => bondById.has(id));
 const near = (a: Piece, b: Piece) =>
@@ -50,7 +51,7 @@ function restEffects({ state, team, hand, sets, counts, add, reference }: Contex
   function recruit(c: Piece, stage: Stage, label: string) {
     const times = sets.investShip.on
       ? effects.investShip.filter(p => p.layer <= current('investShip')).at(-1)!.count : 1;
-    for (let n = 0; n < times; n++) for (const r of traits(c)) if (r.event === 'GAIN') apply(c, r, stage, label);
+    for (let n = 0; n < times; n++) for (const r of restTraits(c)) if (r.event === 'GAIN') apply(c, r, stage, label);
   }
   function apply(c: Piece, { kind, p, event }: Rule, stage: Stage, label: string) {
     function send(who: Piece, ids: string | undefined, amount: number) {
@@ -116,9 +117,11 @@ function restEffects({ state, team, hand, sets, counts, add, reference }: Contex
   }
   for (const c of team) for (const r of traits(c)) if (r.event === 'PREP_START') apply(c, r, 'enter', '进入休整时');
   for (const c of owned) if (c.gained) recruit(c, 'rest', '本回合获得');
-  for (const c of owned) for (const r of traits(c)) {
-    if (c.p < 0 && r.p.conditionkey === 'character_target_inboard') continue;
+  // 主动刷新先于休整结束，不能让手牌顺序改变夏栎、星源看到的最高层盟约。
+  if (e.refresh) for (const c of owned) for (const r of restTraits(c)) {
     if (r.event === 'REFRESH_SHOP') apply(c, r, 'rest', '主动刷新');
+  }
+  for (const c of owned) for (const r of restTraits(c)) {
     if (r.event === 'PREP_FIN') {
       apply(c, r, 'rest', '休整结束时');
       if (reference?.target === c.id && reference.name === '苏苏洛') apply(c, r, 'rest', '强制休整');
@@ -166,7 +169,7 @@ function battleEffects({ state, team, hand, sets, counts, add, reference }: Cont
       const switched = x.switch_bond_id && [...hand].reverse().find(t => recipients(c, x.switch_bond_id).some(id => belongs(t, id)));
       if (x.switch_bond_id && !switched) continue;
       const event = x.garrison_event_key?.replace('gar_event_', '');
-      const label = rear ? '身后 · ' + unit(receiver.id).name : switched ? '替补上场'
+      const label = rear ? '身后 · ' + unit(receiver.id).name : switched ? '替补上场 · ' + unit(switched.id).name
         : x.check_ab_flag === 33 ? '恐惧' : labels[event!];
       const value = x.bond_add_as_tmp ? x.bond_add_count : Math.ceil(x.max_add_count_per_battle * rate / 100) + flat;
       const triggers = Math.ceil(value / (x.bond_add_count * copies));

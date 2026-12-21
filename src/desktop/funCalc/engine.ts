@@ -1,5 +1,5 @@
 import {
-  aegir, belongs, bondById, byBond, converted, effects, traits, unit,
+  aegir, belongs, bondById, bondIds, byBond, converted, effects, traits, unit,
   type Direction, type Formation, type Piece, type Reference,
 } from './catalog';
 import { frontPosition, target } from './formations';
@@ -100,6 +100,17 @@ export function simulate(state: Formation, reference?: Reference) {
 }
 export type Simulation = ReturnType<typeof simulate>;
 export const biteGrowth = (sim: Simulation) => sim.sets.egirShip.afterBite - sim.sets.egirShip.open;
+
+export function rankedBonds({ sets, counts }: Simulation) {
+  return bondIds.filter(id => id !== aegir).sort((a, b) =>
+    Number(sets[b].on) - Number(sets[a].on) || counts[b] - counts[a]
+    || Number(sets[b].delta > 0) - Number(sets[a].delta > 0)).slice(0, 4);
+}
+
+// 选中已展示的盟约不换位；从「全部」选入的盟约留在末槽，直到再次替换。
+export function selectBondSlot(slots: string[], id: string) {
+  return slots.includes(id) ? slots : [...slots.slice(0, -1), id];
+}
 
 export function project(state: Formation, bond = state.bond, sim = simulate(state), reference?: Reference) {
   const values = [sim.sets[bond].end];

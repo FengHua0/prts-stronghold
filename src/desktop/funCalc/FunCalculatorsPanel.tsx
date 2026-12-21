@@ -8,7 +8,7 @@ import type { FunToolProps } from '../funToolsRegistry';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/escapeStack';
 import {
   blank, bondNames, capacity, clearBoard, editPiece, maps, optimize, place, position, removePiece, reservePiece,
-  sample, scopeNote, simulate, stateAt, type Formation, type Piece, type Tool,
+  rosterMember, sample, scopeNote, simulate, stateAt, type Formation, type Piece, type Tool,
 } from './index';
 import { Battlefield, MapGallery } from './Battlefield';
 import { Avatar, Confirm, IconButton, PhaseButtons, Stepper, directions, format, names, operatorName, type OpenDialog } from './controls';
@@ -115,6 +115,7 @@ export default function FunCalculatorsPanel({ active }: FunToolProps) {
     reserve(id);
   }
   function deploy(id: string, p: number) {
+    if (tool === 'stacks' && !rosterMember(state, id)) { setNotice('非叠层干员仅可放在整备区'); return; }
     const piece = draft?.id === id ? draft : undefined;
     let next = place(state, id, p, piece?.bonus);
     if (next === state) {

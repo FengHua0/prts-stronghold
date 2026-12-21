@@ -117,13 +117,13 @@ function withTeam(s: Formation, team: Piece[]): Formation {
   return { ...s, team, layouts, seed: current };
 }
 
-export function rosterMember(s: Formation, id: string) {
-  return inPool(id, s.tool) || presetById.get(s.preset)!.slots.some(([key]) => key === id);
+export function rosterMember(s: Formation, id: string, hand = false) {
+  return inPool(id, s.tool, hand) || presetById.get(s.preset)!.slots.some(([key]) => key === id);
 }
 
-export function allowedMember(s: Formation, id: string, bonus: string) {
+export function allowedMember(s: Formation, id: string, bonus: string, hand = false) {
   if (!isPieceId(id)) return false;
-  if (!rosterMember(s, id) && !(s.tool === 'aegir' && bonus === aegir && primary(id) === id)) return false;
+  if (!rosterMember(s, id, hand) && !(s.tool === 'aegir' && bonus === aegir && primary(id) === id)) return false;
   return bonus === '' || bonus === orbOnly || transferOptions(s.tool, id).some(b => b.bondId === bonus);
 }
 
@@ -140,20 +140,21 @@ export function place(s: Formation, id: string, p: number, bonus = ''): Formatio
     return [c];
   });
   if (!existing) team.push({ ...piece, p });
+  const reserve = s.reserve.filter(c => c.id !== id);
   let bond = s.bond;
   if (s.tool === 'stacks') {
-    const counts = classify(team);
+    const counts = classify(team, reserve);
     const choices = bondIds.filter(key => key !== aegir && belongs(piece, key));
     const enabled = choices.find(key => active(key, counts));
     if (!counts[bond] || (!active(bond, counts) && enabled)) bond = enabled ?? choices[0] ?? bond;
   }
-  return withTeam({ ...s, bond, focus: id, reserve: s.reserve.filter(c => c.id !== id) }, team);
+  return withTeam({ ...s, bond, focus: id, reserve }, team);
 }
 
 export function editPiece(s: Formation, id: string, patch: Partial<Pick<Piece, 'd' | 'elite' | 'gained' | 'bonus' | 'lock'>>): Formation {
   const edit = (c: Piece) => {
     if (c.id !== id || (c.lock && patch.d !== undefined)) return c;
-    if (patch.bonus !== undefined && !allowedMember(s, id, patch.bonus)) return c;
+    if (patch.bonus !== undefined && !allowedMember(s, id, patch.bonus, c.p < 0)) return c;
     return { ...c, ...patch };
   };
   const team = s.team.map(edit);
@@ -169,7 +170,7 @@ export function removePiece(s: Formation, id: string): Formation {
 }
 
 export function reservePiece(s: Formation, id: string): Formation {
-  if (s.tool !== 'stacks' || s.reserve.length >= 9 || !allowedMember(s, id, '')
+  if (s.tool !== 'stacks' || s.reserve.length >= 9 || !allowedMember(s, id, '', true)
     || [...s.team, ...s.reserve].some(c => c.id === id)) return s;
   return { ...s, reserve: [...s.reserve, newPiece(id)] };
 }
