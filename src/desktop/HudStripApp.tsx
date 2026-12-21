@@ -32,7 +32,7 @@ import { buildDeckMatchKey, readPersistedWishlist, WISHLIST_STORAGE_PREFIX } fro
 import { seatDisplayText } from './BattleReportPanels';
 import { EnemyAvatar } from './BattleReportSpawns';
 import { CompactOperatorBadge } from './BattleReportTelemetry';
-import { buildRibbonSummary, buildStaticCompGuideTacticalBrief, fittingRibbonCovenants, transferRecipientLabel } from './compGuideTacticalBrief';
+import { buildRibbonSummary, buildStaticCompGuideTacticalBrief, fittingRibbonCovenants, MAX_RIBBON_COVENANTS, transferRecipientLabel } from './compGuideTacticalBrief';
 import { EquipIcon } from './EquipIcon';
 import { workshopLineupToMetaCompGuide, type WorkshopLineup } from './lineupWorkshopModel';
 import { loadSavedWorkshopLineups, SAVED_WORKSHOP_LINEUPS_KEY } from './lineupWorkshopStorage';
@@ -718,7 +718,7 @@ function HudRibbonSummary({ comp, banned }: { comp: MetaCompGuide; banned: reado
   const { strategist, avatar, covenants, title } = useMemo(() => buildRibbonSummary(comp, banned), [comp, banned]);
   const rowRef = useRef<HTMLSpanElement>(null);
   const moreRef = useRef<HTMLSpanElement>(null);
-  const [visible, setVisible] = useState(covenants.length);
+  const [visible, setVisible] = useState(() => Math.min(covenants.length, MAX_RIBBON_COVENANTS));
   useLayoutEffect(() => {
     if (!covenants.length) return;
     const row = rowRef.current!;

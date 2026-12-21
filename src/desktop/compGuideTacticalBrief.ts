@@ -18,11 +18,17 @@ export function parseHeaderCovenant(raw: string, bannedCovenants: readonly strin
   return { count, name, qual, isCore, isRequired, hit, title: hit ? `${raw}（本局已禁选）` : raw };
 }
 
+export const MAX_RIBBON_COVENANTS = 3;
+
 export function buildRibbonSummary(comp: MetaCompGuide, bannedCovenants: readonly string[]) {
   const strategist = comp.strategist.trim();
   const entries = strategiesFor(strategist);
   const covenants = comp.covenants.map(raw => parseHeaderCovenant(raw, bannedCovenants))
-    .sort((a, b) => Number(b.isRequired) - Number(a.isRequired));
+    .sort((a, b) => (
+      Number(b.isRequired) - Number(a.isRequired)
+      || Number(b.isCore) - Number(a.isCore)
+      || (Number(b.count) || 0) - (Number(a.count) || 0)
+    ));
   return {
     strategist: entries.length ? entries.map(s => s.name).join(' / ') : strategist,
     avatar: entries[0]?.image,
@@ -31,16 +37,24 @@ export function buildRibbonSummary(comp: MetaCompGuide, bannedCovenants: readonl
   };
 }
 
-export function fittingRibbonCovenants(widths: readonly number[], available: number, gap: number, moreWidth: number) {
+export function fittingRibbonCovenants(
+  widths: readonly number[],
+  available: number,
+  gap: number,
+  moreWidth: number,
+  maxVisible = MAX_RIBBON_COVENANTS,
+) {
+  const limit = Math.min(widths.length, Math.max(0, maxVisible));
+  const mustShowMore = widths.length > limit;
   let used = 0;
   let visible = 0;
-  for (const [index, width] of widths.entries()) {
-    used += (index ? gap : 0) + width;
+  for (let index = 0; index < limit; index++) {
+    used += (index ? gap : 0) + widths[index];
     if (used > available) return visible;
     if (used + gap + moreWidth <= available) visible++;
   }
-  // 全部放得下时不为 +N 留空。
-  return widths.length;
+  // 全部放得下且未触发数量上限时，不为 +N 留空。
+  return mustShowMore ? visible : limit;
 }
 
 export interface GuideStageCovenantChip {

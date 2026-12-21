@@ -75,17 +75,41 @@ test('HUD 折叠条允许只选策略家、只填盟约及空阵容，不臆造�
   assert.equal(bonds.avatar, undefined);
   assert.equal(bonds.strategist, '');
   assert.deepEqual(bonds.covenants.map(c => [c.name, c.count, c.isRequired]), [
-    ['迅捷', '', true], ['炎', '3', true], ['精准', '', false],
+    ['炎', '3', true], ['迅捷', '', true], ['精准', '', false],
   ]);
 });
 
-test('HUD 折叠条按完整徽章宽度收纳，刚好容纳全部时不预留 +N', () => {
-  const widths = [73.5, 62, 36, 36];
-  assert.equal(fittingRibbonCovenants(widths, 213.5, 2, 22), 4);
-  assert.equal(fittingRibbonCovenants(widths, 213, 2, 22), 3);
-  assert.equal(fittingRibbonCovenants(widths, 161.5, 2, 22), 2);
-  assert.equal(fittingRibbonCovenants(widths, 161, 2, 22), 1);
-  assert.equal(fittingRibbonCovenants(widths, 76, 2, 22), 0);
+test('HUD 折叠条按优先级（刚需 > 核心 > 人数 > 原序）排序，且多刚需上限折成 +N', () => {
+  const empty = workshopLineupToMetaCompGuide(createDefaultWorkshopLineup());
+  const manyRequired = buildRibbonSummary({
+    ...empty,
+    strategist: '铃兰',
+    covenants: ['2迅捷（刚需）', '3精准（刚需）', '6维多利亚（刚需）', '2灵巧（刚需）', '2聚合'],
+  }, []);
+  assert.deepEqual(manyRequired.covenants.map(c => `${c.count}${c.name}`), [
+    '6维多利亚', '3精准', '2迅捷', '2灵巧', '2聚合',
+  ]);
+
+  // 4 枚刚需盟约：即使空间极宽也最多显示前 3 枚，余下折成 +N；窄宽下自动降到 2 枚 + +N
+  const reqWidths = [74, 62, 62, 62];
+  assert.equal(fittingRibbonCovenants(reqWidths, 400, 2, 22), 3);
+  assert.equal(fittingRibbonCovenants(reqWidths, 225, 2, 22), 2);
+  assert.equal(fittingRibbonCovenants(reqWidths, 162, 2, 22), 2);
+  assert.equal(fittingRibbonCovenants(reqWidths, 161, 2, 22), 1);
+
+  // 仅 3 枚时刚好全部放得下不预留 +N；放不下则退回 2 枚 + +1
+  const threeWidths = [74, 62, 62];
+  assert.equal(fittingRibbonCovenants(threeWidths, 202, 2, 22), 3);
+  assert.equal(fittingRibbonCovenants(threeWidths, 201, 2, 22), 2);
+
+  // 4 枚常规混合（2 刚需 + 2 非刚需）：上限 3 枚 + +1，极窄退至 0 枚 + +4
+  const mixedWidths = [73.5, 62, 36, 36];
+  assert.equal(fittingRibbonCovenants(mixedWidths, 300, 2, 22), 3);
+  assert.equal(fittingRibbonCovenants(mixedWidths, 199.5, 2, 22), 3);
+  assert.equal(fittingRibbonCovenants(mixedWidths, 199, 2, 22), 2);
+  assert.equal(fittingRibbonCovenants(mixedWidths, 161.5, 2, 22), 2);
+  assert.equal(fittingRibbonCovenants(mixedWidths, 161, 2, 22), 1);
+  assert.equal(fittingRibbonCovenants(mixedWidths, 76, 2, 22), 0);
 });
 
 test('中期合并目标盟约，保留完整配装说明，按核心优先列出换人', () => {
