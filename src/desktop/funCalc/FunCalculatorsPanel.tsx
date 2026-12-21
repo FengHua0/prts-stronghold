@@ -127,7 +127,7 @@ export default function FunCalculatorsPanel({ active }: FunToolProps) {
   function click(p: number) {
     const other = state.team.find(c => c.p === p);
     if (other) { select(other.id); return; }
-    if (selected && !selected.lock) { deploy(selected.id, p); return; }
+    if (selected && selected.p < 0 && !selected.lock) { deploy(selected.id, p); return; }
     if (state.team.length === cap) { setNotice(`已达到 ${cap} 人上限`); return; }
     open(`${position(p)} · 选择干员`, <Recruit state={state} pick={id => deploy(id, p)} />, true);
   }

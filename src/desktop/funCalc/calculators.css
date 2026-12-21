@@ -147,10 +147,11 @@ html[data-font-scale="xl"] .fc-workspace { --fc-size: 16.5px; }
 .fc-token { position: absolute; height: 86%; aspect-ratio: 1; max-width: 82%; border: 2px solid var(--bg-canvas); background: var(--bg-canvas); }
 .fc-token.fc-elite { border-color: var(--accent-endfield); box-shadow: 0 0 0 1px var(--bg-canvas); }
 .fc-token .fc-avatar { width: 100%; height: 100%; }
-.fc-token > :is(svg, b, .fc-equipped) { position: absolute; display: grid; place-items: center; background: var(--bg-canvas); }
+.fc-token > :where(svg, b, .fc-equipped) { position: absolute; display: grid; place-items: center; }
+.fc-token > :is(svg, .fc-equipped) { background: var(--bg-canvas); }
 .fc-token .fc-arrow { bottom: 0; right: 0; width: 40%; height: 40%; color: var(--text-primary); }
 .fc-rank { left: 0; top: 0; width: 35%; height: 35%; color: var(--accent-endfield); }
-.fc-token b { top: 0; right: 0; width: 36%; font-size: 11px; background: var(--fc-accent); color: var(--fc-ink); }
+.fc-token > b { top: 0; right: 0; width: max(14px, 36%); aspect-ratio: 1; font-size: 11px; line-height: 1; background: var(--fc-accent); color: var(--fc-ink); }
 .fc-equipped { left: 0; bottom: 0; width: 36%; height: 36%; overflow: hidden; }
 .fc-equipped .fc-emblem { width: 100%; height: 100%; }
 .fc-mini .fc-token { border-width: 1px; }
