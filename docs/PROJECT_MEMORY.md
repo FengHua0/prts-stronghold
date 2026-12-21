@@ -172,6 +172,7 @@
 - `electron/hot-update.cjs` 和 `HotUpdateManager.java` 对本地槽校验底壳版本与 `builtinBuildId`。线上按产品、平台、通道和底壳版本选包。R1–R4 及两套 APK 证书同为 3.3.2，不能靠版本码、签名或批次名分流。旧桥无方法时隐藏对应入口，原生契约不兼容时升级底壳。UI 回退不会撤销独立的 `activeData`，数据纠错要单独验证。
 - 首次增量用实际内置文件相对路径。APK 的四份业务词表在 `assets/` 根层，网页构建目录里在 `catalog/`。直接拿网页目录做首次增量基线会误判可复用，复原失败后又下载整个界面包。用 APK 实际同路径文件或已验的基线 ZIP，桌面用 ASAR 中的 `dist/`。每次都保留可独立安装的完整界面包，七类默认排除资源从底壳起累计补齐。
 - 每次正式升级都从真实对外下载包核对应用 ID、版本码、签名证书与轮换记录。同版本的公司包、公开包可能异签。不得仅凭历史文档、本地同名文件或签名配置判断覆盖安装。安卓应用签名与热更签名是两套独立信任关系。
+- `android/src/com/prts/stronghold/mobile/` 严禁显式编写同包 `import com.prts.stronghold.mobile.*`（`scripts/build-android.ps1` 构建 Lite 时仅改写首行 `package` 声明，显式同包 `import` 会直接导致 Lite 编译失败，`69e41b0`）。
 
 ## M6 · 长会话与大媒体防卡死（24 MiB 内联红线）
 
