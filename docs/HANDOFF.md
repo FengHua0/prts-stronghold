@@ -90,8 +90,8 @@ npm run build
 
 ## 4. 当前状态快照（七线分区看板 · 滚动覆写）
 
-- **最后更新**　2026-12-21。四端 `3.3.2` 本地候选 R4 已生成，见 [B13-9 开发与验证边界](WORK_PLAN.md#b13-332-r4)。产物在打包机 `release/v3.3.2-R4/`，R3 等旧批次保留。未推热更、发布正式版或改渠道。
-- **3.3.2 升级核对**　Windows 为原有正式配置的便携包，沿用管理员启动，未签 Authenticode。Android Full 版本码 37 → 38、Lite 16 → 17，包名、签名与同产品 R3 及公司 3.3.0 一致，权限清单未变。复建时明确传 `-Version 3.3.2`，使用公司签名并校验旧版身份。R3 与 R4 同名，按包校验值及内置构建标识区分。
+- **最新接续**　2026-12-21。公司开工先读 [3.3.2 R4 四端接续与验收回执](CLIENT_332_R4_HANDOFF.md) 和 [B13-10](WORK_PLAN.md#b13-332-transfer)。运行代码基线 `dc747eb`。四端、两套 APK 及四份增量基线只随本地交接包携带。源码、检查脚本与记忆随 `origin/main` 同步。本次未推热更、打标或对外发布。
+- **请按签名来源选包**　公开 3.2.5 使用交接包 `01-公开渠道候选四端`，安卓版本码 22 → 38、1 → 17，实包已核对同签。公司 3.3.0 / 内部 R3 用 `02-公司签名安卓`，两组安卓证书互不兼容。Windows 共用 01 中两份未签 Authenticode 的便携包。旧 `v3.3.2-R4` 合集含公司签名，勿作为公开版直接上架。R3 与 R4 同号，按 SHA-256 和内置构建标识区分。
 - **上一轮基线**　以下 3.3.1 和 3.3.0 记录保留供对照。3.3.1 为隔离配置的 Windows Full 测试包。
 - **本地试包**　家机 `release/v3.3.1-test/PRTS卫戍终端-v3.3.1-Win64-Test.exe`（144,418,877 字节，SHA-256 前缀 `cda1bfe068ecde48`）及源码备份均不入 Git。独立测试配置需重新选阵和开启描框。公司复建需 MSVC x64 与含 C++/WinRT 的 Windows SDK，检查进程锁后运行 `pwsh -File scripts/build-windows-worker.ps1 -Product stronghold` 和 `pwsh -File scripts/build-windows.ps1 -Product stronghold -Version 3.3.1 -TestBuild`。全仓测试、类型检查、Worker、合成窗口捕获与 OCR 输入、最终包逐文件校验通过，官服、MuMu、雷电、OBS 与实局待验。
 - **公司优先复测**　官服单开 → 加 MuMu → 加 MAA → 单独切换看门狗，再逆序退出。固定前台和校准，悬浮窗移到顶中，在己方备战有目标时对照主窗 `Ctrl+Shift+F9` 数据增量、描框目标窗口、悬浮窗回合和两组框。玩家同时退出 MAA 与 MuMu 后只确认左标出现，未定位到具体程序，未确认商店恢复。
@@ -108,20 +108,20 @@ npm run build
     - Full Android：`PRTS卫戍终端-v3.3.0-Android.apk`（`vc=34`，`48,398,742 B`，SHA-256 `8734e4af...94d1adc`，证书 `d891d4a7...`）
     - Lite Android：`PRTS卫戍终端[Lite]-v3.3.0-Android.apk`（`vc=13`，`31,393,087 B`，SHA-256 `637deca9...4119af`，证书 `f91a34e9...`）
 - **七线实时态（01~07 + 08/09，全部空闲无运行中任务）**：
-  - **① `01｜总控 & 四端客户端`**　四端候选 R4（`dc747eb`）继承 R3，修复备战移位引起的盟约漏项，补安卓收球保留开关、两端分组微调和桌面首击放行。保留单窗口、遮挡和识别算法。历史大盟约筛选和 Windows Full 歌单随机轮换随包保留。公司下一步按 [B13-9](WORK_PLAN.md#b13-332-r4) 补真机验收，回合资金按用户要求暂缓，等公司接续。
+  - **① `01｜总控 & 四端客户端`**　四端候选 R4（`dc747eb`）继承 R3，修复备战移位引起的盟约漏项，补安卓收球保留开关、两端分组微调和桌面首击放行。保留单窗口、遮挡和识别算法。历史大盟约筛选和 Windows Full 歌单随机轮换随包保留。公司开工先跑 `npm run check:overlay`，按 [B13-10](WORK_PLAN.md#b13-332-transfer) 补真机验收，回合资金按用户要求暂缓，等公司接续。
   - **② `02｜网页广场 & 云端服务`**：EdgeOne WebSocket (`wss://api.prts325.top/v1/companion/ws`) 已切通；待 `05` 部署 `37ab10c`（`prts-stronghold-api` 延长热更清单边缘缓存 + 游客评论隔离缓存键）。
   - **③ `03｜阵容采编 & 图鉴运营`**：V3_1_1 全库 95 套官方阵容精修直推 D1 完毕，跨线收口已入 `4417e0b`，空闲待命。
   - **④ `04｜用户工单 & 社区反馈`**：工单 `tk-7d60f01b3ee3` 与 GH Issue `#2` 代码已入 `v3.3.0`，待 `05` 正式发版联动结单；空闲待命。
-  - **⑤ `05｜发布总闸 & 集中推送`（未获拍板严禁推送）**：现网公开版仍锁 `v3.2.5`（PC `3.2.5-p4` / Android `3.2.5-p5`）；待推池含：① `37ab10c`（`prts-stronghold-api` 部署）；② `v3.3.0` 正式大版本（基线 `69e41b0`，含 GitHub Release、Mirror酱自动分发、夸克网盘、`README.md`/`.github/readme/`、`plaza` 同步及工单结单）。
-    - **3.3.2 R4 · 涉原生底壳，仅本地验收**　四端一起验收，见 [B13-9](WORK_PLAN.md#b13-332-r4)。Windows Worker、Android 解码和实景微调随安装包交付。回合资金未纳入，未变更公开端或 Mirror 酱。下列历史待推单保留。
+  - **⑤ `05｜发布总闸 & 集中推送`**　尚未放行。复核时公开底壳 `v3.2.5`，PC `3.2.5-p4`、Android `3.2.5-p5`。本轮候选为 3.3.2 R4。保留 `37ab10c` 的 Worker 部署和原 3.3.0 的渠道、文档、工单待办，后者按最终选定版本核对，勿据旧清单另发 3.3.0。
+    - **3.3.2 R4 · 涉原生底壳**　按 [公司接续回执](CLIENT_332_R4_HANDOFF.md) 核对正式附件、覆盖来源和实机结果。Windows Worker、Android 解码和原生校准随整包交付。回合资金暂缓。下列 R2、R3 为历史复检记录。
     - **复检更新 · 涉原生底壳，仅本地验收**　四端 3.3.2 R3 接续 R2，见 [B13-8](WORK_PLAN.md#b13-332-r3)。游戏白名单、授权恢复、热更状态回退、窗口识别和采集通道报告需整包验证。Windows 未签 Authenticode。R3 尚未对外发布。
     - **新增待推单 · 涉原生底壳，仅本地验收**　四端 3.3.2 R2，详见 [B13-7](WORK_PLAN.md#b13-332-r2)。歌单、历史筛选和预告显示为前端改动。真实系统关闭、独立定位、稀疏识别及构建标识由新原生层提供。按四端整包验收，真机验收和 05 批准后再确定外发版本、说明及渠道。保留原有待推池。
   - **⑥ `06｜需求预演 & 产品想法`**：无未完预演，空闲待命。
   - **⑦ `07｜宣发视频 & 物料制作`**：`v3.3.0` 系列及救急番外 `EP03.5`（描框校准与防闪急救，43.88s 60fps）四件套已成片落盘 `release/v3.3.0-promo-series/ep03.5/`，空闲待命。
-- **后续 Mirror酱 与 `v3.3.0` 发布操作卡（待 `05` 拍板）**
-  1. **底壳文件跨机衔接**　公司机 `release/v3.3.0/` 四个安装包不在 Git 内，保留作原始基线。若后续变更原生层，按最终验收提交重打对应安装包、验签和核对哈希。重打 Android 需原签名密钥，证书前缀见上方清单。
-  2. **Mirror酱 自动分发链路已就绪（`rid: prts-stronghold`）**：`.github/workflows/mirrorchyan_release.yml` 与 `mirrorchyan_release_note.yml` 及 Actions Secret `MirrorChyanUploadToken` 均已在线生效。正式在 `05` 拍板发 GitHub Release `v3.3.0` 时，按与 `v3.2.5` 一致的 **ASCII 附件名**上传四包 + `.sha256`（注意均**不带 `v` 前缀**以匹配 workflow glob）：
-     - `PRTS-Stronghold-Full-3.3.0-Win64.exe` / `PRTS-Stronghold-Lite-3.3.0-Win64.exe`
-     - `PRTS-Stronghold-3.3.0-Android.apk` / `PRTS-Stronghold-Lite-3.3.0-Android.apk`
-     Release 正文末尾附引导行：`[已有 Mirror酱 CDK？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_github_release)`；发布后自动触发 Mirror酱上传与日志同步（亦可用 `gh workflow run mirrorchyan_release.yml -f tag=v3.3.0` 补跑），再核对 `https://mirrorchyan.com/zh/dashboard` 与客户端实测检查更新。
-  3. **上线前最后动作**：实机复验 PC 官服（90% 商店/校准锁/黑边）与 Android 真机（挖孔对称/收球保左框/避让/脱敏分享）→ 在 `05` 拍板部署 `37ab10c`、发 `v3.3.0` Release + Mirror酱 + 夸克网盘 + 同步 `README.md`/`.github/readme/` 与广场下载页 + 结单；运维提醒：EdgeOne `2027-01-03` 前续费、`2027-01-30` 转国内办 ICP 备案，`self-retrospective` 下次瘦身 `iteration_count = 12`。
+- **公司端 05 发布操作卡（待实机复验与用户放行）**
+  1. **整包基线**　先校验外层 ZIP 与包内清单。按下载渠道保存实际旧包，确认 Android 证书、版本码、应用 ID 和发布包载荷。公司 3.3.0 可作同签对照，不能代表 GitHub 正式 3.2.5。不要上传整个交接包或公司签名测试目录。
+  2. **Mirror 酱**　两份工作流匹配下列四个英文文件名。仅在 `05` 获批后从 `01-公开渠道候选四端` 选择四包和对应 `.sha256`。正式发布时复核触发条件、目标提交、实际附件名、哈希与上传结果。
+     - `PRTS-Stronghold-Full-3.3.2-Win64.exe` / `PRTS-Stronghold-Lite-3.3.2-Win64.exe`
+     - `PRTS-Stronghold-3.3.2-Android.apk` / `PRTS-Stronghold-Lite-3.3.2-Android.apk`
+     Release 正文末尾附引导行：`[已有 Mirror酱 CDK？前往 Mirror酱 高速下载](https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_github_release)`；发布后自动触发 Mirror酱上传与日志同步（亦可用 `gh workflow run mirrorchyan_release.yml -f tag=v3.3.2` 补跑），再核对 `https://mirrorchyan.com/zh/dashboard` 与客户端实测检查更新。
+  3. **按放行范围执行**　分开核准客户端、Worker 与运营变更。正式发布或变更渠道时同步 GitHub、Mirror 酱、网盘、`README.md`、`.github/readme/` 与广场下载页。复核四端实际下载、更新提示与回退路径后再联动结单。历史运维提醒仍需复查 EdgeOne 续费与备案时间。
