@@ -92,6 +92,7 @@ final class BattleCaptureState {
         final int covered;   // 本人漏怪中被队友兜住数
         final int escaped;   // 本人漏怪中最终未兜住逃跑数
         final List<BondStatus> bonds;
+        final boolean bondsPending;
         final String strategist; // 策略家短名（去技能后缀，对齐 PC 伴生条）
         final int deployedCount;
         final int goldenCount;
@@ -102,6 +103,9 @@ final class BattleCaptureState {
             this(seat, name, isSelf, hp, shopLevel, leaked, assisted, covered, escaped, bonds, strategist, deployedCount, goldenCount, true, true, true);
         }
         SeatLeakRow(int seat, String name, boolean isSelf, int hp, int shopLevel, int leaked, int assisted, int covered, int escaped, List<BondStatus> bonds, String strategist, int deployedCount, int goldenCount, boolean leakKnown, boolean assistKnown, boolean escapeKnown) {
+            this(seat, name, isSelf, hp, shopLevel, leaked, assisted, covered, escaped, bonds, strategist, deployedCount, goldenCount, leakKnown, assistKnown, escapeKnown, false);
+        }
+        SeatLeakRow(int seat, String name, boolean isSelf, int hp, int shopLevel, int leaked, int assisted, int covered, int escaped, List<BondStatus> bonds, String strategist, int deployedCount, int goldenCount, boolean leakKnown, boolean assistKnown, boolean escapeKnown, boolean bondsPending) {
             this.leakKnown = leakKnown;
             this.assistKnown = assistKnown;
             this.escapeKnown = escapeKnown;
@@ -118,6 +122,7 @@ final class BattleCaptureState {
             this.covered = covered;
             this.escaped = escaped;
             this.bonds = bonds != null ? bonds : Collections.<BondStatus>emptyList();
+            this.bondsPending = bondsPending;
             this.strategist = strategist != null ? strategist : "";
             this.deployedCount = Math.max(0, deployedCount);
             this.goldenCount = Math.max(0, goldenCount);
@@ -1021,8 +1026,9 @@ final class BattleCaptureState {
         for (int[] u : ev.stackUpdates) {
             if (!acceptStackTotal(seat, u[1], u[0], u[2], u[3], ev.sourceInstId + ":" + ev.reqSeq)) continue;
             StackCurve c = stackPeak(seat, currentRound, StrongholdWireDecoder.bondId(u[1]), u[0], u[3]);
-            changed |= updateLiveBond(seat, u[1], u[0], u[3]);
+            // The existing historical estimate is not proof of ownership for a live update.
             if (c == null || owner == null) continue;
+            changed |= updateLiveBond(seat, u[1], u[0], u[3]);
             boolean equip = owner[2] == 1;
             String id = equip ? StrongholdEnemyCatalog.trapIdForIdent(owner[1]) : StrongholdEnemyCatalog.charIdForIdent(owner[1]);
             if (id.isEmpty()) continue;
@@ -2484,32 +2490,45 @@ final class BattleCaptureState {
         for (int s = 1; s <= 4; s++) {
             List<StrongholdWireDecoder.WireBond> wireBonds = ev.wireBondsBySeat.get(s);
             if (wireBonds != null) {
-                if (ev.round > 0 && ev.round < bondRoundBySeat[s]) continue;
-                if ("board_position".equals(ev.kind) && wireBonds.isEmpty() && ev.rawBonds.isEmpty()
-                        && bondRoundBySeat[s] == (ev.round > 0 ? ev.round : currentRound)) {
+                // In a scene, a preparation can refer to a different round
+                // from the scene header. The last observation supplies this list.
+                int round = ev.round > 0 ? ev.round : currentRound;
+                for (StrongholdWireDecoder.BondObservation obs : ev.bondObservations) {
+                    if (obs.seat == s && obs.round > 0) round = obs.round;
+                }
+                if (round < bondRoundBySeat[s]) continue;
+                boolean sameRound = round > 0 && round == bondRoundBySeat[s];
+                if (sameRound && ev.messageId == 306 && confirmedPhaseRound == round
+                        && ("self".equals(phase) || "assist".equals(phase) || "boss".equals(phase)
+                            || "settle".equals(phase) || "end".equals(phase))) continue;
+                Map<String, BondStatus> merged = new LinkedHashMap<>();
+                if (sameRound && "board_position".equals(ev.kind)) {
                     Map<Integer, Integer> board = ev.positions.getOrDefault(s, Collections.emptyMap());
                     boolean packed = StrongholdWireDecoder.hasPackedBoardPositions(board);
-                    if (board.values().stream().anyMatch(p -> StrongholdWireDecoder.isDeployedPosition(p, packed))) continue;
+                    if (board.values().stream().anyMatch(p -> StrongholdWireDecoder.isDeployedPosition(p, packed))) {
+                        if (wireBonds.isEmpty()) continue;
+                        // 328 only reports changed IDs, including explicit removals.
+                        for (BondStatus b : activeBondsBySeat.get(s)) merged.put(b.bondId, b);
+                    }
                 }
-                Map<String, BondStatus> merged = new LinkedHashMap<>();
                 for (StrongholdWireDecoder.WireBond wb : wireBonds) {
                     if (wb == null) continue;
                     String cn = StrongholdEnemyCatalog.covenantName(wb.bondId);
                     if (cn == null || cn.isEmpty()) continue;
                     int displayCount = wb.stacks > 0 ? wb.stacks : wb.opCount;
                     if (displayCount <= 0 && !wb.active) {
-                        merged.remove(cn);
+                        merged.remove(wb.bondId);
                         continue;
                     }
                     // 后到更正须整条替换，人数、层数和激活态不能分别取最大值。
-                    merged.put(cn, new BondStatus(wb.bondId, cn, displayCount, wb.opCount,
+                    merged.put(wb.bondId, new BondStatus(wb.bondId, cn, displayCount, wb.opCount,
                         wb.baseStacks, wb.tempStacks, wb.stacks, StrongholdEnemyCatalog.covenantThreshold(cn), wb.active));
                 }
                 List<BondStatus> list = new ArrayList<>(merged.values());
                 Collections.sort(list, BOND_ORDER);
-                bondRoundBySeat[s] = ev.round > 0 ? ev.round : currentRound;
+                bondRoundBySeat[s] = round;
                 List<BondStatus> prevList = activeBondsBySeat.put(s, list);
-                if (!bondListsEqual(prevList, list)) changed = true;
+                if (!sameRound || !bondListsEqual(prevList, list)) changed = true;
                 continue;
             }
             // A shop-only delta is not an authoritative empty board. Do not replace
@@ -2891,8 +2910,10 @@ final class BattleCaptureState {
             sumEsc += escaped[s];
             String stratShort = shortStrategistName(resolveStrategistName(skillIdBySeat.getOrDefault(s, "")));
             int[] unitCounts = countSeatBoardUnits(s);
-            rows.add(new SeatLeakRow(s, seatLabel(s), s == effectiveSelf, seatHp(s), seatShopLevel(s), leaked[s], assisted[s], covered[s], escaped[s], getLiveSeatBonds(s), stratShort,
-                unitCounts[0], unitCounts[1], leakKnown[s], assistKnown[s], escapeKnown[s]));
+            List<BondStatus> bonds = getLiveSeatBonds(s);
+            boolean pending = !bonds.isEmpty() && bondRoundBySeat[s] > 0 && bondRoundBySeat[s] < currentRound;
+            rows.add(new SeatLeakRow(s, seatLabel(s), s == effectiveSelf, seatHp(s), seatShopLevel(s), leaked[s], assisted[s], covered[s], escaped[s], bonds, stratShort,
+                unitCounts[0], unitCounts[1], leakKnown[s], assistKnown[s], escapeKnown[s], pending));
         }
         List<EnemyCount> enemies = new ArrayList<>();
         for (Map.Entry<String, Integer> e : enemyCounts.entrySet()) {

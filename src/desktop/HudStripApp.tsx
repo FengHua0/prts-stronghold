@@ -4057,7 +4057,7 @@ export default function HudStripApp({
                     </button>
                   )}
                   {!isOverlaySafeGpu && <>
-                    <FrameSessionControls state={gameOverlayState} onState={setGameOverlayState} compact />
+                    <FrameSessionControls state={gameOverlayState} onState={setGameOverlayState} target={calTarget} compact />
                     <button
                       type="button"
                       className="d-hud-v2-tool-btn"
@@ -4172,13 +4172,13 @@ export default function HudStripApp({
                           const clamp = leftFrame ? scale ? clampCompanionScalePercent : clampCompanionOffset
                             : scale ? clampShopScalePercent : clampShopOffset;
                           const step = (direction: number) => {
-                            const next = clamp(current + direction * (scale ? 1 : 2));
-                            const action = direction < 0 ? scale ? '缩小1%' : axis === 'x' ? '左移2' : '上移2'
-                              : scale ? '放大1%' : axis === 'x' ? '右移2' : '下移2';
+                            const next = clamp(current + direction);
+                            const action = direction < 0 ? scale ? '缩小1%' : axis === 'x' ? '左移1' : '上移1'
+                              : scale ? '放大1%' : axis === 'x' ? '右移1' : '下移1';
                             return <button type="button" className="d-hud-v2-cal-step" disabled={frameEdit.disabled || current === next}
                               aria-label={(leftFrame ? '左框' : '商店框') + action}
                               onClick={() => patchHudCompanionPrefs({ [key]: next })}>
-                              {direction < 0 ? '−' : '+'}{scale ? '' : '2'}
+                              {direction < 0 ? '−' : '+'}{scale ? '' : '1'}
                             </button>;
                           };
                           return <div className="d-hud-v2-cal-step-group" key={axis}>

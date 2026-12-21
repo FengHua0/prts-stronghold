@@ -15,12 +15,10 @@
   transform: translateX(-50%);
   width: min(calc(100% - 12px), 520px);
   box-sizing: border-box;
-  max-height: 55vh;
-  overflow: auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
+  max-height: min(calc(100% - 12px), max(58vh, 252px));
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  user-select: none;
   gap: 4px;
   padding: 5px;
   z-index: 1;
@@ -32,7 +30,45 @@
   background: var(--go-comp-glass);
   border-radius: 2px;
 }
+.go-pick-tools[data-side=true] {
+  left: auto;
+  right: 6px;
+  transform: none;
+}
+.go-pick-editor {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.go-pick-tools .go-pick-head,
+.go-pick-tools .go-pick-commit {
+  justify-content: flex-start;
+}
+.go-pick-head span { flex: 1; text-align: center; }
+.go-pick-commit {
+  grid-row: 3;
+  padding-top: 4px;
+  border-top: 1px solid var(--go-comp-line);
+}
+.go-pick-commit span { margin-left: auto; color: var(--go-comp-text-sec); }
+.go-pick-tools .go-pick-steps { justify-content: flex-start; }
+.go-pick-steps button { touch-action: none; }
+.go-pick-steps button:not([aria-pressed]) {
+  font-size: 17px;
+  line-height: 1;
+  min-width: 42px;
+  padding: 5px 8px;
+}
+.go-pick-steps span:first-child { padding: 0 5px; }
+.go-pick-value, .go-pick-step-size { flex: 1 1 auto; text-align: center; }
+.go-pick-step-size { color: var(--go-comp-text-sec); font-size: 12px; }
+.go-pick-scale { width: 54px; text-align: center; }
+.go-pick-value, .go-pick-scale { font-variant-numeric: tabular-nums; }
 .go-pick-tools button:disabled { opacity: .5; cursor: default; }
+.go-pick-box[data-active=false] { opacity: .4; border-style: dashed; }
+.go-pick-status:empty { display: none; }
 .go-pick-actions button { white-space: nowrap; min-height: 34px; min-width: 54px; }
 .go-pick-box { text-shadow: 0 1px 2px var(--go-comp-glass); font-weight: 700; }
 @media (max-width: 460px) {
@@ -47,8 +83,14 @@
   flex-wrap: wrap;
   gap: 4px;
 }
+.go-pick-guide {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
 .go-pick-status {
-  flex: 1 0 100%;
   text-align: center;
   font-weight: 700;
   color: var(--go-comp-text);
@@ -60,6 +102,7 @@
 }
 .go-pick-tools button {
   cursor: pointer;
+  touch-action: none;
   background: var(--go-comp-glass);
   color: var(--go-comp-text);
   border: 1px solid var(--go-comp-muted);
@@ -89,6 +132,27 @@
 .go-pick-box { border: 2px solid; outline: 1px solid var(--go-comp-glass); }
 @media (max-width: 460px), (max-height: 460px) {
   .go-pick-tools { top: 6px; gap: 2px; }
+  .go-pick-steps button:not([aria-pressed]) { min-width: 30px; }
+  .go-pick-commit span { font-size: 11px; }
+  .go-pick-editor { gap: 2px; }
   .go-pick-tools button { min-width: 36px; min-height: 30px; padding: 4px; }
   .go-pick-help { font-size: 11px; }
+}
+@media (max-width: 640px) {
+  .go-pick-tools[data-target=left] {
+    left: auto;
+    right: 6px;
+    transform: none;
+    width: min(520px, 82vw);
+  }
+  .go-pick-tools[data-target=left] .go-pick-head button:last-child { display: none; }
+}
+@media (max-height: 330px) {
+  .go-pick-tools[data-target=shop] { max-height: 61vh; }
+  .go-pick-tools button, .go-pick-steps button:not([aria-pressed]) {
+    min-width: 29px;
+    min-height: 24px;
+    padding: 2px 4px;
+  }
+  .go-pick-guide { order: -1; }
 }

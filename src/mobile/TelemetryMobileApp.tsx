@@ -69,8 +69,9 @@ import {
 } from '../desktop/shopTargetStore';
 import type { AndroidHudBridge } from './androidHudPrefs';
 import { useAndroidHudPrefs } from './useAndroidHudPrefs';
+import { CollapsedFrameControls } from './CollapsedFrameControls';
 import { OcclusionSettings } from './OcclusionSettings';
-import { OverlayCutoutControls } from './MobileCalibrationPanel';
+import { CalibrationMenuButton, OverlayCutoutControls } from './MobileCalibrationPanel';
 import {
   buildAndroidShopTargetsPayload,
   MobileShopControls,
@@ -185,7 +186,7 @@ export default function TelemetryMobileApp() {
     getLiteOverlayBridge()?.setHudTheme?.(applied);
   };
   const [shopTargetSheet, setShopTargetSheet] = useState<'targets' | 'calibration' | null>(null);
-  const { hudPrefs: liteHudPrefs, setHudPrefs: setLiteHudPrefs, calibrationProps } =
+  const { hudPrefs: liteHudPrefs, setHudPrefs: setLiteHudPrefs, calibrationProps, collapsedFrameProps } =
     useAndroidHudPrefs(getLiteOverlayBridge(), themeId, overlay, !!shopTargetSheet);
   const [shopTargetState, setShopTargetState] = useState(() => readShopTargetUserState());
   const [shopTargetPrefs, setShopTargetPrefs] = useState(() => readLocalShopOverlayPrefs());
@@ -832,6 +833,7 @@ export default function TelemetryMobileApp() {
                   </div>
                 </div>
               )}
+              <CollapsedFrameControls {...collapsedFrameProps} />
               <TelemetryPrivacyToggle variant="mobile" />
               <div className="m-sysmenu-list">
                 <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setShopTargetSheet('targets'); }}>
@@ -839,18 +841,10 @@ export default function TelemetryMobileApp() {
                   <span className="m-sysmenu-item-text">商店描框目标库</span>
                   <span className="m-sysmenu-badge">{liteHudPrefs.shopHighlight ? '已开' : '已关'}</span>
                 </button>
-                {calibrationProps.onUpdateCalibration && (
-                  <button type="button" className="m-sysmenu-item" data-testid="mobile-menu-calibration"
-                    onClick={() => {
-                      setSysMenuOpen(false);
-                      if (overlay) calibrationProps.onUpdateCalibration?.({ pickTarget: 'shop' });
-                      else setShopTargetSheet('calibration');
-                    }}>
-                    <SlidersHorizontal size={14} />
-                    <span className="m-sysmenu-item-text">校准框位</span>
-                    <span className="m-sysmenu-badge">{liteHudPrefs.calibration.leftPositionLocked || liteHudPrefs.calibration.shopPositionLocked ? '已锁' : '自动'}</span>
-                  </button>
-                )}
+                <CalibrationMenuButton {...calibrationProps} overlay={overlay} onOpen={() => {
+                  setSysMenuOpen(false);
+                  if (!overlay) setShopTargetSheet('calibration');
+                }} />
                 <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setTicketModalOpen(true); }}>
                   <MessageSquarePlus size={14} />
                   <span className="m-sysmenu-item-text">工单与意见反馈</span>

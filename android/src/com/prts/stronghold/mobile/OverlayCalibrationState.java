@@ -317,25 +317,8 @@ final class OverlayCalibrationState {
         return before != revision;
     }
 
-    boolean confirmSession(OverlayPointPick board, OverlayPointPick shelf, boolean selectedLeft, boolean reset) {
-        if (!board.left || shelf.left || board.revision != revision || shelf.revision != revision
-                || !board.ready() || !shelf.ready()) return false;
-        if (reset) {
-            margin = -1;
-            cal = new AndroidOverlayGeometry.OverlayCalibration(100, cal.leftOffsetXRef, cal.leftOffsetYRef,
-                    cal.leftScalePct, cal.shopOffsetXRef, cal.shopOffsetYRef, cal.shopScalePct, -1);
-        }
-        if (!reset && !board.edited() && !shelf.edited()) {
-            applyPick(selectedLeft ? board : shelf);
-        } else {
-            if (reset || board.edited()) applyPick(board);
-            if (reset || shelf.edited()) applyPick(shelf);
-        }
-        notice = "";
-        return true;
-    }
-
-    private void applyPick(OverlayPointPick pick) {
+    boolean confirmSession(OverlayPointPick pick) {
+        if (pick.revision != revision || !pick.ready()) return false;
         boolean isLeft = pick.left;
         AndroidOverlayGeometry.OverlayCalibration preview = pick.current();
         AndroidOverlayGeometry.HorizontalInsets base = pick.base;
@@ -343,6 +326,8 @@ final class OverlayCalibrationState {
         restore(isLeft, isLeft ? new Group(preview.leftOffsetXRef, preview.leftOffsetYRef, preview.leftScalePct, base)
                 : new Group(preview.shopOffsetXRef, preview.shopOffsetYRef, preview.shopScalePct, base));
         remember(isLeft, before);
+        notice = "";
+        return true;
     }
 
     void writePrefs(JSONObject obj, boolean ready) throws JSONException {

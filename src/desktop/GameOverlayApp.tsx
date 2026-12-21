@@ -343,8 +343,8 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       }
     };
 
-    const syncCalibrationState = ({ activeCalibration, pickTarget, pickId, pickDraft, pickReset, pickStandardInsets, pickResetSeq, pickAutoInsets, visible }: CalibrationState & { visible?: boolean }) => {
-      setCalibrationState({ activeCalibration, pickTarget, pickId, pickDraft, pickReset, pickStandardInsets, pickResetSeq, pickAutoInsets, visible });
+    const syncCalibrationState = ({ companionPositionLocked, shopPositionLocked, activeCalibration, pickTarget, pickId, pickDraft, pickReset, pickStandardInsets, pickResetSeq, pickAutoInsets, visible }: CalibrationState & { visible?: boolean }) => {
+      setCalibrationState({ companionPositionLocked, shopPositionLocked, activeCalibration, pickTarget, pickId, pickDraft, pickReset, pickStandardInsets, pickResetSeq, pickAutoInsets, visible });
     };
     const applyBridgeState = (state: GameOverlayBridgeState | null | undefined) => {
       if (!alive || !state) return;
@@ -511,6 +511,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
     return <div className="go-root" data-theme={displayTheme}>
       <FramePointPicker key={pickId} pickId={pickId} initialTarget={pickTarget} resetSeq={pickResetSeq}
         left={{ ...leftGrid, count: Math.max(2, leftGrid.count) }} shop={shopGrid}
+        leftLocked={calibrationState.companionPositionLocked} shopLocked={calibrationState.shopPositionLocked}
         initialLeft={pickReset && !pickDraft ? undefined : companionCalibration}
         initialShop={pickReset && !pickDraft ? undefined : shopCalibration} />
     </div>;
@@ -575,6 +576,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
               ).slice(0, 3);
               const bondLine = chips.length > 0 && (
                 <div className={`go-cbar-bonds${chips.length === 3 ? ' is-dense' : ''}`}>
+                  {row.bondsPending && <span className="go-cbar-idle">待同步</span>}
                   {chips.map(bond => (
                     <span
                       key={bond.name}

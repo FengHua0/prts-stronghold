@@ -18,6 +18,7 @@ import {
 import { isOverlayRuntime, readBestNativeLiveRound, resetRoundSync, takeScannedRound, type RoundSyncProgress } from './RoundSync';
 import { consumeHomeAction } from './homeAction';
 import { listenForDrawerWake } from './useAndroidHudPrefs';
+import { CollapsedFrameControls } from './CollapsedFrameControls';
 import { emptySession, MOBILE_SESSION_KEY, mobileReducer, nextOwnershipState, restoreFavorites, restoreSession, toggleFavoriteId } from './mobileSession';
 
 const assetHook = `
@@ -1164,6 +1165,31 @@ test('悬浮抽屉移除扫盟约入口、禁选红标激活、分档评分胶�
   assert.match(runningHtml, /打开商店描框目标库/);
 });
 
+test('收球两个开关按原生回执各自保留，旧版没有接口就不显示', () => {
+  const defaults = parseHudPrefsJson(undefined);
+  assert.equal(defaults.showLeftWhenCollapsed, true);
+  assert.equal(defaults.showShopWhenCollapsed, true);
+  const bridge = { getHudPrefsJson: () => '{}', setShowLeftWhenCollapsed() {}, setShowShopWhenCollapsed() {} };
+  const refresh = () => {};
+  assert.equal(renderToStaticMarkup(createElement(CollapsedFrameControls, {
+    bridge: { getHudPrefsJson: bridge.getHudPrefsJson }, prefs: defaults, refresh,
+  })), '');
+  for (const left of [true, false]) for (const shop of [true, false]) {
+    const raw = JSON.stringify({ showLeftWhenCollapsed: left, showShopWhenCollapsed: shop, legacyBall: false });
+    const prefs = parseHudPrefsJson(raw);
+    const after = mergeHudReceipt(prefs, { showLeftWhenCollapsed: !left, legacyBall: true }, raw);
+    assert.equal(after.legacyBall, false);
+    assert.equal(after.showLeftWhenCollapsed, left);
+    assert.equal(after.showShopWhenCollapsed, shop);
+    const partial = mergeHudReceipt(after, { showShopWhenCollapsed: !shop }, undefined);
+    assert.equal(partial.showLeftWhenCollapsed, left);
+    assert.equal(partial.showShopWhenCollapsed, !shop);
+    const html = renderToStaticMarkup(createElement(CollapsedFrameControls, { bridge, prefs, refresh }));
+    assert.ok(html.includes(`aria-label="收球后保留左框" aria-pressed="${left}"`));
+    assert.ok(html.includes(`aria-label="收球后保留商店框" aria-pressed="${shop}"`));
+  }
+});
+
 const hudSnapshot = {
   leftPositionLocked: false, shopPositionLocked: false, shopHighlight: false, cutoutMarginPct: 6, calCutoutMode: 1,
   calUiScale: 100, calLeftX: 16, calLeftY: -12, calLeftScale: 98, calShopX: -8, calShopY: 10, calShopScale: 106,
@@ -1413,6 +1439,10 @@ test('安卓两版描框库与实时页只有单个校准入口，主应用保�
         ...parseHudPrefsJson(raw), onUpdateCalibration() {},
       }));
       for (const html of [render(raw, true), entry]) assert.ok(html.includes(`>${label}</em>`), label);
+      const panel = render(raw, false);
+      assert.equal(panel.includes('左框恢复自动'), leftPositionLocked);
+      assert.equal(panel.includes('商店框恢复自动'), shopPositionLocked);
+      assert.ok(panel.indexOf('屏距微调') < panel.indexOf('重置默认'));
     }
   }
 });

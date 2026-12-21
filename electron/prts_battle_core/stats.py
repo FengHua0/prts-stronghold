@@ -87,9 +87,11 @@ def _match_own_squad_slot(
     return None
 
 
-def decode_raw_bonds(raw_bonds, *, detailed: bool = False) -> list[dict]:
+def decode_raw_bonds(raw_bonds, *, detailed: bool = False, previous=()) -> list[dict]:
     """解析 7 字节盟约帧：b0=激活态，b1..b2(>H)=永久层数，b3..b4(>H)=附加/临时层数，b5=官方1..26枚举号，b6=人数。"""
-    decoded: dict[str, dict] = {}
+    # Only occupied 328 board updates carry a patch. Seed it with the latest
+    # live rows so an explicit zero can remove one ID without dropping others.
+    decoded: dict[str, dict] = {row['bond_id']: row for row in previous}
     for item in raw_bonds or ():
         if not isinstance(item, str) or len(item) != 14:
             continue
@@ -432,7 +434,7 @@ class MatchStats:
             self.stack_peak(seat, number, ident, False, base)
             self.stack_peak(seat, number, ident, True, temp)
 
-    def _record_stack_total(self, seat, number, identifier, temp, added, total, event):
+    def _record_stack_total(self, seat, number, identifier, temp, added, total, event, *, update_live=True):
         bond = BOND_IDENTIFIER_TO_ID.get(identifier)
         if (not bond or seat not in range(1, 5) or number not in range(1, 16)
                 or temp not in (0, 1) or not 0 < added <= total <= 65535):
@@ -449,7 +451,7 @@ class MatchStats:
         self._stack_events.add(key)
         self.stack_peak(seat, number, identifier, temp, total)
         loadout = self.seat_loadouts.get(seat)
-        if not loadout or loadout.get('round') != number:
+        if not update_live or not loadout or loadout.get('round') != number:
             return True
         rows = _loadout_bonds(loadout)
         field = 'temp_stacks' if temp else 'base_stacks'
@@ -466,12 +468,16 @@ class MatchStats:
         return True
 
     def add_bond_updates(self, source, updates, self_seat, req_seq=None):
-        seat, ident, equip = self.instance_owners.get(source, (self_seat, None, False))
+        # Preserve the historical estimate, but the sender of a relayed 339
+        # is not proof of ownership for the current board.
+        owner = self.instance_owners.get(source)
+        seat, ident, equip = owner or (self_seat, None, False)
         if seat not in range(1, 5) or not self.current_round:
             return
         info = resolve_trap_identifier(ident) if equip else resolve_chess_identifier(ident)
         for temp, identifier, added, total in updates:
-            if not self._record_stack_total(seat, self.current_round, identifier, temp, added, total, (source, req_seq)):
+            if not self._record_stack_total(seat, self.current_round, identifier, temp, added, total,
+                                            (source, req_seq), update_live=owner is not None):
                 continue
             bond = BOND_IDENTIFIER_TO_ID.get(identifier)
             if not info or not bond or not added:
@@ -686,7 +692,7 @@ class MatchStats:
         if frames[-1] is observed.prep_trace[-1]:
             self._prep_trace_last_sig = observed._prep_trace_last_sig
 
-    def set_shops(self, shops: Iterable[Mapping]) -> None:
+    def set_shops(self, shops: Iterable[Mapping], *, late_preparation=False) -> None:
         for shop in shops or ():
             seat = shop.get("seat")
             round_no = shop.get("round")
@@ -761,9 +767,10 @@ class MatchStats:
             prev = self.seat_loadouts.get(seat)
             if 'skill_status' in shop and (prev is None or summary['round'] >= prev.get('round', 0)):
                 self.reminders[seat] = {key: shop[key] for key in ('seat', 'round', 'coin', 'free_refresh_cnt', 'skill_id', 'skill_status')}
-            # Shop-only refreshes do not report the board. Keep the last authoritative
-            # observation for this round only (including a board that explicitly cleared).
-            if prev and summary["round"] == prev.get("round") and not raw_bonds and (prev.get("raw_bonds") or prev.get("board_bonds_received")):
+            # A delayed 306 must not rewind the combat observation. Keep the
+            # same-round board (including an explicit clear) on shop-only refreshes too.
+            if (prev and summary["round"] == prev.get("round") and (not raw_bonds or late_preparation)
+                    and (prev.get("raw_bonds") or prev.get("board_bonds_received"))):
                 for key in ("raw_bonds", "live_bonds", "board_bonds_received"):
                     if key in prev:
                         summary[key] = prev[key]
@@ -801,10 +808,14 @@ class MatchStats:
         }
         # 328 操作帧可能只带位置；新实例也可能先于商店棋子表到达。
         occupied = deployed_count or any(_is_deployed_position(p, has_packed) for p in positions.values())
-        if raw_bonds or not occupied or eff_round != prev.get('round') or not prev.get('raw_bonds'):
+        same_board = occupied and eff_round > 0 and eff_round == prev.get('round')
+        if raw_bonds or not same_board:
             loadout['raw_bonds'] = list(raw_bonds)
             loadout['board_bonds_received'] = bool(raw_bonds) or not occupied
-            loadout.pop('live_bonds', None)
+            if same_board:
+                loadout['live_bonds'] = decode_raw_bonds(raw_bonds, detailed=True, previous=_loadout_bonds(prev))
+            else:
+                loadout.pop('live_bonds', None)
         self.seat_loadouts[seat] = loadout
         if 1 <= eff_round <= 15:
             self.rounds.setdefault(eff_round, RoundStats()).seat_loadouts[seat] = dict(loadout)

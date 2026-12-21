@@ -2838,9 +2838,11 @@ test('ShopTargetModal calibration view renders left companion fine-tune controls
   );
   assert.match(calHtml, /data-testid="companion-calibration-card"/);
   assert.match(calHtml, /左侧队友伴生框微调/);
-  assert.match(calHtml, /data-testid="companion-offset-x-val">-24</);
-  assert.match(calHtml, /data-testid="companion-offset-y-val">\+8</);
-  assert.match(calHtml, /data-testid="companion-scale-val">96%</);
+  assert.match(calHtml, /data-testid="companion-offset-x-val"[^>]*value="-24"/);
+  assert.match(calHtml, /data-testid="companion-offset-y-val"[^>]*value="8"/);
+  assert.match(calHtml, /data-testid="companion-scale-val"[^>]*value="96"/);
+  assert.match(calHtml, /aria-label="左框左移1"/);
+  assert.match(calHtml, /aria-label="商店框下移1"/);
   assert.match(calHtml, /data-testid="companion-cal-preset-default"/);
   assert.match(calHtml, /data-testid="companion-cal-preset-win2k_max"/);
   assert.match(calHtml, /data-testid="companion-cal-preset-win1080_max"/);
@@ -3493,6 +3495,46 @@ test('校准只接受同一会话、同一目标、同一组点位且已接管�
   }
 });
 
+test('PC 校准按有效画面换算微调，仅确认当前组，切组或未完成取点不会提交上一份草稿', async () => {
+  const { frameMoveSteps, nudgeFrame, selectedFrameDraft } = await import('./framePickerEdit');
+  const grid = { width: 1920, height: 1080, uiScale: 95, target: 'left' as const, count: 4, theme: 'closure' as const };
+  const initial = { left: { offsetX: 7, offsetY: -3, scale: 97 }, shop: { offsetX: 5, offsetY: 3, scale: 102 } };
+  assert.deepEqual(frameMoveSteps(grid, false), { offsetX: 1, offsetY: 1 });
+  assert.deepEqual(frameMoveSteps(grid, true), { offsetX: 2, offsetY: 1 });
+  const wide = { ...grid, width: 2560, insets: { left: 0, right: 0, locked: true } };
+  assert.deepEqual(frameMoveSteps(wide, true), { offsetX: 3, offsetY: 1 });
+  assert.deepEqual(frameMoveSteps({ ...wide, insets: { left: 195, right: 195, locked: true } }, true),
+    { offsetX: 2, offsetY: 1 });
+  const before = { grid };
+  const one = nudgeFrame(before, initial.left, 'offsetX', 1)!;
+  assert.deepEqual(one.fit, { offsetX: 8, offsetY: -3, scale: 97 });
+  const held = nudgeFrame(one, initial.left, 'offsetX', 1, before)!;
+  assert.equal(held.fit!.offsetX, 9);
+  assert.equal(held.previous, before);
+  const nudged = nudgeFrame(held, initial.left, 'scale', 1)!;
+  assert.equal(nudged.fit!.scale, 98);
+  assert.equal(nudged.previous, held);
+  const draft = selectedFrameDraft(initial, nudged, false, 1);
+  assert.deepEqual(draft.pickTargets, ['left']);
+  assert.equal(draft.shopOffsetX, initial.shop.offsetX);
+  assert.equal(draft.pickPartial, false);
+  assert.equal(selectedFrameDraft(initial, nudged, true, 1).pickPartial, true);
+  const failed = selectedFrameDraft(initial, { ...nudged, fit: null }, false, 1);
+  assert.equal(failed.pickPartial, true);
+  assert.deepEqual(failed.pickTargets, []);
+  const shop = { grid: { ...grid, target: 'shop' as const }, basis: 'auto' as const, fit: { offsetX: 0, offsetY: 0, scale: 100 } };
+  const moved = nudgeFrame(shop, initial.shop, 'offsetY', -1)!;
+  const other = selectedFrameDraft(initial, moved, false, 2);
+  assert.deepEqual(other.pickTargets, ['shop']);
+  assert.deepEqual(other.pickBases, { shop: 'detected' });
+  assert.equal(other.companionOffsetX, 7);
+  assert.equal(other.shopOffsetY, -1);
+  assert.equal(moved.previous, shop);
+  assert.equal(nudgeFrame(before, { ...initial.left, scale: 115 }, 'scale', 1), null);
+  assert.equal(nudgeFrame(before, { ...initial.left, offsetX: 120 }, 'offsetX', 1), null);
+  assert.equal(nudgeFrame(before, { ...initial.left, offsetX: -29 }, 'offsetX', -1), null, '微调不能把首格移出边界');
+});
+
 test('常驻双框校准保留手动锁定、重置、取消和无窗口提示，不再显示引导和倒计时', async () => {
   const previewHtml = renderToStaticMarkup(createElement(GameOverlayApp, {
     initialPayload: buildDemoOverlayPayload(100),
@@ -3512,6 +3554,10 @@ test('常驻双框校准保留手动锁定、重置、取消和无窗口提示�
     assert.match(picker, />完成锁定<.*>重置默认<.*>取消</);
     assert.match(picker, /正在准备校准/);
     assert.match(picker, /空白处右键取消/);
+    assert.match(picker, /两点重定/);
+    assert.match(picker, /按住看原位置/);
+    assert.match(picker, /百分比/);
+    assert.match(picker, initialTarget === 'shop' ? /仅保存商店框/ : /仅保存左框/);
     assert.match(picker, /class="go-pick-save" disabled/);
     assert.doesNotMatch(picker, />贴边<|>居中</);
     const ultra = { ...grid, width: 3440, height: 1440, standardInsets: { locked: true, left: 273, right: 273 } };

@@ -178,6 +178,25 @@
   border: 1px solid #263848;
   background: #15212c;
 }
+.m-collapse-choices { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.m-collapse-choices .m-sysmenu-row-label { margin-inline-end: auto; }
+.m-collapse-frames .m-collapse-choices button {
+  min-height: 42px;
+  padding: 4px 9px;
+  border: 1px solid var(--mtt-line, var(--m-line, currentColor));
+  border-radius: 2px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: inherit;
+  background: transparent;
+}
+.m-collapse-frames .m-collapse-choices button[aria-pressed="true"] {
+  color: var(--mtt-accent, var(--m-accent, var(--rp-accent-2, currentColor)));
+  font-weight: 700;
+  border-color: currentColor;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.m-collapse-frames small { font-size: 11px; line-height: 1.45; }
 .m-sysmenu-theme-row.m-occlusion { display: block; min-width: 0; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .m-occlusion summary { cursor: pointer; font-weight: 700; padding-block: 4px; }
 .m-occlusion summary svg { display: inline; vertical-align: middle; }
@@ -307,6 +326,12 @@
 .m-sysmenu-item-text {
   flex: 1;
   min-width: 0;
+}
+.m-sysmenu-item-text > small[role="status"] {
+  display: block;
+  margin-top: 3px;
+  line-height: 1.4;
+  white-space: normal;
 }
 .m-sysmenu-list .m-sysmenu-item.is-danger {
   border-color: var(--mtt-danger, var(--accent-crisis, #f43f5e));

@@ -17,6 +17,7 @@ const MAX_FALLBACK_RECORDS = 12;
 export interface ReportStorageController {
   config: ReportStoreConfig | null;
   nativeSupported: boolean;
+  initializing: boolean;
   busy: boolean;
   notice: string;
   error: string;
@@ -289,6 +290,7 @@ export function useReportPersistence({
   return useMemo(() => ({
     config,
     nativeSupported: Boolean(storeApi),
+    initializing: !disabled && !!storeApi && !hydrated,
     busy,
     notice,
     error,
@@ -296,5 +298,5 @@ export function useReportPersistence({
     resetDir,
     openDir,
     deleteRecord,
-  }), [busy, chooseDir, config, deleteRecord, error, notice, openDir, resetDir, storeApi]);
+  }), [busy, chooseDir, config, deleteRecord, disabled, error, hydrated, notice, openDir, resetDir, storeApi]);
 }

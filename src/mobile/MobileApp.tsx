@@ -53,8 +53,9 @@ import {
   type HudLeftStyle,
 } from './androidHudPrefs';
 import { useAndroidHudPrefs } from './useAndroidHudPrefs';
+import { CollapsedFrameControls } from './CollapsedFrameControls';
 import { OcclusionSettings } from './OcclusionSettings';
-import { OverlayCutoutControls } from './MobileCalibrationPanel';
+import { CalibrationMenuButton, OverlayCutoutControls } from './MobileCalibrationPanel';
 import {
   buildAndroidShopTargetsPayload,
   MobileShopControls,
@@ -397,7 +398,7 @@ export default function MobileApp(props: MobileAppProps) {
   const overlayBridge = getOverlayBridge();
   const hasNativeHudV2 = Boolean(overlay && overlayBridge?.getHudPrefsJson);
   const [shopTargetSheet, setShopTargetSheet] = useState<'targets' | 'calibration' | null>(null);
-  const { hudPrefs, setHudPrefs, calibrationProps } = useAndroidHudPrefs(overlayBridge, themeId, overlay, !!shopTargetSheet);
+  const { hudPrefs, setHudPrefs, calibrationProps, collapsedFrameProps } = useAndroidHudPrefs(overlayBridge, themeId, overlay, !!shopTargetSheet);
   const [ovTab, setOvTab] = useState<OverlayDrawerTab>(() => savedMobileUi?.ovTab ?? 'round');
   const [ovPickerOpen, setOvPickerOpen] = useState(() => Boolean(props?.initialOvPickerOpen));
   const [ovPickerPool, setOvPickerPool] = useState<PlanPoolTab>(() => props?.initialOvPickerPool ?? 's1');
@@ -2402,20 +2403,13 @@ export default function MobileApp(props: MobileAppProps) {
                 </div>
               </div>
             )}
+            <CollapsedFrameControls {...collapsedFrameProps} />
             <TelemetryPrivacyToggle variant="mobile" />
             <div className="m-sysmenu-list">
-              {calibrationProps.onUpdateCalibration && (
-                <button type="button" className="m-sysmenu-item" data-testid="mobile-menu-calibration"
-                  onClick={() => {
-                    setSysMenuOpen(false);
-                    if (overlay) calibrationProps.onUpdateCalibration?.({ pickTarget: 'shop' });
-                    else setShopTargetSheet('calibration');
-                  }}>
-                  <SlidersHorizontal size={14} />
-                  <span className="m-sysmenu-item-text">校准框位</span>
-                  <span className="m-sysmenu-badge">{hudPrefs.calibration.leftPositionLocked || hudPrefs.calibration.shopPositionLocked ? '已锁' : '自动'}</span>
-                </button>
-              )}
+              <CalibrationMenuButton {...calibrationProps} overlay={overlay} onOpen={() => {
+                setSysMenuOpen(false);
+                if (!overlay) setShopTargetSheet('calibration');
+              }} />
               <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setTicketModalOpen(true); }}>
                 <MessageSquarePlus size={14} />
                 <span className="m-sysmenu-item-text">工单与意见反馈</span>

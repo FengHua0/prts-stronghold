@@ -1446,6 +1446,7 @@ public final class VpnCodecAndWireTest {
         testTeamHandoff();
         testPrepReminder();
         testStackOwnership();
+        testBoardBondPatches();
         testHiddenBossAndFullNickname();
         testDuoSkippedAssistLastHpCostAndMidMatchSelfSeat();
         testPrepTrace(f306);
@@ -1657,6 +1658,95 @@ public final class VpnCodecAndWireTest {
         check(c.getInt("peak_delta") == 21 && c.getInt("current_base") == 12 && c.getInt("current_temp") == 0, "round-local temp, persistent base");
         check(c.getJSONArray("series").getJSONObject(1).getInt("delta") == -9, "negative delta after temporary stacks expire");
         check(c.getJSONArray("generators").getJSONObject(0).getInt("perm_added") == 7, "peer generator receives additions");
+    }
+
+    private static byte[] bondRow(int ident, int base, int temp, int people, boolean active) {
+        return java.nio.ByteBuffer.allocate(7).put((byte) (active ? 1 : 0)).putShort((short) base)
+            .putShort((short) temp).put((byte) ident).put((byte) people).array();
+    }
+
+    private static byte[] bondBody(int message, int seat, int round, byte[]... rows) throws Exception {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(body);
+        out.writeByte(seat);
+        if (message == 328) {
+            out.writeShort(1); out.writeInt(701); out.writeInt(2); out.writeShort(0);
+        } else {
+            out.writeShort(24); out.writeByte(round); out.writeByte(3);
+            out.write(new byte[17]); // remaining shop fields, empty goods, inventory and positions
+        }
+        out.writeShort(rows.length);
+        for (byte[] row : rows) out.write(row);
+        if (message == 306) out.write(new byte[27]);
+        return body.toByteArray();
+    }
+
+    private static void sendBondRows(int message, int seat, int round, byte[]... rows) throws Exception {
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(message, bondBody(message, seat, round, rows))));
+    }
+
+    private static void testBoardBondPatches() throws Exception {
+        BattleCaptureState.resetMatch();
+        sceneAt(4, 3, 1000);
+        byte[] guard = bondRow(14, 131, 6, 2, true);
+        byte[] agile = bondRow(13, 52, 0, 2, true);
+        byte[] support = bondRow(15, 42, 0, 2, true);
+        byte[] victoria = bondRow(3, 15, 0, 3, true);
+        sendBondRows(306, 1, 4, guard, agile, support, victoria);
+        sendBondRows(306, 2, 4, bondRow(14, 18, 0, 2, true));
+        sendBondRows(328, 1, 4, support, victoria);
+        List<BattleCaptureState.BondStatus> rows = BattleCaptureState.getLiveSeatBonds(1);
+        check(rows.size() == 4 && isActiveBond(rows, "坚守", 137) && isActiveBond(rows, "灵巧", 52)
+            && isActiveBond(rows, "助力", 42) && isActiveBond(rows, "维多利亚", 15), "328 preserves unmentioned active IDs");
+        byte[] step = wrapFrame(341, java.nio.ByteBuffer.allocate(30).putInt(8).put((byte) 1).putShort((short) 1)
+            .put((byte) 12).putShort((short) 5).putInt(1).putInt(14).putInt(1).putInt(3).putInt(9).array());
+        BattleCaptureState.accept(singleFrame(0, step));
+        sendBondRows(328, 1, 4, bondRow(15, 31, 0, 2, true), bondRow(13, 52, 0, 2, false), bondRow(3, 0, 0, 0, false));
+        sendBondRows(328, 1, 4);
+        rows = BattleCaptureState.getLiveSeatBonds(1);
+        check(rows.size() == 3 && isActiveBond(rows, "坚守", 140) && isActiveBond(rows, "助力", 31)
+            && bondCount(rows, "灵巧") == 52 && !isActiveBond(rows, "灵巧", 52),
+            "partial decrease, deactivation and zero removal retain the latest temporary component");
+        check(isActiveBond(BattleCaptureState.getLiveSeatBonds(2), "坚守", 18), "patch is scoped to its seat");
+        sendBondRows(328, 1, 4, bondRow(14, 5, 0, 2, true), bondRow(14, 4, 0, 2, true));
+        BattleCaptureState.accept(singleFrame(0, step));
+        byte[] unknown = java.nio.ByteBuffer.allocate(14).putInt(799).putShort((short) 1).putShort((short) 1)
+            .put((byte) 0).put((byte) 14).putShort((short) 1).putShort((short) 72).array();
+        BattleCaptureState.accept(singleFrame(0, wrapFrame(339, unknown)));
+        check(isActiveBond(BattleCaptureState.getLiveSeatBonds(1), "坚守", 4), "echo and unknown source cannot undo last correction");
+        sendBondRows(306, 1, 4, bondRow(6, 111, 18, 3, true), bondRow(12, 111, 6, 2, true));
+        sceneAt(4, 4, 2000);
+        sendBondRows(306, 1, 4, bondRow(6, 111, 0, 3, true));
+        BattleCaptureState.SeatLeakRow seat = BattleCaptureState.buildLeakSnapshot(0).seats.get(0);
+        check(!seat.bondsPending && seat.bonds.size() == 2 && isActiveBond(seat.bonds, "叙拉古", 129)
+            && isActiveBond(seat.bonds, "迅捷", 117), "late 306 cannot rewind confirmed combat stacks");
+        // An R5 scene contains one R4 seat and another refreshed with identical R5 numbers.
+        byte[] older = bondBody(306, 3, 4, bondRow(12, 10, 7, 2, true));
+        byte[] same = bondBody(306, 2, 5, bondRow(14, 18, 0, 2, true));
+        java.nio.ByteBuffer scene = java.nio.ByteBuffer.allocate(33 + older.length + same.length);
+        scene.put((byte) 0).put((byte) 3).put((byte) 5).putLong(0).put(new byte[6]).putShort((short) 2).put(older).put(same);
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(302, scene.array())));
+        List<BattleCaptureState.SeatLeakRow> seats = BattleCaptureState.buildLeakSnapshot(0).seats;
+        check(seats.get(0).bondsPending && !seats.get(3).bondsPending && isActiveBond(seats.get(0).bonds, "迅捷", 111),
+            "only an older nonempty seat is pending, without prior temporary layers");
+        check(!seats.get(1).bondsPending && seats.get(2).bondsPending && isActiveBond(seats.get(2).bonds, "迅捷", 10),
+            "nested seat round controls freshness, even with identical numbers");
+        sendBondRows(306, 3, 5, bondRow(12, 10, 7, 2, true));
+        seat = BattleCaptureState.buildLeakSnapshot(0).seats.get(2);
+        check(!seat.bondsPending && isActiveBond(seat.bonds, "迅捷", 17), "same rows become current on 306");
+        sendBondRows(328, 1, 5, support);
+        seat = BattleCaptureState.buildLeakSnapshot(0).seats.get(0);
+        check(!seat.bondsPending && seat.bonds.size() == 1 && isActiveBond(seat.bonds, "助力", 42),
+            "new round patch has no baseline from the previous round");
+        sendBondRows(328, 1, 5, bondRow(15, 0, 0, 0, false));
+        check(BattleCaptureState.getLiveSeatBonds(1).isEmpty(), "a zero-only 328 revokes the last ID");
+        check(snapshot().getJSONObject("round_lineups").getJSONObject("4").getJSONObject("1")
+            .getJSONArray("active_bonds").getJSONObject(0).getInt("stacks") == 129, "the prior archive is unchanged");
+        BattleCaptureState.resetMatch();
+        sceneAt(5, 3, 4000);
+        sendBondRows(328, 2, 5, support);
+        check(BattleCaptureState.getLiveSeatBonds(2).size() == 1, "no baseline survives a match reset");
+        BattleCaptureState.resetMatch();
     }
 
     private static void testOwnVpnNetworkDetection() {

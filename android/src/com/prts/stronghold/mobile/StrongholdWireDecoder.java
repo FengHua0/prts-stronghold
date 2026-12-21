@@ -1129,8 +1129,9 @@ final class StrongholdWireDecoder {
                 for (int j = bonds.size() - 1; j >= 0; j--) {
                     if (bondId.equals(bonds.get(j).bondId)) { bonds.remove(j); break; }
                 }
-                if (active || stacks > 0 || ops > 0)
-                    bonds.add(new WireBond(bondId, base, temp, Math.min(999, stacks), ops, active));
+                // A zero row explicitly revokes this ID. Keep it until the
+                // state layer has applied the board patch or full snapshot.
+                bonds.add(new WireBond(bondId, base, temp, Math.min(999, stacks), ops, active));
             }
         }
         return bonds;

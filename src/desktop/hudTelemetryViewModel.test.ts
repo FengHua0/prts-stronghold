@@ -3729,6 +3729,9 @@ test('四席战斗：已激活用总层，三项同显；换席和临时层变�
     const next = readBattleReport({ capture: { round: 5, self: 3 }, players: { 1: 'P1', 3: 'P3' }, rounds: { 5: { phase: 'prep' } }, lineups });
     assert.equal(next.lineups[3].activeBonds?.[0].stacks, 7);
     assert.equal(next.lineups[3].activeBonds?.[0].tempStacks, 0);
+    const nextHud = buildHudCompanionOverlayData({ parsed: next, mode: 'bonds', sortMode: 'hp_ko_sink' });
+    assert.ok(nextHud.rows.find(row => row.seat === 3)?.bondsPending);
+    assert.match(renderToStaticMarkup(createElement(GameOverlayApp, { initialCompanions: nextHud })), /待同步/);
     const leak = buildHudLeakData({ parsed, selfSeat: 3, soloMode: false, leakCumulative: true, leakSelectedRound: 4 });
     for (const mode of ['auto', 'bonds', 'dps'] as const) {
       const hud = buildHudCompanionOverlayData({ parsed, mode, sortMode: 'hp_ko_sink' });
@@ -3744,7 +3747,7 @@ test('四席战斗：已激活用总层，三项同显；换席和临时层变�
         for (const b of card.bonds.shown) assert.ok(left.includes(formatCovenantChipLabel(b, 'compact')));
         if (seat === 3) assert.match(left, /精准10层[\s\S]*灵巧[79]层[\s\S]*坚守2层/);
       }
-      assert.doesNotMatch(html, /精准2|灵巧[23]</);
+      assert.doesNotMatch(html, /待同步|精准2|灵巧[23]</);
     }
   }
 });

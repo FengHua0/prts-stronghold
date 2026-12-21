@@ -19,9 +19,10 @@ function frameGuard(state: FrameState) {
     : {};
 }
 
-export function FrameSessionControls({ state, compact, onState }: {
+export function FrameSessionControls({ state, compact, onState, target = 'shop' }: {
   state: FrameState;
   compact?: boolean;
+  target?: CalibrationTarget;
   onState: (next: GameOverlayBridgeState) => void;
 }) {
   const [error, setError] = useState('');
@@ -53,7 +54,9 @@ export function FrameSessionControls({ state, compact, onState }: {
     <div className="frame-session" data-active={active}>
       {active ? <>
         <button type="button" className={`${compact ? cls : 'st-cal-primary-btn'} frame-entry`} disabled={busy || !state.pickDraft || state.pickPartial}
-          onClick={() => void send({ pickId: state.pickId, pickAction: 'finish', pickResetSeq: state.pickResetSeq, confirmStandard: true })}>完成锁定</button>
+          onClick={() => void send({ pickId: state.pickId, pickAction: 'finish', pickResetSeq: state.pickResetSeq, confirmStandard: true })}>
+          {state.pickTarget && state.pickBases?.[state.pickTarget] === 'auto' ? '完成恢复' : '完成锁定'}
+        </button>
         <button type="button" className={cls} disabled={busy}
           onClick={() => void send({ pickId: state.pickId, pickAction: 'reset',
             ...(state.pickResetSeq === undefined ? {} : { pickTarget: state.pickTarget, pickResetSeq: state.pickResetSeq }) })}>
@@ -64,7 +67,7 @@ export function FrameSessionControls({ state, compact, onState }: {
       </> : (
         <button type="button" className={`${cls} frame-entry`} disabled={busy}
           data-testid={compact ? 'hud-v2-cal-btn' : 'modal-cal-btn'}
-          onClick={() => void send({ pickAction: 'start', pickTarget: 'shop', ...frameGuard(state) })}>
+          onClick={() => void send({ pickAction: 'start', pickTarget: target, ...frameGuard(state) })}>
           {failed ? '重试探测' : '校准框位'}
         </button>
       )}
@@ -102,7 +105,7 @@ export function frameStatus(state: FrameState, target: CalibrationTarget) {
   if (!state || noWindow(state)) return '等待游戏窗口';
   if (state.dragging) return '等待窗口稳定';
   if (state.occluded || (state.pickTarget && state.calibrationPending)) return '请切回游戏';
-  if (state.pickTarget) return '请在游戏画面点选';
+  if (state.pickTarget) return '请在游戏画面微调或取点';
   if (state.scenePaused) return '浮层已临时暂停';
   if (state.prtsOccluded) return '请移开设置窗或切回游戏';
   if (state.exitCovered) return '请移开遮住左上角的浮窗';

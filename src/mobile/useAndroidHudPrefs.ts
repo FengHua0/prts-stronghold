@@ -77,12 +77,15 @@ export function useAndroidHudPrefs(
   }, [sheetOpen, bridge, refresh, visible]);
 
   const submit = (send: () => boolean) => {
+    let accepted = false;
     try {
-      setCalibrationError(send() ? '' : '画面或设置已变化，请重新确认。');
+      accepted = send();
+      setCalibrationError(accepted ? '' : '画面或设置已变化，请重新确认。');
     } catch {
       setCalibrationError('校准未完成，请重新打开悬浮窗。');
     }
     refresh();
+    return accepted;
   };
   const onUpdateCalibration = bridge?.getHudPrefsJson && bridge.setOverlayCalibration
     ? (patch: AndroidCalibrationPatch) => submit(() => sendCalibrationPatch(bridge, hudPrefs, overlay, patch))
@@ -99,6 +102,7 @@ export function useAndroidHudPrefs(
 
   return {
     hudPrefs, setHudPrefs,
+    collapsedFrameProps: { bridge, prefs: hudPrefs, refresh },
     calibrationProps: {
       cutoutMarginPct: hudPrefs.cutoutMarginPct,
       onSetCutoutMarginPct: bridge?.setCutoutMarginPct ? setCutoutMargin : undefined,

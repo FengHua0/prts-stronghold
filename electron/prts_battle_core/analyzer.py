@@ -578,7 +578,10 @@ class Analyzer:
         else:
             if kind in ('preparation', 'shop_purchase_result'):
                 if event.get('shops'):
-                    conn.model.set_shops(event['shops'])
+                    late_preparation = (kind == 'preparation' and conn.last_phase is not None
+                                        and conn.last_phase[0] == event['preparation'][2]
+                                        and conn.last_phase[1] in ('self', 'assist', 'boss', 'settle', 'end'))
+                    conn.model.set_shops(event['shops'], late_preparation=late_preparation)
                 if kind == 'shop_purchase_result':
                     preparation = event.get('preparation')
                     if preparation:

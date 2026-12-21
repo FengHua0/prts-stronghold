@@ -2573,6 +2573,7 @@ html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .st-ca
 }
 
 .st-slider-row input[type="range"] {
+  min-width: 0;
   flex: 1 1 auto;
   accent-color: var(--st-accent);
   cursor: pointer;
@@ -2624,8 +2625,21 @@ html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .st-ca
   color: var(--st-accent);
 }
 
+.st-cal-num-val input {
+  width: 50px;
+  padding: 3px 4px;
+  border: 1px solid var(--st-line);
+  border-radius: 2px;
+  background: var(--st-surface);
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  appearance: textfield;
+}
+.st-cal-num-val input::-webkit-inner-spin-button { appearance: none; }
+.st-cal-num-val input:focus-visible { outline: 1px solid var(--st-accent); }
 .st-cal-num-val {
-  min-width: 40px;
+  min-width: 64px;
   text-align: right;
   font-family: var(--font-mono, "MiSans", sans-serif);
   font-size: 12px;

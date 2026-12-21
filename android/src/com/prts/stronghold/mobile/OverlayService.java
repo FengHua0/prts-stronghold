@@ -3321,7 +3321,7 @@ public class OverlayService extends Service {
             // Cache only render inputs, never the raw report. A changed seat need not rebuild peers.
             List<Object> rowKey = new ArrayList<>(java.util.Arrays.asList(effectiveView, snap.phase, hudTheme,
                     minimal, compPxLg, compPxSm, getResources().getDisplayMetrics().density, slotPitchPx, i == rowLimit - 1,
-                    seatRow.seat, seatRow.isSelf, isKo, shopTier, alive, unready, seatRow.connState, seatRow.gameState,
+                    seatRow.seat, seatRow.isSelf, seatRow.bondsPending, isKo, shopTier, alive, unready, seatRow.connState, seatRow.gameState,
                     seatRow.eliminated, seatRow.strategist, seatRow.deployedCount, seatRow.goldenCount, cumLeaked, cumAssisted,
                     leakRow != null ? leakRow.leaked : -1, leakRow != null ? leakRow.assisted : -1,
                     leakRow != null && leakRow.leakKnown, bossRow == null ? 0 : bossRow.damage,
@@ -3572,6 +3572,15 @@ public class OverlayService extends Service {
             if (!chips.isEmpty()) {
                 LinearLayout bondLine = new LinearLayout(this);
                 bondLine.setGravity(Gravity.CENTER_VERTICAL);
+                if (seatRow.bondsPending && !isKo) {
+                    TextView pending = new TextView(this);
+                    pending.setText("待同步");
+                    pending.setTextSize(TypedValue.COMPLEX_UNIT_PX, compPxSm);
+                    pending.setTextColor(pal.muted);
+                    pending.setIncludeFontPadding(false);
+                    pending.setSingleLine(true);
+                    bondLine.addView(pending);
+                }
                 for (BattleCaptureState.BondStatus bs : chips) {
                     boolean clash = bs.active && !isKo && clashingCores.contains(bs.name);
                     TextView chip = new TextView(this);
@@ -4110,11 +4119,9 @@ public class OverlayService extends Service {
         return true;
     }
 
-    private OverlayPointPick makeDraft(boolean left, int count, boolean reset) {
+    private OverlayPointPick makeDraft(boolean left, int count) {
         AndroidOverlayGeometry.Position position = left ? calibration.left : calibration.shop;
-        AndroidOverlayGeometry.ShopLayout layout = reset
-                ? measuredScreen.resolve(new AndroidOverlayGeometry.Position(), -1, AndroidOverlayGeometry.OverlayCalibration.DEFAULT)
-                : measuredScreen.resolve(position, calibration.margin, calibration.cal);
+        AndroidOverlayGeometry.ShopLayout layout = measuredScreen.resolve(position, calibration.margin, calibration.cal);
         return new OverlayPointPick(left, count, layout, calibration.revision);
     }
 
@@ -4127,8 +4134,8 @@ public class OverlayService extends Service {
         cancelDrawerCheck();
         OverlayPointPick board, shelf;
         synchronized (HUD_PREFS_LOCK) {
-            board = makeDraft(true, guideRows > 0 ? guideRows : previewRows(), false);
-            shelf = makeDraft(false, frames.previewSlots(liveTelemetry, guideSlots), false);
+            board = makeDraft(true, guideRows > 0 ? guideRows : previewRows());
+            shelf = makeDraft(false, frames.previewSlots(liveTelemetry, guideSlots));
             calibration.notice = "";
         }
         try {
@@ -4181,13 +4188,16 @@ public class OverlayService extends Service {
 
     /** A single window owns the toolbar, grid and touch surface for the entire session. */
     private final class PickLayer extends FrameLayout {
-        private OverlayPointPick board, shelf;
+        private final OverlayPointPick board, shelf;
         private final boolean fromConfirmation;
         private volatile OverlayPointPick draft;
-        private boolean reset;
+        private View heldButton;
+        private boolean comparing;
+        private OverlayPointPick.Step step = OverlayPointPick.Step.PERCENT;
+        private int heldX, heldY, heldSize;
         private final OverlayPointPick.Gesture gesture;
         private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private final TextView prompt, count, confirm, shopTab, leftTab;
+        private final TextView prompt, values, stepToggle, count, confirm, undo, shopTab, leftTab;
         private final long attachDeadline;
         private long focusDeadline;
         private boolean drawn;
@@ -4205,37 +4215,60 @@ public class OverlayService extends Service {
             setWillNotDraw(false);
             setMotionEventSplittingEnabled(false);
             HudThemePalette pal = currentPalette();
-            LinearLayout bar = new LinearLayout(getContext());
-            bar.setClickable(true);
-            bar.setBackground(background(pal.solidBg, 2, pal.accent));
-            bar.setPadding(dp(3), dp(3), dp(3), dp(3));
-            shopTab = button(bar, "商店框", () -> select(false));
+            LinearLayout tools = new LinearLayout(getContext());
+            tools.setOrientation(LinearLayout.VERTICAL);
+            tools.setMotionEventSplittingEnabled(false);
+            tools.setClickable(true);
+            tools.setBackground(background(pal.solidBg, 2, pal.border));
+            tools.setPadding(dp(3), dp(3), dp(3), dp(3));
+            LinearLayout bar = row(tools);
             leftTab = button(bar, "左框", () -> select(true));
+            shopTab = button(bar, "商店框", () -> select(false));
             count = button(bar, "", () -> { draft.cycleCount(); updatePrompt(); });
-            confirm = button(bar, "完成锁定", this::applyDraft);
-            button(bar, "重置默认", this::resetDrafts);
+            undo = button(bar, "撤销", () -> { draft.undo(); updatePrompt(); });
+            button(bar, "归零", () -> { draft.resetGroup(); updatePrompt(); flash("已恢复本组默认微调，可撤销"); });
             button(bar, "取消", () -> endCalibration(""));
+            confirm = button(bar, "锁定商店", this::applyDraft);
+
+            LinearLayout adjust = row(tools);
+            stepToggle = button(adjust, step.label, this::toggleStep);
+            holdButton(adjust, "左移", -1, 0, 0);
+            holdButton(adjust, "右移", 1, 0, 0);
+            holdButton(adjust, "上移", 0, -1, 0);
+            holdButton(adjust, "下移", 0, 1, 0);
+            holdButton(adjust, "缩小", 0, 0, -1);
+            holdButton(adjust, "放大", 0, 0, 1);
+            holdButton(adjust, "按住对比", 0, 0, 0);
+            values = label(tools, pal.sec);
+            prompt = label(tools, pal.text);
+            // Reserve the whole travel of the first portrait so the toolbar never moves under a held finger.
             AndroidOverlayGeometry.RectInt bounds = OverlayPointPick.toolbarBounds(measuredScreen,
-                    AndroidOverlayGeometry.leftCompanionAvatarRect(board.layout, 0, board.count(), board.current()));
+                    AndroidOverlayGeometry.leftCompanionAvatarRect(board.layout, 0, board.count(),
+                            board.current().withGroup(true, 120, 0, 115)));
             FrameLayout.LayoutParams box = new FrameLayout.LayoutParams(bounds.width, bounds.height, Gravity.TOP | Gravity.LEFT);
             box.leftMargin = bounds.x;
             box.topMargin = bounds.y;
-            addView(bar, box);
-            prompt = new TextView(getContext());
-            // This label belongs to the toolbar. A tap here must not become a point on the game.
-            prompt.setClickable(true);
-            prompt.setMaxLines(1);
-            prompt.setGravity(Gravity.CENTER);
-            prompt.setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_DIP);
-            prompt.setTextColor(pal.text);
-            prompt.setTypeface(prtsSans(true));
-            prompt.setBackground(background(pal.solidBg, 2, pal.border));
-            FrameLayout.LayoutParams hint = new FrameLayout.LayoutParams(bounds.width, dp(28), Gravity.TOP | Gravity.LEFT);
-            hint.leftMargin = box.leftMargin;
-            hint.topMargin = box.topMargin + box.height;
-            addView(prompt, hint);
+            addView(tools, box);
             updatePrompt();
             if (board.pulledBack || shelf.pulledBack) flash("已拉回屏内，可直接两点重定");
+        }
+
+        private LinearLayout row(LinearLayout tools) {
+            LinearLayout row = new LinearLayout(getContext());
+            row.setMotionEventSplittingEnabled(false);
+            tools.addView(row, new LinearLayout.LayoutParams(-1, 0, 2));
+            return row;
+        }
+
+        private TextView label(LinearLayout tools, int color) {
+            TextView view = new TextView(getContext());
+            view.setMaxLines(1);
+            view.setGravity(Gravity.CENTER);
+            view.setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_DIP);
+            view.setTextColor(color);
+            view.setTypeface(prtsSans(true));
+            tools.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
+            return view;
         }
 
         private void flash(String message) {
@@ -4246,21 +4279,81 @@ public class OverlayService extends Service {
         }
 
         private void select(boolean left) {
+            stopHold();
             draft.retry();
             draft = left ? board : shelf;
             updatePrompt();
             notifyWebHudPrefsChanged();
         }
 
-        private void resetDrafts() {
-            synchronized (HUD_PREFS_LOCK) {
-                if (board.revision != calibration.revision) { endCalibration("设置已改变，请重新校准"); return; }
-                board = makeDraft(true, board.count(), true);
-                shelf = makeDraft(false, shelf.count(), true);
+        private void toggleStep() {
+            step = step == OverlayPointPick.Step.PERCENT ? OverlayPointPick.Step.UNIT : OverlayPointPick.Step.PERCENT;
+            stepToggle.setText(step.label);
+            refreshPreview();
+            flash(step == OverlayPointPick.Step.UNIT ? "每次移动 1 格，点步长可切回百分比" : "每次移动约 0.1%，点步长可切到 1 格");
+        }
+
+        // A tap and a long press use the same first step. Repeats share its single undo checkpoint.
+        private final Runnable repeat = new Runnable() {
+            @Override public void run() {
+                if (heldButton == null || pickLayer != PickLayer.this || !hasWindowFocus() || !isShown()
+                        || !adjust(heldX, heldY, heldSize, false)) {
+                    stopHold();
+                    return;
+                }
+                postDelayed(this, 80);
             }
-            reset = true;
-            select(draft.left);
-            flash("已恢复默认框位");
+        };
+
+        private void holdButton(LinearLayout row, String text, int dx, int dy, int ds) {
+            boolean compare = dx == 0 && dy == 0 && ds == 0;
+            TextView button = button(row, text, () -> {
+                if (compare) flash("按住查看调整前的位置，松手恢复预览");
+                else adjust(dx, dy, ds, true);
+            });
+            button.setOnTouchListener((v, event) -> {
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    stopHold();
+                    if (pickLayer != this || !drawn || !hasWindowFocus()) return true;
+                    heldButton = v;
+                    v.setAlpha(.65f);
+                    if (compare) {
+                        comparing = true;
+                        updatePrompt();
+                    } else if (adjust(dx, dy, ds, true)) {
+                        heldX = dx;
+                        heldY = dy;
+                        heldSize = ds;
+                        postDelayed(repeat, ViewConfiguration.getLongPressTimeout());
+                    } else stopHold();
+                } else if (heldButton == v && !OverlayPointPick.keepHolding(action, event.getPointerCount(),
+                        event.getX(), event.getY(), v.getWidth(), v.getHeight())) {
+                    stopHold();
+                }
+                return true;
+            });
+        }
+
+        private boolean adjust(int dx, int dy, int ds, boolean start) {
+            if (!draft.adjust(dx, dy, ds, step, start)) {
+                flash("已到可调边界");
+                return false;
+            }
+            if (start) updatePrompt();
+            else refreshPreview();
+            return true;
+        }
+
+        private void stopHold() {
+            if (heldButton == null) return;
+            removeCallbacks(repeat);
+            heldButton.setAlpha(1f);
+            heldButton = null;
+            if (comparing) {
+                comparing = false;
+                if (pickLayer == this) updatePrompt();
+            }
         }
 
         private TextView button(LinearLayout bar, String text, Runnable action) {
@@ -4275,35 +4368,40 @@ public class OverlayService extends Service {
             button.setBackground(background(pal.cardBg, 2, pal.border));
             button.setOnClickListener(v -> { if (pickLayer == this) action.run(); });
             button.setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, TypedValue.COMPLEX_UNIT_DIP);
-            bar.addView(button, new LinearLayout.LayoutParams(0, -1, text.length() >= 4 ? 1.4f : 1f));
+            LinearLayout.LayoutParams item = new LinearLayout.LayoutParams(0, -1, text.length() >= 4 ? 1.4f : 1f);
+            item.setMargins(dp(1), dp(1), dp(1), dp(1));
+            bar.addView(button, item);
             return button;
         }
 
-        private boolean locksShelf() {
-            return reset || shelf.edited() || (!board.edited() && !draft.left);
-        }
-
         private boolean canFinish() {
-            return board.ready() && shelf.ready() && (reset || !locksShelf() || shelf.acceptsShopCount(currentShopSlots()));
+            return draft.ready() && (draft.left || draft.acceptsShopCount(currentShopSlots()));
         }
 
         private void updatePrompt() {
-            OverlayPointPick other = draft.left ? shelf : board;
             count.setText(draft.count() + (draft.left ? "人 ▸" : "槽 ▸"));
             boolean ready = canFinish();
-            if (other.failed() && !draft.hasFirst() && !draft.failed()) {
-                prompt.setText((other.left ? "左框" : "商店框") + "需重新点选");
-            } else if (!ready && board.ready() && shelf.ready()) {
-                prompt.setText(currentShopSlots() == 0 ? "先选槽数或点卡槽1左上角，空位也算，不含升级"
-                        : "商店槽数已变，请切到商店框核对槽数");
+            if (comparing) {
+                prompt.setText("调整前的位置 · 松手返回预览");
+            } else if (!ready && draft.ready()) {
+                prompt.setText(currentShopSlots() == 0 ? "先选槽数或点卡槽1左上角，空位也算，不含升级" : "商店槽数已变，请核对槽数");
             } else prompt.setText(draft.prompt());
             HudThemePalette pal = currentPalette();
             shopTab.setBackground(background(draft.left ? pal.cardBg : pal.trackBg, 2, draft.left ? pal.border : pal.accent));
             leftTab.setBackground(background(draft.left ? pal.trackBg : pal.cardBg, 2, draft.left ? pal.sec : pal.border));
             leftTab.setTextColor(pal.sec);
+            undo.setEnabled(draft.canUndo());
+            undo.setTextColor(draft.canUndo() ? pal.accent : pal.muted);
+            confirm.setText(draft.left ? "锁定左框" : "锁定商店");
             confirm.setEnabled(ready);
             confirm.setTextColor(ready ? pal.accentFg : pal.muted);
             confirm.setBackground(ready ? background(pal.accent, 2, pal.accent) : background(pal.cardBg, 2, pal.border));
+            refreshPreview();
+        }
+
+        private void refreshPreview() {
+            boolean otherEdited = (draft.left ? shelf : board).edited();
+            values.setText(draft.values(comparing, step) + (otherEdited ? "    仅保存当前组" : "    长按连续调整"));
             updateExclusion();
             invalidate();
         }
@@ -4354,7 +4452,7 @@ public class OverlayService extends Service {
         private void updateExclusion() {
             if (Build.VERSION.SDK_INT < 29 || getWidth() <= 0 || getHeight() <= 0) return;
             if (draft.left) { setSystemGestureExclusionRects(Collections.emptyList()); return; }
-            AndroidOverlayGeometry.RectInt last = AndroidOverlayGeometry.computeShopSlotRect(draft.layout, 5, draft.current());
+            AndroidOverlayGeometry.RectInt last = AndroidOverlayGeometry.computeShopSlotRect(draft.layout, 5, draft.displayed(comparing));
             getLocationOnScreen(origin);
             // 仅为末槽右下角留出侧滑避让区，底部强制系统手势仍由系统决定。
             AndroidOverlayGeometry.RectInt r = AndroidOverlayGeometry.shopGestureExclusion(getWidth(), getHeight(),
@@ -4419,9 +4517,9 @@ public class OverlayService extends Service {
                 canvas.save();
                 canvas.translate(-origin[0], -origin[1]);
             }
-            drawGuideFrames(canvas, paint, board.layout, board.current(), board.count(),
-                    shelf.layout, shelf.current(), shelf.count());
-            if (draft.preview() == null || draft.hasFirst()) {
+            drawGuideFrames(canvas, paint, board.layout, board.displayed(comparing || !draft.left), board.count(),
+                    shelf.layout, shelf.displayed(comparing || draft.left), shelf.count());
+            if (!comparing && (draft.preview() == null || draft.hasFirst())) {
                 if (draft.hasFirst()) marker(canvas, draft.firstX(), draft.firstY(), pal.ok, true);
                 marker(canvas, draft.hintX(), draft.hintY(), draft.left ? pal.sec : pal.accent, false);
             }
@@ -4447,15 +4545,15 @@ public class OverlayService extends Service {
         }
 
         private void applyDraft() {
-            if (pickLayer != this || !drawn || !hasWindowFocus() || !canFinish() || measureScreen()) return;
+            if (pickLayer != this || heldButton != null || !drawn || !hasWindowFocus() || !canFinish() || measureScreen()) return;
             if (!healthy(SystemClock.elapsedRealtime()) || !Settings.canDrawOverlays(OverlayService.this)) {
                 endCalibration("选点已中断，未保存"); return;
             }
             synchronized (HUD_PREFS_LOCK) {
-                if (calibration.confirmSession(board, shelf, draft.left, reset)) {
+                if (calibration.confirmSession(draft)) {
                     // Keep the chosen count in this drawer only. The live shop always uses telemetry.
-                    guideRows = board.count();
-                    if (locksShelf()) guideSlots = shelf.count();
+                    if (draft.left) guideRows = draft.count();
+                    else guideSlots = draft.count();
                     saveCalibration(OverlayService.this);
                 } else calibration.notice = "设置已改变，请重新取点";
             }
@@ -4467,6 +4565,7 @@ public class OverlayService extends Service {
         }
         @Override public void onWindowFocusChanged(boolean focused) {
             super.onWindowFocusChanged(focused);
+            if (!focused) stopHold();
             if (focused) {
                 focusDeadline = 0;
                 hideSystemBars();
@@ -4477,16 +4576,19 @@ public class OverlayService extends Service {
             }
         }
         @Override protected void onDetachedFromWindow() {
+            stopHold();
             unregisterBackCallback();
             super.onDetachedFromWindow();
             lost();
         }
         @Override protected void onWindowVisibilityChanged(int visibility) {
             super.onWindowVisibilityChanged(visibility);
+            if (visibility != VISIBLE) stopHold();
             if (drawn && visibility != VISIBLE && isAttachedToWindow()) lost();
         }
 
         void release() {
+            stopHold();
             unregisterBackCallback();
             setVisibility(View.INVISIBLE);
             if (isAttachedToWindow() && getLayoutParams() instanceof WindowManager.LayoutParams) {

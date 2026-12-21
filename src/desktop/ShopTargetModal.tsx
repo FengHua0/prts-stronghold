@@ -401,6 +401,24 @@ export const ShopTargetInlineBar: React.FC<ShopTargetInlineBarProps> = ({
 
 // ---------- Main One-Screen Centered Modal ----------
 
+function FrameNumber({ label, value, apply, scale, testId }: {
+  label: string; value: number; apply: (next: number) => void; scale?: boolean; testId: string;
+}) {
+  // 输入过程不写档，避免负号、空串或只输一位时把位置跳到默认值。
+  return <label className="st-cal-num-val">
+    <input key={value} type="number" aria-label={`${label}数值`} defaultValue={value} data-testid={testId}
+      min={scale ? 85 : -120} max={scale ? 115 : 120} step={1}
+      onFocus={event => event.currentTarget.select()}
+      onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+      onBlur={event => {
+        const next = event.currentTarget.valueAsNumber;
+        event.currentTarget.value = String(value);
+        if (Number.isInteger(next) && next !== value) apply(next);
+      }} />
+    {scale && '%'}
+  </label>;
+}
+
 function FrameSliders({ group, prefs, apply }: {
   group: 'shop' | 'companion';
   prefs: ShopOverlayPrefs;
@@ -412,6 +430,14 @@ function FrameSliders({ group, prefs, apply }: {
   const clampScale = shop ? clampShopScalePercent : clampCompanionScalePercent;
   const scaleKey = `${group}Scale` as const;
   const scaleLabel = shop ? '商店独立缩放' : '左框独立缩放';
+  const move = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    const delta = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    const axis = event.key === 'ArrowLeft' || event.key === 'ArrowRight' ? 'X' : 'Y';
+    const key = `${group}Offset${axis}` as const;
+    apply({ [key]: clampOffset(prefs[key] + delta) });
+  };
   return <>
     {(['X', 'Y'] as const).map(axis => {
       const key = `${group}Offset${axis}` as const;
@@ -421,15 +447,14 @@ function FrameSliders({ group, prefs, apply }: {
       return (
         <div key={axis} className="st-slider-row">
           <span className="st-slider-label">{shop ? `商店${direction}` : `${direction}偏移`} {axis}</span>
-          <button type="button" className="st-cal-step-btn" aria-label={`${frame}${direction[0]}移2`}
-            onClick={() => update(value - 2)}>-2</button>
+          <button type="button" className="st-cal-step-btn" aria-label={`${frame}${direction[0]}移1`}
+            disabled={value <= -120} onClick={() => update(value - 1)}>−1</button>
           <input type="range" min={-120} max={120} step={1} value={value} aria-label={`${frame}${direction}偏移`}
-            onChange={e => update(e.target.valueAsNumber)} />
-          <button type="button" className="st-cal-step-btn" aria-label={`${frame}${direction[1]}移2`}
-            onClick={() => update(value + 2)}>+2</button>
-          <span className="st-cal-num-val" data-testid={`${group}-offset-${axis.toLowerCase()}-val`}>
-            {value > 0 ? `+${value}` : value}
-          </span>
+            onKeyDown={move} onChange={e => update(e.target.valueAsNumber)} />
+          <button type="button" className="st-cal-step-btn" aria-label={`${frame}${direction[1]}移1`}
+            disabled={value >= 120} onClick={() => update(value + 1)}>+1</button>
+          <FrameNumber label={`${frame}${direction}偏移`} value={value} apply={update}
+            testId={`${group}-offset-${axis.toLowerCase()}-val`} />
         </div>
       );
     })}
@@ -439,7 +464,8 @@ function FrameSliders({ group, prefs, apply }: {
       <input type="range" min={85} max={115} step={1} value={prefs[scaleKey]} aria-label={scaleLabel}
         onChange={e => apply({ [scaleKey]: clampScale(e.target.valueAsNumber) })} />
       <span className="st-slider-bound">115%</span>
-      <span className="st-cal-num-val" data-testid={`${group}-scale-val`}>{prefs[scaleKey]}%</span>
+      <FrameNumber label={scaleLabel} value={prefs[scaleKey]} scale
+        apply={next => apply({ [scaleKey]: clampScale(next) })} testId={`${group}-scale-val`} />
     </div>
   </>;
 }
@@ -746,6 +772,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   }, [onUpdatePrefs]);
 
   const frameEdit = getFrameEditing(liveBridgeState, applyLegacyPatch);
+  const frameKey = [liveBridgeState?.clientSource, liveBridgeState?.physicalWidth, liveBridgeState?.physicalHeight].join('/');
   const applyPrefPatch = frameEdit.apply;
   const handleToggleOperator = useCallback((item: CatalogOperatorItem) => {
     const normItemName = normalizeOperatorName(item.name);
@@ -1450,6 +1477,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                 </span>
               </summary>
               <div className="st-cal-fold-body">
+                <p className="st-cal-desc">下方修改即时生效。选中位置滑块后用方向键移动，也可填入整数，按回车确认。想先看效果，请用「校准框位」。</p>
                 <div><OverlayDiagnosticButton className="st-cal-preset-btn" /></div>
                 <section className="st-cal-card">
                   <header className="st-cal-card-head">
@@ -1457,7 +1485,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                     <span className="st-cal-scale-val">{effectivePrefs.uiScale}%</span>
                   </header>
                   <p className="st-cal-desc">
-                    100% 自动匹配，调低则两框共用手动缩放。锁定基准后仍可单独微调偏移与缩放。
+                    100% 自动匹配。调低会同时改变左框和商店框的显示大小，保留原来的位置锁。
                   </p>
                   <div className="st-slider-row">
                     <span className="st-slider-label">游戏内界面缩放</span>
@@ -1489,7 +1517,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                     </button>
                   </header>
                   <fieldset disabled={frameEdit.disabled} className="frame-fields" aria-label="商店卡槽微调">
-                    <FrameSliders group="shop" prefs={effectivePrefs} apply={applyPrefPatch} />
+                    <FrameSliders key={frameKey} group="shop" prefs={effectivePrefs} apply={applyPrefPatch} />
                   </fieldset>
                 </section>
 
@@ -1531,7 +1559,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                         );
                       })}
                     </div>
-                    <FrameSliders group="companion" prefs={effectivePrefs} apply={applyPrefPatch} />
+                    <FrameSliders key={frameKey} group="companion" prefs={effectivePrefs} apply={applyPrefPatch} />
                   </fieldset>
                   {liveBridgeState?.sceneGuard ? (
                     <p className="st-cal-feedback">左标会自动忽略短暂暗场。弹窗遮住游戏时会让出对应区域。</p>

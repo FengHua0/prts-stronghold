@@ -1007,6 +1007,7 @@ export interface HudCompanionSeatRow {
   goldenCount?: number;
   bonds: HudCompanionBondChip[];
   intentBonds?: HudCompanionBondChip[];
+  bondsPending?: boolean;
   leaked: number;
   assisted: number;
   roundLeaked?: number;
@@ -1478,6 +1479,7 @@ export function buildHudCompanionOverlayData({
       goldenCount: goldenKeys.size,
       bonds,
       intentBonds,
+      ...(lineup?.bondsPending && !ko ? { bondsPending: true } : {}),
       leaked: card?.leaked ?? 0,
       assisted: card?.assisted ?? 0,
       roundLeaked: roundCard?.leaked ?? 0,

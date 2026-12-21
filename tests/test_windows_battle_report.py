@@ -1057,6 +1057,68 @@ class RealtimeFrameTests(unittest.TestCase):
         self.analyzer.accept(segment(OLD if direction == 'up' else OLD[::-1], self.offset[direction], packet), direction)
         self.offset[direction] += len(packet)
 
+    def test_board_deltas_keep_only_current_seat_round_and_live_components(self):
+        def bond(ident, base, temp=0, people=2, active=True):
+            return struct.pack('!BHHBB', active, base, temp, ident, people)
+
+        def prep_body(seat, number, *rows):
+            header = struct.pack('!BhB7B', seat, 24, number, 3, 7, 0, 0, 0, 4, 0) + bytes(11)
+            return header + struct.pack('!H', len(rows)) + b''.join(rows) + bytes(27)
+
+        def prep(seat, number, *rows):
+            self.feed('down', frame(306, prep_body(seat, number, *rows)))
+
+        def board(seat, *rows, occupied=True):
+            positions = struct.pack('!HiiBB', 1, 701, 2, 0, 0) if occupied else bytes(2)
+            self.feed('down', frame(328, bytes([seat]) + positions + struct.pack('!H', len(rows)) + b''.join(rows)))
+
+        def current(seat=1):
+            return {b['bond_id']: (b['stacks'], b['count'], b['active'])
+                    for b in self.analyzer.snapshot()['lineups'][seat]['active_bonds']}
+
+        self.feed('down', boss_scene_frame(4, 3))
+        prep(1, 4, bond(14, 131, 6), bond(13, 52), bond(15, 42), bond(3, 15, people=3))
+        prep(2, 4, bond(14, 18))
+        board(1, bond(15, 42), bond(3, 15, people=3))
+        self.assertEqual(current(), {'steadShip': (137, 2, True), 'skillfulShip': (52, 2, True),
+                                     'deputShip': (42, 2, True), 'victoriaShip': (15, 3, True)})
+        step = frame(341, struct.pack('!iBHB', 8, 1, 1, 12) + wire_ints([1, 14, 1, 3, 9]))
+        self.feed('up', step)
+        board(1, bond(15, 31), bond(13, 52, active=False), bond(3, 0, people=0, active=False))
+        board(1)
+        self.assertEqual(current(), {'steadShip': (140, 2, True), 'skillfulShip': (52, 2, False),
+                                     'deputShip': (31, 2, True)})
+        self.assertEqual(current(2), {'steadShip': (18, 2, True)})
+        board(1, bond(14, 5), bond(14, 4))
+        self.feed('up', step)
+        self.feed('up', frame(339, struct.pack('!iHHBBHH', 799, 1, 1, 0, 14, 1, 72)))
+        self.assertEqual(current()['steadShip'], (4, 2, True))
+        self.assertEqual(self.analyzer.snapshot()['capture']['self'], 1)
+        prep(1, 4, bond(6, 111, 18, 3), bond(12, 111, 6))
+        self.feed('down', boss_scene_frame(4, 4))
+        prep(1, 4, bond(6, 111, 0, 3))
+        self.assertEqual(current(), {'siracusaShip': (129, 3, True), 'swiftShip': (117, 2, True)})
+        scene = boss_scene_frame(5, 3)[8:]
+        nested = prep_body(3, 4, bond(12, 10, 7)) + prep_body(2, 5, bond(14, 18))
+        self.feed('down', frame(302, scene[:17] + bytes([0, 2]) + nested + scene[19:]))
+        lineup = self.analyzer.snapshot()['lineups']
+        self.assertEqual((lineup[2]['round'], lineup[3]['round']), (5, 4))
+        board(3, bond(15, 42))
+        self.assertEqual(current(3), {'deputShip': (42, 2, True)})
+        board(1, bond(15, 10))
+        self.assertEqual(current(), {'deputShip': (10, 2, True)})
+        prep(1, 5, bond(14, 2))
+        board(1, bond(14, 0, people=0, active=False))
+        self.assertEqual(current(), {})
+        prep(1, 5, bond(13, 3))
+        board(1, occupied=False)
+        self.assertEqual(current(), {})
+        archived = self.analyzer.snapshot()['round_lineups']['4']['1']['active_bonds']
+        self.assertEqual([129, 117], [b['stacks'] for b in archived])
+        self.feed('down', boss_scene_frame(1, 3))
+        board(2, bond(13, 8))
+        self.assertEqual(current(2), {'skillfulShip': (8, 2, True)})
+
     def test_fixed_uplink_anchors_skip_false_length_before_fragment(self):
         from electron.prts_battle_core.wire import WireDecoder
         for message_id in (335, 337, 369):

@@ -52,7 +52,6 @@ import { SpawnPreview } from './BattleReportSpawns';
 import { BattleReportTelemetry } from './BattleReportTelemetry';
 import { BattleReportDeckPool } from './BattleReportDeckPool';
 import { BattleReportRoster } from './BattleReportRoster';
-import { BattleReportExportDialog } from './BattleReportExportDialog';
 import { HotUpdateControl, type HotUpdateSummary } from './HotUpdateControl';
 import { getLanSyncMenuPresentation, LanSyncDialog } from './LanSyncDialog';
 import { NpcapSetupBanner } from './NpcapSetupBanner';
@@ -106,6 +105,9 @@ import './closureTheme.css';
 import './terminalThemes.css';
 
 const desktopAPI = window.electronAPI;
+const BattleReportExportDialog = React.lazy(() =>
+  import('./BattleReportExportDialog').then(module => ({ default: module.BattleReportExportDialog })),
+);
 
 const LITE_TABS: { id: LiteTab; label: string; Icon: typeof LayoutDashboard }[] = [
   { id: 'cockpit', label: '总览', Icon: LayoutDashboard },
@@ -343,7 +345,9 @@ export default function TelemetryApp({
 
   const lanMenu = getLanSyncMenuPresentation(lanState);
   const [reportEnded, setReportEnded] = useState(false);
+  // 目录首次回传前不按默认路径重复加载生涯。读取失败时初始化也会结束。
   const careerLedger = useCareerLedger({ records, storageDir: reportStorage.config?.dir,
+    disabled: reportStorage.initializing,
     recording: status === 'listening' && !reportEnded });
   const [feedSession, setFeedSession] = useState<string>();
 
@@ -1283,7 +1287,11 @@ export default function TelemetryApp({
         </div>
       </main>
 
-      {exported && <BattleReportExportDialog report={exported} onClose={() => setExported(null)} />}
+      {exported && (
+        <React.Suspense fallback={null}>
+          <BattleReportExportDialog report={exported} onClose={() => setExported(null)} />
+        </React.Suspense>
+      )}
       {lightboxImage && (
         <ImageLightboxModal
           initialUrl={lightboxImage.url}

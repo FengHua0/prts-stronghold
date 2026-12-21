@@ -15,7 +15,8 @@ final class OverlayPointPick {
     private float x1, y1;
     private boolean first, failed, countSelected;
     private String error = "";
-    private AndroidOverlayGeometry.OverlayCalibration preview;
+    private AndroidOverlayGeometry.OverlayCalibration preview, previous;
+    private boolean paired, previousPaired, hasUndo;
 
     OverlayPointPick(boolean left, int count, AndroidOverlayGeometry.ShopLayout resolved, long revision) {
         this.left = left;
@@ -36,9 +37,76 @@ final class OverlayPointPick {
     float firstY() { return y1; }
     AndroidOverlayGeometry.OverlayCalibration preview() { return preview; }
     AndroidOverlayGeometry.OverlayCalibration current() { return preview == null ? original : preview; }
+    AndroidOverlayGeometry.OverlayCalibration displayed(boolean comparing) { return comparing ? original : current(); }
+
+    private void checkpoint() {
+        previous = preview;
+        previousPaired = paired;
+        hasUndo = true;
+    }
+
+    boolean canUndo() { return first || failed || hasUndo; }
+
+    void undo() {
+        if (first) { first = false; return; }
+        if (hasUndo) {
+            preview = previous;
+            paired = previousPaired;
+            hasUndo = false;
+        }
+        failed = false;
+        error = "";
+    }
+
+    void resetGroup() {
+        checkpoint();
+        preview = AndroidOverlayGeometry.clampCalibrationToScreen(layout, original.withGroup(left, 0, 0, 100), left);
+        first = failed = paired = false;
+        error = "";
+    }
+
+    private int x(AndroidOverlayGeometry.OverlayCalibration c) { return left ? c.leftOffsetXRef : c.shopOffsetXRef; }
+    private int y(AndroidOverlayGeometry.OverlayCalibration c) { return left ? c.leftOffsetYRef : c.shopOffsetYRef; }
+    private int size(AndroidOverlayGeometry.OverlayCalibration c) { return left ? c.leftScalePct : c.shopScalePct; }
+
+    enum Step {
+        PERCENT("步长 0.1%"), UNIT("步长 1 格");
+        final String label;
+        Step(String label) { this.label = label; }
+        int amount(int span, float scale) {
+            // 1 格 is one reference unit, independent of the display's physical pixel density.
+            return this == UNIT ? 1 : Math.max(1, Math.round(span / (1000f * scale)));
+        }
+    }
+
+    boolean adjust(int dx, int dy, int ds, Step step, boolean start) {
+        AndroidOverlayGeometry.OverlayCalibration c = current();
+        AndroidOverlayGeometry.OverlayCalibration next = AndroidOverlayGeometry.clampCalibrationToScreen(layout,
+                c.withGroup(left, x(c) + dx * step.amount(layout.gameW, layout.scale),
+                        y(c) + dy * step.amount(layout.gameH, layout.scale), size(c) + ds), left);
+        if (dx * (x(next) - x(c)) + dy * (y(next) - y(c)) + ds * (size(next) - size(c)) <= 0) return false;
+        if (start) checkpoint();
+        first = failed = false;
+        error = "";
+        preview = next;
+        return true;
+    }
+
+    private String offset(int ref, int span, Step step) {
+        if (step == Step.UNIT) return (ref > 0 ? "+" : "") + ref + " 格";
+        int n = Math.round(ref * layout.scale * 1000f / span);
+        return (n < 0 ? "−" : n > 0 ? "+" : "") + Math.abs(n) / 10 + "." + Math.abs(n) % 10 + "%";
+    }
+
+    String values(boolean comparing, Step step) {
+        AndroidOverlayGeometry.OverlayCalibration c = displayed(comparing);
+        return "水平 " + offset(x(c), layout.gameW, step) + "    垂直 " + offset(y(c), layout.gameH, step)
+                + "    大小 " + size(c) + "%";
+    }
+
     String prompt() {
         if (!error.isEmpty()) return error;
-        if (!first && preview != null) return "已套准，可重新点选";
+        if (!first && preview != null) return paired ? "已套准，可重新点选" : "可继续微调，或点两点重新定位";
         return left ? (first ? "2/2 · 点最下方头像中心" : "1/2 · 点最上方头像中心")
                 : (first ? "2/2 · 点最右侧卡槽" + count + "右下角，靠近底边可稍往上"
                         : "1/2 · 点最左侧卡槽1左上角，空位也算，不含升级");
@@ -47,12 +115,13 @@ final class OverlayPointPick {
     void cycleCount() {
         countSelected = true;
         count = count == (left ? 4 : 6) ? (left ? 2 : 4) : count + 1;
-        if (edited()) reject("数量已变");
+        hasUndo = false;
+        if (paired) reject("数量已变");
         else retry();
     }
 
     boolean acceptsShopCount(int measured) {
-        return countSelected || measured == count || (measured == 0 && edited());
+        return countSelected || measured == count || (measured == 0 && paired);
     }
 
     // Leave the top portrait reachable even on short landscape displays.
@@ -61,10 +130,11 @@ final class OverlayPointPick {
         int gap = Math.round(4 * screen.density);
         int left = Math.max(screen.left, portrait.x + portrait.width) + gap;
         int right = screen.w - screen.right - gap;
-        int width = Math.max(1, Math.min(Math.round(448 * screen.density), right - left));
+        int width = Math.max(1, Math.min(Math.round(512 * screen.density), right - left));
         int x = Math.max(left, (screen.left + screen.w - screen.right - width) / 2);
-        return new AndroidOverlayGeometry.RectInt(x, Math.max(screen.top + gap, Math.round(12 * screen.density)),
-                width, Math.round(54 * screen.density));
+        int y = Math.max(screen.top + gap, Math.round(12 * screen.density));
+        int bottom = Math.min(screen.h - screen.bottom - gap, Math.round(screen.h * .58f));
+        return new AndroidOverlayGeometry.RectInt(x, y, width, Math.max(1, Math.min(Math.round(144 * screen.density), bottom - y)));
     }
 
     private AndroidOverlayGeometry.RectInt rect(boolean last, AndroidOverlayGeometry.OverlayCalibration cal) {
@@ -79,11 +149,13 @@ final class OverlayPointPick {
     private void reject(String reason) {
         first = false;
         preview = null;
+        paired = false;
         failed = true;
         error = reason + "，请重来";
     }
 
     void tap(float x, float y) {
+        if (first) checkpoint();
         if (!(x >= 0 && y >= 0 && x < layout.fullW && y < layout.fullH)) {
             reject("点位超出屏幕"); return;
         }
@@ -116,6 +188,7 @@ final class OverlayPointPick {
         }
         first = false;
         failed = false;
+        paired = true;
         preview = draft;
     }
 
@@ -125,6 +198,10 @@ final class OverlayPointPick {
                 && Math.abs(w - screenW) <= 4 && Math.abs(h - screenH) <= 4
                 && (flags & (WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                     | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0;
+    }
+
+    static boolean keepHolding(int action, int pointers, float x, float y, int width, int height) {
+        return action == MotionEvent.ACTION_MOVE && pointers == 1 && x >= 0 && y >= 0 && x < width && y < height;
     }
 
     /** Only a complete single-finger tap counts. A cancelled gesture never dismisses the layer. */

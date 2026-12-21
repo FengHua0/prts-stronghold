@@ -71,6 +71,8 @@ export interface HudV2Prefs {
   alphaIndex: number;
   alphaPct: number;
   legacyBall: boolean;
+  showLeftWhenCollapsed: boolean;
+  showShopWhenCollapsed: boolean;
   theme: DesktopThemeId;
   shopHighlight: boolean;
   cutoutMarginPct: number;
@@ -94,6 +96,8 @@ export function parseHudPrefsJson(
     alphaIndex: 0,
     alphaPct: 100,
     legacyBall: false,
+    showLeftWhenCollapsed: true,
+    showShopWhenCollapsed: true,
     theme: fallbackTheme,
     shopHighlight: true,
     cutoutMarginPct: -1,
@@ -190,6 +194,8 @@ export function parseHudPrefsJson(
     alphaIndex,
     alphaPct,
     legacyBall: obj.legacyBall === undefined ? defaults.legacyBall : Boolean(obj.legacyBall),
+    showLeftWhenCollapsed: typeof obj.showLeftWhenCollapsed === 'boolean' ? obj.showLeftWhenCollapsed : defaults.showLeftWhenCollapsed,
+    showShopWhenCollapsed: typeof obj.showShopWhenCollapsed === 'boolean' ? obj.showShopWhenCollapsed : defaults.showShopWhenCollapsed,
     theme,
     shopHighlight,
     cutoutMarginPct,
@@ -239,6 +245,8 @@ export function calibrationFrame(state: CalibrationState, target: CalibrationTar
 
 export interface AndroidHudBridge {
   getHudPrefsJson?(): string;
+  setShowLeftWhenCollapsed?(enabled: boolean): void;
+  setShowShopWhenCollapsed?(enabled: boolean): void;
   setCutoutMarginPct?(pct: number): void;
   setOverlayCalibration?(json: string): void;
 }

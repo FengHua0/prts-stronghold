@@ -165,6 +165,7 @@ export interface SeatLineup {
   shopGoods: ShopGood[];
   squad: SquadSlot[];
   activeBonds?: SeatActiveBond[];
+  bondsPending?: boolean;
 }
 
 export interface TimelinePoint {
@@ -673,6 +674,7 @@ export function readSeatLineups(raw: unknown, currentRound: number | null = null
       shopGoods: readShopGoods(entry.shop_goods),
       squad,
       ...(activeBonds !== undefined ? { activeBonds } : {}),
+      ...(expired && activeBonds?.length ? { bondsPending: true } : {}),
     };
   }
   return result;

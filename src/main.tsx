@@ -89,7 +89,10 @@ function mountWithGuard(
       {element}
     </AppErrorBoundary>
   );
-  root.render(withBootSplash ? <BootSplashGate>{guarded}</BootSplashGate> : guarded);
+  // 桌面主窗沿用静态启动页到 React 提交首帧。窗口显示时无需再播一遍遮罩。
+  root.render(withBootSplash
+    ? <BootSplashGate disabled={!mobile && !isWebCompanion}>{guarded}</BootSplashGate>
+    : guarded);
 }
 
 function mountLoadFailure(err: unknown) {
