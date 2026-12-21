@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { prepareCleanup } = require('./portable-update.cjs');
 
 const fallback = 'https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest';
 const errors = {
@@ -253,7 +254,19 @@ function createMirrorChyan({product, userDataDir, nativeVersion, getActiveUiDir,
       cdk=value.trim(); ticket=staged=null; state=blank();
       if(snapshot().configured) await checkInternal();
     }),
-    install:()=>run(async()=>{ if(!snapshot().configured || !staged)return; if(await shell.openPath(await verifiedPath())) throw new Error('启动失败'); app.releaseSingleInstanceLock(); app.exit(0); }),
+    install:()=>run(async()=>{
+      if (!snapshot().configured || !staged) return;
+      const targetPath = await verifiedPath();
+      const record = await prepareCleanup({ product, userDataDir, nativeVersion, targetPath, targetVersion: state.latestVersion });
+      try {
+        if (await shell.openPath(targetPath)) throw new Error('启动失败');
+      } catch (error) {
+        if (record) await fs.promises.unlink(record).catch(() => {});
+        throw error;
+      }
+      app.releaseSingleInstanceLock();
+      app.exit(0);
+    }),
     reveal:()=>run(async()=>{ if(snapshot().configured && staged) shell.showItemInFolder(await verifiedPath()); }),
     openWeb:()=>run(async()=>{ const s=snapshot(); if(s.configured) await shell.openExternal(s.purchaseUrl); })};
 }

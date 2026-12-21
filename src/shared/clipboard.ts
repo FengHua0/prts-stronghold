@@ -24,7 +24,8 @@ export async function copyTextWithFallback(value: string): Promise<boolean> {
     textarea.style.top = '-9999px';
     textarea.style.left = '-9999px';
     textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
+    // showModal 会使弹窗外的元素无法获焦和选中。
+    (document.activeElement?.closest('dialog[open]') ?? document.body).appendChild(textarea);
     textarea.focus();
     textarea.select();
     textarea.setSelectionRange(0, value.length);

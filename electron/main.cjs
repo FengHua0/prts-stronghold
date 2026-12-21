@@ -409,6 +409,12 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     && event.sender === mainWindow.webContents
     && event.senderFrame === mainWindow.webContents.mainFrame;
   hotUpdate.installHotUpdateIpc(ipcMain, isTrustedMainSender);
+  ipcMain.handle('hot-update-copy-group', async event => {
+    if (!isTrustedMainSender(event)) return false;
+    const group = '1042680905';
+    await clipboard.writeText(group);
+    return await clipboard.readText() === group;
+  });
   const plazaNet = installPlazaNetIpc({ ipcMain, isTrustedMainSender, logStartup });
 
   const getLayoutPublicState = () => ({
@@ -1060,8 +1066,8 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   let lastRendererCrashAt = 0;
   mainWindow.webContents.once('did-finish-load', () => {
     if (mainWindow.isDestroyed()) return;
-    if (process.env.PRTS_DISABLE_AUTO_UPDATE !== '1') {
-      autoUpdateTimer = setTimeout(() => void hotUpdate.checkForUpdates().catch(() => {}), 4000);
+    if (process.env.PRTS_DISABLE_AUTO_UPDATE !== '1' && !['1', 'cdk'].includes(process.env.PRTS_SIMULATE_NATIVE_UPDATE)) {
+      autoUpdateTimer = setTimeout(() => void hotUpdate.checkForUpdates().catch(() => {}), 1500);
     }
     if (
       safeGpuMode

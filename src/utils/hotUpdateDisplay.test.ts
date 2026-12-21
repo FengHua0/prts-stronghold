@@ -6,6 +6,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { HotUpdateState, MirrorChyanState } from '../desktop/battleReports';
 import { META_COMPS } from '../data/strongholdData';
 import { MOBILE_SESSION_KEY } from '../mobile/mobileSession';
+import { canOpenLegacyDownload, nativeUpdateMode, OFFICIAL_DOWNLOADS, previewNativeUpdate, UPDATE_QQ_GROUP } from '../shared/nativeUpdate';
+import { shouldAutoPromptHotUpdate } from './hotUpdatePrompt';
 import {
   formatHotPatchLabel,
   formatHotUpdateError,
@@ -89,6 +91,10 @@ function withMockMobileUpdateBrowser<T>(
       confirmHealthy: () => {},
       rollback: () => {},
       openNativeUpdate: () => {},
+      installNativeMirrorChyan: () => {},
+      downloadNativeMirrorChyan: () => {},
+      setMirrorChyanCdk: (_value: string) => {},
+      openMirrorChyanWebsite: () => {},
     },
   };
   (globalThis as Record<string, unknown>).localStorage = {
@@ -292,6 +298,45 @@ test('MirrorChyan display helpers format expiry, bytes, CDK error codes and fall
   assert.equal(shouldShowMirrorChyanFallbackHint(createMirrorChyanState()), true);
 });
 
+test('整包分流不混用不同版本的下载票据，失效 CDK 回到免费渠道，已验包继续安装', () => {
+  const update = { version: '3.2.0', downloadUrl: GITHUB_RELEASE_URL };
+  const mc = createMirrorChyanState({ hasCdk: true, canDownload: true });
+  assert.equal(nativeUpdateMode(update, mc), 'cdk');
+  for (const difference of [{ configured: false }, { hasCdk: false }, { errorCode: 7002 }, { errorCode: 7001 },
+    { cdkExpiredAt: 1 }, { latestVersion: '3.1.9' }, { canDownload: false }]) {
+    assert.equal(nativeUpdateMode(update, { ...mc, ...difference }), 'free');
+  }
+  assert.equal(nativeUpdateMode(update, { ...mc, status: 'ready', stagedFileName: 'file.apk', errorCode: 7003 }), 'ready');
+  assert.equal(OFFICIAL_DOWNLOADS.github, GITHUB_RELEASE_URL);
+  assert.equal(OFFICIAL_DOWNLOADS.quark, 'https://pan.quark.cn/s/1a3556488849');
+  assert.equal(UPDATE_QQ_GROUP, OFFICIAL_QQ_GROUP);
+  assert.ok(canOpenLegacyDownload('github', GITHUB_RELEASE_URL));
+  assert.ok(!canOpenLegacyDownload('quark', GITHUB_RELEASE_URL));
+  assert.ok(!canOpenLegacyDownload('github', 'https://github.com/other/releases/latest'));
+});
+
+test('双端模拟四态不依赖真实 CDK、清单和提醒记录', () => {
+  for (const platform of ['windows', 'android'] as const) {
+    for (const mode of ['free', 'cdk', 'downloading', 'ready'] as const) {
+      const { update, mc } = previewNativeUpdate(mode, platform);
+      assert.equal(nativeUpdateMode(update, mc), mode);
+      assert.equal(update.version, '3.25.1');
+      assert.equal(update.downloadUrl, '');
+      if (mode === 'downloading') assert.equal(mc.downloadProgress, 64);
+      if (mode === 'ready') assert.ok(mc.stagedFileName?.endsWith(platform === 'windows' ? '.exe' : '.apk'));
+    }
+  }
+  const state = createAvailableUpdateState();
+  const now = new Date(2026, 11, 21, 11);
+  const first = shouldAutoPromptHotUpdate(state, null, now);
+  assert.ok(first.shouldOpen);
+  const record = { lastVersionKey: first.versionKey!, lastDate: first.today };
+  assert.equal(shouldAutoPromptHotUpdate(state, record, now).shouldOpen, false);
+  assert.equal(shouldAutoPromptHotUpdate(state, record, new Date(2026, 11, 22)).shouldOpen, true);
+  state.availableUi!.version = '3.0.0-p3';
+  assert.equal(shouldAutoPromptHotUpdate(state, record, now).shouldOpen, true);
+});
+
 test('MobileHotUpdateControl stays silent when MirrorChyan is unconfigured and renders MirrorChyan controls when configured', () => {
   const unconfiguredState = createAvailableUpdateState();
   unconfiguredState.nativeUpdate = { version: '3.2.0', downloadUrl: 'https://github.com/example/releases/latest' };
@@ -303,7 +348,10 @@ test('MobileHotUpdateControl stays silent when MirrorChyan is unconfigured and r
     );
     assert.doesNotMatch(html, /Mirror酱/);
     assert.doesNotMatch(html, /m-mc-box/);
-    assert.match(html, /下载新版 APK · v3\.2\.0/);
+    assert.match(html, /免费官方下载渠道/);
+    assert.match(html, /夸克网盘/);
+    assert.match(html, /GitHub Releases/);
+    assert.match(html, /1042680905/);
   });
 
   const configuredState = createAvailableUpdateState();
@@ -336,8 +384,12 @@ test('MobileHotUpdateControl stays silent when MirrorChyan is unconfigured and r
     assert.match(html, /到期：2028-01-15/);
     assert.match(html, /SHA-256 校验通过 · PRTS-v3\.2\.0\.apk/);
     assert.match(html, /请先在系统设置中允许安装未知来源应用/);
-    assert.match(html, /立即安装新版 APK/);
-    assert.match(html, /浏览器下载新版 APK · v3\.2\.0/);
+    assert.match(html, /立即覆盖安装新版 APK/);
+    assert.match(html, /备用下载渠道/);
+  });
+  configuredState.nativeUpdate = null;
+  withMockMobileUpdateBrowser({ updateState: configuredState }, () => {
+    assert.match(renderToStaticMarkup(createElement(MobileHotUpdateControl, { overlay: true, headless: true })), /立即覆盖安装新版 APK/);
   });
 });
 

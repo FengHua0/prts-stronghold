@@ -1138,6 +1138,7 @@ function createHotUpdateManager({
 
   let registeredIpcMain = null;
   let registeredIpcChannels = [];
+  let cleanupStarted = false;
   function handleRendererGone({ reloadInProcess = false } = {}) {
     if (rollbackPending('renderer-gone') || rollbackActive('active-renderer-gone')) return true;
     if (!reloadInProcess || current.activeKind !== 'stable' || stableConfirmed || !state.activeUi) return false;
@@ -1160,7 +1161,20 @@ function createHotUpdateManager({
       'hot-update-check': (options) => checkForUpdates({ manual: options?.manual === true }),
       'hot-update-download-ui': downloadAndStageUi,
       'hot-update-apply-restart': applyAndRestart,
-      'hot-update-confirm-healthy': confirmHealthy,
+      'hot-update-confirm-healthy': () => {
+        const result = confirmHealthy();
+        if (!cleanupStarted && app?.isPackaged && !['1', 'cdk'].includes(process.env.PRTS_SIMULATE_NATIVE_UPDATE)) {
+          cleanupStarted = true;
+          void require('./portable-update.cjs').cleanupOldPortable({ product, userDataDir, nativeVersion, shell });
+        }
+        return result;
+      },
+      'hot-update-open-official': async channel => {
+        if (channel === 'quark') await openExternal('https://pan.quark.cn/s/1a3556488849');
+        else if (channel === 'github') await openExternal('https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest');
+        else return false;
+        return true;
+      },
       'hot-update-rollback': rollbackToPrevious,
       'hot-update-open-native': openNativeDownload,
     };
@@ -1188,7 +1202,7 @@ function createHotUpdateManager({
           const action = channel === 'hot-update-mirrorchyan-set-cdk' ? handler(arg) : handler();
           return action.then(getPublicState);
         }
-        return channel === 'hot-update-check' ? handler(arg) : handler();
+        return channel === 'hot-update-check' || channel === 'hot-update-open-official' ? handler(arg) : handler();
       });
     }
   }

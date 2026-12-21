@@ -402,6 +402,10 @@ export interface HotUpdateState {
 }
 
 export interface HotUpdateBridge {
+  previewMode?: 'free' | 'cdk' | null;
+  portableCleanup?: boolean;
+  openOfficialDownload?(channel: 'quark' | 'github'): Promise<boolean>;
+  copyOfficialGroup?(): Promise<boolean>;
   getState(): Promise<HotUpdateState>;
   check(options?: { manual: boolean }): Promise<HotUpdateState>;
   downloadUi(): Promise<HotUpdateState>;

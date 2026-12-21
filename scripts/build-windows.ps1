@@ -6,6 +6,8 @@ param(
     [ValidateSet('stronghold', 'telemetry')]
     [string]$Product = 'stronghold',
     [switch]$SkipWebBuild,
+    [ValidatePattern('^[a-fA-F0-9]{64}$')]
+    [string]$ReuseCaptureSha256,
     [switch]$TestBuild
 )
 
@@ -23,8 +25,14 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "前端构建失败（$LASTEXITCODE）。" }
     }
 
-    & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'build-window-capture.ps1')
-    if ($LASTEXITCODE -ne 0) { throw 'Windows 单窗口采集组件编译失败。' }
+    if ($ReuseCaptureSha256) {
+        $captureHash = (Get-FileHash -LiteralPath 'work/windows-capture/window-capture.dll' -Algorithm SHA256).Hash
+        if ($captureHash -ne $ReuseCaptureSha256) { throw '已有单窗口采集组件与指定 SHA-256 不一致。' }
+        Write-Output "复用已核验的单窗口采集组件：$captureHash"
+    } else {
+        & pwsh.exe -NoProfile -File (Join-Path $PSScriptRoot 'build-window-capture.ps1')
+        if ($LASTEXITCODE -ne 0) { throw 'Windows 单窗口采集组件编译失败。' }
+    }
 
     $workerExe = "$($productConfig.desktop.workerRuntimeDir)/$($productConfig.desktop.workerName).exe"
     $required = @(

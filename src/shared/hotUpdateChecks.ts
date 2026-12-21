@@ -1,4 +1,5 @@
 export const HOT_UPDATE_POLL_MS = 30 * 60_000;
+export const DESKTOP_RECHECK_MS = 3500;
 const SILENT_CHECK_COOLDOWN_MS = 15 * 60_000;
 
 export function silentCheckDue(now: number, lastAttempt: number, lastCheckedAt?: string | null): boolean {

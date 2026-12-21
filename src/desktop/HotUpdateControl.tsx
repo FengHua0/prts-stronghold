@@ -4,30 +4,22 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   CheckCircle2,
-  ChevronDown,
   Download,
-  ExternalLink,
-  FolderOpen,
   HardDrive,
   Megaphone,
   RefreshCw,
-  Rocket,
   RotateCcw,
-  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
-import { HOT_UPDATE_POLL_MS, silentCheckDue } from '../shared/hotUpdateChecks';
+import { DESKTOP_RECHECK_MS, HOT_UPDATE_POLL_MS, silentCheckDue } from '../shared/hotUpdateChecks';
+import { NativeUpdatePanel, useNativePreview } from '../shared/NativeUpdatePanel';
 import {
   formatHotPatchLabel,
   formatHotUpdateError,
-  formatMirrorChyanBytes,
-  formatMirrorChyanExpiry,
   formatTriggerVersionLabel,
   formatUiVersionLabel,
-  isMirrorChyanCdkError,
   parseHotUpdateChangelog,
-  shouldShowMirrorChyanFallbackHint,
 } from '../utils/hotUpdateDisplay';
 import {
   markHotUpdatePrompted,
@@ -105,15 +97,17 @@ export function HotUpdateControl({
   const api = typeof window !== 'undefined' ? window.electronAPI?.hotUpdate : undefined;
   const closeApi = typeof window !== 'undefined' ? window.electronAPI?.windowClose : undefined;
   const [state, setState] = useState<HotUpdateState | null>(null);
-  const [open, setOpen] = useState(false);
+  const preview = useNativePreview(variant === 'compact' ? null : api?.previewMode);
+  const [open, setOpen] = useState(Boolean(preview.mode));
+  const previewing = useRef(Boolean(preview.mode));
+  useEffect(() => { previewing.current = Boolean(preview.mode); }, [preview.mode]);
+  const closeDialog = () => { preview.reset(); setOpen(false); };
   const [storageOpen, setStorageOpen] = useState(false);
   const [closePref, setClosePref] = useState<WindowCloseBehavior | null>(null);
   const [busyAction, setBusyAction] = useState<
-    'check' | 'download' | 'restart' | 'rollback' | 'native' | 'mc-cdk' | 'mc-download' | 'mc-install' | 'mc-reveal' | 'mc-web' | null
+    'check' | 'download' | 'restart' | 'rollback' | 'mc-cdk' | 'mc-download' | 'mc-install' | 'mc-reveal' | 'mc-web' | null
   >(null);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [cdkInput, setCdkInput] = useState('');
-  const [mcExpanded, setMcExpanded] = useState(false);
   const lastPatchRef = useRef<HotUpdatePatchInfo | null>(null);
   const autoPromptedKeysRef = useRef<Set<string>>(new Set());
   const latestStateRef = useRef<HotUpdateState | null>(null);
@@ -133,19 +127,9 @@ export function HotUpdateControl({
         lastPatchRef.current = next.availableUi;
       }
       setState(next);
-      const stored = readHotUpdatePromptRecord();
-      const decision = shouldAutoPromptHotUpdate(next, stored);
-      if (decision.shouldOpen && decision.versionKey) {
-        const sessionKey = `${decision.today}:${decision.versionKey}`;
-        if (!autoPromptedKeysRef.current.has(sessionKey)) {
-          autoPromptedKeysRef.current.add(sessionKey);
-          markHotUpdatePrompted(decision.versionKey);
-          setOpen(true);
-        }
-      }
     };
     const triggerSilentCheck = () => {
-      if (!mounted) return;
+      if (!mounted || previewing.current) return;
       const now = Date.now();
       const cur = latestStateRef.current;
       if (!silentCheckDue(now, lastAutoCheckAtRef.current, cur?.lastCheckedAt)) return;
@@ -179,8 +163,8 @@ export function HotUpdateControl({
     void bootPromise
       .then((res) => {
         applyState(res);
-        // 主进程在加载后第 4 秒检查，等其状态广播后才决定是否补检。
-        if (mounted) initialTimer = window.setTimeout(triggerSilentCheck, 6000);
+        // 给主进程 1.5 秒静默首检留出广播时间。
+        if (mounted) initialTimer = window.setTimeout(triggerSilentCheck, DESKTOP_RECHECK_MS);
       })
       .catch(() => {
         if (typeof api.getState === 'function') {
@@ -206,6 +190,17 @@ export function HotUpdateControl({
       unsubscribe?.();
     };
   }, [api]);
+
+  useEffect(() => {
+    if (!state || preview.mode) return;
+    const decision = shouldAutoPromptHotUpdate(state, readHotUpdatePromptRecord());
+    if (!decision.shouldOpen || !decision.versionKey) return;
+    const sessionKey = `${decision.today}:${decision.versionKey}`;
+    if (autoPromptedKeysRef.current.has(sessionKey)) return;
+    autoPromptedKeysRef.current.add(sessionKey);
+    markHotUpdatePrompted(decision.versionKey);
+    setOpen(true);
+  }, [state, preview.mode]);
 
   useEffect(() => {
     if (!closeApi || typeof closeApi.getPref !== 'function' || !open) return;
@@ -282,7 +277,7 @@ export function HotUpdateControl({
   }
 
   const runAction = async (
-    action: 'check' | 'download' | 'restart' | 'rollback' | 'native' | 'mc-cdk' | 'mc-download' | 'mc-install' | 'mc-reveal' | 'mc-web',
+    action: NonNullable<typeof busyAction>,
     fn: () => Promise<HotUpdateState | boolean | void>,
   ) => {
     if (busyAction !== null) return;
@@ -357,7 +352,6 @@ export function HotUpdateControl({
     state.availableUi
     ?? (state.stagedUiVersion && lastPatchRef.current?.version === state.stagedUiVersion ? lastPatchRef.current : null);
   const patchChangelog = parseHotUpdateChangelog(patchMeta?.notes);
-  const nativeChangelog = parseHotUpdateChangelog(state.nativeUpdate?.notes);
   const effectiveError = formatHotUpdateError(localError || state.error);
   const rollbackMessage = state.lastRollbackReason === 'manual-rollback-previous'
     ? '已回退到上一版本，可随时重新检查更新'
@@ -368,55 +362,6 @@ export function HotUpdateControl({
   const rollbackTitle = previousPatchLabel
     ? `回退到上一版本（${previousPatchLabel}）`
     : '回退到上一可用版本';
-
-  const mcExpiry = mc ? formatMirrorChyanExpiry(mc.cdkExpiredAt) : null;
-  const mcFallbackHint = shouldShowMirrorChyanFallbackHint(mc);
-  const mcCdkError = Boolean(mc?.error && isMirrorChyanCdkError(mc.errorCode));
-  const mcTotalBytes = mc ? (mc.totalBytes > 0 ? mc.totalBytes : (mc.filesize ?? 0)) : 0;
-  const canTriggerMcDownload = Boolean(
-    mc
-    && mc.hasUpdate
-    && mc.canDownload
-    && mc.status !== 'ready'
-    && typeof api.downloadNativeMirrorChyan === 'function',
-  );
-
-  const handleSaveCdk = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = cdkInput.trim();
-    if (!trimmed || typeof api.setMirrorChyanCdk !== 'function') return;
-    setCdkInput('');
-    void runAction('mc-cdk', () => api.setMirrorChyanCdk!(trimmed));
-  };
-
-  const handleClearCdk = () => {
-    if (typeof api.setMirrorChyanCdk !== 'function') return;
-    setCdkInput('');
-    void runAction('mc-cdk', () => api.setMirrorChyanCdk!(''));
-  };
-
-  const renderMirrorChyanError = () => {
-    if (!mc?.error) return null;
-    return (
-      <div className="d-mc-error" role="alert">
-        <div className="d-mc-error-main">
-          <AlertTriangle size={14} />
-          <span>{mc.error}</span>
-        </div>
-        {mcCdkError && typeof api.openMirrorChyanWebsite === 'function' && (
-          <button
-            type="button"
-            className="d-button d-small"
-            disabled={busyAction !== null}
-            onClick={() => void runAction('mc-web', () => api.openMirrorChyanWebsite!())}
-          >
-            <ExternalLink size={12} />
-            <span>前往 Mirror酱</span>
-          </button>
-        )}
-      </div>
-    );
-  };
 
   return (
     <>
@@ -434,422 +379,215 @@ export function HotUpdateControl({
       )}
 
       {open && (
-        <DesktopDialog title="版本与热更新" onClose={() => setOpen(false)}>
+        <DesktopDialog title="版本与热更新" onClose={closeDialog}>
           <div className="d-hotupdate-body">
             <div className="d-hotupdate-verbar">
               <div className="d-hotupdate-verbar-main">
                 <span className="d-hotupdate-verbar-label">当前版本</span>
-                <strong className="d-hotupdate-verbar-val">
+                <button type="button" className="d-hotupdate-verbar-val nu-version" onClick={preview.tap}>
                   {formatUiVersionLabel(state.uiVersion, state.nativeVersion, state.activeKind)}
-                </strong>
+                </button>
                 <em className={`d-hotupdate-kind is-${state.activeKind}`}>{activeKindLabel(state.activeKind)}</em>
               </div>
-              <div className="d-hotupdate-verbar-meta">
+              {!preview.mode && <div className="d-hotupdate-verbar-meta">
                 <span className={`d-hotupdate-status-tag is-${state.status}`}>{statusLabel(state.status)}</span>
                 {state.lastCheckedAt && (
                   <span className="d-hotupdate-checked-at">{formatCheckedAt(state.lastCheckedAt)}</span>
                 )}
-              </div>
+              </div>}
             </div>
 
-            {state.announcement && (
-              <div className="d-hotupdate-notice is-info" role="status">
-                <Megaphone size={14} />
-                <span>{state.announcement}</span>
-              </div>
-            )}
+            <NativeUpdatePanel
+              key={preview.mode ?? 'live'} platform="windows" preview={preview}
+              update={state.nativeUpdate} mc={mc} busy={busyAction !== null || isChecking || isDownloading || mcChecking || mcDownloading}
+              portableCleanup={api.portableCleanup}
+              openChannel={api.openOfficialDownload} openLegacy={() => api.openNativeDownload()} copyGroup={api.copyOfficialGroup}
+              download={api.downloadNativeMirrorChyan && (() => void runAction('mc-download', api.downloadNativeMirrorChyan!))}
+              install={api.installNativeMirrorChyan && (() => void runAction('mc-install', api.installNativeMirrorChyan!))}
+              reveal={api.revealNativeMirrorChyan && (() => void runAction('mc-reveal', api.revealNativeMirrorChyan!))}
+              save={api.setMirrorChyanCdk && (value => void runAction('mc-cdk', () => api.setMirrorChyanCdk!(value)))}
+              purchase={api.openMirrorChyanWebsite && (() => void runAction('mc-web', api.openMirrorChyanWebsite!))}
+            />
+            {!preview.mode && <>
+              {state.announcement && (
+                <div className="d-hotupdate-notice is-info" role="status">
+                  <Megaphone size={14} />
+                  <span>{state.announcement}</span>
+                </div>
+              )}
 
-            {state.lastRollbackReason && (
-              <div className="d-hotupdate-notice is-safe" role="status">
-                <RotateCcw size={14} />
-                <span>{rollbackMessage}</span>
-              </div>
-            )}
+              {state.lastRollbackReason && (
+                <div className="d-hotupdate-notice is-safe" role="status">
+                  <RotateCcw size={14} />
+                  <span>{rollbackMessage}</span>
+                </div>
+              )}
 
-            {effectiveError && (
-              <div className="d-hotupdate-notice is-error" role="alert">
-                <AlertTriangle size={14} />
-                <span>{effectiveError}</span>
-              </div>
-            )}
+              {effectiveError && (
+                <div className="d-hotupdate-notice is-error" role="alert">
+                  <AlertTriangle size={14} />
+                  <span>{effectiveError}</span>
+                </div>
+              )}
 
-            {(state.availableUi || state.stagedUiVersion) && (
-              <section className="d-hotupdate-card" aria-label="本次更新内容">
-                <header className="d-hotupdate-card-head">
-                  <div className="d-hotupdate-card-title">
-                    <Sparkles size={14} />
-                    <strong>
-                      {isReady ? '已就绪 · 更新内容' : isDownloading ? '正在下载 · 更新内容' : '本次更新内容'}
-                    </strong>
-                    {patchLabel && <span className="d-hotupdate-patch-pill">{patchLabel}</span>}
-                  </div>
-                  {patchMeta && <span className="d-hotupdate-size">{formatSize(patchMeta.size)}</span>}
-                </header>
-
-                {patchChangelog.length > 0 ? (
-                  <ul className="d-hotupdate-changelog">
-                    {patchChangelog.map((item, idx) => (
-                      <li key={idx}>{item}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="d-hotupdate-notes">
-                    {isReady
-                      ? '更新包已准备就绪，重启后立即生效。'
-                      : '包含界面与功能增量优化，无需重新安装客户端。'}
-                  </p>
-                )}
-
-                {isDownloading && (
-                  <div className="d-hotupdate-progress-row">
-                    <div
-                      className="d-hotupdate-progress"
-                      role="progressbar"
-                      aria-label="热更新下载进度"
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={state.downloadProgress}
-                    >
-                      <div
-                        className="d-hotupdate-progress-bar"
-                        style={{ width: `${Math.max(0, Math.min(100, state.downloadProgress))}%` }}
-                      />
+              {(state.availableUi || state.stagedUiVersion) && (
+                <section className="d-hotupdate-card" aria-label="本次更新内容">
+                  <header className="d-hotupdate-card-head">
+                    <div className="d-hotupdate-card-title">
+                      <Sparkles size={14} />
+                      <strong>
+                        {isReady ? '已就绪 · 更新内容' : isDownloading ? '正在下载 · 更新内容' : '本次更新内容'}
+                      </strong>
+                      {patchLabel && <span className="d-hotupdate-patch-pill">{patchLabel}</span>}
                     </div>
-                    <span className="d-hotupdate-progress-val">{state.downloadProgress}%</span>
-                  </div>
-                )}
-              </section>
-            )}
+                    {patchMeta && <span className="d-hotupdate-size">{formatSize(patchMeta.size)}</span>}
+                  </header>
 
-            {state.nativeUpdate && (
-              <section className="d-hotupdate-card is-native" aria-label="客户端新版更新内容">
-                <header className="d-hotupdate-card-head">
-                  <div className="d-hotupdate-card-title">
-                    <ArrowUpCircle size={14} />
-                    <strong>客户端整包更新</strong>
-                    <span className="d-hotupdate-patch-pill is-native">v{state.nativeUpdate.version}</span>
-                  </div>
-                  {state.nativeUpdate.size ? (
-                    <span className="d-hotupdate-size">{formatSize(state.nativeUpdate.size)}</span>
-                  ) : null}
-                </header>
-                {nativeChangelog.length > 0 ? (
-                  <ul className="d-hotupdate-changelog">
-                    {nativeChangelog.map((item, idx) => (
-                      <li key={idx}>{item}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="d-hotupdate-notes">
-                    包含底层内核或采集组件升级，请前往下载新版安装包覆盖安装。
-                  </p>
-                )}
+                  {patchChangelog.length > 0 ? (
+                    <ul className="d-hotupdate-changelog">
+                      {patchChangelog.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="d-hotupdate-notes">
+                      {isReady
+                        ? '更新包已准备就绪，重启后立即生效。'
+                        : '包含界面与功能增量优化，无需重新安装客户端。'}
+                    </p>
+                  )}
 
-                {mc && mcDownloading && (
-                  <div className="d-mc-progress-wrap">
-                    <div className="d-mc-progress-head">
-                      <strong>Mirror酱 高速下载中</strong>
-                      <span className="d-mc-progress-bytes">
-                        {formatMirrorChyanBytes(mc.downloadedBytes)}
-                        {mcTotalBytes > 0 ? ` / ${formatMirrorChyanBytes(mcTotalBytes)}` : ''}
-                      </span>
-                    </div>
+                  {isDownloading && (
                     <div className="d-hotupdate-progress-row">
                       <div
                         className="d-hotupdate-progress"
                         role="progressbar"
-                        aria-label="Mirror酱 原生整包下载进度"
+                        aria-label="热更新下载进度"
                         aria-valuemin={0}
                         aria-valuemax={100}
-                        aria-valuenow={mc.downloadProgress}
+                        aria-valuenow={state.downloadProgress}
                       >
                         <div
                           className="d-hotupdate-progress-bar"
-                          style={{ width: `${Math.max(0, Math.min(100, mc.downloadProgress))}%` }}
+                          style={{ width: `${Math.max(0, Math.min(100, state.downloadProgress))}%` }}
                         />
                       </div>
-                      <span className="d-hotupdate-progress-val">{mc.downloadProgress}%</span>
+                      <span className="d-hotupdate-progress-val">{state.downloadProgress}%</span>
                     </div>
-                  </div>
-                )}
+                  )}
+                </section>
+              )}
 
-                {mc && mcReady && mc.stagedFileName && (
-                  <div className="d-mc-ready-box" role="status">
-                    <div className="d-mc-ready-msg">
-                      <ShieldCheck size={14} />
-                      <span>SHA-256 校验通过 · {mc.stagedFileName}</span>
-                    </div>
-                    <div className="d-mc-ready-actions">
-                      {typeof api.installNativeMirrorChyan === 'function' && (
+              {!state.availableUi && !state.stagedUiVersion && !state.nativeUpdate && state.status === 'up-to-date' && (
+                <div className="d-hotupdate-notice is-safe" role="status">
+                  <CheckCircle2 size={14} />
+                  <span>当前 {PRODUCT_BRAND.shortName} 已是最新版本，无需更新。</span>
+                </div>
+              )}
+
+              <div className="d-hotupdate-actions">
+                {(isReady || state.availableUi) && (
+                  <div className="d-hotupdate-actions-primary">
+                    {isReady ? (
+                      <>
                         <button
                           type="button"
                           className="d-button d-primary"
                           disabled={busyAction !== null}
-                          onClick={() => void runAction('mc-install', () => api.installNativeMirrorChyan!())}
+                          onClick={() => void runAction('restart', () => api.applyRestart())}
                         >
-                          <ArrowUpCircle size={13} />
-                          <span>启动新版并退出当前版</span>
+                          <RefreshCw size={13} />
+                          <span>立即应用并重启</span>
                         </button>
-                      )}
-                      {typeof api.revealNativeMirrorChyan === 'function' && (
+                        <button type="button" className="d-button" onClick={closeDialog}>
+                          本局打完再更
+                        </button>
+                      </>
+                    ) : state.availableUi ? (
+                      <>
                         <button
                           type="button"
-                          className="d-button"
-                          disabled={busyAction !== null}
-                          onClick={() => void runAction('mc-reveal', () => api.revealNativeMirrorChyan!())}
+                          className="d-button d-primary"
+                          disabled={isDownloading || busyAction !== null}
+                          onClick={() => void runAction('download', () => api.downloadUi())}
                         >
-                          <FolderOpen size={13} />
-                          <span>打开所在文件夹</span>
+                          <Download size={13} />
+                          <span>{isDownloading ? `下载中 ${state.downloadProgress}%` : '立即下载更新'}</span>
                         </button>
-                      )}
-                    </div>
+                        <button type="button" className="d-button" onClick={closeDialog}>
+                          稍后再说
+                        </button>
+                      </>
+                    ) : null}
                   </div>
                 )}
 
-                {mc && mcFallbackHint && !mcDownloading && !mcReady && (
-                  <div className="d-mc-fallback-hint" role="note">
-                    <span>未填写有效 CDK，可先通过原有渠道下载，或在下方填入 Mirror酱 CDK 享高速直连</span>
-                    <button
-                      type="button"
-                      className="d-mc-inline-link"
-                      onClick={() => setMcExpanded(true)}
-                    >
-                      填入 CDK
-                    </button>
-                  </div>
-                )}
-
-                {mc && renderMirrorChyanError()}
-              </section>
-            )}
-
-            {!state.availableUi && !state.stagedUiVersion && !state.nativeUpdate && state.status === 'up-to-date' && (
-              <div className="d-hotupdate-notice is-safe" role="status">
-                <CheckCircle2 size={14} />
-                <span>当前 {PRODUCT_BRAND.shortName} 已是最新版本，无需更新。</span>
-              </div>
-            )}
-
-            <div className="d-hotupdate-actions">
-              {(isReady || state.availableUi || state.nativeUpdate) && (
-                <div className="d-hotupdate-actions-primary">
-                  {isReady ? (
-                    <>
-                      <button
-                        type="button"
-                        className="d-button d-primary"
-                        disabled={busyAction !== null}
-                        onClick={() => void runAction('restart', () => api.applyRestart())}
-                      >
-                        <RefreshCw size={13} />
-                        <span>立即应用并重启</span>
-                      </button>
-                      <button type="button" className="d-button" onClick={() => setOpen(false)}>
-                        本局打完再更
-                      </button>
-                    </>
-                  ) : state.availableUi ? (
-                    <>
-                      <button
-                        type="button"
-                        className="d-button d-primary"
-                        disabled={isDownloading || busyAction !== null}
-                        onClick={() => void runAction('download', () => api.downloadUi())}
-                      >
-                        <Download size={13} />
-                        <span>{isDownloading ? `下载中 ${state.downloadProgress}%` : '立即下载更新'}</span>
-                      </button>
-                      <button type="button" className="d-button" onClick={() => setOpen(false)}>
-                        稍后再说
-                      </button>
-                    </>
-                  ) : null}
-
-                  {canTriggerMcDownload && (
-                    <button
-                      type="button"
-                      className={isReady || state.availableUi ? 'd-button' : 'd-button d-primary'}
-                      disabled={mcDownloading || busyAction !== null}
-                      onClick={() => void runAction('mc-download', () => api.downloadNativeMirrorChyan!())}
-                    >
-                      <Rocket size={13} />
-                      <span>{mcDownloading ? `Mirror酱 下载中 ${mc?.downloadProgress ?? 0}%` : 'Mirror酱 高速下载'}</span>
-                    </button>
-                  )}
-
-                  {state.nativeUpdate && (
-                    <button
-                      type="button"
-                      className={isReady || state.availableUi || canTriggerMcDownload ? 'd-button' : 'd-button d-primary'}
-                      disabled={busyAction !== null}
-                      onClick={() => void runAction('native', () => api.openNativeDownload())}
-                    >
-                      <ExternalLink size={13} />
-                      <span>前往下载新版</span>
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div className="d-hotupdate-actions-tail">
-                <button
-                  type="button"
-                  className="d-button d-hotupdate-util-btn"
-                  disabled={isChecking || isDownloading || mcChecking || mcDownloading || busyAction !== null}
-                  onClick={() => void runAction('check', () => api.check({ manual: true }))}
-                >
-                  <RefreshCw size={12} className={isChecking || mcChecking ? 'd-hotupdate-spin' : undefined} />
-                  <span>{isChecking || mcChecking ? '检查中…' : '检查更新'}</span>
-                </button>
-
-                {state.activeKind !== 'builtin' && (
+                <div className="d-hotupdate-actions-tail">
                   <button
                     type="button"
-                    className="d-button d-hotupdate-util-btn d-hotupdate-rollback"
-                    title={rollbackTitle}
-                    disabled={isDownloading || busyAction !== null}
-                    onClick={() => void runAction('rollback', () => api.rollback())}
+                    className="d-button d-hotupdate-util-btn"
+                    disabled={isChecking || isDownloading || mcChecking || mcDownloading || busyAction !== null}
+                    onClick={() => void runAction('check', () => api.check({ manual: true }))}
                   >
-                    <RotateCcw size={12} />
-                    <span>{previousPatchLabel ? `回退上一版本 (${previousPatchLabel})` : '回退上一版本'}</span>
+                    <RefreshCw size={12} className={isChecking || mcChecking ? 'd-hotupdate-spin' : undefined} />
+                    <span>{isChecking || mcChecking ? '检查中…' : '检查更新'}</span>
                   </button>
-                )}
 
-                <button
-                  type="button"
-                  className="d-button d-hotupdate-util-btn"
-                  disabled={busyAction !== null}
-                  onClick={() => {
-                    setOpen(false);
-                    setStorageOpen(true);
-                  }}
-                >
-                  <HardDrive size={12} />
-                  <span>存储与 C 盘清理</span>
-                </button>
-              </div>
-            </div>
-
-            {mc && (
-              <section className="d-mc-config" aria-label="Mirror酱 高速更新通道">
-                <button
-                  type="button"
-                  className="d-mc-config-toggle"
-                  aria-expanded={mcExpanded}
-                  onClick={() => setMcExpanded(v => !v)}
-                >
-                  <span className="d-mc-config-title">
-                    <Rocket size={13} />
-                    <strong>Mirror酱 高速更新通道</strong>
-                    <span className="d-mc-channel-tag">{mc.channel}</span>
-                  </span>
-                  <span className="d-mc-config-badges">
-                    <span className={`d-mc-cdk-pill${mc.hasCdk ? ' is-set' : ''}`}>
-                      {mc.hasCdk ? `已配置 CDK (${mc.cdkMasked})` : '未填写 CDK'}
-                    </span>
-                    {mcExpiry && (
-                      <span className={`d-mc-expiry-pill${mcExpiry.isExpired ? ' is-expired' : ''}`}>
-                        {mcExpiry.label}
-                      </span>
-                    )}
-                    <ChevronDown size={13} className={`d-mc-chevron${mcExpanded ? ' is-open' : ''}`} />
-                  </span>
-                </button>
-
-                {mcExpanded && (
-                  <div className="d-mc-config-body">
-                    {!state.nativeUpdate && renderMirrorChyanError()}
-
-                    {mc.hasCdk && (
-                      <div className="d-mc-cdk-meta">
-                        <span>
-                          当前 CDK：<code>{mc.cdkMasked}</code>
-                        </span>
-                        {mcExpiry && (
-                          <span className={`d-mc-expiry-pill${mcExpiry.isExpired ? ' is-expired' : ''}`}>
-                            {mcExpiry.label}
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    <form className="d-mc-cdk-form" onSubmit={handleSaveCdk}>
-                      <input
-                        type="password"
-                        className="d-mc-cdk-input"
-                        value={cdkInput}
-                        onChange={e => setCdkInput(e.target.value)}
-                        placeholder="输入 Mirror酱 CDK"
-                        aria-label="Mirror酱 CDK"
-                        autoComplete="off"
-                        spellCheck={false}
-                      />
-                      <button
-                        type="submit"
-                        className="d-button d-primary"
-                        disabled={busyAction !== null || !cdkInput.trim() || typeof api.setMirrorChyanCdk !== 'function'}
-                      >
-                        {busyAction === 'mc-cdk' ? '校验中…' : '保存并校验'}
-                      </button>
-                    </form>
-
-                    <div className="d-mc-cdk-links">
-                      <span className="d-mc-cdk-note">仅保存在本机隔离配置中，不会上传或明文回显。</span>
-                      <div className="d-mc-cdk-links-btns">
-                        {mc.hasCdk && typeof api.setMirrorChyanCdk === 'function' && (
-                          <button
-                            type="button"
-                            className="d-button d-small"
-                            disabled={busyAction !== null}
-                            onClick={handleClearCdk}
-                          >
-                            清除 CDK
-                          </button>
-                        )}
-                        {typeof api.openMirrorChyanWebsite === 'function' && (
-                          <button
-                            type="button"
-                            className="d-button d-small"
-                            disabled={busyAction !== null}
-                            onClick={() => void runAction('mc-web', () => api.openMirrorChyanWebsite!())}
-                          >
-                            <ExternalLink size={12} />
-                            <span>获取 Mirror酱 CDK</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </section>
-            )}
-
-            {closeApi && closePref && (
-              <div className="d-hotupdate-closepref" role="group" aria-label="点击关闭按钮行为">
-                <span className="d-hotupdate-closepref-label">点击右上角关闭按钮时</span>
-                <div className="d-hotupdate-closepref-opts">
-                  {([
-                    ['ask', '每次询问'],
-                    ['minimize', '最小化'],
-                    ['quit', '直接退出'],
-                  ] as const).map(([val, label]) => (
+                  {state.activeKind !== 'builtin' && (
                     <button
-                      key={val}
                       type="button"
-                      className={`d-hotupdate-closepref-btn${closePref === val ? ' is-active' : ''}`}
-                      onClick={() => {
-                        setClosePref(val);
-                        void closeApi.setPref(val).then((res) => {
-                          if (res?.closeBehavior) setClosePref(res.closeBehavior);
-                        }).catch(() => {});
-                      }}
+                      className="d-button d-hotupdate-util-btn d-hotupdate-rollback"
+                      title={rollbackTitle}
+                      disabled={isDownloading || busyAction !== null}
+                      onClick={() => void runAction('rollback', () => api.rollback())}
                     >
-                      {label}
+                      <RotateCcw size={12} />
+                      <span>{previousPatchLabel ? `回退上一版本 (${previousPatchLabel})` : '回退上一版本'}</span>
                     </button>
-                  ))}
+                  )}
+
+                  <button
+                    type="button"
+                    className="d-button d-hotupdate-util-btn"
+                    disabled={busyAction !== null}
+                    onClick={() => {
+                      closeDialog();
+                      setStorageOpen(true);
+                    }}
+                  >
+                    <HardDrive size={12} />
+                    <span>存储与 C 盘清理</span>
+                  </button>
                 </div>
               </div>
-            )}
+
+              {closeApi && closePref && (
+                <div className="d-hotupdate-closepref" role="group" aria-label="点击关闭按钮行为">
+                  <span className="d-hotupdate-closepref-label">点击右上角关闭按钮时</span>
+                  <div className="d-hotupdate-closepref-opts">
+                    {([
+                      ['ask', '每次询问'],
+                      ['minimize', '最小化'],
+                      ['quit', '直接退出'],
+                    ] as const).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        className={`d-hotupdate-closepref-btn${closePref === val ? ' is-active' : ''}`}
+                        onClick={() => {
+                          setClosePref(val);
+                          void closeApi.setPref(val).then((res) => {
+                            if (res?.closeBehavior) setClosePref(res.closeBehavior);
+                          }).catch(() => {});
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>}
           </div>
         </DesktopDialog>
       )}

@@ -283,6 +283,27 @@ final class GuideWebView {
         @JavascriptInterface public void confirmHealthy() { manager.confirmHealthy(documentSlot); }
         @JavascriptInterface public void rollback() { manager.rollbackToPrevious(); }
         @JavascriptInterface public void openNativeUpdate() { manager.openNativeUpdate(context); }
+        @JavascriptInterface public boolean copyOfficialGroup() {
+            try {
+                ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+                clipboard.setPrimaryClip(ClipData.newPlainText("QQ 群号", "1042680905"));
+                return true;
+            } catch (SecurityException denied) {
+                return false;
+            }
+        }
+        @JavascriptInterface public boolean openOfficialDownload(String channel) {
+            String url;
+            if ("quark".equals(channel)) url = "https://pan.quark.cn/s/1a3556488849";
+            else if ("github".equals(channel)) url = "https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest";
+            else return false;
+            try {
+                context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return true;
+            } catch (ActivityNotFoundException | SecurityException unavailable) {
+                return false;
+            }
+        }
         @JavascriptInterface public void setMirrorChyanCdk(String cdk) { manager.setMirrorChyanCdk(cdk); }
         @JavascriptInterface public void downloadNativeMirrorChyan() { manager.downloadNativeMirrorChyan(); }
         @JavascriptInterface public void installNativeMirrorChyan() { manager.installNativeMirrorChyan(context); }

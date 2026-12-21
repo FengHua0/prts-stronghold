@@ -4,6 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { spawn, spawnSync } = require('node:child_process');
+const { once } = require('node:events');
+const { cleanupOldPortable } = require('../electron/portable-update.cjs');
 const {createMirrorChyan,compareSemver,mergeNative,redactSecrets} = require('../electron/mirrorchyan.cjs');
 const exe=Buffer.from('unit test package');
 const sha256=crypto.createHash('sha256').update(exe).digest('hex');
@@ -20,6 +23,130 @@ function fixture(t, overrides={}) {
   const api=(payload=data)=>queue.push(Response.json({code:0,data:payload}));
   return {dir,client,calls,queue,opened,api};
 }
+
+function portableHandoff(t, productId = 'stronghold') {
+  const product = require(`../products/${productId}/product.json`);
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'prts-portable-')));
+  const original = process.env.PORTABLE_EXECUTABLE_FILE;
+  t.after(() => {
+    if (original === undefined) delete process.env.PORTABLE_EXECUTABLE_FILE;
+    else process.env.PORTABLE_EXECUTABLE_FILE = original;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const oldPath = path.join(dir, `PRTS-Stronghold-${productId === 'stronghold' ? 'Full' : 'Lite'}-3.25.0-Win64.exe`);
+  const file = path.join(dir, 'hot-update', 'pending-old-exe-cleanup.json');
+  fs.writeFileSync(oldPath, 'previous portable');
+  // 旧进程通过真实下载、校验和 install 路径交接；只替换网络以及最终的系统启动。
+  const child = spawnSync(process.execPath, ['--input-type=commonjs'], {
+    cwd: path.resolve(__dirname, '..'), encoding: 'utf8',
+    env: { ...process.env, PORTABLE_EXECUTABLE_FILE: oldPath, PORTABLE_EXECUTABLE_DIR: dir },
+    input: `
+      const {createMirrorChyan} = require('./electron/mirrorchyan.cjs');
+      const fs = require('node:fs');
+      const queue = [Response.json({code:0,data:${JSON.stringify({ ...data, version_name: 'v3.25.1' })}}), new Response('unit test package')];
+      const client = createMirrorChyan({
+        product: require('./products/${productId}/product.json'), nativeVersion: '3.25.0', userDataDir: process.env.PORTABLE_EXECUTABLE_DIR,
+        fetchImpl: async () => queue.shift(),
+        shell: {openPath: async target => {
+          const record = JSON.parse(fs.readFileSync(${JSON.stringify(file)}, 'utf8'));
+          if (record.targetPath !== target || record.oldPid !== process.pid) throw Error('missing handoff');
+          return '';
+        }},
+        app: {releaseSingleInstanceLock() {}, exit(code) { process.exit(code); }}
+      });
+      (async () => {
+        await client.setCdk('fixture');
+        await client.download();
+        await client.install();
+        process.exitCode = 1;
+      })();
+    `,
+  });
+  assert.equal(child.status, 0, child.stderr);
+  const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(record.oldPath, oldPath);
+  assert.equal(record.oldPid, child.pid);
+  assert.equal(record.oldVersion, '3.25.0');
+  assert.equal(record.targetVersion, '3.25.1');
+  process.env.PORTABLE_EXECUTABLE_FILE = record.targetPath;
+  const clean = shell => cleanupOldPortable({ product, userDataDir: dir, nativeVersion: '3.25.1', shell });
+  return { clean, file, oldPath, record, dir };
+}
+
+for (const id of ['stronghold', 'telemetry']) {
+  test(`portable handoff after old process exit: ${id} ${id === 'stronghold' ? 'prefers trash' : 'without trash API'}`, async t => {
+    const { clean, file, oldPath, record } = portableHandoff(t, id);
+    const trash = [];
+    await clean(id === 'stronghold' ? { trashItem: async target => trash.push(target) } : {});
+    assert.deepEqual(trash, id === 'stronghold' ? [oldPath] : []);
+    assert.equal(fs.existsSync(oldPath), id === 'stronghold');
+    assert.equal(fs.existsSync(file), false);
+    assert.deepEqual(fs.readFileSync(record.targetPath), exe);
+  });
+}
+
+test('portable handoff rejects foreign paths, self, stale or live pid, wrong product, links and replaced files', async t => {
+  const { clean, file, oldPath, record, dir } = portableHandoff(t);
+  const attempted = [];
+  const refuse = async patch => {
+    fs.writeFileSync(file, JSON.stringify({ ...record, ...patch }));
+    await clean({ trashItem: async target => attempted.push(target) });
+    assert.deepEqual(attempted, []);
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(fs.existsSync(record.targetPath), true);
+  };
+  const other = path.join(dir, 'other');
+  fs.mkdirSync(other);
+  for (const bad of [path.join(other, path.basename(oldPath)), path.join(dir, 'other.exe'),
+    path.join(dir, 'PRTS-Stronghold-Lite-3.25.0-Win64.exe'), path.join(dir, 'other.exe.txt')]) {
+    fs.renameSync(oldPath, bad);
+    await refuse({ oldPath: bad });
+    fs.renameSync(bad, oldPath);
+  }
+  await refuse({ oldPath: record.targetPath });
+  await refuse({ oldPath: `${other}${path.sep}..${path.sep}${path.basename(oldPath)}` });
+  await refuse({ oldPid: process.pid });
+  await refuse({ createdAt: Date.now() - 3600_000 });
+  await refuse({ targetPath: oldPath });
+  fs.linkSync(oldPath, path.join(other, 'hardlink'));
+  await refuse({});
+  fs.unlinkSync(path.join(other, 'hardlink'));
+  const saved = path.join(other, 'saved.exe');
+  fs.renameSync(oldPath, saved);
+  if (process.platform === 'win32') fs.symlinkSync(other, oldPath, 'junction');
+  else fs.symlinkSync(saved, oldPath, 'file');
+  assert.ok(fs.lstatSync(oldPath).isSymbolicLink());
+  await refuse({});
+  fs.unlinkSync(oldPath);
+  fs.writeFileSync(oldPath, 'replacement');
+  await refuse({});
+  assert.equal(fs.readFileSync(oldPath, 'utf8'), 'replacement');
+});
+
+test('portable update never falls back to permanent deletion on a failed trash request', async t => {
+  const { clean, file, oldPath } = portableHandoff(t);
+  let attempted = false;
+  await clean({ trashItem: async () => { attempted = true; throw new Error('locked'); } });
+  assert.ok(attempted);
+  assert.ok(fs.existsSync(oldPath));
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('portable update defers cleanup until a live process actually exits', async t => {
+  const { clean, file, record, oldPath } = portableHandoff(t);
+  const child = spawn(process.execPath, ['--input-type=commonjs'], { windowsHide: true });
+  t.after(() => child.stdin.end());
+  await once(child, 'spawn');
+  fs.writeFileSync(file, JSON.stringify({ ...record, oldPid: child.pid }));
+  const trash = [];
+  const pending = clean({ trashItem: async target => trash.push(target) });
+  await new Promise(resolve => setTimeout(resolve, 350));
+  assert.ok(fs.existsSync(file));
+  assert.deepEqual(trash, []);
+  child.stdin.end();
+  await pending;
+  assert.deepEqual(trash, [oldPath]);
+});
 test('active product configuration, dormant RID and unsigned GitHub fallback',async t=>{
   const f=fixture(t);
   const file=path.join(f.dir,'product.json');

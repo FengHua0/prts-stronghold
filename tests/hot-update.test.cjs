@@ -383,7 +383,8 @@ test('manager applies data live, stages UI on demand, promotes healthy UI and ro
   let manager = start();
   const handlers = new Map();
   manager.installHotUpdateIpc({ handle: (name, handle) => handlers.set(name, handle) }, (event) => event.trusted);
-  assert.equal(handlers.size, 7);
+  assert.equal(handlers.size, 8);
+  assert.ok(handlers.has('hot-update-open-official'));
   for (const handler of handlers.values()) assert.equal(handler({ trusted: false }), undefined);
   assert.equal(handlers.get('hot-update-get')({ trusted: true }).activeKind, 'stable');
   manager.applyAndRestart();
@@ -1052,9 +1053,31 @@ test('static manifest selects native entry and delta reuses active, previous and
   }
 });
 
+test('desktop startup schedules one silent check after 1500ms and none during automatic preview', t => {
+  const source = fs.readFileSync(require.resolve('../electron/main.cjs'), 'utf8').replace(/\r\n/g, '\n');
+  const start = source.indexOf("mainWindow.webContents.once('did-finish-load'");
+  const end = source.indexOf('    if (\n      safeGpuMode', start);
+  assert.ok(start > 0 && end > start);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = [];
+  for (const mode of ['1', 'cdk', undefined]) {
+    runInNewContext(source.slice(start, end) + '});', {
+      mainWindow: { isDestroyed: () => false, webContents: { once: (_, handler) => handler() } },
+      process: { env: { PRTS_SIMULATE_NATIVE_UPDATE: mode } }, setTimeout,
+      hotUpdate: { checkForUpdates: async options => calls.push([mode, options]) },
+    });
+  }
+  t.mock.timers.tick(1499);
+  assert.deepEqual(calls, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(calls, [[undefined, undefined]]);
+});
+
 test('preload forwards checks to trusted IPC and only explicit manual checks bypass cache', async t => {
   const urls = [], handlers = new Map();
+  const opened = [];
   const manager = createHotUpdateManager({ ...workspace(t), product: { id: productId }, nativeVersion, publicKeyPem,
+    openExternal: async url => opened.push(url),
     retryDelayMs: 0, fetchImpl: async raw => {
       const url = new URL(raw);
       urls.push(url);
@@ -1073,6 +1096,11 @@ test('preload forwards checks to trusted IPC and only explicit manual checks byp
     }),
   });
   assert.equal(handlers.get('hot-update-check')({}, { manual: true }), undefined);
+  assert.equal(handlers.get('hot-update-open-official')({}, 'quark'), undefined);
+  assert.equal(await api.openOfficialDownload('https://example.org/'), false);
+  assert.equal(await api.openOfficialDownload('quark'), true);
+  assert.equal(await api.openOfficialDownload('github'), true);
+  assert.deepEqual(opened, ['https://pan.quark.cn/s/1a3556488849', 'https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest']);
   for (const options of [{ manual: false }, { manual: true }, undefined]) {
     urls.length = 0;
     assert.equal((await api.check(options)).status, 'up-to-date');

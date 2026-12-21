@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { formatFeedbackVersion, readFeedbackVersion } from './feedbackVersion';
-import { checkMobileUpdate, HOT_UPDATE_POLL_MS, silentCheckDue } from './hotUpdateChecks';
+import { checkMobileUpdate, DESKTOP_RECHECK_MS, HOT_UPDATE_POLL_MS, silentCheckDue } from './hotUpdateChecks';
 
 test('四端静默巡检 30 分钟，最近尝试和原生检查都抑制 15 分钟内的补检，旧桥只收无参调用', () => {
   const now = Date.parse('2026-12-21T12:00:00Z');
   assert.equal(HOT_UPDATE_POLL_MS, 1_800_000);
+  assert.equal(DESKTOP_RECHECK_MS, 3500);
+  assert.equal(silentCheckDue(now + DESKTOP_RECHECK_MS, 0, new Date(now + 1500).toISOString()), false);
   assert.equal(silentCheckDue(now, 0, null), true);
   assert.equal(silentCheckDue(now, now - 899_999), false);
   assert.equal(silentCheckDue(now, now - 900_000), true);

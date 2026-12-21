@@ -894,21 +894,16 @@ public class MainActivity extends Activity {
             if (newer) prefs.edit().putString("skipUpdate", key).apply();
             updateDialog.dismiss();
         });
-        boolean viaMirror = !patch && mirror.optBoolean("canDownload") && version.equals(mirror.optString("latestVersion"));
-        boolean install = viaMirror && "ready".equals(mirrorStatus);
         Button action = updateDialog.getButton(AlertDialog.BUTTON_POSITIVE);
         action.setEnabled(!checking && !downloading);
         action.setText(checking ? "检查中" : downloading ? "下载中" : staged ? "重启生效" : patch ? "立即热更新"
-            : install ? "安装新版" : viaMirror ? "Mirror酱一键升级" : newer ? "前往下载新版" : "重新检查");
+            : newer ? "选择更新方式" : "重新检查");
         action.setOnClickListener(v -> {
             if (staged) {
                 updateDialog.dismiss();
                 updates.applyPendingAndReload();
                 showGuide("update");
             } else if (patch) updates.downloadAndStageUi();
-            else if (install) updates.installNativeMirrorChyan(this);
-            else if (viaMirror) updates.downloadNativeMirrorChyan();
-            else if (apk != null) updates.openNativeUpdate(this);
             else if (newer) showGuide("update");
             else updates.checkForUpdates(true);
         });

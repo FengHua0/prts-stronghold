@@ -96,6 +96,7 @@ public final class HotUpdateManagerTest {
                 return utf("{\"schemaVersion\":1,\"product\":\"fixture\",\"platform\":\"android\"}");
             }, "https://oss.example");
         GuideWebView.UpdateBridge bridge = new GuideWebView.UpdateBridge(manager, null);
+        check(!bridge.openOfficialDownload("https://example.org/") && !bridge.openOfficialDownload("other"), "reject non-channel inputs");
         for (int mode = 0; mode < 3; mode++) {
             urls.clear();
             if (mode == 2) bridge.check();
