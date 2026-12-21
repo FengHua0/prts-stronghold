@@ -92,13 +92,13 @@ npm run build
 
 ## 4. 当前状态快照（七线分区看板 · 滚动覆写）
 
-- **最后更新**：2026-12-21（主线最新功能提交 **`0f072d8`**；描框底层基线仍锁 `dc747eb`、`check:overlay` 0/0 且打包后 `app.asar` 8 份描框文件与 `window-capture.dll` 均未改动；全量验证绿：TS `621+266` / Node `319+1 skip` / Python `123` / Java `16` 套，三端构建绿、`dist/` 留 `stronghold`）。
+- **最后更新**：2026-12-21（主线最新提交 **`e02f8b9`**；描框底层基线仍锁 `dc747eb`、`check:overlay` 0/0 且 `v3.25.0` 打包 `app.asar` 8 份描框文件与 `window-capture.dll` 均未改动；全量 `npm test` 与三端构建均绿、`dist/` 留 `stronghold`）。
 - **已上线云端 & 网站改动（2026-12-21 已按用户指令完成 D1 迁移与双 Worker 部署并验通）**：
   - `1fae3bf` + `a4ffdf9`：D1 远端已应用 `0008_plaza_read_indexes.sql` 与 `0009_site_visits.sql`；`prts-stronghold-api`（`86d380a6`）与 `prts-stronghold-plaza`（`556073ad`）已上线；已实测 `/v1/comps/version`、`/v1/board/posts?guest=1`、`/v1/sponsors`（含 `siteVisits`）、`POST /v1/site/visit`（`16346`）、`equipPortraits-*.webp`（172 KB）与缺资源 `404 no-store`。
-- **尚未对外发布的客户端侧改动（已全量打入本机新版 `v3.25.0` 四端包，未发 Release/未推公开 `3.2.5` 热更）**：
+- **尚未对外发布的客户端侧改动（`0f072d8` 及之前已打入本机 `release/v3.25.0/`；`ce4119e` + `e02f8b9` 为 `v3.25.0` 重打后的双计算器交互修复，未发 Release/未推公开 `3.2.5` 热更）**：
   1. `2f5b8ff` + `d56cee6`：**PC 折叠 HUD 顶栏改版**（改显策略家 + 推荐盟约，按 `刚需 > 核心 > 人数 > 原序` 上限前 3 枚并折成 `+N`）。
   2. `2e92753`：**客户端 & 共享层止血**（四端热更巡检 3→30 分钟/焦点冷却 15 分钟 + 新底壳静默去 `_t`、冷启干净游客与同登录态热同步走 `/v1/comps/version`、评论/留言板游客 `?guest=1`、桌面去评论预取、周报 429/202 按局退避、跨网副屏 HTTP 降级限频并自动恢复 WS）。
-  3. `88b697b`：**Windows Full 趣味工具 · 叠层/阿戈尔双计算器**（离线静态目录 `funCalcCatalog.json`、纯 TS 引擎与 `PRTSC1-` 分享码、React 四主题重绘、`FUN_TOOLS` 懒加载注册，Electron 离屏 59 组通过，不进首屏与 Lite/Android）。
+  3. `88b697b` + `ce4119e` + `e02f8b9`：**Windows Full 趣味工具 · 叠层/阿戈尔双计算器**（离线静态目录、纯 TS 引擎与 `PRTSC1-` 分享码、React 四主题重绘、`FUN_TOOLS` 懒加载注册；已补修干员池 `grid-auto-rows: max-content` 防行高塌陷、拖拽至下方干员池自动离场、移除冗余图例栏、顶栏「当前回合」、选人/手牌弹窗叠层职能+盟约筛选、阿戈尔吞噬角标对比度与点空地弹出选人；**`ce4119e` 已推测试热更 `3.25.0-p1`，`e02f8b9` 待按需推 `3.25.0-p2` 或统一重打 `v3.25.0`**）。
   4. `0f072d8`：**安卓无线副屏与历史战报「当局牌库」同口径兜底**（纯前端 `deckPoolFallback.ts` 与 Python `MatchStats` 同口径；**已单独自 `dc747eb + 0f072d8` 隔离推安卓 `3.3.2-p1` 测试热更并验签闭环**，公开 `3.2.5-p5` 未触碰）。
 - **本地候选大版本：`v3.25.0`（位于公司机 `release/v3.25.0/`，已基于 `0f072d8` 全量重打，含上述客户端全部优化，尚未发布）**：
   - Win64 Full `f5fc54cc...`（`144.0 MB`，R4 DLL `e2a3d2db...`）/ Lite `17697889...`（`126.4 MB`，R4 DLL `70927d5d...`）；
