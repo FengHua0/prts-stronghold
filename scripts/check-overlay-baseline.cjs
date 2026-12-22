@@ -42,7 +42,7 @@ if (require.main === module) {
     console.log('描框基线 ' + BASE.slice(0, 7) + '　核心差异 ' + result.core.length + '　关联文件差异 ' + result.review.length);
     for (const file of result.core) console.warn('  核心改动  ' + file);
     for (const file of result.review) console.warn('  复核调用  ' + file);
-    if (result.core.length || result.review.length) console.warn('请对照 docs/PROJECT_MEMORY.md §4.4 检查差异。');
+    if (result.core.length || result.review.length) console.warn('请核对描框核心与关联调用差异后再提交（详见 CONTRIBUTING.md）。');
     if (result.core.length && !reportOnly) process.exitCode = 1;
   } catch (error) {
     console.warn('描框基线未核验。请检查 Git 和基线提交是否可用，浅克隆需补齐历史。', error.message);

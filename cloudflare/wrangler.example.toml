@@ -1,34 +1,33 @@
-name = "prts-stronghold-api"
+# Copy to cloudflare/wrangler.toml and fill in your Cloudflare resource IDs before deploying.
+name = "example-api"
 main = "src/worker.mjs"
 compatibility_date = "2026-11-01"
 
 routes = [
-  { pattern = "api.arknightsprts.ggff.net", custom_domain = true },
-  { pattern = "cdn.arknightsprts.ggff.net", custom_domain = true },
-  { pattern = "origin-api.prts325.top", custom_domain = true },
-  { pattern = "origin-cdn.prts325.top", custom_domain = true },
+  { pattern = "api.example.com", custom_domain = true },
+  { pattern = "cdn.example.com", custom_domain = true },
 ]
 
 [[d1_databases]]
 binding = "DB"
-database_name = "prts-stronghold-db"
-database_id = "d3aac764-0363-4228-a1fb-96b4db217fd6"
+database_name = "example-db"
+database_id = "YOUR_D1_DATABASE_ID"
 migrations_dir = "migrations"
 
 [[kv_namespaces]]
 binding = "PATCHES"
-id = "5ce778802cf04bb19e885fceeb8f2918"
+id = "YOUR_KV_NAMESPACE_ID"
 
 [[r2_buckets]]
 binding = "MEDIA"
-bucket_name = "prts-stronghold-media"
+bucket_name = "example-media"
 
 [[r2_buckets]]
 binding = "AI_TRACES"
-bucket_name = "prts-ai-traces"
+bucket_name = "example-traces"
 
 [vars]
-GITHUB_REPO = "Tenkinoko-Hen/prts-stronghold"
+GITHUB_REPO = "YOUR_USERNAME/YOUR_REPO"
 MAX_DAILY_UPLOADS = "10"
 MAX_DAILY_MEDIA_UPLOADS = "15"
 MAX_DAILY_GLOBAL_MEDIA_UPLOADS = "1000"
@@ -38,7 +37,7 @@ MAX_DAILY_EMAILS = "180"
 MAX_TOTAL_FREE_EMAILS = "1900"
 WARN_REPORT_THRESHOLD = "3"
 HIDE_REPORT_THRESHOLD = "10"
-SUPER_ADMIN_EMAILS = "qingshihen@gmail.com"
+SUPER_ADMIN_EMAILS = "admin@example.com"
 MAX_DAILY_TRACE_BATCHES = "2000"
 MAX_MONTHLY_TRACE_CLASS_A = "80000"
 MAX_TRACE_BODY_BYTES = "393216"
