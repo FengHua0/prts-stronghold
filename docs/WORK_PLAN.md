@@ -1,7 +1,7 @@
 # PRTS Stronghold 活体工作清单（Work Plan）
 
 > 描框底层基线：`dc747eb`（已冻结，`npm run check:overlay` 0 核心差异；关联文件 `OverlayService.java` 仅接入顶栏与简卡）
-> 当前主发版候选：**`v3.25.0`**（四端包及首次增量基线位于本机 `release/v3.25.0/`，局部重打后各端源码以同目录 `commit.txt` 为准；线上 `3.25.0` 测试热更条目已清空，未获 `05` 拍板不对外发布）
+> 当前线上正式版：**`v3.25.0`**（2026-12-22 已于 GitHub Release / Mirror酱 / 云端四通道 `manifest` / 杭州 OSS / 网页广场 & 独立文档站 `doc.prts325.top` 正式发布；实包与首轮增量基线保留在本机 `release/v3.25.0/`；夸克网盘需用户手动同步上传）
 > 验收红线：严格区分 **`[单测/编译绿]`** 与 **`[真机/实机已验]`**，未实机测试项严禁提前打真机勾。
 
 ---
@@ -29,11 +29,13 @@
 ### 1.3 暂缓需求：回合资金核算（B13-9）
 - [ ] **暂缓实现**：现有一局 143 条本人余额可对照、13 轮有休整开场证据（缺两轮），常规基础表、两种玩偶、售出与老鲤触发仍需补证；按用户要求本版不新增资金界面、估算、采集字段或埋点，补齐证据后再立项。
 
-### 1.4 `05｜发布总闸` 放行待办（未拍板严禁执行）
-- [x] **[网站与云端已上线 · 2026-12-21]** 远端 D1 已应用 `0008_plaza_read_indexes.sql` 与 `0009_site_visits.sql`，`prts-stronghold-api`（`86d380a6`）与 `prts-stronghold-plaza`（`556073ad`）已完成部署并实测通过（`/v1/comps/version`、`/v1/board/posts?guest=1`、`/v1/sponsors` + `POST /v1/site/visit`、装备 WebP 与 `404 no-store`）。
-- [ ] 实机验收通过后，由用户在 `05` 明确拍板：
-  1. 发布 GitHub Release `v3.25.0`（上传 `release/v3.25.0/` 4 个英文无 `v` 附件 + 4 个 `.sha256`，勿传 `delta-bases/`；正文附 Mirror酱 引导行与 **GitHub `v3.2.5` 安卓换签先备份卸载再安装提示**），验证 `mirrorchyan_release.yml` 自动同步与客户端检查更新；
-  2. 同步更新夸克网盘、`README.md`、`.github/readme/` 与广场下载页，实测下载/升级/回退后再联动结单（`tk-7d60f01b3ee3`、GH `#2`），并择机归档旧 [R4_AUDIT_HANDOFF.md](R4_AUDIT_HANDOFF.md)。
+### 1.4 `05｜发布总闸` 放行与收口（`v3.25.0` 已发布）
+- [x] **[网站与云端已上线 · 2026-12-21]** 远端 D1 已应用 `0008_plaza_read_indexes.sql` 与 `0009_site_visits.sql`，`prts-stronghold-api`（`86d380a6`）已完成部署并实测通过。
+- [x] **[`v3.25.0` 正式发版全链路已上线 · 2026-12-22]** 已完成 `README.md` / `.github/readme/` 与网页广场 `v3.25.0` 公告同步（`edb2464` → `prts-stronghold-plaza` `6a8385fb`）、GitHub Release `v3.25.0`（8/8 附件）、Mirror酱 `mirrorchyan_release.yml` 4/4 同步绿灯、云端 4 通道 `native = 3.25.0` 与杭州 OSS 静态清单无损合并验收、以及 GH `#2` 结单关闭（`tk-7d60f01b3ee3` 已结）。
+- [ ] **[外部待办]** 用户手动上传 `release/v3.25.0/` 4 个主安装包至夸克网盘，择机归档旧 [R4_AUDIT_HANDOFF.md](R4_AUDIT_HANDOFF.md)。
+
+### 1.7 网页广场 `/docs` & 独立文档站 `doc.prts325.top`（2026-12-22）
+- [x] **[已上线验通]** `02` 实装独立轻量文档站 `doc.prts325.top`、双壳零串站与 7 处阅读动效（`e8db547` / `d8b93b2`）；`10` 完成 20 篇新手向重写 + 34 条高频 Q&A（190 口语别名首命中）+ 16 张高清程序模拟引导图（`201d1d3` / `966abd5`），均已随 `prts-stronghold-plaza`（`6a8385fb`）上线；后续随 `07` 教程视频发布挂接 B 站分 P 卡片。
 
 ### 1.5 Windows Full 趣味工具 · 双计算器（2026-12-21）
 - [x] **[单测/编译绿]** 序列 Ⅰ 静态规则目录（`scripts/build-fun-calc-catalog.mjs` → `src/data/funCalcCatalog.json`，砍除客户端直拉 GitHub 34 MB 解包表）、稳定 ID 纯 TS 推演与 `PRTSC1-` 分享码引擎（266 项测试并入 `npm test`）、React 四主题终端重绘与 `FUN_TOOLS` 懒加载注册（`calculators`，独立分包不进首屏）；`npm test`（TS 618+266 / Node 319+1 skip / Python 123 / Java 16 套）与三端构建全绿，`dist/` 留 `stronghold`，`check:overlay` 0 核心 / 0 关联，无原生改动。
@@ -43,9 +45,6 @@
 ### 1.6 P1 · 双端整包更新与本地覆盖验收（2026-12-22）
 - [x] **[单测/编译绿]** `7307d43` → `6de7dd5`：双产品共用整包分流（有 CDK 一键覆盖更新 / 无 CDK 夸克+GitHub+QQ 群三渠道矩阵）与便携版旧 EXE 安全交接清理；已于 `6de7dd5` 移除全部测试模拟入口并补齐正式四态回归测试与 Electron 离屏烟测（6/6 通过），正式打入 `release/v3.25.0/` 四端候选包，临时 `work/test-3251/` 已清理。
 - [ ] **[待实机]** 正式版 `v3.25.0` 安装后的 Android 同签覆盖、未知来源授权及历史保留；Windows 从支持交接的便携包实升、回收站和配置保留；两端外部浏览器拉起。
-
-### 1.7 网页广场 `/docs`（`07 使用手册`）与长期 Q&A 体系（2026-12-22）
-- [ ] **[规划已拍板·进行中]** 按方案 A 由 `02` 接入 `/docs` 文字首版与 `src/plaza/docs/content/` Schema（与 `v3.25.0` 一起经 `05` 同步上线），短视频统一走 B 站链接/分 P 点播卡片；`10` 负责后续脱敏 WebP 实图、B 站视频卡片与工单 Q&A 去重维护。
 
 ---
 
