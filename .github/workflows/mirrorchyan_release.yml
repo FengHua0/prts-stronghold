@@ -25,7 +25,7 @@ jobs:
             filename: 'PRTS-Stronghold-Lite-*-Win64.exe'
           - os: android
             arch: arm64
-            filename: 'PRTS-Stronghold-[0-9]*-Android.apk'
+            filename: 'PRTS-Stronghold-Full-*-Android.apk'
           - os: android
             arch: ''
             filename: 'PRTS-Stronghold-Lite-*-Android.apk'
