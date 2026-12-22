@@ -3136,7 +3136,7 @@ test('plaza routes only the HTML entry paths through the Worker before static as
   assert.match(config, /^html_handling = "none"$/m);
   assert.match(config, /^not_found_handling = "none"$/m);
   assert.deepEqual(JSON.parse(config.match(/^run_worker_first = (.+)$/m)[1]),
-    ['/', '/index.html', '/docs', '/docs/', '/docs.html', '/docs/*']);
+    ['/', '/index.html', '/docs', '/docs.html', '/docs/*']);
 });
 
 test('plaza and manual select the HTML shell by exact request host, including direct and recovery URLs', async () => {
