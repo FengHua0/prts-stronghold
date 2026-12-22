@@ -130,6 +130,28 @@ test('问题俗称、原文状态、正文均命中实际目标，未匹配返�
   assert.deepEqual(searchDocs('  '), []);
 });
 
+test('玩家口语首条命中对应单问，整窗黄框与商店缺框分开', () => {
+  const queries = {
+    border: ['有黄框', '周围有黄框', '明日方舟黄框', '游戏窗口黄框', '黄框', '一圈黄框', '一圈黄边', '黄边',
+      '窗口捕获', '为什么有黄框', '明日方舟窗口周围有时候有黄框？'],
+    shop: ['商店没黄框'],
+    exit: ['关不掉', '叉不掉', '托盘', '最小化到托盘', '系统托盘', '任务管理器', '退出软件', '关闭按钮', '最小化到任务栏'],
+    'game-space': ['红魔', '游戏空间', '双网加速', '双WLAN', 'IPv6', '5G没数据', '划掉后台'],
+    client: ['渠道服', '应用分身', '双开'],
+    scan: ['后台弹出', '色彩增强', '狩猎模式'],
+    npcap: ['Npcap占用', '旧版Npcap', '卸载Npcap', 'npcap.sys', '一键安装Npcap失败', '驱动装不上', 'DLL 被占用'],
+    'pc-proxy': ['UU', '网易UU', 'Clash', '回环', 'Loopback', '电脑加速器', '代理抓不到', 'Clash TUN'],
+    'left-bar': ['收球没左栏', '回合结束左栏消失', '联防结束', '左栏消失', '左栏不见了', '过场消失'],
+    wide: ['34寸', '带鱼屏', '超宽屏', '21:9'],
+    multi: ['B服PC', '多开抓错'],
+    radio: ['导入导出', '导入歌单', '导出歌单', '随机轮换', '播完即停', '自定义音乐'],
+    calc: ['整备区', '自动离场', '精锐切换'],
+  };
+  for (const [id, terms] of Object.entries(queries)) {
+    for (const term of terms) assert.equal(searchDocs(term)[0]?.href, `/docs/trouble#${id}`, term);
+  }
+});
+
 test('后续图片说明和 B 站分 P 说明均可检索到小节', () => {
   const index = buildIndex([{ ...articles[0], sections: [{
     id: 'media', title: '示例',
