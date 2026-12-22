@@ -1,137 +1,216 @@
-import type { Article } from './schema';
+import type { Article, GuideStep, Media, PlatformGuide } from './schema';
+
+// 同一张图在上手、排障和单问中共用尺寸、图注与路径。
+function figure(src: `/assets/docs/${string}.webp`, caption: string): NonNullable<Media['images']> {
+  return [{ src, caption: `程序模拟图｜${caption}`, width: 1680, height: 1020 }];
+}
+
+export const figures = {
+  pc: figure('/assets/docs/windows/first-sync.webp', 'Windows 完整版：从「自动监测中 · 待开局」到「记录中 · R05」，在 03 实时战报核对当前场次。'),
+  driver: figure('/assets/docs/windows/npcap.webp', '未检测到 Npcap 驱动：一键安装 Npcap 1.80、浏览器下载、本地安装包和重新检测。'),
+  android: figure('/assets/docs/android/permissions.webp', '安卓完整版首页：多服切换、本机实时抓包和悬浮助手。'),
+  pcBar: figure('/assets/docs/overlay/windows-ribbon.webp', '电脑完整版：从 PRTS 拖动，悬停看金框刚需、推荐人数与 +1，展开后切换停靠位置。'),
+  phoneBar: figure('/assets/docs/overlay/android-ribbon.webp', '安卓完整版：横屏点阵容开抽屉，竖屏看首枚盟约和 +3，点头像或盟约看简卡。'),
+  ball: figure('/assets/docs/overlay/keep-left.webp', '安卓收球后保留左框、关闭商店框。图中顶栏为完整版。'),
+  shop: figure('/assets/docs/no-frame/shop-check.webp', '以 Windows 完整版为例：核对回合、开启描框、对照「核心」和「差1精锐」标记。'),
+  status: figure('/assets/docs/no-frame/shop-status.webp', '电脑商店描框设置：顶部状态所在位置和七条常见提示对照。'),
+  offset: figure('/assets/docs/offset/groups.webp', '分开调整左框和商店框：电脑完成锁定、安卓锁定商店，以及两端的撤销位置。'),
+  ban: figure('/assets/docs/guide/ban-round.webp', '电脑完整版：识别当前画面、核对禁选冲突，在本回合跟打中查看建议。'),
+  pair: figure('/assets/docs/companion/pair.webp', '电脑副屏：选择同 Wi-Fi / USB 直连，开启无线网页副屏，扫码后核对已连设备数。'),
+  keep: figure('/assets/docs/report/keep-before-install.webp', '安卓手动记牌战报：选中有记录的场次，保存长图到相册或导出文档。'),
+  lite: figure('/assets/docs/lite/live.webp', 'Lite 战报仪：电脑总览和牌库、安卓席位血量与实况、出怪、战报三个入口。'),
+};
+
+const windows: GuideStep[] = [
+  {
+    title: '先开终端，再开游戏',
+    action: '把 Win64 完整版的 .exe 放到可写的固定文件夹。确认来源和版本，再按系统提示授予实时采集所需的管理员权限。启动游戏，先只留本次要玩的窗口。',
+    expected: '主窗口有「01 战术跟打」和「03 实时战报」。还在大厅时显示「待开局」是正常的。',
+    issue: 'Windows 拦住了程序，能继续吗？', target: '/docs/choose#security',
+  },
+  {
+    title: '检查实时采集',
+    action: '点「03 实时战报」。Npcap 是帮助电脑接收对局数据的驱动。若提示缺少驱动，点「一键安装 Npcap 1.80」，装完点「重新检测」。已装好就跳过。',
+    expected: '不再提示「未检测到 Npcap 驱动」。此时还不用选阵容。',
+    issue: '提示「需管理员」或驱动装不上', target: '/docs/no-report#windows', images: figures.driver,
+  },
+  {
+    title: '开一局卫戍协议',
+    action: '在「01 战术跟打」对照游戏核对禁选，也就是这局受限的盟约和干员。选一套能用的阵容，到备战时打开「03 实时战报」，切到标有「当前」的场次。',
+    expected: '例如游戏在第 5 回合，顶栏显示「记录中 · R05」。席位和血量与游戏相符，下一回合数字也会变。',
+    issue: '攻略能看，战报却一直在等', target: '/docs/no-report#windows', images: figures.pc,
+  },
+];
+
+const android: GuideStep[] = [
+  {
+    title: '在首页看权限，核对游戏版本',
+    action: '安装安卓完整版 APK。若同时装有多个服，点「当前一键启动服」，按这次要玩的版本选官服或 B 服。看首页的悬浮窗提示，点「查看全部权限」可展开明细。',
+    expected: '能看到抓包和悬浮助手两个入口。只装了一个服时，没有切换按钮也正常。',
+    issue: '安装冲突，旧战报还没留存', target: '/docs/update#android',
+  },
+  {
+    title: '进局前点「① 开启本机实时抓包」',
+    action: '核实系统请求来自本应用，再允许本地 VPN。它用来在手机上读取本局数据，不是游戏加速器。若已有加速器占用 VPN，先在局外决定用哪一个。',
+    expected: '按钮变成「① 本机实时抓包运行中 · 点击停止」。这时不要再点一次。',
+    issue: '出现加速器提示，或没有变成运行中', target: '/docs/permissions#vpn', images: figures.android,
+  },
+  {
+    title: '点「② 开启悬浮助手 · 进入游戏」',
+    action: '如果跳到系统设置，允许本应用显示在其他应用上层，返回后再点一次。进入卫戍协议，横屏对局中点「阵容 ▾」展开抽屉，核对禁选再选阵。',
+    expected: '游戏上方有悬浮入口。备战时，战报中的回合和席位能对上游戏。只看战报和常态描框不用一直录屏。',
+    issue: '没有悬浮入口，或只有攻略没有回合', target: '/docs/no-frame#mobile',
+  },
+];
+
+const lite: GuideStep[] = [
+  {
+    title: '打开对应设备的 Lite',
+    action: '电脑运行文件名含 Lite 的 Win64 .exe；安卓安装文件名含 Lite 的 APK。Lite 可以自己选牌，不需要先导入阵容。',
+    expected: '电脑直接进入战报仪，安卓首页第二个入口写着「开启悬浮战报仪 · 进入游戏」。',
+    issue: '需要逐回合的阵容建议', target: '/docs/choose#compare',
+  },
+  {
+    title: '先让战报动起来',
+    action: '电脑核实来源后允许管理员权限，提示缺少采集驱动时安装 Npcap 1.80 并重新检测。安卓依次开启本机实时抓包和悬浮战报仪，确认本地 VPN 和悬浮窗权限。',
+    expected: '备战时电脑「总览」或安卓「实况」能看到本局席位和血量，回合跟着游戏变。',
+    issue: '界面能打开，数据一直为空', target: '/docs/no-frame#capture', images: figures.lite,
+  },
+  {
+    title: '给一张想买的牌加框',
+    action: '回到自己的备战商店，开启商店描框，从目标库选一张眼前未禁、未精锐的普通干员。电脑游戏使用窗口化或无边框窗口化。',
+    expected: '货架上对应的商品亮框。买走后，这一格的框消失。',
+    issue: '这张牌就在货架上，为什么不亮？', target: '/docs/no-frame#check',
+  },
+];
+
+const web: GuideStep[] = [
+  {
+    title: '在玩游戏的设备上开副屏',
+    action: '电脑点「副屏」→「同 Wi-Fi / USB 直连」→「开启无线网页副屏」。安卓从首页进「无线网页副屏」，在「无线网页副屏主机」点「开启主机」。',
+    expected: '主机显示自己的连接地址或二维码。普通网页广场不会直接读取这局游戏。',
+    issue: '没有连接地址或二维码', target: '/docs/companion#network', images: figures.pair,
+  },
+  {
+    title: '另一台设备扫码',
+    action: '用自己的手机或平板扫主机上的码，在浏览器里打开。也可以手动输入主机显示的完整链接。不要把链接、二维码或配对码发给别人。',
+    expected: '浏览器出现副屏页面，主机上的已连设备数增加。副屏设备不用安装 APK。',
+    issue: '扫码后浏览器打不开', target: '/docs/companion#network',
+  },
+  {
+    title: '对照两边是不是同一局',
+    action: '等到备战，在主机战报里选当前场次，再对照副屏上的回合和血量。',
+    expected: '两边显示相同回合，进入下一回合后都会刷新。',
+    issue: '主机战报也在等待', target: '/docs/no-report',
+  },
+];
+
+const platforms: PlatformGuide[] = [
+  { key: 'windows', label: 'Windows 完整版', checks: ['Windows 10 / 11，64 位', '已核对 Win64 完整版来源', '游戏已切到窗口化或无边框窗口化'], steps: windows },
+  { key: 'android', label: '安卓完整版', checks: ['Android 8.0 或以上', '已核对 APK 来源', '没有加速器占用本地 VPN'], steps: android },
+  { key: 'lite', label: 'Lite', checks: ['下载的是对应系统的 Lite', '只想看战报或自己选牌', '已在游戏设备上打开战报仪'], steps: lite },
+  { key: 'web', label: '网页副屏', checks: ['玩游戏的主机已开启实时采集', '两台设备在能互访的网络', '副屏可以使用浏览器'], steps: web },
+];
 
 export const start: Article[] = [
   {
-    slug: 'choose', title: '我该选哪个版本？', scope: '全平台',
-    intro: '想按阵容逐回合跟打，选完整版；只看战报和追牌，选 Lite。查阵容、看图鉴直接用网页。',
-    aliases: ['版本对比', '区别', '下哪个', '安装包', '苹果', 'iOS', 'iPad', '新手入门'],
+    slug: 'choose', title: '第一次用 PRTS，选哪个版本？怎么开第一局？', short: '新手上路', scope: '全平台',
+    intro: '想按阵容一步步打，选完整版；只想看战报、自己追牌，选 Lite。只查攻略和图鉴，打开网页就行。',
+    aliases: ['版本对比', '区别', '下哪个', '安装包', '苹果', 'iOS', 'iPad', '新手入门', '第一次来', '新手上路', '第一次开局', '快速开始', '怎么下载'],
     sections: [
       {
-        id: 'compare', title: '版本对照',
-        entries: [
-          ['Windows 完整版', '战术跟打、战报、商店描框、阵容工坊和趣味工具都在电脑端。'],
-          ['安卓完整版', '在游戏上方看攻略、查战报和追牌。能导入阵容，不在手机上编辑阵容。'],
-          ['电脑和安卓 Lite', '保留实时战报、出怪预告和自选商店描框，省去攻略与工坊。'],
-          ['网页广场', '免安装查阵容和图鉴，电脑浏览器还可在线配阵。网页不会直接读取本机对局。'],
-        ],
-        note: '已有电脑或安卓设备在采集对局时，另一台手机、平板也能用浏览器当副屏。',
-        links: [['连接无线副屏', '/docs/companion']],
+        id: 'safe', title: '它能帮我做什么？会封号吗？',
+        text: 'PRTS 是《明日方舟》卫戍协议的第三方辅助工具。开局核对禁选，备战时给想买的商品加上高亮边框（描框），打完按回合看战报。买牌、上阵和调整站位都由你自己操作。',
+        note: '对局数据在本机只读采集，按需在本机识图。不读写游戏内存、不修改游戏文件、不自动操作。第三方工具不能承诺免封，请以游戏方规则为准。',
+        links: [['哪些信息会离开设备？', '/docs/privacy'], ['直接查阵容', '/plaza']],
       },
       {
-        id: 'download', title: '选择安装包',
+        id: 'compare', title: '10 秒选版：我在哪里玩？',
         entries: [
-          ['Windows 10 / 11，64 位', '找 Win64 的 .exe，选 Full 或 Lite，不要下载 Source code。'],
-          ['Android 8.0 及以上', '下载 Android 的 .apk。文件名带 Lite 的是纯净版。'],
+          ['电脑玩，想跟打', 'Windows 完整版。支持 PC 客户端、MuMu 和雷电模拟器，还能自己编排阵容。'],
+          ['安卓玩，想跟打', '安卓完整版。在悬浮抽屉看攻略、导入分享码。编排阵容请用电脑。'],
+          ['只看战报、自己选牌', 'Windows 或安卓 Lite。保留实时战况、出怪预告和商店描框，不含阵容攻略。'],
+          ['用手机或 iPad 当副屏', '在电脑或安卓主机采集本局，再用另一台设备的浏览器扫码看。'],
+          ['只查资料', '直接用网页广场。电脑浏览器还能在线配阵。'],
         ],
-        warning: '安卓旧用户先核对签名和备份，再决定是否卸载。',
-        links: [['安卓换签与备份', '/docs/update#android'], ['发行记录', 'https://github.com/Tenkinoko-Hen/prts-stronghold/releases']],
+        links: [['网页广场能做什么？', '/docs/web'], ['怎样连无线副屏？', '/docs/companion']],
+      },
+      {
+        id: 'download', title: '从哪里下载？文件名看哪几个字？', download: true,
+        text: 'Windows 10 / 11 的 64 位电脑选 Win64 .exe，Android 8.0 及以上选 Android .apk。Full 是完整版，Lite 是纯净版。GitHub 上的 Source code 是源码，不是安装包。',
+        note: 'Mirror酱高速下载需要可用的 CDK。也可以从夸克网盘、GitHub Releases 或 QQ 群文件下载，不必为其他渠道加群。',
+        links: [['找群号或整包更新入口', '/docs/update#package'], ['安卓换包前留存战报', '/docs/update#android']],
+      },
+      { id: 'first', title: '3 分钟开第一局', platforms },
+      {
+        id: 'security', title: 'SmartScreen 或杀毒软件拦住了，能直接放行吗？',
+        warning: '先不要运行。SmartScreen 的信誉提醒和杀毒软件报出具体威胁是两回事。不能只凭文件名认定是误报。',
+        entries: [
+          ['提示「Windows 已保护你的电脑」', '查看提示来自哪个程序，核对下载渠道、文件名和版本。发布方提供 SHA-256 时，比较同一文件的校验值。来源无法确认就停下。'],
+          ['发现具体威胁或已隔离', '保留隔离，不要恢复运行。记下安全软件、威胁名称和包版本，向项目方或安全软件厂商核实。即使校验值相同，也不能直接排除风险。'],
+          ['校验不一致', '不要运行该文件。回到项目公布的渠道确认包名和版本，仍不一致就反馈。不要关闭防护，也不要把整目录加入白名单。'],
+        ],
+        links: [['私密反馈拦截提示', '/board?private=1'], ['暂时用网页查攻略', '/plaza']],
       },
     ],
     related: ['windows', 'android', 'lite', 'web'],
   },
   {
-    slug: 'windows', start: 'windows', title: 'Windows 完整版', scope: 'Windows · 完整版',
-    intro: '在电脑上接入第一局，核对禁选并跟打。适用于明日方舟 PC 客户端、MuMu 和雷电模拟器。',
-    aliases: ['电脑', 'PC', '模拟器', '官服', 'win64', 'exe', '首次运行'],
+    slug: 'windows', start: 'windows', title: '电脑第一次打开，怎么知道接上了游戏？', short: 'Windows 完整版', scope: 'Windows · 完整版',
+    intro: '看「03 实时战报」的当前场次。能翻攻略或看到「待开局」，都不代表已经收到这局的数据。',
+    aliases: ['电脑', 'PC', '模拟器', '官服', 'win64', 'exe', '首次运行', '无边框窗口化'],
     sections: [
+      { id: 'install', title: '启动前要装什么？', text: '明日方舟 PC 端请先切到窗口化或无边框窗口化，独占全屏可能看不到悬浮信息。', guideSteps: [windows[0], windows[1]], links: [['缺驱动时的安装按钮', '/docs/no-report#windows']] },
+      { id: 'first', title: '进局后回合对得上吗？', guideSteps: [windows[2]], links: [['禁选没有同步', '/docs/guide#ban']] },
       {
-        id: 'install', title: '第一次打开',
-        steps: [
-          '把 Win64 完整版放到有写入权限的固定文件夹，运行程序。实时采集需要管理员权限。',
-          '打开「03 实时战报」。提示「未检测到 Npcap 驱动」时，点「一键安装 Npcap 1.80」，装好后点「重新检测」。',
-          '启动游戏。多开时先只保留要玩的游戏窗口，方便核对场次。',
-        ],
-        note: '没有 Npcap 也能查看资料，但开局禁选、队友信息和首领统计可能不完整。',
+        id: 'live', title: '不来回切窗口，怎么看建议？',
+        guideSteps: [{
+          title: '把跟打放到游戏上方', action: '主窗点「悬浮窗」。选阵后，在折叠顶栏点「阵容/详情 ▾」，打开「本回合跟打」。用模拟器时也可以试侧边抽屉。',
+          expected: '游戏上方有悬浮条。展开后能看到回合和参考本数。', issue: '窗口不见了或点不动', target: '/docs/overlay#pc',
+        }], links: [['改用手机当副屏', '/docs/companion#pc']],
       },
-      {
-        id: 'first', title: '开一局卫戍协议',
-        text: '进入「01 战术跟打」，对照游戏核对受限盟约。没自动同步时手动勾选，或在盟约总览界面识别。选中阵容后查看本回合建议。',
-        note: '进备战后，「03 实时战报」的回合与游戏一致，血量和席位开始更新，才算接上本局。只看到 R1 攻略还不算。',
-      },
-      {
-        id: 'live', title: '不切窗口也能跟打',
-        text: '单屏可打开顶部「悬浮窗」，模拟器可试「侧边抽屉」。有平板时点「副屏」扫码。结算后在「实时战报」选中刚打完的对局，确认记录再导出。',
-        links: [['检查 Windows 采集', '/docs/no-report#windows']],
-      },
-    ],
-    related: ['guide', 'shop', 'no-report'],
+    ], related: ['guide', 'shop', 'no-report'],
   },
   {
-    slug: 'android', start: 'android', title: '安卓完整版', scope: 'Android · 完整版',
-    intro: '进局前开启本机实时抓包，再打开悬浮助手。只翻攻略时可以不开启实时采集。',
-    aliases: ['Android', 'apk', '手机', '首次启动', '悬浮球', '安装权限'],
+    slug: 'android', start: 'android', title: '安卓先开抓包还是先开悬浮助手？', short: '安卓完整版', scope: 'Android · 完整版',
+    intro: '要自动同步这局，先开抓包，再开悬浮助手。只想在应用里查攻略，可以都不开。',
+    aliases: ['Android', 'apk', '手机', '首次启动', '悬浮球', '安装权限', '官服切换', 'B服'],
     sections: [
-      {
-        id: 'check', title: '先看首页体检',
-        text: '核对悬浮窗权限和 VPN 占用。实时抓包使用本地 VPN，不能和占用同一通道的加速器同时工作。装有多个游戏版本时，确认选中了这次要玩的版本。',
-        links: [['旧版升级与备份', '/docs/update#android']],
-      },
-      {
-        id: 'start', title: '进局前完成两步',
-        steps: [
-          '点「① 开启本机实时抓包」，确认系统 VPN 请求。中途切换可能让游戏短暂重连。',
-          '点「② 开启悬浮助手 · 进入游戏」。若跳转到系统设置，允许应用显示在其他应用上层，再返回开启。',
-        ],
-        note: '进入卫戍协议，点顶栏展开抽屉。核对禁选，选择或导入阵容。当前回合和席位开始更新后即可跟打。',
-      },
-      {
-        id: 'ball', title: '收球与展开',
-        text: '点「收球」缩成悬浮球。单击球回到顶栏，再点顶栏展开抽屉。收球后可以分别设置是否保留左框和商店框。',
-        links: [['收球后保留商店框', '/docs/overlay#ball']],
-      },
-    ],
-    related: ['permissions', 'overlay', 'guide'],
+      { id: 'check', title: '官服和 B 服怎么选？', guideSteps: [android[0]], links: [['首页提示没找到游戏', '/docs/permissions#game']] },
+      { id: 'start', title: '首页两个按钮分别做什么？', guideSteps: [android[1], android[2]] },
+      { id: 'ball', title: '悬浮助手挡住游戏，能缩小吗？', guideSteps: [{
+        title: '收成悬浮球', action: '点顶栏的「收球」。想恢复时单击悬浮球，再点右侧的阵容按钮。',
+        expected: '先恢复顶栏，再展开抽屉。收球本身不会停止本机抓包。', issue: '收球后还想留着左框或商店框', target: '/docs/overlay#ball',
+      }] },
+    ], related: ['permissions', 'overlay', 'guide'],
   },
   {
-    slug: 'lite', start: 'lite', title: 'Lite 纯净版', scope: 'Windows / Android · Lite',
-    intro: '不用选阵，进局看实况、出怪和战报，也可以自己指定商店要亮的牌。',
+    slug: 'lite', start: 'lite', title: '只看战报和追牌，Lite 怎么用？', short: 'Lite 战报仪', scope: 'Windows / Android · Lite',
+    intro: 'Lite 不用选阵。进局核对回合和血量，再按需打开出怪预告或商店描框。',
     aliases: ['轻量版', '战报仪', '安卓Lite', '电脑Lite', '简洁版', '战报版'],
     sections: [
-      {
-        id: 'windows', title: '电脑上用 Lite',
-        steps: [
-          '启动文件名带 Lite 的 Win64 程序。确认管理员权限，缺少驱动时按提示安装 Npcap。',
-          '进入卫戍对局，确认当前场次的回合在更新。点「牌库」看余量，或从系统菜单打开「商店描框与位置校准」。',
-          '战后选中这局，点「导出」，选择 HTML 文档或 PNG 长图。',
-        ],
-      },
-      {
-        id: 'android', title: '安卓上用 Lite',
-        steps: [
-          '首页开启本机实时抓包，确认本地 VPN 请求。点「开启悬浮战报仪 · 进入游戏」，按系统提示授予悬浮窗权限。',
-          '点顶栏展开抽屉，用「实况」核对当前回合和血量，「出怪」查波次，「战报」回看整局。',
-        ],
-        links: [['有权限但没有数据', '/docs/no-report#android']],
-      },
-      {
-        id: 'scope', title: '和完整版有什么区别？',
-        text: 'Lite 没有战术跟打、阵容工坊和桌面盟约识图。想跟随攻略追牌，请选完整版。两个产品的本地记录分开保存。',
-        links: [['自由选牌', '/docs/shop#target']],
-      },
-    ],
-    related: ['report', 'shop', 'companion'],
+      { id: 'windows', title: '电脑上怎么查牌库、导出战报？', guideSteps: [{
+        title: '打开战报仪', action: '运行 Win64 Lite，核实来源后允许管理员权限。按提示安装采集驱动 Npcap。进局看「总览」，点「牌库」查余量，战后选中记录点「导出」。',
+        expected: '局内显示正在记录的回合。已有实战记录的场次可选择 HTML 或 PNG。', issue: '一直显示待开局', target: '/docs/no-report#windows', images: figures.lite,
+      }] },
+      { id: 'android', title: '安卓上怎么切出怪和战报？', guideSteps: [{
+        title: '先开抓包，再进游戏', action: '首页开启本机实时抓包，允许本地 VPN，再点「开启悬浮战报仪 · 进入游戏」。允许悬浮窗，局内点顶栏右侧的战报按钮。',
+        expected: '抽屉底部有「实况」「出怪」「战报」。实况看血量，出怪看波次，战报查已记录的回合。', issue: '抽屉里没数据', target: '/docs/no-report#android',
+      }] },
+      { id: 'scope', title: '为什么没有攻略和阵容工坊？', text: 'Lite 不含战术跟打、阵容工坊和桌面盟约识图。想导入阵容请用完整版。两个产品的本地记录分开保存。', guideSteps: [lite[2]], links: [['追踪和追金的区别', '/docs/shop#rules']] },
+    ], related: ['report', 'shop', 'companion'],
   },
   {
-    slug: 'web', start: 'web', title: '网页广场', scope: '手机 / 电脑浏览器',
-    intro: '免安装查阵容、图鉴和周报。编辑阵容请用电脑浏览器。',
-    aliases: ['网站', '免下载', '资料库', '赛季', '没有配阵'],
+    slug: 'web', start: 'web', title: '手机和电脑浏览器能做什么？', short: '网页广场与副屏', scope: '手机 / 电脑浏览器',
+    intro: '网页广场可以直接查阵容、图鉴和周报。要看正在打的这一局，先在玩游戏的设备上开副屏。',
+    aliases: ['网站', '免下载', '资料库', '赛季', '没有配阵', '网页副屏'],
     sections: [
-      {
-        id: 'browse', title: '从阵容查到干员',
-        text: '在阵容广场按禁选、盟约或干员筛选，点进阵容看逐回合思路。查技能、装备和转职可转到图鉴。默认看序列 I，找历史方案时切换到序列 0。',
-        links: [['阵容广场', '/plaza'], ['卫戍图鉴', '/wiki']],
-      },
-      {
-        id: 'edit', title: '在线配阵与分享',
-        text: '在电脑浏览器选择战场、布置干员并填写阶段安排。生成短码后，可在完整版导入跟打。手机网页可查阅阵容，不能编辑。',
-        links: [['在线配阵', '/workshop']],
-      },
-      {
-        id: 'meta', title: '环境周报与留言',
-        text: '按序列、模式和难度筛选周报，比较胜率时一起看样本量。登录社区账号后，可在留言板发表建议、附议或提交私密工单。',
-        links: [['环境周报', '/meta'], ['留言板', '/board']],
-      },
-    ],
-    related: ['workshop', 'guide', 'support'],
+      { id: 'browse', title: '怎么查阵容和干员？', guideSteps: [{
+        title: '先核对序列', action: '进入阵容广场，按禁选、盟约或干员筛选，点开一套阵容。要看过去的方案，单独切换到历史序列 0。',
+        expected: '能看到该序列下的阵容、站位和打法。技能、装备与转职材料可以再去图鉴查。', issue: '搜不到想要的阵容', target: '/docs/guide#choose',
+      }], links: [['阵容广场', '/plaza'], ['卫戍图鉴', '/wiki'], ['扫码看本局战报', '/docs/companion']] },
+      { id: 'edit', title: '手机上找不到在线配阵？', text: '在线配阵要用电脑浏览器。选战场、摆好站位并填写阶段安排后，把完整分享码导入完整版，就能在手机上跟打。', links: [['电脑在线配阵', '/workshop'], ['导入分享码', '/docs/workshop#share']] },
+      { id: 'meta', title: '周报里的胜率能直接照搬吗？', text: '先选同一序列、模式和难度，再一起看胜率与样本量。样本少时，一两局就可能拉开差距。遇到数据疑问时，记下筛选条件再到留言板反馈。', links: [['环境周报', '/meta'], ['留言板', '/board']] },
+    ], related: ['workshop', 'guide', 'support'],
   },
 ];
