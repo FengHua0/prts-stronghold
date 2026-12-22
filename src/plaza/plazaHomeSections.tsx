@@ -846,7 +846,7 @@ export const PlazaDownloadSection = memo(function PlazaDownloadSection({ onCopie
     <section id="download" className="wp-download-sec wp-reveal" aria-label="客户端与群文件下载">
       <div className="wp-dl-baseline">
         <span className="wp-dl-baseline-dot" aria-hidden="true" />
-        <strong>客户端 v3.2.5 正式版 · 应用内自动热更新 · 当前数据：序列 I</strong>
+        <strong>客户端 v3.25.0 正式版 · 应用内自动热更新 · 当前数据：序列 I</strong>
       </div>
 
       <DownloadChannelGrid variant="home" onCopied={onCopied} />

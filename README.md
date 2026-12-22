@@ -1,15 +1,16 @@
 <a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest"><img src=".github/readme/hero.jpg" alt="PRTS Stronghold · 卫戍协议战术终端（可露希尔主题）：《明日方舟》卫戍协议 PC / Android / 网页三端战术助手" width="100%"></a>
 
 <p align="center">
-  <a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest"><img src=".github/readme/button-release.png" alt="下载最新版 v3.2.5" height="36"></a>
+  <a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest"><img src=".github/readme/button-release.png" alt="下载最新版 v3.25.0" height="36"></a>
   <a href="https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_readme"><img src=".github/readme/button-mirror.png" alt="Mirror酱原生高速下载与更新" height="36"></a>
   <a href="https://plaza.prts325.top"><img src=".github/readme/button-plaza.png" alt="在线网页广场 plaza.prts325.top" height="36"></a>
+  <a href="https://doc.prts325.top"><img src=".github/readme/button-docs.png" alt="独立使用手册 doc.prts325.top" height="36"></a>
   <a href="https://pan.quark.cn/s/1a3556488849"><img src=".github/readme/button-quark.png" alt="夸克网盘免登录高速分流" height="36"></a>
   <a href="LICENSE"><img src=".github/readme/button-license.png" alt="MIT 开源免费" height="36"></a>
   <a href="#社区交流"><img src=".github/readme/button-qq.png" alt="QQ 交流群 1042680905" height="36"></a>
   <a href="https://afdian.com/a/PRTS325"><img src=".github/readme/button-afdian.png" alt="爱发电公益支持" height="36"></a>
   <br>
-  <sub>当前正式版：<b>v3.2.5</b> ｜ 免下载体验 → <a href="https://plaza.prts325.top"><b>网页广场 plaza.prts325.top</b></a> ｜ 高速分流 → <a href="https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_readme"><b>Mirror酱（全四端原生加速更新）</b></a> · <a href="https://pan.quark.cn/s/1a3556488849"><b>夸克网盘免登录</b></a></sub>
+  <sub>当前正式版：<b>v3.25.0</b> ｜ 使用手册 → <a href="https://doc.prts325.top"><b>doc.prts325.top</b></a> ｜ <a href="https://plaza.prts325.top"><b>网页广场 plaza.prts325.top</b></a> ｜ <a href="https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_readme"><b>Mirror酱</b></a> · <a href="https://pan.quark.cn/s/1a3556488849"><b>夸克网盘免登录</b></a></sub>
 </p>
 
 <p align="center">
@@ -36,15 +37,15 @@
 <table>
 <tr>
 <td width="120"><img src=".github/readme/chip-web.png" alt="网页广场" width="112"></td>
-<td><b>免下载免登录即用</b>：电脑与手机浏览器直接访问 <a href="https://plaza.prts325.top"><b>https://plaza.prts325.top</b></a>，支持开局禁选速查、浏览社区精选阵容、在线 2.5D 配阵、翻阅全量卫戍图鉴、查阅全服 <b>环境周报（/meta）</b> 与参与 <b>共创留言板（/board）</b>。</td>
+<td><b>免下载免登录即用</b>：在 <a href="https://plaza.prts325.top"><b>网页广场</b></a> 查禁选、看精选阵容、在线 2.5D 配阵、翻图鉴、读环境周报（/meta）或参与共创留言板（/board）。<br>初次上手可直接打开 <a href="https://doc.prts325.top"><b>独立轻量使用手册</b></a>，也可在广场 <a href="https://plaza.prts325.top/docs"><b>/docs</b></a> 查看同一套指南、34 条高频问答与 16 张程序模拟引导图。</td>
 </tr>
 <tr>
 <td><img src=".github/readme/chip-pc.png" alt="PC 便携" width="112"></td>
-<td>在 <a href="https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_readme"><b>Mirror酱</b></a>、<a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest"><b>Releases</b></a> 或 <a href="https://pan.quark.cn/s/1a3556488849"><b>夸克网盘</b></a> 下载 <b>PC 完整版</b> <code>PRTS-Stronghold-Full-3.2.5-Win64.exe</code>（推荐）或 <b>纯净战报版 Lite</b> <code>PRTS-Stronghold-Lite-3.2.5-Win64.exe</code>。不要下 Source code。放到非 C 盘目录双击即可绿色运行，实时战报首次按引导一键安装 Npcap 1.80；老用户直接覆盖或替换旧 EXE，本地战报与收藏自动保留。</td>
+<td>在 <a href="https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_readme"><b>Mirror酱</b></a>、<a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest"><b>Releases</b></a> 或 <a href="https://pan.quark.cn/s/1a3556488849"><b>夸克网盘</b></a> 选择以下文件，不要下载 Source code。<br><b>PC 完整版（推荐）</b> <code>PRTS-Stronghold-Full-3.25.0-Win64.exe</code><br><b>纯净战报版 Lite</b> <code>PRTS-Stronghold-Lite-3.25.0-Win64.exe</code><br>放到非 C 盘目录双击运行，首次使用实时战报按引导安装 Npcap 1.80。老用户退出程序后，在原目录替换旧 EXE，保留 <code>PRTS-Data/</code> 即可沿用战报与收藏。<br><b>应用内整包更新</b>：填入 Mirror酱 CDK 可一键高速更新，新版启动后可选择安全清理旧便携 EXE；没有 CDK 可直接前往夸克网盘、GitHub 或 QQ 群下载。</td>
 </tr>
 <tr>
 <td><img src=".github/readme/chip-android.png" alt="安卓端" width="112"></td>
-<td>下载 <b>Android 完整版</b> <code>PRTS-Stronghold-3.2.5-Android.apk</code> 或 <b>纯净战报版 Lite</b> <code>PRTS-Stronghold-Lite-3.2.5-Android.apk</code>，免 Root 安装即用（内置首页「运行权限与环境体检」与双端自定义商店描框）；双产品包名独立，支持同机共存。<br><sub>※ <b>安卓升级提醒</b>：因 <code>v3.2.5</code> 更换正式签名证书，<code>v3.0.1</code> 安卓老用户请先在应用内导出/保存重要战报，<b>卸载旧版后再安装 v3.2.5</b>。</sub></td>
+<td><b>安卓换签提醒：v3.25.0 更换了正式签名证书。使用 v3.2.5 及更早版本的用户，请先在应用内导出重要战报（没有导出按钮的场次请截图留存），确认已保存到应用外，再卸载旧版并安装 v3.25.0。</b> 长图或文档仅供留存，无法恢复应用内全部记录。后续同签名版本可直接原位覆盖安装。<br><br><b>Android 完整版</b> <code>PRTS-Stronghold-Full-3.25.0-Android.apk</code><br><b>纯净战报版 Lite</b> <code>PRTS-Stronghold-Lite-3.25.0-Android.apk</code><br>两版均免 Root，可同机共存。首次使用可在首页打开「运行权限与环境体检」。</td>
 </tr>
 <tr>
 <td><img src=".github/readme/chip-update.png" alt="Mirror酱与双源热更" width="112"></td>
@@ -57,11 +58,12 @@
 </table>
 
 > [!NOTE]
-> **v3.2.5 最新版核心升级一览**（`v3.0.1` 已停更，建议所有博士升级至 `v3.2.5`）：
-> - **Mirror酱全四端原生接入**：Windows / Android 完整版与 Lite 纯净版均支持在更新弹窗内填入 CDK 高速更新整包，四槽位自动随 GitHub Release 同步校验。
-> - **安卓双端自定义商店描框与稳定性重构**：完整版与 Lite 纯净版均补齐自定义商店描框目标库（209 干员 / 65 商店装备 / 26 盟约、4 套预设、差 1 追金 / 精锐后停框）及悬浮顶栏一键开关；新增首页「运行权限与环境体检」，修复全分辨率描框、长阵容名顶栏防挤压、横竖屏切换防崩溃以及双排队友漏怪与 2P 重连席位归因。
-> - **PC + 安卓智能避让与自愈**：双端新增干员详情页与局末结算页左栏自动避让、双排/三排不补齐队友左框垂直自适应；PC 端升级渲染进程启动异常两级自愈（高权限沙盒受阻自动切无沙盒模式保留硬件加速与透明商店描框），并修复终局轨迹采集与旧战报生涯回补。
-> - **网页广场同步焕新**：升级四渠道等高下载卡（含 Mirror酱直达）、上线全服 **环境周报（/meta）** 与 **共创留言板（/board）**，特别鸣谢新增榜首荣誉铭牌与爱发电云端全自动同步。
+> **v3.25.0 最新版核心升级一览**
+> - **PC 与 Android 完整版：折叠 HUD 也能看盟约。** 顶栏显示策略家头像，用金框和金色数字标出刚需盟约。PC 悬停查看完整简卡；安卓点按芯片展开原生简卡，点外部自动收起且不拦截操作。「阵容 ▾」仍可直达抽屉，横屏按可用宽度排列，竖屏保留头像、主刚需和 `+N`。
+> - **四端描框重构，左框与商店框可分组校准。** PC 改用 WGC 单窗口取帧，OBS 录屏可见，外窗遮挡时只避让重叠区域，减少闪框；修复 5 槽货架买空部分商品后漏框、网易 UU 等本地回环加速器漏采，支持分组微调和两点重定锁档。安卓按窗口事件智能避让，收球后两组框可独立保留，默认对称避开挖孔，长按可分组微调；VPN 长连接空闲保活延长至 600 秒，减少切网断流。
+> - **Windows 完整版：双计算器与战术电台。** 新增离线「叠层 · 阿戈尔计算器」，支持 `PRTSC1-` 分享码、拖离棋盘撤下干员和整备区精锐结算。电台可选单次播放、单曲循环、列表循环或随机轮换，支持 ZIP 歌单导入导出。
+> - **整包更新更方便，桌面冷启动后首次点击响应更快。** 两端都可用 Mirror酱 CDK 一键下载并校验整包，PC 可选清理旧便携 EXE；无 CDK 可直达夸克网盘、GitHub 或 QQ 群。安卓改善旧版 WebView 启动兼容性，无线副屏和历史战报也能查看当局牌库。
+> - **独立使用手册 [doc.prts325.top](https://doc.prts325.top) 上线。** 从新手视角重写 20 篇指南，整理 34 条高频问答，配有 16 张高清程序模拟引导图。可选浅色、深色或跟随系统，内容与网页广场 [/docs](https://plaza.prts325.top/docs) 同步。
 
 > [!WARNING]
 > 本项目为开源公益工具，未购买商业代码签名证书。Windows SmartScreen 提示「Windows 已保护你的电脑」时点 **更多信息 → 仍要运行**；便携启动器已内置杀软扫锁退避重试与 `740` 提权兜底，也可随时对照 Release 随附的 `.sha256` 文件核验安装包完整性。
@@ -77,7 +79,7 @@
 5. **创作并分享你的阵容**：在 **02 阵容工坊**（或网页端在线配阵）拖放干员落格 2.5D 实景棋盘并定四向朝向，一键导出 **2× 高清攻略一图流** 或生成 13 位短码发布到社区广场。
 
 > [!TIP]
-> 桌面端悬浮窗双击即可折叠为**单行透明迷你条**，透明区域自动点击穿透不干扰操作；有手机/平板时，点击右上角或安卓端 **连接电脑无线副屏** 即可同一局域网横屏同步战报与跟打界面。
+> 桌面端悬浮窗双击即可折叠为**单行透明迷你条**，透明区域自动点击穿透。想用另一台设备看战报，可在游戏电脑或安卓手机上开启**无线网页副屏**，用同一局域网内的手机或平板扫码，在浏览器中查看战况。
 
 <br>
 
@@ -122,19 +124,21 @@
 | 功能 | 说明 |
 | --- | --- |
 | **免下载即开即用** | 公网地址 <a href="https://plaza.prts325.top"><b>plaza.prts325.top</b></a>，无需安装客户端、无需注册账号即可查开局禁选、看社区与官方精选阵容、翻阅全量图鉴，桌面与手机端自适应排版。 |
+| **独立使用手册** | 从 [doc.prts325.top](https://doc.prts325.top) 或广场 [/docs](https://plaza.prts325.top/docs) 查阅安装、权限、描框校准与战报指引。 |
 | **在线配阵与短码互通** | 网页端内置完整 2.5D 阵容配阵编辑器，编完可直接导出 2× 一图流或生成 `PRTS#XXXXXXXX` 短码，复制回 PC / 安卓客户端一秒导入跟打。 |
 | **全服环境周报 & 共创留言板** | 内置 **06 环境周报（`/meta`）**，按赛季序列、同盟/独立模式与官方难度实时统计全服体系胜率、干员热门出装与策略分队；内置 **05 共创留言板（`/board`）** 支持自由讨论、建议投票、Bug 追踪与私密工单。 |
 | **统一社区账号与赞赏致谢** | 邮箱注册后支持在网页端与客户端跨端发布阵容、点赞、收藏与发表评论；提供四渠道等高下载矩阵（Mirror酱 / 夸克 / 群文件 / GitHub）与接入爱发电云端全自动同步的「特别鸣谢」榜首铭牌。 |
 
 <br>
 
-<img src=".github/readme/feat-codex.jpg" alt="功能 05 · 战术资料与电台：211 干员全量图鉴与 4 插槽动态战术 BGM" width="100%">
+<img src=".github/readme/feat-codex.jpg" alt="功能 05 · 战术资料与趣味工具：干员图鉴、叠层与阿戈尔双计算器、战术电台与 C 盘迁移" width="100%">
 
 | 功能 | 说明 |
 | --- | --- |
 | **全量卫戍图鉴** | 收录 **211 名干员**（144 常规 + 67 外援）、**26 个盟约**（10 核心 + 16 附加）、**70 件装备**（含 18 转职）、**61 个策略**、**17 名首领**与敌方资料，支持 AND/OR 盟约组合筛选与一键隐藏本局被 Ban 盟约。 |
 | **普通/精锐对照** | 干员详情卡片支持普通与精锐能力/词条/核心数值变化同屏高亮对照，提供 2D 站位查询辅助工具。 |
-| **卫戍战术电台（PC）** | 纯外置 4 插槽动态 BGM 播放器，按开局 BP 禁选、备战选购、R14/R15 首领攻坚战与防守阶段自动平滑淡入切歌，内置精选片段并支持拖入 MP3/WAV/OGG/FLAC 自定义曲目。 |
+| **05 趣味工具（Windows 完整版）** | 用「叠层 · 阿戈尔计算器」离线推演盟约叠层和吞噬链，在「战术电台」管理歌单，或通过「存储迁移 · C 盘清理」迁移本地数据、清理缓存。 |
+| **卫戍战术电台（PC）** | 4 插槽动态 BGM 播放器，按对局阶段平滑切歌。支持拖入 MP3/WAV/OGG/FLAC 曲目、切换播放模式与 ZIP 歌单导入导出。 |
 
 <br>
 
@@ -145,7 +149,7 @@
 | **全端四套终端主题一键切换** | 默认启用高辨识度 **「"全能的"可露希尔」Closure Terminal OS** 主题，全端支持一键切换 **「卫戍协议终端」「乌萨斯齐心团」「工业黑金」** 主题皮肤（覆盖 PC 完整版、Lite、MuMu 抽屉、安卓端与网页广场）。 |
 | **MuMu / 雷电贴边抽屉** | PC 端内置窄屏战术抽屉与自动窗口吸附，紧凑展示回合建议、四席态势、核心余量概率与未来两波出怪，双屏或单屏都能顺手盯盘。 |
 | **纯净战报仪 Lite** | 面向只需要极简实况战报的博士，剥离攻略与桌面 OCR，保留四席态势、牌库概率、Boss 伤害、自定义自由选牌商店描框与离线导出；PC 与 Android 均独立打包，可与完整版同机共存。 |
-| **免 Root 安卓与无线副屏** | Android 端免 Root 运行，内置首页「运行权限与环境体检」，支持本地截屏识别盟约与全分辨率商店描框、手机实时战报、原生横屏防挤压悬浮顶栏/悬浮球以及同局域网连接电脑端充当无线副屏。 |
+| **免 Root 安卓与无线副屏** | Android 端免 Root 运行，支持本地截屏识别盟约、商店描框、实时战报与原生悬浮顶栏/悬浮球。手机可作为无线网页副屏主机，让同一局域网内的另一台设备扫码查看战况和当局牌库。 |
 
 <br>
 
@@ -157,7 +161,7 @@
 
 | 产品形态 | 名称与标识 | 定位与包含能力 | 包名 / 导出与存盘 |
 | --- | --- | --- | --- |
-| **`stronghold`**（默认主线） | 卫戍协议战术终端 · PRTS Stronghold | 完整版：01 战术跟打 + 02 2.5D 阵容工坊 + 03 实时战报 + 04 战术资料 + 05 战术电台 + MuMu/雷电抽屉 + 悬浮迷你条 + Android 免 Root 随行版 | `com.prts.stronghold` / `com.prts.stronghold.mobile`；便携目录 `PRTS-Data/`；导出 `PRTS战报`；相册 `Pictures/PRTS` |
+| **`stronghold`**（默认主线） | 卫戍协议战术终端 · PRTS Stronghold | 完整版：01 战术跟打 + 02 2.5D 阵容工坊 + 03 实时战报 + 04 战术资料 + 05 趣味工具（Windows：叠层/阿戈尔双计算器、战术电台、C 盘迁移）+ MuMu/雷电抽屉 + 悬浮迷你条 + Android 免 Root 随行版 | `com.prts.stronghold` / `com.prts.stronghold.mobile`；便携目录 `PRTS-Data/`；导出 `PRTS战报`；相册 `Pictures/PRTS` |
 | **`telemetry`**（纯净版 Lite） | 卫戍战报仪 · Stronghold Telemetry | 极简战报版：保留实时战报、公共牌库概率、Boss 伤害、出怪预告、自定义自由选牌商店描框与 Mirror酱加速更新，剥离攻略与桌面盟约 OCR | `com.stronghold.telemetry`；与完整版完全独立共存；导出 `卫戍战报仪`；相册 `Pictures/卫戍战报仪` |
 | **`plaza`**（公网网页端） | PRTS Stronghold 网页广场 | 免下载免登录公网入口：禁选速查、社区精选阵容、在线 2.5D 配阵、全量卫戍图鉴、全服环境周报（`/meta`）与共创留言板（`/board`） | `https://plaza.prts325.top`（EdgeOne 亚太加速 + Cloudflare Workers 静态托管） |
 
@@ -183,7 +187,7 @@
 <table>
 <tr>
 <td width="120"><img src=".github/readme/chip-privacy.png" alt="零注入" width="112"></td>
-<td><b>严格零注入、不读游戏内存、不修改游戏文件、不模拟任何键鼠点击</b>。PC 端仅通过 Npcap 只读监听本地对局同步数据包，搭配 Windows 原生截图 OCR 识别禁选页；Android 端仅使用系统标准截屏/悬浮窗能力识别盟约与展示战报，全部源码公开接受审计。</td>
+<td><b>严格零注入、不读游戏内存、不修改游戏文件、不模拟任何键鼠点击</b>。PC 端通过 Npcap 只读监听本地对局同步数据，使用单窗口取帧与 Windows 原生 OCR 识别禁选页。Android 端通过本地 VPN 获取本局数据，使用悬浮窗展示战报，截屏识别和无障碍智能避让按需授权。</td>
 </tr>
 <tr>
 <td><img src=".github/readme/chip-data.png" alt="数据边界" width="112"></td>
@@ -212,7 +216,7 @@ npm run dev:telemetry        # 纯净战报版 Lite 前端预览
 npm run build && npm run desktop            # PC 完整版运行
 npm run build:telemetry && npm run desktop:telemetry  # PC 纯净版运行
 
-# 全量五层验证（tsc --noEmit + TS 单测 + Node 单测 + Python 战报引擎单测 + Android Java 10 套件单测）
+# v3.25.0 全量自检（tsc --noEmit + TS 单测 + Node 单测 + Python 战报引擎单测 + 17 套 Android Java 单测）
 npm test
 ```
 
@@ -226,13 +230,13 @@ npm run build
 
 # 2. Windows x64 便携包（先构建纯标准库 Python 战报 Worker，再打便携 EXE 与 .sha256）
 pwsh -File scripts/build-windows-worker.ps1 -Product stronghold
-pwsh -File scripts/build-windows.ps1 -Product stronghold -Version 3.2.5
+pwsh -File scripts/build-windows.ps1 -Product stronghold -Version 3.25.0
 pwsh -File scripts/build-windows-worker.ps1 -Product telemetry
-pwsh -File scripts/build-windows.ps1 -Product telemetry -Version 3.2.5
+pwsh -File scripts/build-windows.ps1 -Product telemetry -Version 3.25.0
 
 # 3. Android APK（需 JDK 17、Android SDK Platform 36 与 Build Tools 35.0.0）
-pwsh -File scripts/build-android.ps1 -Product stronghold -Version 3.2.5 -VersionCode 325
-pwsh -File scripts/build-android.ps1 -Product telemetry -Version 3.2.5 -VersionCode 325
+pwsh -File scripts/build-android.ps1 -Product stronghold -Version 3.25.0 -VersionCode 39
+pwsh -File scripts/build-android.ps1 -Product telemetry -Version 3.25.0 -VersionCode 18
 
 # 4. 一键清理构建与热更临时产物（防止磁盘堆积）
 npm run clean:work

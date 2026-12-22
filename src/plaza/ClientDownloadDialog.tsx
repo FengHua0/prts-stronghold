@@ -209,10 +209,13 @@ export function ClientDownloadDialog({
         <div className="wp-dl-notice" role="note">
           <div className="wp-dl-notice-head">
             <Info size={16} />
-            <strong>v3.2.5 全四端正式版发布与升级须知</strong>
+            <strong>v3.25.0 全四端正式版发布与升级须知</strong>
           </div>
           <p>
-            <code>v3.0.1</code> 已停止后续热更新，请升级至最新 <strong><code>v3.2.5</code></strong> 以享受 <strong>Mirror酱原生加速更新、安卓双端自定义商店描框、首页权限体检、PC/安卓干员详情与局末自动避让、双/三排左框自适应及 PC 无沙盒两级自愈</strong>。<strong>Windows 用户</strong>直接覆盖安装保留全部数据；<strong>安卓 <code>v3.0.1</code> 老用户</strong>因更换正式签名证书，请先在应用内导出/保存重要战报，<strong>卸载旧版后再安装 <code>v3.2.5</code></strong>（亦可从 <a href={GITHUB_RELEASE_URL} target="_blank" rel="noopener noreferrer" style={{ textDecoration: 'underline' }}>GitHub Releases</a> 直下）。
+            <strong>安卓换签：</strong>v3.25.0 更换了正式签名证书。使用 v3.2.5 及更早版本的用户，请<strong>先在应用内导出重要战报或截图留存，确认已保存到应用外，再卸载旧版并安装 v3.25.0</strong>。长图和文档无法恢复应用内全部记录。后续同签名版本可直接覆盖安装。
+          </p>
+          <p>
+            <strong>Windows：</strong>退出程序后，在原目录覆盖或替换旧 EXE，保留 PRTS-Data 文件夹即可沿用战报与收藏。
           </p>
         </div>
 
@@ -253,14 +256,14 @@ export function ClientDownloadDialog({
             <div className="wp-dl-platform-head">
               <span className="wp-dl-icon is-emerald"><Smartphone size={17} /></span>
               <div>
-                <strong>Android 随行副屏端</strong>
-                <small>同局域网扫码配对连接</small>
+                <strong>Android 完整版与 Lite</strong>
+                <small>免 Root，可同机共存</small>
               </div>
             </div>
             <ul>
-              <li><Check size={13} />配对电脑完整版化身横屏无线网页副屏，同步战报相册</li>
-              <li><Check size={13} />实时同步回合跟打指令、站位参考与战报记录</li>
-              <li><Check size={13} />全端互通 <code>PRTS#</code> 13 字云端短码</li>
+              <li><Check size={13} />两版均支持实时战报、当局牌库和商店描框</li>
+              <li><Check size={13} />完整版可导入阵容短码，查看跟打指令与站位</li>
+              <li><Check size={13} />开启无线网页副屏后，另一台设备可扫码查看战况</li>
             </ul>
           </article>
         </div>
