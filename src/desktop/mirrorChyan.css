@@ -1,9 +1,7 @@
 /* 青逝痕 Tenkinoko 制作 */
 /* 桌面主窗和窄栏共用同一弹窗。 */
-.desktop-dialog .d-hotupdate-verbar .nu-version {
-  background: none;
+.desktop-dialog .d-hotupdate-verbar-val {
   color: var(--text-primary);
-  border: 0;
   padding: 2px 0;
 }
 .desktop-dialog .d-hotupdate-verbar-label,
@@ -17,5 +15,4 @@
   .desktop-dialog .nu-settings form { grid-template-columns: minmax(0, 1fr); }
   .desktop-dialog .native-update .nu-grid { grid-template-columns: minmax(0, 1fr); }
   .desktop-dialog .native-update .nu-grid button { justify-content: flex-start; }
-  .desktop-dialog .native-update .nu-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

@@ -2555,7 +2555,7 @@ export const WebLineupEditor = React.memo(function WebLineupEditor({
                 isFavorite={false}
                 onToggleFavorite={() => {}}
                 onSelect={() => {}}
-                previewMode
+                isLineupPreview
               />
 
               <section className="we-summary-card d-panel" style={{ marginTop: 10 }}>

@@ -7,13 +7,9 @@ html .m-update-dialog .m-update-verbar {
   color: var(--text-secondary);
   flex-wrap: wrap;
 }
-html .m-update-dialog .m-update-verbar .nu-version {
-  background: none;
+html .m-update-dialog .m-update-verbar strong {
   color: var(--text-primary);
-  border: 0;
-  min-height: 24px;
-  padding: 0;
-  font-weight: 700;
+  line-height: 24px;
 }
 .m-update-dialog .native-update .nu-grid { grid-template-columns: minmax(0, 1fr); }
 .m-update-dialog .native-update .nu-grid button { justify-content: flex-start; min-height: 42px; }
@@ -25,10 +21,8 @@ html .m-update-dialog .m-update-verbar .nu-version {
   flex: 1;
   gap: 2px 5px;
 }
-.m-update-dialog .native-update .nu-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .m-update-dialog .native-update .nu-title span { margin-left: 0; }
 .m-update-dialog .native-update .nu-settings form .nu-row button { flex: 1 1 auto; }
 .m-update-dialog .native-update .nu-progress .nu-row { gap: 2px; }
-html[data-theme] .m-update-dialog .native-update button:not(.nu-primary, [aria-pressed="true"]) { color: var(--text-primary); }
+html[data-theme] .m-update-dialog .native-update button:not(.nu-primary) { color: var(--text-primary); }
 .m-update-dialog .native-update .nu-package { padding: 9px; gap: 8px; }
-.m-update-dialog .native-update .nu-preview { gap: 4px; }

@@ -1,4 +1,3 @@
-.nu-version { user-select: none; touch-action: manipulation; }
 .native-update {
   --nu-accent: var(--accent-prts);
   display: grid;
@@ -28,7 +27,7 @@ html[data-theme="ursus"] .native-update { --nu-accent: var(--accent-endfield); }
 .native-update .nu-retain { font-weight: 650; }
 .native-update .nu-feedback { margin-top: 6px; user-select: text; }
 .native-update .nu-error { color: var(--text-primary); border-left: 3px solid var(--accent-crisis); padding-left: 8px; }
-.native-update .nu-package, .nu-preview, .nu-settings form {
+.native-update .nu-package, .nu-settings form {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
@@ -55,9 +54,7 @@ html dialog .native-update button, .native-update input {
   cursor: pointer;
 }
 html dialog .native-update button:hover:not(:disabled),
-html dialog .native-update button.nu-recommended,
-html dialog .native-update button[aria-pressed="true"] { border-color: var(--nu-accent); }
-html dialog .native-update button[aria-pressed="true"] { color: var(--nu-accent); }
+html dialog .native-update button.nu-recommended { border-color: var(--nu-accent); }
 html dialog .native-update .nu-primary {
   background: var(--nu-accent);
   border-color: var(--nu-accent);
@@ -66,15 +63,11 @@ html dialog .native-update .nu-primary {
 }
 html dialog .native-update .nu-package > .nu-primary { min-height: 42px; font-size: 14px; }
 html dialog .native-update .nu-primary:hover:not(:disabled) { filter: brightness(1.08); }
-.native-update .nu-grid, .nu-modes {
+.native-update .nu-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
-.nu-modes { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.nu-preview { gap: 6px; }
-html dialog .native-update .nu-preview button { padding: 5px 4px; min-height: 30px; }
-.nu-preview strong { color: var(--accent-endfield); }
 .nu-channels > strong { display: block; margin-bottom: 6px; }
 html dialog .native-update .nu-grid button { text-align: left; padding: 9px 5px; }
 .nu-grid svg { color: var(--nu-accent); }

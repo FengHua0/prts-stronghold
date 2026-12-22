@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { HotUpdateState, MirrorChyanState } from '../desktop/battleReports';
 import { META_COMPS } from '../data/strongholdData';
 import { MOBILE_SESSION_KEY } from '../mobile/mobileSession';
-import { canOpenLegacyDownload, nativeUpdateMode, OFFICIAL_DOWNLOADS, previewNativeUpdate, UPDATE_QQ_GROUP } from '../shared/nativeUpdate';
+import { canOpenLegacyDownload, nativeUpdateMode, OFFICIAL_DOWNLOADS, UPDATE_QQ_GROUP } from '../shared/nativeUpdate';
 import { shouldAutoPromptHotUpdate } from './hotUpdatePrompt';
 import {
   formatHotPatchLabel,
@@ -36,6 +36,7 @@ export async function load(url, context, nextLoad) {
 register(`data:text/javascript;base64,${Buffer.from(assetHook, 'utf8').toString('base64')}`, import.meta.url);
 
 const { MobileHotUpdateControl } = await import('../mobile/MobileHotUpdateControl');
+const { NativeUpdatePanel } = await import('../shared/NativeUpdatePanel');
 const {
   ClientDownloadDialog,
   DownloadChannelGrid,
@@ -301,7 +302,9 @@ test('MirrorChyan display helpers format expiry, bytes, CDK error codes and fall
 test('整包分流不混用不同版本的下载票据，失效 CDK 回到免费渠道，已验包继续安装', () => {
   const update = { version: '3.2.0', downloadUrl: GITHUB_RELEASE_URL };
   const mc = createMirrorChyanState({ hasCdk: true, canDownload: true });
+  assert.equal(nativeUpdateMode(update, null), 'free');
   assert.equal(nativeUpdateMode(update, mc), 'cdk');
+  assert.equal(nativeUpdateMode(update, { ...mc, status: 'downloading' }), 'downloading');
   for (const difference of [{ configured: false }, { hasCdk: false }, { errorCode: 7002 }, { errorCode: 7001 },
     { cdkExpiredAt: 1 }, { latestVersion: '3.1.9' }, { canDownload: false }]) {
     assert.equal(nativeUpdateMode(update, { ...mc, ...difference }), 'free');
@@ -315,25 +318,39 @@ test('整包分流不混用不同版本的下载票据，失效 CDK 回到免费
   assert.ok(!canOpenLegacyDownload('github', 'https://github.com/other/releases/latest'));
 });
 
-test('双端模拟四态不依赖真实 CDK、清单和提醒记录', () => {
+test('双端整包按下载状态展示官方渠道、覆盖更新、进度和已验包安装操作', () => {
+  const update = { version: '3.2.0', downloadUrl: GITHUB_RELEASE_URL };
   for (const platform of ['windows', 'android'] as const) {
-    for (const mode of ['free', 'cdk', 'downloading', 'ready'] as const) {
-      const { update, mc } = previewNativeUpdate(mode, platform);
-      assert.equal(nativeUpdateMode(update, mc), mode);
-      assert.equal(update.version, '3.25.1');
-      assert.equal(update.downloadUrl, '');
-      if (mode === 'downloading') assert.equal(mc.downloadProgress, 64);
-      if (mode === 'ready') assert.ok(mc.stagedFileName?.endsWith(platform === 'windows' ? '.exe' : '.apk'));
-    }
+    const panel = (mc: MirrorChyanState, portableCleanup = false) => renderToStaticMarkup(createElement(NativeUpdatePanel, {
+      platform, update, mc, portableCleanup, busy: mc.status === 'downloading',
+      openLegacy: () => {}, download: () => {}, install: () => {},
+    }));
+    const free = panel(createMirrorChyanState());
+    assert.match(free, /夸克网盘.*复制链接.*GitHub Releases.*官方源<\/small>.*1042680905/);
+    assert.match(free, /本地战报与配置自动保留/);
+    assert.match(free, /已有 Mirror酱 CDK/);
+    const mc = createMirrorChyanState({ hasCdk: true, canDownload: true });
+    assert.match(panel(mc), /Mirror酱 一键覆盖更新/);
+    const progress = panel({ ...mc, status: 'downloading', downloadProgress: 37 });
+    assert.match(progress, /高速下载中 37%/);
+    assert.doesNotMatch(progress, /一键覆盖更新|立即启动新版|立即覆盖安装/);
+    const ready = createMirrorChyanState({ status: 'ready', stagedFileName: platform === 'windows' ? 'package.exe' : 'package.apk' });
+    assert.match(panel(ready), platform === 'windows' ? /立即启动新版并退出当前版/ : /立即覆盖安装新版 APK/);
+    if (platform === 'windows') assert.match(panel(ready, true), /立即启动新版并清理旧版/);
   }
+});
+
+test('整包首次和次日提醒，同日仅新版本再提醒', () => {
   const state = createAvailableUpdateState();
+  state.availableUi = null;
+  state.nativeUpdate = { version: '3.2.0', downloadUrl: GITHUB_RELEASE_URL };
   const now = new Date(2026, 11, 21, 11);
   const first = shouldAutoPromptHotUpdate(state, null, now);
   assert.ok(first.shouldOpen);
   const record = { lastVersionKey: first.versionKey!, lastDate: first.today };
   assert.equal(shouldAutoPromptHotUpdate(state, record, now).shouldOpen, false);
   assert.equal(shouldAutoPromptHotUpdate(state, record, new Date(2026, 11, 22)).shouldOpen, true);
-  state.availableUi!.version = '3.0.0-p3';
+  state.nativeUpdate.version = '3.2.1';
   assert.equal(shouldAutoPromptHotUpdate(state, record, now).shouldOpen, true);
 });
 

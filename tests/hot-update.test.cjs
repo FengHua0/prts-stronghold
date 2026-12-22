@@ -1053,24 +1053,24 @@ test('static manifest selects native entry and delta reuses active, previous and
   }
 });
 
-test('desktop startup schedules one silent check after 1500ms and none during automatic preview', t => {
+test('desktop startup schedules one silent check after 1500ms unless disabled or destroyed', t => {
   const source = fs.readFileSync(require.resolve('../electron/main.cjs'), 'utf8').replace(/\r\n/g, '\n');
   const start = source.indexOf("mainWindow.webContents.once('did-finish-load'");
   const end = source.indexOf('    if (\n      safeGpuMode', start);
   assert.ok(start > 0 && end > start);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const calls = [];
-  for (const mode of ['1', 'cdk', undefined]) {
+  for (const [disabled, destroyed] of [['1', false], [undefined, true], [undefined, false]]) {
     runInNewContext(source.slice(start, end) + '});', {
-      mainWindow: { isDestroyed: () => false, webContents: { once: (_, handler) => handler() } },
-      process: { env: { PRTS_SIMULATE_NATIVE_UPDATE: mode } }, setTimeout,
-      hotUpdate: { checkForUpdates: async options => calls.push([mode, options]) },
+      mainWindow: { isDestroyed: () => destroyed, webContents: { once: (_, handler) => handler() } },
+      process: { env: { PRTS_DISABLE_AUTO_UPDATE: disabled } }, setTimeout,
+      hotUpdate: { checkForUpdates: async options => calls.push([disabled, destroyed, options]) },
     });
   }
   t.mock.timers.tick(1499);
   assert.deepEqual(calls, []);
   t.mock.timers.tick(1);
-  assert.deepEqual(calls, [[undefined, undefined]]);
+  assert.deepEqual(calls, [[undefined, false, undefined]]);
 });
 
 test('preload forwards checks to trusted IPC and only explicit manual checks bypass cache', async t => {

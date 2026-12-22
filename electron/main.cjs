@@ -1066,7 +1066,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   let lastRendererCrashAt = 0;
   mainWindow.webContents.once('did-finish-load', () => {
     if (mainWindow.isDestroyed()) return;
-    if (process.env.PRTS_DISABLE_AUTO_UPDATE !== '1' && !['1', 'cdk'].includes(process.env.PRTS_SIMULATE_NATIVE_UPDATE)) {
+    if (process.env.PRTS_DISABLE_AUTO_UPDATE !== '1') {
       autoUpdateTimer = setTimeout(() => void hotUpdate.checkForUpdates().catch(() => {}), 1500);
     }
     if (

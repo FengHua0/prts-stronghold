@@ -1163,7 +1163,7 @@ function createHotUpdateManager({
       'hot-update-apply-restart': applyAndRestart,
       'hot-update-confirm-healthy': () => {
         const result = confirmHealthy();
-        if (!cleanupStarted && app?.isPackaged && !['1', 'cdk'].includes(process.env.PRTS_SIMULATE_NATIVE_UPDATE)) {
+        if (!cleanupStarted && app?.isPackaged) {
           cleanupStarted = true;
           void require('./portable-update.cjs').cleanupOldPortable({ product, userDataDir, nativeVersion, shell });
         }

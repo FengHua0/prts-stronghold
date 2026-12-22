@@ -1,35 +1,16 @@
-import { useRef, useState } from 'react';
-import { ArrowUpCircle, ChevronDown, ClipboardPaste, CloudDownload, Copy, ExternalLink, FolderOpen, Github, Rocket, ShieldCheck, X } from 'lucide-react';
+import { useState } from 'react';
+import { ArrowUpCircle, ChevronDown, ClipboardPaste, CloudDownload, Copy, ExternalLink, FolderOpen, Github, Rocket, ShieldCheck } from 'lucide-react';
 import type { HotUpdateNativeInfo, MirrorChyanState } from '../desktop/battleReports';
 import { formatMirrorChyanBytes, formatMirrorChyanExpiry, parseHotUpdateChangelog } from '../utils/hotUpdateDisplay';
 import { copyTextWithFallback } from './clipboard';
 import {
-  canOpenLegacyDownload, nativeUpdateMode, OFFICIAL_DOWNLOADS, previewNativeUpdate, UPDATE_QQ_GROUP,
-  type NativePreview, type OfficialChannel, type UpdatePlatform,
+  canOpenLegacyDownload, nativeUpdateMode, OFFICIAL_DOWNLOADS, UPDATE_QQ_GROUP,
+  type OfficialChannel, type UpdatePlatform,
 } from './nativeUpdate';
 import './nativeUpdate.css';
 
-export function useNativePreview(initial: NativePreview | null = null) {
-  const [mode, setMode] = useState(initial);
-  const taps = useRef({ count: 0, start: 0 });
-  const reset = () => {
-    taps.current.count = 0;
-    setMode(null);
-  };
-  const tap = () => {
-    const now = Date.now();
-    if (!taps.current.count || now - taps.current.start > 2200) taps.current = { start: now, count: 0 };
-    if (++taps.current.count === 5) {
-      taps.current.count = 0;
-      setMode(mode ? null : 'free');
-    }
-  };
-  return { mode, setMode, tap, reset };
-}
-
 type Props = {
   platform: UpdatePlatform;
-  preview: ReturnType<typeof useNativePreview>;
   update: HotUpdateNativeInfo | null;
   mc: MirrorChyanState | null;
   busy: boolean;
@@ -46,8 +27,6 @@ type Props = {
   focusInput?: (focused: boolean) => void;
   overlay?: boolean;
 };
-
-const modes = [['free', '无 CDK · 三渠道'], ['cdk', '有 CDK · 待下载'], ['downloading', '下载中 64%'], ['ready', '校验就绪']] as const;
 
 function Channels({ update, backup, openChannel, openLegacy, copyGroup }: Pick<Props, 'openChannel' | 'openLegacy' | 'copyGroup'> & {
   update: HotUpdateNativeInfo; backup: boolean;
@@ -93,7 +72,7 @@ function Channels({ update, backup, openChannel, openLegacy, copyGroup }: Pick<P
   );
 }
 
-function MirrorSettings({ mc, guide, busy, save, purchase, paste, focusInput, overlay, preview }: Props & {
+function MirrorSettings({ mc, guide, busy, save, purchase, paste, focusInput, overlay }: Props & {
   mc: MirrorChyanState; guide: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -104,8 +83,7 @@ function MirrorSettings({ mc, guide, busy, save, purchase, paste, focusInput, ov
     setInput('');
     setHint('');
     focusInput?.(false);
-    if (preview.mode) preview.setMode(value ? 'cdk' : 'free');
-    else save?.(value);
+    save?.(value);
   };
   return (
     <div className="nu-settings">
@@ -120,11 +98,11 @@ function MirrorSettings({ mc, guide, busy, save, purchase, paste, focusInput, ov
       {expanded && (
         <form onSubmit={event => { event.preventDefault(); if (input.trim()) submit(input.trim()); }}>
           <div className="nu-row">
-            <input type={overlay ? 'text' : 'password'} value={input} placeholder={preview.mode ? '模拟 CDK，无需真实密钥' : '输入或粘贴 Mirror酱 CDK'}
+            <input type={overlay ? 'text' : 'password'} value={input} placeholder="输入或粘贴 Mirror酱 CDK"
               aria-label="Mirror酱 CDK" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} data-lpignore="true"
               onChange={event => { setInput(event.target.value); setHint(''); }}
               onPointerDown={() => focusInput?.(true)} onFocus={() => focusInput?.(true)} onBlur={() => focusInput?.(false)} />
-            {paste && !preview.mode && (
+            {paste && (
               <button type="button" disabled={busy} onClick={async () => {
                 const text = await paste();
                 if (text) setInput(text);
@@ -134,10 +112,10 @@ function MirrorSettings({ mc, guide, busy, save, purchase, paste, focusInput, ov
           </div>
           {hint && <p role="status">{hint}</p>}
           <div className="nu-row">
-            <button type="submit" className="nu-primary" disabled={busy || !input.trim() || (!preview.mode && !save)}>
+            <button type="submit" className="nu-primary" disabled={busy || !input.trim() || !save}>
               {mc.status === 'checking' ? '校验中…' : '保存并校验'}
             </button>
-            {mc.hasCdk && (save || preview.mode) && <button type="button" disabled={busy} onClick={() => submit('')}>清除 CDK</button>}
+            {mc.hasCdk && save && <button type="button" disabled={busy} onClick={() => submit('')}>清除 CDK</button>}
             {purchase && <button type="button" onClick={purchase}><ExternalLink size={13} />获取 Mirror酱 CDK</button>}
           </div>
         </form>
@@ -147,32 +125,18 @@ function MirrorSettings({ mc, guide, busy, save, purchase, paste, focusInput, ov
 }
 
 export function NativeUpdatePanel(props: Props) {
-  const { platform, preview, download, install, reveal, portableCleanup } = props;
+  const { platform, update: manifest, mc, busy, download, install, reveal, portableCleanup } = props;
   const mobile = platform === 'android';
-  const { update: manifest, mc } = preview.mode ? previewNativeUpdate(preview.mode, platform) : props;
   // Android 可先恢复磁盘中已校验的 APK，再收到清单。
   const update: HotUpdateNativeInfo | null = manifest ?? (mc?.latestVersion && mc.hasUpdate
     ? { version: mc.latestVersion, downloadUrl: '', notes: mc.releaseNote ?? undefined } : null);
   const mode = update && nativeUpdateMode(update, mc);
-  const busy = !preview.mode && props.busy;
   const notes = parseHotUpdateChangelog(update?.notes);
   const total = update && mc?.latestVersion === update.version ? mc.totalBytes || mc.filesize || update.size : update?.size;
   const size = update?.size || total;
-  const [simulatedInstall, setSimulatedInstall] = useState(false);
   if (!update && !mc) return null;
   return (
     <section className="native-update" aria-label={update ? '客户端整包更新' : 'Mirror酱 高速更新通道'}>
-      {preview.mode && (
-        <div className="nu-preview">
-          <div className="nu-row"><strong>大版本更新预览</strong>
-            <button type="button" onClick={preview.reset}><X size={13} />退出预览</button>
-          </div>
-          <div className="nu-modes">{modes.map(([key, label]) => (
-            <button type="button" key={key} aria-pressed={preview.mode === key}
-              onClick={() => preview.setMode(key)}>{label}</button>
-          ))}</div>
-        </div>
-      )}
       {update && (
         <div className="nu-package">
           <div className="nu-title">
@@ -183,9 +147,8 @@ export function NativeUpdatePanel(props: Props) {
           <p className="nu-retain"><ShieldCheck size={15} />
             {mobile ? '同签名 APK 直接覆盖安装即可' : '直接替换旧程序即可'}，本地战报与配置自动保留
           </p>
-          {mode === 'cdk' && (download || preview.mode) && (
-            <button type="button" className="nu-primary" disabled={busy}
-              onClick={preview.mode ? () => preview.setMode('downloading') : download}>
+          {mode === 'cdk' && download && (
+            <button type="button" className="nu-primary" disabled={busy} onClick={download}>
               <Rocket size={16} />Mirror酱 一键覆盖更新{size ? ` · ${formatMirrorChyanBytes(size)}` : ''}
             </button>
           )}
@@ -201,21 +164,19 @@ export function NativeUpdatePanel(props: Props) {
             <>
               <p className="nu-verified" role="status">SHA-256 校验通过 · {mc.stagedFileName}</p>
               {mobile && <p>{mc.needsInstallPermission ? '请先在系统设置中允许安装未知来源应用，返回后再点安装，无需重下。' : '如系统提示，请允许安装未知来源应用。'}</p>}
-              {(install || preview.mode) && (
-                <button type="button" className="nu-primary" disabled={busy}
-                  onClick={preview.mode ? () => setSimulatedInstall(true) : install}>
-                  <ArrowUpCircle size={16} />{mobile ? '立即覆盖安装新版 APK' : portableCleanup || preview.mode ? '立即启动新版并清理旧版' : '立即启动新版并退出当前版'}
+              {install && (
+                <button type="button" className="nu-primary" disabled={busy} onClick={install}>
+                  <ArrowUpCircle size={16} />{mobile ? '立即覆盖安装新版 APK' : portableCleanup ? '立即启动新版并清理旧版' : '立即启动新版并退出当前版'}
                 </button>
               )}
-              {simulatedInstall && <p role="status">预览完成，未启动安装或清理文件。</p>}
-              {!mobile && reveal && !preview.mode && <button type="button" disabled={busy} onClick={reveal}><FolderOpen size={14} />打开所在文件夹</button>}
+              {!mobile && reveal && <button type="button" disabled={busy} onClick={reveal}><FolderOpen size={14} />打开所在文件夹</button>}
             </>
           )}
           <Channels update={update} backup={mode !== 'free'} openChannel={props.openChannel} openLegacy={props.openLegacy} copyGroup={props.copyGroup} />
         </div>
       )}
       {mc?.error && <p className="nu-error" role="alert">{mc.error}</p>}
-      {mc && <MirrorSettings {...props} mc={mc} busy={busy} guide={mode === 'free'} />}
+      {mc && <MirrorSettings {...props} mc={mc} guide={mode === 'free'} />}
     </section>
   );
 }

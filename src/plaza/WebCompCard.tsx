@@ -79,7 +79,7 @@ export interface WebCompCardProps {
   onCopyShareCode?(comp: MetaCompGuide): void;
   onDeleteLocal?(compId: string): void;
   onSelect(compId: string): void;
-  previewMode?: boolean;
+  isLineupPreview?: boolean;
 }
 
 export const WebCompCard: React.FC<WebCompCardProps> = React.memo(({
@@ -92,7 +92,7 @@ export const WebCompCard: React.FC<WebCompCardProps> = React.memo(({
   onCopyShareCode,
   onDeleteLocal,
   onSelect,
-  previewMode = false,
+  isLineupPreview = false,
 }) => {
   const [confirmDelete, setConfirmDelete] = useState(false);
   useEffect(() => {
@@ -130,11 +130,11 @@ export const WebCompCard: React.FC<WebCompCardProps> = React.memo(({
 
   return (
     <article
-      className={`wc-card${previewMode ? ' is-preview' : ''}`}
-      role={previewMode ? undefined : 'button'}
-      tabIndex={previewMode ? undefined : 0}
-      onClick={previewMode ? undefined : () => onSelect(comp.id)}
-      onKeyDown={previewMode ? undefined : e => {
+      className={`wc-card${isLineupPreview ? ' is-preview' : ''}`}
+      role={isLineupPreview ? undefined : 'button'}
+      tabIndex={isLineupPreview ? undefined : 0}
+      onClick={isLineupPreview ? undefined : () => onSelect(comp.id)}
+      onKeyDown={isLineupPreview ? undefined : e => {
         if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -169,7 +169,7 @@ export const WebCompCard: React.FC<WebCompCardProps> = React.memo(({
           {kind === 'builtin' && <span className="wc-source is-builtin">官方公式</span>}
           {showAuthorNickname && <span className="wc-author">@{comp.authorNickname}</span>}
           <span className="wc-kicker-actions">
-            {kind === 'custom' && onDeleteLocal && !previewMode && (
+            {kind === 'custom' && onDeleteLocal && !isLineupPreview && (
               <button
                 type="button"
                 className={`wc-del-btn${confirmDelete ? ' is-confirm' : ''}`}
@@ -273,7 +273,7 @@ export const WebCompCard: React.FC<WebCompCardProps> = React.memo(({
           <ChevronRight size={14} />
         </span>
         <div className="wc-foot-right">
-          {onCopyShareCode && !previewMode && (
+          {onCopyShareCode && !isLineupPreview && (
             <button
               type="button"
               className="wc-share-mini"

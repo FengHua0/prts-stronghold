@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { HotUpdatePatchInfo, HotUpdateState } from '../desktop/battleReports';
 import { checkMobileUpdate, HOT_UPDATE_POLL_MS, silentCheckDue } from '../shared/hotUpdateChecks';
-import { NativeUpdatePanel, useNativePreview } from '../shared/NativeUpdatePanel';
+import { NativeUpdatePanel } from '../shared/NativeUpdatePanel';
 import {
   formatHotPatchLabel,
   formatHotUpdateError,
@@ -88,7 +88,6 @@ export function MobileHotUpdateControl({
 }) {
   const bridge = typeof window !== 'undefined' ? window.PRTSUpdate : undefined;
   const [state, setState] = useState<HotUpdateState | undefined>(() => readBridgeState(bridge, silent));
-  const preview = useNativePreview();
   const dialog = useRef<HTMLDialogElement>(null);
   const timer = useRef<number | undefined>(undefined);
   const lastPatchRef = useRef<HotUpdatePatchInfo | null>(null);
@@ -174,7 +173,7 @@ export function MobileHotUpdateControl({
   }, [bridge, overlay, silent, sync, visible]);
 
   useEffect(() => {
-    if (silent || !state || preview.mode || new URLSearchParams(window.location.search).has('nativeUpdates')) return;
+    if (silent || !state || new URLSearchParams(window.location.search).has('nativeUpdates')) return;
     const stored = readHotUpdatePromptRecord();
     const decision = shouldAutoPromptHotUpdate(state, stored);
     if (decision.shouldOpen && decision.versionKey) {
@@ -194,7 +193,7 @@ export function MobileHotUpdateControl({
         }
       }
     }
-  }, [silent, state, preview.mode]);
+  }, [silent, state]);
 
   useEffect(() => {
     if (externalOpenSignal <= lastSignalRef.current) return;
@@ -285,7 +284,7 @@ export function MobileHotUpdateControl({
         className={`m-update-dialog${overlay ? ' is-overlay' : ''}`}
         ref={dialog}
         aria-label="版本与热更新"
-        onClose={() => { preview.reset(); setOverlayFocusableSafe(overlay, false); }}
+        onClose={() => setOverlayFocusableSafe(overlay, false)}
         onClick={(e) => {
           if (e.target === e.currentTarget) closeDialog();
         }}
@@ -296,10 +295,10 @@ export function MobileHotUpdateControl({
         </header>
         <div className="m-update-verbar">
           <span>当前版本</span>
-          <button type="button" className="nu-version" onClick={preview.tap}>{formatUiVersionLabel(state.uiVersion, state.nativeVersion, state.activeKind)}</button>
+          <strong>{formatUiVersionLabel(state.uiVersion, state.nativeVersion, state.activeKind)}</strong>
         </div>
         <NativeUpdatePanel
-          key={preview.mode ?? 'live'} platform="android" preview={preview}
+          platform="android"
           update={state.nativeUpdate} mc={mc} busy={busy} overlay={overlay}
           openChannel={bridge.openOfficialDownload && (channel => bridge.openOfficialDownload!(channel))}
           copyGroup={bridge.copyOfficialGroup && (() => bridge.copyOfficialGroup!())}
@@ -310,57 +309,55 @@ export function MobileHotUpdateControl({
           purchase={bridge.openMirrorChyanWebsite && (() => bridge.openMirrorChyanWebsite!())}
           paste={handlePasteCdk} focusInput={focused => setOverlayFocusableSafe(overlay, focused)}
         />
-        {!preview.mode && <>
-          {state.announcement && <p className="m-update-news">{state.announcement}</p>}
-          {(state.availableUi || ready) && (
-            <div className="m-update-changelog-box">
-              <div className="m-update-changelog-title">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <Sparkles size={13} />
-                  {ready ? '已就绪 · 更新内容' : '本次更新内容'}
-                </span>
-                {targetPatchLabel && <span>{targetPatchLabel}</span>}
-              </div>
-              {changelog.length > 0 ? (
-                <ul className="m-update-changelog-list">
-                  {changelog.map((item, idx) => <li key={idx}>{item}</li>)}
-                </ul>
-              ) : (
-                <p className="m-update-news" style={{ margin: 0, fontSize: 12.5 }}>
-                  {ready ? '更新包已就绪，点击下方按钮立即生效。' : '包含界面与功能增量优化，无需重新安装 APK。'}
-                </p>
-              )}
+        {state.announcement && <p className="m-update-news">{state.announcement}</p>}
+        {(state.availableUi || ready) && (
+          <div className="m-update-changelog-box">
+            <div className="m-update-changelog-title">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Sparkles size={13} />
+                {ready ? '已就绪 · 更新内容' : '本次更新内容'}
+              </span>
+              {targetPatchLabel && <span>{targetPatchLabel}</span>}
             </div>
-          )}
-          <div aria-live="polite">
-            {state.status === 'up-to-date' && <p style={{ fontSize: 12.5, opacity: 0.85 }}>当前已是最新版本</p>}
-            {state.error && <p role="alert" style={{ color: '#fca5a5', fontSize: 12.5 }}>{formatHotUpdateError(state.error)}</p>}
-            {state.status === 'downloading' && (
-              <label style={{ display: 'block', fontSize: 12.5 }}>
-                正在下载 {state.downloadProgress}%
-                <progress max={100} value={state.downloadProgress} />
-              </label>
+            {changelog.length > 0 ? (
+              <ul className="m-update-changelog-list">
+                {changelog.map((item, idx) => <li key={idx}>{item}</li>)}
+              </ul>
+            ) : (
+              <p className="m-update-news" style={{ margin: 0, fontSize: 12.5 }}>
+                {ready ? '更新包已就绪，点击下方按钮立即生效。' : '包含界面与功能增量优化，无需重新安装 APK。'}
+              </p>
             )}
           </div>
-          {ready && (
-            <button type="button" onClick={() => bridge.applyRestart()}>
-              <RefreshCw size={15} />立即应用并刷新 ({formatHotPatchLabel(state.stagedUiVersion)})
-            </button>
+        )}
+        <div aria-live="polite">
+          {state.status === 'up-to-date' && <p style={{ fontSize: 12.5, opacity: 0.85 }}>当前已是最新版本</p>}
+          {state.error && <p role="alert" style={{ color: '#fca5a5', fontSize: 12.5 }}>{formatHotUpdateError(state.error)}</p>}
+          {state.status === 'downloading' && (
+            <label style={{ display: 'block', fontSize: 12.5 }}>
+              正在下载 {state.downloadProgress}%
+              <progress max={100} value={state.downloadProgress} />
+            </label>
           )}
-          {state.availableUi && !ready && (
-            <button type="button" disabled={busy} onClick={() => { bridge.downloadUi(); sync(); }}>
-              <Download size={15} />立即下载更新 ({formatHotPatchLabel(state.availableUi.version)})
-            </button>
-          )}
-          <button type="button" disabled={busy} onClick={() => { checkMobileUpdate(bridge, true); sync(); }}>
-            <RefreshCw size={15} />{state.status === 'checking' || mcChecking ? '正在检查…' : '检查更新'}
+        </div>
+        {ready && (
+          <button type="button" onClick={() => bridge.applyRestart()}>
+            <RefreshCw size={15} />立即应用并刷新 ({formatHotPatchLabel(state.stagedUiVersion)})
           </button>
-          {state.activeKind !== 'builtin' && (
-            <button type="button" disabled={busy} onClick={() => bridge.rollback()}>
-              <RotateCcw size={15} />{prevPatchLabel ? `回退上一版本 (${prevPatchLabel})` : '回退上一版本'}
-            </button>
-          )}
-        </>}
+        )}
+        {state.availableUi && !ready && (
+          <button type="button" disabled={busy} onClick={() => { bridge.downloadUi(); sync(); }}>
+            <Download size={15} />立即下载更新 ({formatHotPatchLabel(state.availableUi.version)})
+          </button>
+        )}
+        <button type="button" disabled={busy} onClick={() => { checkMobileUpdate(bridge, true); sync(); }}>
+          <RefreshCw size={15} />{state.status === 'checking' || mcChecking ? '正在检查…' : '检查更新'}
+        </button>
+        {state.activeKind !== 'builtin' && (
+          <button type="button" disabled={busy} onClick={() => bridge.rollback()}>
+            <RotateCcw size={15} />{prevPatchLabel ? `回退上一版本 (${prevPatchLabel})` : '回退上一版本'}
+          </button>
+        )}
       </dialog>
     </div>
   );
