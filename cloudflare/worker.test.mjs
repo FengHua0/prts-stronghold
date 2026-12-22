@@ -3146,6 +3146,7 @@ test('plazaPagesWorker returns 404 no-store for missing static assets and serves
     'https://origin-plaza.prts325.top/assets/plaza-oldhash.js',
     'https://origin-plaza.prts325.top/assets/plaza-oldhash.css',
     'https://origin-plaza.prts325.top/assets/avatars/missing.webp',
+    'https://origin-plaza.prts325.top/assets/docs/missing.webp',
     'https://origin-plaza.prts325.top/robots.txt',
   ]) {
     const res = await plazaPagesWorker.fetch(new Request(missingAsset), env);
@@ -3155,10 +3156,12 @@ test('plazaPagesWorker returns 404 no-store for missing static assets and serves
   }
   assert.equal(fetchedUrls.length, 0);
 
-  const spaRes = await plazaPagesWorker.fetch(new Request('https://origin-plaza.prts325.top/meta'), env);
-  assert.equal(spaRes.status, 200);
-  assert.equal(spaRes.headers.get('Cache-Control'), 'public, max-age=0, s-maxage=300, stale-while-revalidate=600');
-  assert.equal(fetchedUrls[0], 'https://origin-plaza.prts325.top/index.html');
+  for (const route of ['/meta', '/docs', '/docs/trouble', '/docs/no-frame']) {
+    const spaRes = await plazaPagesWorker.fetch(new Request(`https://origin-plaza.prts325.top${route}`), env);
+    assert.equal(spaRes.status, 200);
+    assert.equal(spaRes.headers.get('Cache-Control'), 'public, max-age=0, s-maxage=300, stale-while-revalidate=600');
+    assert.equal(fetchedUrls.at(-1), 'https://origin-plaza.prts325.top/index.html');
+  }
 
   const bustRes = await plazaPagesWorker.fetch(new Request('https://origin-plaza.prts325.top/meta?_r=1796908891'), env);
   assert.equal(bustRes.status, 200);

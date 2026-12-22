@@ -60,6 +60,7 @@ import type { TerminalThemeId } from '../shared/terminalThemes';
 import closureChibiUrl from './assets/closure-chibi.webp';
 
 export interface PlazaBoardViewProps {
+  privateEntry?: boolean;
   plazaSession: PlazaSession | null;
   activeTheme: TerminalThemeId;
   onRequireAuth(hint?: string): void;
@@ -534,6 +535,7 @@ function BoardPostCard({
 }
 
 export const PlazaBoardView = React.memo(function PlazaBoardView({
+  privateEntry = false,
   plazaSession,
   activeTheme,
   onRequireAuth,
@@ -545,7 +547,11 @@ export const PlazaBoardView = React.memo(function PlazaBoardView({
 
   // Composer state (preserved across auth prompts)
   const [composerCategory, setComposerCategory] = useState<BoardCategory>('chat');
-  const [isPrivate, setIsPrivate] = useState(false);
+  const [isPrivate, setIsPrivate] = useState(privateEntry);
+  useEffect(() => {
+    // 留言板切页保活，普通入口不能把未提交的私密草稿切回公开。
+    if (privateEntry) setIsPrivate(true);
+  }, [privateEntry]);
   const [chatDetailOpen, setChatDetailOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');

@@ -151,7 +151,7 @@ function plazaPagesPlugin(): Plugin {
         fs.copyFileSync(iconSource, path.join(outDir, STRONGHOLD_MANIFEST.faviconFile));
       }
       const htmlCacheControl = 'Cache-Control: public, max-age=0, s-maxage=300, stale-while-revalidate=600';
-      const htmlRoutes = ['/', '/index.html', '/plaza', '/meta', '/workshop', '/wiki', '/board', '/companion', '/comp/*'];
+      const htmlRoutes = ['/', '/index.html', '/plaza', '/meta', '/workshop', '/wiki', '/board', '/companion', '/comp/*', '/docs', '/docs/*'];
       fs.writeFileSync(
         path.join(outDir, '_headers'),
         `${htmlRoutes.map(route => `${route}\n  ${htmlCacheControl}`).join('\n')}\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n`,
@@ -159,9 +159,17 @@ function plazaPagesPlugin(): Plugin {
       );
 
       // Strip desktop-only heavy audio/BGM while keeping lazy-loaded MiSans unicode-range slices
-      const allowedPublicDirs = new Set(['avatars', 'bonds', 'strategies', 'battlefields', 'aistudio', 'fonts']);
+      const allowedPublicDirs = new Set(['avatars', 'bonds', 'strategies', 'battlefields', 'aistudio', 'fonts', 'docs']);
       const assetsDir = path.join(outDir, 'assets');
       if (fs.existsSync(assetsDir)) {
+        const docsDir = path.join(assetsDir, 'docs');
+        if (fs.existsSync(docsDir)) {
+          for (const file of fs.readdirSync(docsDir, { recursive: true, withFileTypes: true })) {
+            if (file.isFile() && !file.name.endsWith('.webp')) {
+              throw new Error(`手册只允许 WebP 截图，视频请使用 B 站链接：${file.name}`);
+            }
+          }
+        }
         for (const entry of fs.readdirSync(assetsDir, { withFileTypes: true })) {
           if (entry.isDirectory() && !allowedPublicDirs.has(entry.name)) {
             fs.rmSync(path.join(assetsDir, entry.name), { recursive: true, force: true });

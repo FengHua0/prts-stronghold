@@ -6,6 +6,7 @@ import {
   Ban,
   BarChart3,
   BookOpen,
+  BookOpenText,
   Check,
   ChevronDown,
   Compass,
@@ -134,6 +135,7 @@ import {
 } from './PlazaAnnouncement';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import { lazyWithRetry, PlazaChunkBoundary } from './lazyWithRetry';
+import { parsePlazaRoute, type PlazaRoute } from './plazaRoute';
 import { parsePlazaFilterQuery, type MetaPlazaJumpTarget } from './metaApi';
 import closureChibiUrl from './assets/closure-chibi.webp';
 
@@ -184,6 +186,7 @@ const WebLineupEditor = lazyWithRetry(() =>
 const PactEncyclopediaHub = lazyWithRetry(loadPactEncyclopediaHub);
 const PlazaBoardView = lazyWithRetry(loadPlazaBoardView);
 const PlazaMetaView = lazyWithRetry(loadPlazaMetaView);
+const PlazaDocsView = lazyWithRetry(() => import('./docs/PlazaDocsView'));
 const WebCompDetailView = lazyWithRetry(() =>
   import('./WebCompDetailView').then(m => ({ default: m.WebCompDetailView })),
 );
@@ -200,50 +203,6 @@ const ImageLightboxModal = lazyWithRetry(() =>
 const MOTION_STORAGE_KEY = 'prts-plaza-motion';
 const THEME_STORAGE_KEY = 'prts-plaza-theme-v2';
 const AFDIAN_URL = 'https://afdian.com/a/PRTS325';
-
-const WIKI_TABS = new Set<PactReferenceTab>([
-  'operators',
-  'covenants',
-  'weapons',
-  'strategies',
-  'bosses',
-  'enemies',
-  'tactical',
-]);
-
-type PlazaRoute =
-  | { view: 'home' }
-  | { view: 'plaza' }
-  | { view: 'meta' }
-  | { view: 'wiki'; tab: PactReferenceTab }
-  | { view: 'board' }
-  | { view: 'comp'; compId: string }
-  | { view: 'workshop'; editLineupId?: string };
-
-function parsePlazaRoute(pathname: string, search: string): PlazaRoute {
-  const clean = pathname.replace(/\/+$/, '') || '/';
-  if (clean === '/plaza') return { view: 'plaza' };
-  if (clean === '/meta') return { view: 'meta' };
-  if (clean === '/board') return { view: 'board' };
-  if (clean === '/wiki') {
-    const rawTab = new URLSearchParams(search).get('tab') as PactReferenceTab | null;
-    const tab = rawTab && WIKI_TABS.has(rawTab) ? rawTab : 'operators';
-    return { view: 'wiki', tab };
-  }
-  const compMatch = /^\/comp\/([^/]+)$/.exec(clean);
-  if (compMatch) {
-    try {
-      return { view: 'comp', compId: decodeURIComponent(compMatch[1]) };
-    } catch {
-      return { view: 'plaza' };
-    }
-  }
-  if (clean === '/workshop') {
-    const edit = new URLSearchParams(search).get('edit') || undefined;
-    return { view: 'workshop', editLineupId: edit };
-  }
-  return { view: 'home' };
-}
 
 function readInitialMotionEnabled(): boolean {
   if (typeof document !== 'undefined' && document.documentElement.dataset.motion) {
@@ -410,7 +369,7 @@ export function PlazaApp() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
   const [route, setRoute] = useState<PlazaRoute>(() =>
-    parsePlazaRoute(window.location.pathname, window.location.search),
+    parsePlazaRoute(window.location),
   );
   const [visitedViews, setVisitedViews] = useState<ReadonlySet<PlazaRoute['view']>>(
     () => new Set([route.view]),
@@ -840,7 +799,7 @@ export function PlazaApp() {
     }
     window.history.pushState({}, '', nextPath);
     const url = new URL(nextPath, window.location.origin);
-    const nextRoute = parsePlazaRoute(url.pathname, url.search);
+    const nextRoute = parsePlazaRoute(url);
     routeRef.current = nextRoute;
     if (nextRoute.view === 'plaza') {
       pendingScrollTargetRef.current = null;
@@ -899,7 +858,7 @@ export function PlazaApp() {
       if (prevView === 'plaza') {
         plazaScrollYRef.current = window.scrollY;
       }
-      const nextRoute = parsePlazaRoute(window.location.pathname, window.location.search);
+      const nextRoute = parsePlazaRoute(window.location);
       routeRef.current = nextRoute;
       if (nextRoute.view === 'plaza') {
         const parsedQuery = parsePlazaFilterQuery(window.location.search);
@@ -1707,6 +1666,8 @@ export function PlazaApp() {
       nextTitle = '卫戍图鉴百科 · PRTS Stronghold';
     } else if (route.view === 'board') {
       nextTitle = '共创留言板 · PRTS Stronghold';
+    } else if (route.view === 'docs') {
+      nextTitle = '使用手册 · PRTS Stronghold';
     }
     document.title = nextTitle;
   }, [route.view, activeComp?.title]);
@@ -1802,7 +1763,8 @@ export function PlazaApp() {
             onClick={() => navigate('/plaza')}
           >
             <em className="wp-nav-idx">01</em>
-            <span>阵容广场</span>
+            <span className="wp-label-full">阵容广场</span>
+            <span className="wp-label-short">阵容</span>
           </button>
           <button
             type="button"
@@ -1813,7 +1775,8 @@ export function PlazaApp() {
           >
             <em className="wp-nav-idx">02</em>
             <Wrench size={13} />
-            <span>在线配阵</span>
+            <span className="wp-label-full">在线配阵</span>
+            <span className="wp-label-short">配阵</span>
             <em className="wp-nav-pc-tag" aria-hidden="true">PC</em>
           </button>
           <button
@@ -1825,7 +1788,8 @@ export function PlazaApp() {
           >
             <em className="wp-nav-idx">03</em>
             <BookOpen size={13} />
-            <span>卫戍图鉴</span>
+            <span className="wp-label-full">卫戍图鉴</span>
+            <span className="wp-label-short">图鉴</span>
           </button>
           <button
             type="button"
@@ -1864,6 +1828,12 @@ export function PlazaApp() {
             <BarChart3 size={13} />
             <span className="wp-label-full">环境周报</span>
             <span className="wp-label-short">周报</span>
+          </button>
+          <button type="button" aria-current={route.view === 'docs' ? 'page' : undefined} onClick={() => navigate('/docs')}>
+            <em className="wp-nav-idx">07</em>
+            <BookOpenText size={13} />
+            <span className="wp-label-full">使用手册</span>
+            <span className="wp-label-short">手册</span>
           </button>
         </nav>
 
@@ -3242,6 +3212,7 @@ export function PlazaApp() {
             <PlazaChunkBoundary label="共创留言板">
               <Suspense fallback={<div className="d-panel wp-empty">正在加载共创留言板…</div>}>
                 <PlazaBoardView
+                  privateEntry={route.view === 'board' && route.privateEntry}
                   plazaSession={plazaSession}
                   activeTheme={theme}
                   onRequireAuth={handleRequireAuth}
@@ -3268,6 +3239,19 @@ export function PlazaApp() {
               </Suspense>
             </PlazaChunkBoundary>
           </main>
+        )}
+        {route.view === 'docs' && (
+          <PlazaChunkBoundary label="使用手册">
+            <Suspense fallback={<div className="wp-empty">正在加载使用手册…</div>}>
+              <PlazaDocsView
+                route={route}
+                desktop={isDesktopViewport}
+                navigate={navigate}
+                onOpenImage={handleOpenLightboxImage}
+                onCopy={async url => notify(await copyShareTextWithFallback(url) ? '已复制手册链接' : '复制失败，请复制地址栏链接')}
+              />
+            </Suspense>
+          </PlazaChunkBoundary>
         )}
       </div>
 
