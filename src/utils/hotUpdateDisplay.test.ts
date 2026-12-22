@@ -431,13 +431,12 @@ test('ClientDownloadDialog and DownloadChannelGrid render all 4 download channel
     createElement(ClientDownloadDialog, { open: true, onClose: () => {} }),
   );
   assert.match(modalHtml, /wp-dl-channels is-modal has-mirror"/);
-  assert.match(modalHtml, /四个地方的安装包都一样，选一个顺手的。/);
+  assert.match(modalHtml, /Windows v3\.25\.1 \/ Android v3\.25\.0/);
   assert.match(modalHtml, /Mirror酱 高速下载/);
   assert.match(modalHtml, /夸克网盘/);
   assert.match(modalHtml, /QQ 群文件/);
   assert.match(modalHtml, /GitHub Releases/);
   assert.match(modalHtml, /href="https:\/\/mirrorchyan\.com\/[^"]*source=prts_stronghold_plaza"/);
-  assert.ok(modalHtml.includes(`href="${GITHUB_RELEASE_URL}"`), 'expected GITHUB_RELEASE_URL link');
   assert.ok(modalHtml.includes(`href="${QUARK_DOWNLOAD_URL}"`), 'expected QUARK_DOWNLOAD_URL link');
   assert.ok(modalHtml.includes(OFFICIAL_QQ_GROUP), 'expected OFFICIAL_QQ_GROUP button');
 
@@ -449,5 +448,8 @@ test('ClientDownloadDialog and DownloadChannelGrid render all 4 download channel
   assert.match(homeHtml, /夸克网盘/);
   assert.match(homeHtml, /QQ 群文件/);
   assert.match(homeHtml, /GitHub Releases/);
-  assert.ok(homeHtml.includes(`href="${GITHUB_RELEASE_URL}"`), 'expected GITHUB_RELEASE_URL in home grid');
+  for (const html of [modalHtml, homeHtml]) {
+    assert.match(html, /href="https:\/\/github\.com\/Tenkinoko-Hen\/prts-stronghold\/releases\/latest"[^>]*><span>Windows<\/span>/);
+    assert.match(html, /href="https:\/\/github\.com\/Tenkinoko-Hen\/prts-stronghold\/releases\/tag\/v3\.25\.0"[^>]*><span>Android<\/span>/);
+  }
 });

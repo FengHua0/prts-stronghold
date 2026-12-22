@@ -14,7 +14,7 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
-import { GITHUB_RELEASE_URL, MIRROR_DOWNLOAD_URL, OFFICIAL_QQ_GROUP, QUARK_DOWNLOAD_URL } from './downloadChannels';
+import { GITHUB_ANDROID_RELEASE_URL, GITHUB_RELEASE_URL, MIRROR_DOWNLOAD_URL, OFFICIAL_QQ_GROUP, QUARK_DOWNLOAD_URL } from './downloadChannels';
 import { DesktopDialog } from '../desktop/DesktopDialog';
 import { copyTextWithFallback } from '../shared/clipboard';
 
@@ -71,7 +71,7 @@ export function DownloadChannelGrid({
 
   return (
     <div className="wp-dl-grid-wrap">
-      <p className="wp-dl-lead">四个地方的安装包都一样，选一个顺手的。</p>
+      <p className="wp-dl-lead">Windows 请选择 Win64.exe，Android 请选择 Android.apk。两端均有完整版和 Lite 纯净版。</p>
       <div className={`wp-dl-channels is-${variant}${mirrorUrl ? ' has-mirror' : ''}`}>
         {mirrorUrl && (
           <article className="wp-dl-channel-card is-mirror">
@@ -167,7 +167,7 @@ export function DownloadChannelGrid({
             <strong>GitHub Releases</strong>
           </div>
           <p className="wp-dl-channel-desc">
-            开源仓库的正式发布页，每一版的四端安装包、更新日志与 SHA-256 校验值都在这里；国内直连访问可能较慢。
+            Windows v3.25.1 与 Android v3.25.0 分别下载。各发布页均附更新日志与 SHA-256 校验值，国内直连可能较慢。
           </p>
           <div className="wp-dl-channel-actions">
             <a
@@ -176,7 +176,16 @@ export function DownloadChannelGrid({
               target="_blank"
               rel="noopener noreferrer"
             >
-              <span>前往 GitHub 下载</span>
+              <span>Windows</span>
+              <ExternalLink size={13} aria-hidden="true" />
+            </a>
+            <a
+              className="wp-dl-sec-btn is-github-go"
+              href={GITHUB_ANDROID_RELEASE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>Android</span>
               <ExternalLink size={13} aria-hidden="true" />
             </a>
           </div>
@@ -209,13 +218,13 @@ export function ClientDownloadDialog({
         <div className="wp-dl-notice" role="note">
           <div className="wp-dl-notice-head">
             <Info size={16} />
-            <strong>v3.25.0 全四端正式版发布与升级须知</strong>
+            <strong>Windows v3.25.1 / Android v3.25.0 升级须知</strong>
           </div>
           <p>
             <strong>安卓换签：</strong>v3.25.0 更换了正式签名证书。使用 v3.2.5 及更早版本的用户，请<strong>先在应用内导出重要战报或截图留存，确认已保存到应用外，再卸载旧版并安装 v3.25.0</strong>。长图和文档无法恢复应用内全部记录。后续同签名版本可直接覆盖安装。
           </p>
           <p>
-            <strong>Windows：</strong>退出程序后，在原目录覆盖或替换旧 EXE，保留 PRTS-Data 文件夹即可沿用战报与收藏。
+            <strong>Windows 定向修复：</strong>v3.25.1 修复了 Mirror酱 下载时的 302 跳转异常。退出程序后，在原目录替换旧 EXE，保留 PRTS-Data 文件夹即可沿用战报与收藏。新版中填入 CDK 可一键高速更新，避免重复消耗下载次数。
           </p>
         </div>
 

@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import { ChevronRight, Compass, Download, Megaphone, Sparkles, Wrench, X } from 'lucide-react';
 import { DesktopDialog } from '../desktop/DesktopDialog';
+import { GITHUB_ANDROID_RELEASE_URL } from './downloadChannels';
 import closureChibiUrl from './assets/closure-chibi.webp';
 
 export const PLAZA_ANNOUNCEMENT_ID = 'v3250-formal-release-v1';
@@ -51,7 +52,7 @@ export function PlazaAnnouncementBar({
             <span>版本通告</span>
           </span>
           <span className="wp-notice-text">
-            v3.25.0 正式版发布｜安卓换签，升级前请先导出重要战报
+            Windows v3.25.1 修复 Mirror酱 下载｜Android v3.25.0 换签，升级前请先导出重要战报
           </span>
         </button>
 
@@ -106,7 +107,7 @@ export function PlazaAnnouncementDialog({
 
   return (
     <DesktopDialog
-      title="工程部公告 // v3.25.0 正式版"
+      title="工程部公告 // 客户端更新"
       onClose={onClose}
       dialogClassName="wp-flex-dialog wp-notice-dialog-shell"
       contentClassName="wp-notice-dialog-content"
@@ -117,10 +118,10 @@ export function PlazaAnnouncementDialog({
             <div className="wp-notice-hero-text">
               <div className="wp-notice-hero-eyebrow">
                 <Sparkles size={13} aria-hidden="true" />
-                <span>RHODES ISLAND · v3.25.0</span>
+                <span>RHODES ISLAND · PRTS Stronghold</span>
               </div>
-              <h3>PRTS Stronghold v3.25.0 正式版发布</h3>
-              <p className="wp-notice-hero-sub">Windows 与 Android 完整版、Lite 纯净版同步更新</p>
+              <h3>Windows v3.25.1 / Android v3.25.0</h3>
+              <p className="wp-notice-hero-sub">本次仅修复 Windows 完整版和 Lite 的 Mirror酱 下载问题</p>
             </div>
             <img
               src={closureChibiUrl}
@@ -131,12 +132,15 @@ export function PlazaAnnouncementDialog({
           </div>
 
           <div className="wp-notice-tip" role="note">
-            <strong>安卓换签提醒：</strong>v3.25.0 更换了正式签名证书。使用 v3.2.5 及更早版本的用户，请<strong>先导出重要战报或截图留存，确认已保存到应用外，再卸载旧版并安装 v3.25.0</strong>。长图和文档无法恢复应用内全部记录。后续同签名版本可直接覆盖安装。
+            <strong>安卓换签提醒：</strong>v3.25.0 更换了正式签名证书。使用 v3.2.5 及更早版本的用户，请<strong>先导出重要战报或截图留存，确认已保存到应用外，再卸载旧版并安装 <a href={GITHUB_ANDROID_RELEASE_URL} target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', textDecoration: 'underline' }}>v3.25.0</a></strong>。长图和文档无法恢复应用内全部记录。后续同签名版本可直接覆盖安装。
             <br />
             <strong>Windows：</strong>退出程序后，在原目录覆盖或替换旧 EXE，保留 PRTS-Data 文件夹即可沿用战报与收藏。
           </div>
 
           <div className="wp-notice-letter">
+            <p>
+              <strong>Windows v3.25.1 修复 Mirror酱 302 跳转异常。</strong>升级后在程序内填入 CDK，即可一键高速更新，避免重复消耗下载次数。Android 不受影响，已安装 v3.25.0 的用户无需更新。
+            </p>
             <p>
               <strong>折叠顶栏也能查盟约。</strong>完整版显示策略家头像与金框刚需盟约。电脑悬停、安卓点按即可查看简卡，安卓仍可从「阵容 ▾」直接打开抽屉。
             </p>
@@ -158,7 +162,7 @@ export function PlazaAnnouncementDialog({
         <div className="wp-notice-dialog-actions">
           <button type="button" className="d-button d-primary" onClick={onOpenDownload}>
             <Download size={14} aria-hidden="true" />
-            <span>下载 v3.25.0</span>
+            <span>下载客户端</span>
           </button>
           {isDesktopViewport && (
             <button type="button" className="d-button" onClick={onOpenWorkshop}>
