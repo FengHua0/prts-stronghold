@@ -92,10 +92,10 @@ npm run build
 
 ## 4. 当前状态快照（七线分区看板 · 滚动覆写）
 
-- **最后更新**：2026-12-22（主线最新提交 **`60047c5`**；描框底层基线仍锁 `dc747eb`、`check:overlay` 19 核心差异 0 / 仅 1 关联复核 `OverlayService.java` 顶栏 UI 与简卡，且 Win 实包 `app.asar` 8/8 描框与 R4 `window-capture.dll` 一致；全量 `npm test` 与三端构建均绿、`dist/` 留 `stronghold`）。
+- **最后更新**：2026-12-22（主线最新提交 **`d8b93b2`**；描框底层基线仍锁 `dc747eb`、`check:overlay` 19 核心差异 0 / 仅 1 关联复核 `OverlayService.java` 顶栏 UI 与简卡，且 Win 实包 `app.asar` 8/8 描框与 R4 `window-capture.dll` 一致；全量 `npm test` 与网页广场构建均绿）。
 - **已上线云端 & 网站改动**：
   - `1fae3bf` + `a4ffdf9`（2026-12-21）：D1 远端已应用 `0008_plaza_read_indexes.sql` 与 `0009_site_visits.sql`；`prts-stronghold-api`（`86d380a6`）已上线验通；
-  - `e333f84`（2026-12-22）：**网页广场 `prts-stronghold-plaza`（`350340d6`）已上线验通**，`https://plaza.prts325.top/docs`（`07 使用手册` 与 20 条可直链 Q&A）直连与公网 EdgeOne 均已命中新版 `plaza-CFNhItjd.js`；
+  - `e8db547` + `201d1d3` + `d8b93b2`（2026-12-22）：**网页广场与独立文档站 `prts-stronghold-plaza`（`662ead66-b18e-4de9-86b1-12875a8a22ce`）已上线验通**——单内容源双壳输出（`plaza-iSe_QzKt.js` + `docs-CiegqhML.js`）、暖纸/柔和深色/跟随系统三态、7 处克制阅读动效与精简开关、20 篇新手向重写 + 26 条问答 + **13 张高清最新程序模拟标注图 WebP** 均已生效；`https://plaza.prts325.top/docs`、`https://origin-plaza.prts325.top/docs` 与独立回源 **`https://origin-doc.prts325.top/`** 均 `200 OK` 互不串壳，外层 **`doc.prts325.top`** 待用户在 EdgeOne 控制台绑定回源 `origin-doc.prts325.top`（或确认改走 Cloudflare Custom Domain 直连）；
   - **2026-12-22 测试热更清单已清空**：已从 Cloudflare KV 与阿里云 OSS 静态清单移除过时的 `stronghold-win`（`3.25.0-p3`）与 `stronghold-android`（`3.25.0-p1`）测试条目，国内直连 EdgeOne 无参请求已返 `ui: null`；**公开 `3.2.5-p4`/`3.2.5-p5`、`3.3.2-p1` 及顶层 `native: 3.2.5` 逐字节无损**。
 - **尚未对外发布的客户端侧改动（已全量打入最新本地 `release/v3.25.0/`，暂存本地未发 Release / 未打 Tag / 未推 Mirror酱）**：
   1. `2f5b8ff` + `d56cee6` + `6472ca7` + `60047c5`：**PC & Android Full 折叠 HUD 顶栏改版与战术简卡**（PC 改显策略家 + 金框金数刚需盟约芯片、消折叠空白间隔、PRTS 原生悬浮简卡；Android Full 同步实装原生顶栏策略家 + 四主题金框刚需盟约、横竖屏自适应预算含竖屏「头像+1枚主刚需+`+N`」、保留 `阵容 ▾` 一级直达抽屉、点击芯片展开仅含「收起」按钮的原生盟约简卡并配 `ACTION_OUTSIDE` 透传/全场景自动收起）。
@@ -108,14 +108,14 @@ npm run build
   - 4 份实包 `delta-bases/` 均 100% 字节往返验通（`110 / 51 / 46 / 35` 项，Android 另过 Java `restoreDelta` 50/50）。
 - **全线实时态（01~10，模型分工：`01`/`07` 留 `Neon`，`02~06/08~10` 统一 `Astra`）**：
   - **① `01｜总控 & 四端客户端`**：已完成 PC（`6472ca7`）与 Android Full（`60047c5`）双端折叠 HUD 盟约顶栏/简卡改版及本地对应安装包与增量基线刷新，暂存本地待手机真机实测触控与外观后交 `05` 放行；回合资金继续暂缓（见 [B13-9](WORK_PLAN.md#b13-332-r4)）。
-  - **② `02｜网页广场 & 云端服务`**：已完成 **`/docs`（`07 使用手册`）文字首版 + 内容 Schema**（`e333f84`）且已独立部署上线（`prts-stronghold-plaza` `350340d6`），当前空闲待命。
+  - **② `02｜网页广场 & 云端服务`**：已完成独立轻量文档站 `docs.html`、三态外观、7 处阅读动效、扩展 Schema 与双域 Worker 分流（`e8db547` / `d8b93b2`）且已上线（`prts-stronghold-plaza` `662ead66`），当前空闲待命。
   - **③ `03｜阵容采编 & 图鉴运营`**：北京四源（含 B 站 9 位白名单 UP 主 + WBI 热评防毒）运行中，现网 D1 为 **76 套严选官方 + 15 套社区 = 91 套**。
   - **④ `04｜用户工单 & 社区反馈`**：已同步 `v3.25.0` 公司换签须知与黄边 FAQ；`tk-7d60f01b3ee3` 与 GH `#2` 待发版结单。
-  - **⑤ `05｜发布总闸 & 集中推送`（未获用户拍板严禁推送）**：现网公开底壳仍锁 `v3.2.5`（PC `3.2.5-p4` / Android `3.2.5-p5`）；`02` `/docs` 首版已先行上线（勿重复部署），待推池剩余本地 `release/v3.25.0/`（Android Full `60047c5` + Win64 Full `6472ca7` + 双 Lite `6de7dd5`）四端正式发布（等用户宣发视频完成再拍板放行）。
-  - **⑥ `06｜需求预演 & 产品想法`**：已完成玩家使用手册与 20 条 Q&A 原型（`D:/download/scratch/prts-player-docs/`）并移交 `01` 排期。
+  - **⑤ `05｜发布总闸 & 集中推送`（未获用户拍板严禁推送）**：现网公开底壳仍锁 `v3.2.5`（PC `3.2.5-p4` / Android `3.2.5-p5`）；网页文档 V2（独立文档站 `origin-doc.prts325.top` + 20 篇新手重写 + 13 张模拟标注图）已随 `662ead66` 上线（勿重复部署，仅余外层 `doc.prts325.top` EdgeOne 绑定），待推池剩余本地 `release/v3.25.0/`（Android Full `60047c5` + Win64 Full `6472ca7` + 双 Lite `6de7dd5`）四端正式发布（等用户宣发视频完成再拍板放行）。
+  - **⑥ `06｜需求预演 & 产品想法`**：已完成独立文档站离线交互稿与交接规格（`D:/download/scratch/prts-doc-subdomain-preview/`）并已由 `02`/`10` 实装上线，当前空闲待命。
   - **⑦ `07｜宣发视频 & 物料制作`**：保留 `Neon (high)` 视听导演；`EP03.5` 成片留 `release/v3.3.0-promo-series/ep03.5/`。
   - **⑧ `08｜赞助鸣谢直推` / ⑨ `09｜接入 Mirror酱`**：空闲待命。
-  - **⑩ `10｜使用手册维护和新增`**：`/docs` 首版已上线（`https://plaza.prts325.top/docs`），`src/plaza/docs/content/` Schema 已冻结；后续负责按最新实包（含 `60047c5` 安卓顶栏盟约/点按简卡）持续更新内容、脱敏 WebP 实图与 B 站步骤短视频卡片。
+  - **⑩ `10｜使用手册维护和新增`**：已完成新手第一视角 20 篇全量重写、26 条问答与 13 张最新程序模拟标注图 WebP（`201d1d3`）并已上线（`662ead66`）；后续按需补录脱敏真机实图与 B 站分 P 视频链接。
 - **运维与发版硬提醒**：
   - 腾讯云旧 CDN `tenkinoko.fun` 与旧 COS 桶已清空销毁，账户已充 20 元余额；EdgeOne 50GB 包已耗尽走后付费，`2027-01-03` 到期（自动续费关）、`2027-01-30` 转国内办 ICP 备案。
   - 放行 `v3.25.0` 时：Tag `v3.25.0`（4 个英文无 `v` 附件 + 4 个 `.sha256` + Mirror酱引导行），Release/公告/`README.md` 必明示「旧 GitHub `v3.2.5` 安卓换签须先导出备份再卸载重装」；`self-retrospective` 下次瘦身 `iteration_count = 12`。
