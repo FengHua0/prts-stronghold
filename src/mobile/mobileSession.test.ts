@@ -36,6 +36,30 @@ export async function load(url, context, nextLoad) {
 `;
 register(`data:text/javascript;base64,${Buffer.from(assetHook, 'utf8').toString('base64')}`, import.meta.url);
 
+test('安卓顶栏与桌面共用工坊摘要，旧桥可选，清空和禁选变更同步', async () => {
+  const { ribbonSummaryPayload, syncRibbonSummary } = await import('./MobileApp');
+  const { createDefaultWorkshopLineup, workshopLineupToMetaCompGuide } = await import('../desktop/lineupWorkshopModel');
+  const { buildRibbonSummary } = await import('../desktop/compGuideTacticalBrief');
+  const comp = workshopLineupToMetaCompGuide({
+    ...createDefaultWorkshopLineup(), title: '铃兰战术阵容', strategist: '铃兰 · 御守之力',
+    alliances: [
+      { name: '精准', count: 3, required: false }, { name: '迅捷', count: 2, required: true },
+      { name: '乌萨斯', count: 3, required: false }, { name: '叙拉古', count: 6, required: true },
+      { name: '聚合', count: 2, required: false },
+    ],
+  });
+  const payloads: string[] = [];
+  const bridge = { setRibbonSummary: (json: string) => payloads.push(json) };
+  syncRibbonSummary(bridge, ribbonSummaryPayload(comp, ['迅捷']));
+  syncRibbonSummary(bridge, ribbonSummaryPayload(comp, []));
+  syncRibbonSummary(bridge, ribbonSummaryPayload(undefined, []));
+  assert.deepEqual(JSON.parse(payloads[0]), JSON.parse(readFileSync('android/tests/ribbon-summary.json', 'utf8')));
+  assert.deepEqual(JSON.parse(payloads[1]), buildRibbonSummary(comp, []));
+  assert.equal(payloads[2], 'null');
+  syncRibbonSummary({ updateStripV2: () => {} }, payloads[0]);
+  syncRibbonSummary(undefined, payloads[0]);
+});
+
 test('选 Ban 后推荐排除被禁主阵营，清空恢复全部方案', () => {
   let session = mobileReducer(emptySession(), { type: 'ban', group: 'bannedCovenants', name: '乌萨斯' });
   const ranked = rankCompsByBanState(META_COMPS, session.bans);

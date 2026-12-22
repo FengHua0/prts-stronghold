@@ -11,6 +11,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.PixelFormat;
 import android.graphics.Point;
 import android.graphics.Rect;
@@ -47,6 +49,9 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -279,7 +284,7 @@ public class OverlayService extends Service {
             );
     }
 
-    private static final class HudThemePalette {
+    static final class HudThemePalette {
         final int solidBg;
         final int glassBg;
         final int headBg;
@@ -296,11 +301,12 @@ public class OverlayService extends Service {
         final int warn;
         final int danger;
         final int ok;
+        final int gold;
 
         HudThemePalette(
             int solidBg, int glassBg, int headBg, int cardBg, int trackBg,
             int border, int line, int accent, int accentFg, int sec,
-            int text, int textSec, int muted, int warn, int danger, int ok
+            int text, int textSec, int muted, int warn, int danger, int ok, int gold
         ) {
             this.solidBg = solidBg;
             this.glassBg = glassBg;
@@ -318,28 +324,29 @@ public class OverlayService extends Service {
             this.warn = warn;
             this.danger = danger;
             this.ok = ok;
+            this.gold = gold;
         }
     }
 
     private static final HudThemePalette THEME_CLOSURE = new HudThemePalette(
         0xf50e1132, 0xd90b0e2a, 0xf711163e, 0xeb14194a, 0xe0090c28,
         0xff394bc0, 0x8c394bc0, 0xffffd83d, 0xff080a20, 0xff1cf2ff,
-        0xfff2f6ff, 0xffcdd8fc, 0xff92a5e8, 0xffff9f1c, 0xffff4d6d, 0xff2ee59d
+        0xfff2f6ff, 0xffcdd8fc, 0xff92a5e8, 0xffff9f1c, 0xffff4d6d, 0xff2ee59d, 0xffffbc73
     );
     private static final HudThemePalette THEME_PROTOCOL = new HudThemePalette(
         0xf50b181b, 0xd9091417, 0xf70e1e22, 0xeb102227, 0xe0081316,
         0xff24474d, 0x9e24474d, 0xff1de2b0, 0xff061512, 0xff38bdf8,
-        0xffeafaf5, 0xffbde4dc, 0xff88b3aa, 0xfffb923c, 0xffff5c5c, 0xff34d399
+        0xffeafaf5, 0xffbde4dc, 0xff88b3aa, 0xfffb923c, 0xffff5c5c, 0xff34d399, 0xffffce77
     );
     private static final HudThemePalette THEME_URSUS = new HudThemePalette(
         0xf51a130f, 0xdb16100d, 0xf7221813, 0xeb231915, 0xe0130e0b,
         0xff52372c, 0xa652372c, 0xfff29b24, 0xff180f0a, 0xff2dd4bf,
-        0xfffff4e8, 0xffe6d2c1, 0xffb59a86, 0xffff9f1c, 0xffff5a36, 0xff34d399
+        0xfffff4e8, 0xffe6d2c1, 0xffb59a86, 0xffff9f1c, 0xffff5a36, 0xff34d399, 0xffffda85
     );
     private static final HudThemePalette THEME_ENDFIELD = new HudThemePalette(
         0xf50c1017, 0xd90b0e14, 0xf70f141d, 0xeb131a24, 0xe00b0f16,
         0xff2c384c, 0x9e334155, 0xffffe600, 0xff0b0d11, 0xff00e5ff,
-        0xfff1f5f9, 0xffcbd5e1, 0xff94a3b8, 0xffff7a00, 0xffff3b30, 0xff22c55e
+        0xfff1f5f9, 0xffcbd5e1, 0xff94a3b8, 0xffff7a00, 0xffff3b30, 0xff22c55e, 0xffffc66b
     );
 
     private static HudThemePalette paletteFor(String theme) {
@@ -435,6 +442,7 @@ public class OverlayService extends Service {
     private static int pendingTier = 0;
     private static int pendingPrevTier = 0;
     private static String pendingHeadline = "";
+    private static RibbonSummary pendingSummary;
     private static String pendingGrabHint = "";
     private static String pendingProgress = "";
     private static String pendingBanWarning = "";
@@ -452,6 +460,7 @@ public class OverlayService extends Service {
         @Override public void onDisplayRemoved(int displayId) {
             if (displayId == Display.DEFAULT_DISPLAY) {
                 displayInteractive = false;
+                ribbonCard.dismiss();
                 PrtsOcclusionAccessibilityService.reset();
                 removeFirstFrameBar();
                 endCalibration("显示已中断，校准已取消");
@@ -473,6 +482,11 @@ public class OverlayService extends Service {
     private LinearLayout ribbonRoundBox;
     private TextView ribbonRoundText;
     private TextView ribbonCompTitle;
+    private LinearLayout ribbonSummaryView;
+    private final RibbonSummary.Card<View> ribbonCard = new RibbonSummary.Card<>(this::safeRemoveView);
+    private String portraitPath = "";
+    private File portraitSlot;
+    private Bitmap portrait;
     private TextView ribbonLeftModeBtn;
     private TextView ribbonQuickHideLeftBtn;
     private TextView ribbonExpandBtn;
@@ -533,8 +547,8 @@ public class OverlayService extends Service {
                     downRawY = event.getRawY();
                     downElapsedMs = SystemClock.elapsedRealtime();
                     moved = false;
-                    fired = false;
                     ribbonButtonDown = true;
+                    fired = ribbonCard.ribbonDown(v == ribbonSummaryView || v == ribbonCompTitle, event.getDownTime());
                     v.setAlpha(0.72f);
                     cancelOutsideDismiss();
                     return true;
@@ -735,6 +749,7 @@ public class OverlayService extends Service {
             }
             ribbonButtonDown = false;
             lastRibbonLayoutKey = "";
+            ribbonCard.dismiss();
             cancelOutsideDismiss();
             dismissLeftModeMenu();
             removeFirstFrameBar();
@@ -1780,7 +1795,10 @@ public class OverlayService extends Service {
         mainHandler().post(() -> {
             if (hudAlertFontDp == size) return;
             hudAlertFontDp = size;
-            if (active != null) active.refreshFlyingBar();
+            if (active != null) {
+                active.ribbonCard.dismiss();
+                active.refreshRibbonContent();
+            }
         });
     }
 
@@ -1982,6 +2000,7 @@ public class OverlayService extends Service {
         boolean manual, boolean following, boolean justExpanded
     ) {
         if (headline != null && headline.trim().isEmpty() && tier == 0) {
+            pendingSummary = null;
             pendingHeadline = pendingGrabHint = pendingProgress = pendingBanWarning = pendingDetail = "";
             pendingTier = pendingPrevTier = 0;
             pendingRound = resolveActiveMatchRound(liveTelemetry, 0);
@@ -1995,6 +2014,7 @@ public class OverlayService extends Service {
         if (resolvedRound >= 1 && resolvedRound <= 15) pendingRound = resolvedRound;
         boolean staleHeadlineOnlySwitch = isStale && isCompHeadlineChanged(headline, pendingHeadline);
         if (headline != null) pendingHeadline = headline.trim();
+        if (pendingSummary != null && !pendingSummary.compTitle.equals(pendingHeadline)) pendingSummary = null;
         if (staleHeadlineOnlySwitch) {
             return true;
         }
@@ -2005,6 +2025,16 @@ public class OverlayService extends Service {
         if (banWarning != null) pendingBanWarning = banWarning.trim();
         if (detail != null) pendingDetail = cleanDerivedPrefix(detail);
         return true;
+    }
+
+    static void setRibbonSummary(RibbonSummary summary) {
+        mainHandler().post(() -> {
+            pendingSummary = summary;
+            if (active != null) {
+                active.ribbonCard.dismiss();
+                active.refreshRibbonContent();
+            }
+        });
     }
 
     static void updateStripV2(
@@ -2502,10 +2532,14 @@ public class OverlayService extends Service {
         ribbonCompTitle.setPadding(dp(4), 0, dp(4), 0);
         ribbonCompTitle.setSingleLine(true);
         ribbonCompTitle.setEllipsize(TextUtils.TruncateAt.END);
-        bindRibbonButton(ribbonCompTitle, this::toggleDrawer);
+        bindRibbonButton(ribbonCompTitle, this::toggleRibbonSummary);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(-2, itemH);
         titleLp.leftMargin = dp(6);
         ribbonView.addView(ribbonCompTitle, titleLp);
+        ribbonSummaryView = new LinearLayout(this);
+        ribbonSummaryView.setGravity(Gravity.CENTER_VERTICAL);
+        bindRibbonButton(ribbonSummaryView, this::toggleRibbonSummary);
+        ribbonView.addView(ribbonSummaryView, new LinearLayout.LayoutParams(titleLp));
 
         // 左标视图与手动暂隐分别操作。
         ribbonLeftModeBtn = new TextView(this);
@@ -2655,6 +2689,7 @@ public class OverlayService extends Service {
     }
 
     private void updateRibbonPositionAndTheme() {
+        ribbonCard.dismiss();
         removeFirstFrameBar();
         applyRibbonDockLayoutParams();
         refreshRibbonContent();
@@ -2670,6 +2705,7 @@ public class OverlayService extends Service {
     }
 
     private void showLeftModeMenu() {
+        ribbonCard.dismiss();
         if (ribbonView == null || !isOverlayWindowAdded(ribbonView) || ribbonLeftModeBtn == null) return;
         if (expanded) collapseDrawer();
         dismissLeftModeMenu();
@@ -2862,6 +2898,73 @@ public class OverlayService extends Service {
         return round == 15 && ("prep".equals(phase) || "special_prep".equals(phase));
     }
 
+    private static RibbonSummary currentRibbonSummary(boolean liteMode) {
+        return !liteMode && pendingSummary != null && pendingSummary.compTitle.equals(pendingHeadline)
+            && !isBrandPlaceholderHeadline(pendingHeadline) ? pendingSummary : null;
+    }
+
+    private void loadRibbonPortrait(String path) {
+        HotUpdateManager updates = HotUpdateManager.getInstance(this);
+        File slot = updates.currentSlot();
+        if (path.equals(portraitPath) && slot == portraitSlot) return;
+        portraitPath = path;
+        portraitSlot = slot;
+        portrait = null;
+        if (path.isEmpty()) return;
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            Bitmap image;
+            try (InputStream input = updates.openUiAsset(app, path)) {
+                image = BitmapFactory.decodeStream(input);
+            } catch (IOException missingAsset) {
+                return;
+            }
+            mainHandler().post(() -> {
+                if (disposed || ribbonView == null || !path.equals(portraitPath) || slot != portraitSlot) return;
+                portrait = image;
+                refreshRibbonContent();
+            });
+        }, "prts-ribbon-portrait").start();
+    }
+
+    private void toggleRibbonSummary() {
+        RibbonSummary summary = currentRibbonSummary(isLiteTelemetryMode());
+        if (summary == null) {
+            toggleDrawer();
+            return;
+        }
+        if (stripLocked || pickLayer != null || !shouldShowFloatingChrome()) return;
+        if (expanded) collapseDrawer();
+        dismissLeftModeMenu();
+        if (!isOverlayWindowAdded(ribbonView)) return;
+        LinearLayout card = new LinearLayout(this) {
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                    ribbonCard.outside(this, event.getDownTime(), ribbonButtonDown);
+                    return true;
+                }
+                return super.dispatchTouchEvent(event);
+            }
+        };
+        int width = Math.min(dp(360), usableWidth - Math.max(dp(16), ribbonParams.x * 2));
+        int y = firstFrameBarY() + (firstFrameBar == null ? 0 : dp(35));
+        new RibbonViews(this, currentPalette(), hudAlertFontDp, portrait).fillCard(card, summary, width, ribbonCard::dismiss);
+        card.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(usableHeight - y - dp(8), View.MeasureSpec.AT_MOST));
+        WindowManager.LayoutParams lp = params(width, card.getMeasuredHeight(), false, true);
+        lp.flags |= WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        lp.gravity = ribbonParams.gravity;
+        lp.x = ribbonParams.x;
+        lp.y = y;
+        try {
+            addOrUpdateOverlayWindow(card, lp);
+            ribbonCard.attach(card);
+        } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException unavailable) {
+            // 悬浮权限或显示设备在点按期间失效。
+            safeRemoveView(card);
+        }
+    }
+
     private List<Object> lastRibbonContent;
     private void refreshRibbonContent() {
         if (ribbonView == null) return;
@@ -2870,6 +2973,9 @@ public class OverlayService extends Service {
         BattleCaptureState.TelemetrySnapshot snap = liveTelemetry;
         boolean vpnRunning = snap != null && snap.vpnRunning;
         boolean hasComp = !pendingHeadline.isEmpty() && !isBrandPlaceholderHeadline(pendingHeadline);
+        RibbonSummary summary = currentRibbonSummary(liteMode);
+        ribbonCard.sync(expanded, leftMenuOpen, stripLocked, summary != null);
+        if (summary != null) loadRibbonPortrait(summary.avatar);
         boolean landscape = isLandscapeScreen();
         int activeRound = resolveActiveMatchRound(snap, pendingRound);
         int curRound = activeRound > 0 ? activeRound : 1;
@@ -2893,7 +2999,8 @@ public class OverlayService extends Service {
             isBossContext, snap == null ? "" : snap.phase, snap == null ? -1 : snap.banCount, pendingHeadline,
             landscape, usableWidth, stripLocked, expanded, leftMenuOpen, currentLeftMode(), left,
             left == LeftDecision.VISUAL ? visibility.leftStatus(currentRules(this)) : "",
-            currentDock(), unlockChip, updateAvailable, getResources().getDisplayMetrics().density);
+            currentDock(), unlockChip, updateAvailable, getResources().getDisplayMetrics().density,
+            summary, portrait, hudAlertFontDp, fullScreenWidth > fullScreenHeight);
         if (key.equals(lastRibbonContent)) {
             updateRibbonLayoutIfChanged();
             refreshFlyingBar();
@@ -3011,7 +3118,7 @@ public class OverlayService extends Service {
             unlockChip.setTextColor(pal.accent);
             unlockChip.setBackground(background(pal.solidBg, 4, pal.accent));
         }
-        applyRibbonWidthBudget(hideTitleOnUltraNarrow, compact);
+        applyRibbonWidthBudget(hideTitleOnUltraNarrow, compact, summary, pal);
         ribbonView.requestLayout();
         updateRibbonLayoutIfChanged();
         refreshFlyingBar();
@@ -3035,7 +3142,7 @@ public class OverlayService extends Service {
         return compact ? Math.min(remaining, Math.round(88 * density)) : remaining;
     }
 
-    private void applyRibbonWidthBudget(boolean hideTitleOnUltraNarrow, boolean compact) {
+    private void applyRibbonWidthBudget(boolean hideTitleOnUltraNarrow, boolean compact, RibbonSummary summary, HudThemePalette pal) {
         if (ribbonView == null || ribbonParams == null) return;
         int maxRibbonW = Math.max(dp(240), usableWidth - Math.max(dp(16), ribbonParams.x * 2));
         int fixedW = ribbonView.getPaddingLeft() + ribbonView.getPaddingRight()
@@ -3045,8 +3152,12 @@ public class OverlayService extends Service {
             + measureRibbonChildWidth(ribbonQuickHideLeftBtn, true)
             + measureRibbonChildWidth(ribbonExpandBtn, true)
             + measureRibbonChildWidth(ribbonMinimizeBtn, true);
-        int titleWidth = hideTitleOnUltraNarrow ? 0 : ribbonTitleBudget(maxRibbonW, fixedW,
-                getResources().getDisplayMetrics().density, compact);
+        int available = Math.max(0, maxRibbonW - fixedW - dp(6));
+        boolean showChips = summary != null && new RibbonViews(this, pal, hudAlertFontDp, portrait)
+            .fillStrip(ribbonSummaryView, summary, available, fullScreenWidth > fullScreenHeight);
+        ribbonSummaryView.setVisibility(showChips ? View.VISIBLE : View.GONE);
+        int titleWidth = summary != null ? (showChips ? 0 : available)
+            : hideTitleOnUltraNarrow ? 0 : ribbonTitleBudget(maxRibbonW, fixedW, getResources().getDisplayMetrics().density, compact);
         ribbonCompTitle.setVisibility(titleWidth > 0 ? View.VISIBLE : View.GONE);
         ribbonCompTitle.setMaxWidth(titleWidth);
         // 用无约束重测后的精确像素宽写入 WindowManager.LayoutParams.width（告别 WRAP_CONTENT 缓存旧宽挤压末尾「收球」）
@@ -4126,6 +4237,7 @@ public class OverlayService extends Service {
     }
 
     private void beginPointPick(boolean left, boolean fromConfirmation) {
+        ribbonCard.dismiss();
         removeFirstFrameBar();
         cancelOutsideDismiss();
         dismissLeftModeMenu();
@@ -4845,6 +4957,7 @@ public class OverlayService extends Service {
     }
 
     private void minimizeToBall() {
+        ribbonCard.dismiss();
         boolean fromDrawer = expanded;
         hidePanel();
         endCalibration("");
@@ -4885,6 +4998,7 @@ public class OverlayService extends Service {
         }
         try {
             if (ballMode) {
+                ribbonCard.dismiss();
                 dismissLeftModeMenu();
                 removeFirstFrameBar();
                 removeFlyingBar();
@@ -5442,6 +5556,7 @@ public class OverlayService extends Service {
     }
 
     private void applyThemeAcrossAllViews() {
+        ribbonCard.dismiss();
         removeFirstFrameBar();
         refreshRibbonContent();
         refreshLeftCompanion();
@@ -5473,6 +5588,7 @@ public class OverlayService extends Service {
     }
 
     private void setStripLocked(boolean locked) {
+        if (locked) ribbonCard.dismiss();
         if (ribbonView == null || ribbonParams == null) return;
         if (locked && maxObscuringOpacityForTouch() <= 0f) {
             Toast.makeText(this, "当前系统不支持穿透锁定丝带", Toast.LENGTH_SHORT).show();
@@ -5528,6 +5644,7 @@ public class OverlayService extends Service {
     }
 
     private void expand() {
+        ribbonCard.dismiss();
         if (expanded || pickLayer != null || !shouldShowFloatingChrome()) return;
         removeFirstFrameBar();
         dismissLeftModeMenu();
@@ -5644,6 +5761,7 @@ public class OverlayService extends Service {
     }
 
     private void applyMeasuredOrientationChange(boolean wasLandscape) {
+        ribbonCard.dismiss();
         boolean nowLandscape = isLandscapeScreen();
         if (wasLandscape != nowLandscape) {
             if (!nowLandscape) {
@@ -5697,6 +5815,7 @@ public class OverlayService extends Service {
     }
 
     private void disposeHudChromeOnly() {
+        ribbonCard.dismiss();
         PrtsOcclusionAccessibilityService.reset();
         lastRibbonLayoutKey = "";
         mainHandler().removeCallbacks(telemetryWatchdogTask);
@@ -5722,6 +5841,11 @@ public class OverlayService extends Service {
         leftDecision = LeftDecision.NOT_READY;
         ribbonView = null; ribbonBrandView = null; ribbonRoundBox = null;
         ribbonRoundText = null; ribbonCompTitle = null;
+        ribbonSummaryView = null;
+        portrait = null;
+        portraitPath = "";
+        portraitSlot = null;
+        lastRibbonContent = null;
         ribbonLeftModeBtn = null; ribbonQuickHideLeftBtn = null; ribbonExpandBtn = null; ribbonMinimizeBtn = null;
         ball = null; panel = null; panelTopBar = null; panelGripPill = null; panelLiteBadge = null;
         unlockChip = null; sizeButton = null;

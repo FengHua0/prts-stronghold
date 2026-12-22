@@ -75,6 +75,7 @@ import { useMobileCareerLedger } from './useMobileCareerLedger';
 import { useMobileMetaTelemetryReporter } from '../desktop/useMetaTelemetryReporter';
 import { TelemetryPrivacyToggle } from '../shared/TelemetryPrivacyToggle';
 import { computeMobilePrepReadyState } from '../desktop/hudTelemetryViewModel';
+import { buildRibbonSummary } from '../desktop/compGuideTacticalBrief';
 import {
   MobileBossRankCard,
   MobileCaptureToggle,
@@ -223,6 +224,7 @@ type PlanPoolTab = 's1' | 's0' | 'local';
 type OverlayDrawerTab = 'round' | 'roster' | 'equip' | 'board' | 'telem';
 interface PrtsOverlayHudV2Bridge extends AndroidHudBridge {
   getCurrentRound?(): number;
+  setRibbonSummary?(json: string): void;
   updateStrip?(round: number, headline: string, detail: string): void;
   updateStripFull?(round: number, tier: number, headline: string, grabHint: string, detail: string): void;
   updateStripV2?(
@@ -249,6 +251,14 @@ function getOverlayBridge(): PrtsOverlayHudV2Bridge | undefined {
   return typeof window !== 'undefined'
     ? (window.PRTSOverlay as PrtsOverlayHudV2Bridge | undefined)
     : undefined;
+}
+
+export function ribbonSummaryPayload(comp: MetaCompGuide | undefined, banned: readonly string[]) {
+  return JSON.stringify(comp ? buildRibbonSummary(comp, banned) : null);
+}
+
+export function syncRibbonSummary(bridge: PrtsOverlayHudV2Bridge | undefined, payload: string) {
+  bridge?.setRibbonSummary?.(payload);
 }
 
 const HUD_DOCK_ORDER: readonly HudDock[] = ['center', 'right', 'left'];
@@ -902,6 +912,11 @@ export default function MobileApp(props: MobileAppProps) {
       window.PRTSOverlay?.updateStrip?.(stripPayload.round, stripPayload.title, stripPayload.action);
     }
   }, [overlay, stripPayload]);
+  const ribbonPayload = useMemo(() => ribbonSummaryPayload(comp, session.bans.bannedCovenants),
+    [comp, session.bans.bannedCovenants]);
+  useEffect(() => {
+    if (overlay || !document.hidden) syncRibbonSummary(getOverlayBridge(), ribbonPayload);
+  }, [overlay, ribbonPayload]);
   const lanHost = useMobileLanHost();
   const liveShopLevel = useMemo(() => {
     const cap = captureSync.capture;

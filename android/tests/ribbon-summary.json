@@ -1,0 +1,13 @@
+{
+  "compTitle": "铃兰战术阵容",
+  "strategist": "铃兰",
+  "avatar": "/assets/strategies/26.png",
+  "covenants": [
+    {"count":"6","name":"叙拉古","qual":"刚需","isCore":true,"isRequired":true,"hit":false,"title":"6叙拉古（刚需）"},
+    {"count":"2","name":"迅捷","qual":"刚需","isCore":false,"isRequired":true,"hit":true,"title":"2迅捷（刚需）（本局已禁选）"},
+    {"count":"3","name":"乌萨斯","qual":"","isCore":true,"isRequired":false,"hit":false,"title":"3乌萨斯"},
+    {"count":"3","name":"精准","qual":"","isCore":false,"isRequired":false,"hit":false,"title":"3精准"},
+    {"count":"2","name":"聚合","qual":"","isCore":false,"isRequired":false,"hit":false,"title":"2聚合"}
+  ],
+  "title": "策略家：铃兰 · 御守之力\n6叙拉古（刚需）\n2迅捷（刚需）（本局已禁选）\n3乌萨斯\n3精准\n2聚合"
+}
