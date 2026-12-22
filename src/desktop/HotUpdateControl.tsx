@@ -399,7 +399,8 @@ export function HotUpdateControl({
               update={state.nativeUpdate} mc={mc} busy={busyAction !== null || isChecking || isDownloading || mcChecking || mcDownloading}
               portableCleanup={api.portableCleanup}
               openChannel={api.openOfficialDownload} openLegacy={() => api.openNativeDownload()} copyGroup={api.copyOfficialGroup}
-              download={api.downloadNativeMirrorChyan && (() => void runAction('mc-download', api.downloadNativeMirrorChyan!))}
+              download={api.mirrorChyanSafeRedirect === true && api.downloadNativeMirrorChyan
+                ? () => void runAction('mc-download', api.downloadNativeMirrorChyan!) : undefined}
               install={api.installNativeMirrorChyan && (() => void runAction('mc-install', api.installNativeMirrorChyan!))}
               reveal={api.revealNativeMirrorChyan && (() => void runAction('mc-reveal', api.revealNativeMirrorChyan!))}
               save={api.setMirrorChyanCdk && (value => void runAction('mc-cdk', () => api.setMirrorChyanCdk!(value)))}

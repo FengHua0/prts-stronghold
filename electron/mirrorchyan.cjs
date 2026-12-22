@@ -235,7 +235,12 @@ function createMirrorChyan({product, userDataDir, nativeVersion, getActiveUiDir,
         if(hash.digest('hex')!==expected.hash || ticket!==expected) throw new Error('校验失败');
         await handle.close(); handle=null; await fs.promises.rename(part,dest); part=null;
         staged={dir,dest,hash:expected.hash}; Object.assign(state,{status:'ready',downloadProgress:100,stagedFileName:name}); return;
-      } finally { clearTimeout(timer); if(handle) { try { await handle.close(); } catch {} } if(part) { try { await fs.promises.unlink(part); } catch {} } }
+      } finally {
+        clearTimeout(timer);
+        c.abort(); // 目录或临时文件打开失败时，响应流还没有进入迭代。
+        if(handle) { try { await handle.close(); } catch {} }
+        if(part) { try { await fs.promises.unlink(part); } catch {} }
+      }
     }
   }
   async function verifiedPath() {

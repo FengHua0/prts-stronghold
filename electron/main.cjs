@@ -4,6 +4,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, net, protocol, screen, session, shell, Tray, Menu } = require('electron');
 const { ALLOWED_DOWNLOAD_HOSTS, createHotUpdateManager } = require('./hot-update.cjs');
+const { electronFetch } = require('./electron-manual-fetch.cjs');
 const { createDirectHotUpdateFetch, installPlazaNetIpc } = require('./plaza-net.cjs');
 const HOT_UPDATE_PUBKEY = require('./hot-update-pubkey.cjs');
 const { installBattleReports } = require('./battle-reports.cjs');
@@ -176,7 +177,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     publicKeyPem: process.env.PRTS_HOT_UPDATE_PUBKEY_PEM || HOT_UPDATE_PUBKEY.publicKeyPem,
     manifestUrl: process.env.PRTS_HOT_UPDATE_MANIFEST_URL || undefined,
     allowLocalhost: process.env.PRTS_HOT_UPDATE_ALLOW_LOCALHOST === '1',
-    fetchImpl: (url, init) => net.fetch(url, init),
+    fetchImpl: electronFetch,
     directFetchImpl: directHotUpdateFetch,
     openExternal: (url) => shell.openExternal(url),
     getMainWindow: () => mainWindow,

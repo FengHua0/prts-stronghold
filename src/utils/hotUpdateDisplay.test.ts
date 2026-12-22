@@ -340,6 +340,22 @@ test('双端整包按下载状态展示官方渠道、覆盖更新、进度和�
   }
 });
 
+test('Windows 暂停直下时保留网页、免费渠道、CDK 设置与已验包操作', () => {
+  const mc = createMirrorChyanState({ hasCdk: true, canDownload: true, cdkMasked: 'ab••••yz' });
+  const panel = (state: MirrorChyanState) => renderToStaticMarkup(createElement(NativeUpdatePanel, {
+    platform: 'windows', update: { version: '3.2.0', downloadUrl: GITHUB_RELEASE_URL }, mc: state,
+    busy: false, openLegacy: () => {}, purchase: () => {}, save: () => {}, install: () => {}, reveal: () => {},
+  }));
+  const html = panel(mc);
+  assert.match(html, /避免重复消耗 CDK 次数.*前往 Mirror酱 网页高速下载/);
+  assert.match(html, /夸克网盘.*GitHub Releases.*QQ 群文件.*ab••••yz/);
+  assert.doesNotMatch(html, /一键覆盖更新/);
+  assert.doesNotMatch(panel(createMirrorChyanState()), /填入即可在程序内一键|网页高速下载/);
+  const ready = panel({ ...mc, status: 'ready', stagedFileName: 'verified.exe' });
+  assert.match(ready, /立即启动新版.*打开所在文件夹/);
+  assert.doesNotMatch(ready, /网页高速下载|暂停内置下载/);
+});
+
 test('整包首次和次日提醒，同日仅新版本再提醒', () => {
   const state = createAvailableUpdateState();
   state.availableUi = null;

@@ -402,6 +402,7 @@ export interface HotUpdateState {
 }
 
 export interface HotUpdateBridge {
+  mirrorChyanSafeRedirect?: boolean;
   portableCleanup?: boolean;
   openOfficialDownload?(channel: 'quark' | 'github'): Promise<boolean>;
   copyOfficialGroup?(): Promise<boolean>;

@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     abort: (requestId) => ipcRenderer.invoke('plaza-net-abort', String(requestId || '')),
   },
   hotUpdate: {
+    mirrorChyanSafeRedirect: true,
     portableCleanup: Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
     openOfficialDownload: (channel) => ipcRenderer.invoke('hot-update-open-official', channel),
     copyOfficialGroup: () => ipcRenderer.invoke('hot-update-copy-group'),

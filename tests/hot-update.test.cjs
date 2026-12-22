@@ -1095,6 +1095,7 @@ test('preload forwards checks to trusted IPC and only explicit manual checks byp
       ipcRenderer: { invoke: (key, ...args) => handlers.get(key)(sender, ...args) },
     }),
   });
+  assert.equal(api.mirrorChyanSafeRedirect, true);
   assert.equal(handlers.get('hot-update-check')({}, { manual: true }), undefined);
   assert.equal(handlers.get('hot-update-open-official')({}, 'quark'), undefined);
   assert.equal(await api.openOfficialDownload('https://example.org/'), false);

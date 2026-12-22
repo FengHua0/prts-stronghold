@@ -174,6 +174,10 @@
 - 每次正式升级都从真实对外下载包核对应用 ID、版本码、签名证书与轮换记录。同版本的公司包、公开包可能异签。不得仅凭历史文档、本地同名文件或签名配置判断覆盖安装。安卓应用签名与热更签名是两套独立信任关系。
 - `android/src/com/prts/stronghold/mobile/` 严禁显式编写同包 `import com.prts.stronghold.mobile.*`（`scripts/build-android.ps1` 构建 Lite 时仅改写首行 `package` 声明，显式同包 `import` 会直接导致 Lite 编译失败，`69e41b0`）。
 
+### 5.6 Mirror酱 票据 GET 可能已计次，不能按普通热更资源重试
+- Electron 45.3.1 的 `net.fetch` 在手动 302 时会先命中票据再报 `Redirect was cancelled`。`electron/main.cjs` 注入 `electron/electron-manual-fetch.cjs`，手动跳转每跳直接用一次 `net.request`，禁止先 `fetch` 再补发、自动跟随或把票据交给热更多源重试。`electron/mirrorchyan.cjs` 和 `electron/hot-update.cjs` 分别校验下一跳；只有明确的过期响应按既有规则刷票一次。
+- Windows 两版只在 preload 明示 `mirrorChyanSafeRedirect === true` 时传直下回调，旧壳保留网页和已验包操作。`tests/electron-manual-fetch.test.cjs` 必须用真实 Electron 对本地服务核对每跳次数、取消和续传，不能用 Node `fetch` 代替。
+
 ## M6 · 长会话与大媒体防卡死（24 MiB 内联红线）
 
 ### 6.1 严守 Antigravity 单请求 24 MiB 媒体内联预算，禁直读大视频/原图连看

@@ -127,6 +127,7 @@ function MirrorSettings({ mc, guide, busy, save, purchase, paste, focusInput, ov
 export function NativeUpdatePanel(props: Props) {
   const { platform, update: manifest, mc, busy, download, install, reveal, portableCleanup } = props;
   const mobile = platform === 'android';
+  const webOnly = platform === 'windows' && !download;
   // Android 可先恢复磁盘中已校验的 APK，再收到清单。
   const update: HotUpdateNativeInfo | null = manifest ?? (mc?.latestVersion && mc.hasUpdate
     ? { version: mc.latestVersion, downloadUrl: '', notes: mc.releaseNote ?? undefined } : null);
@@ -152,6 +153,16 @@ export function NativeUpdatePanel(props: Props) {
               <Rocket size={16} />Mirror酱 一键覆盖更新{size ? ` · ${formatMirrorChyanBytes(size)}` : ''}
             </button>
           )}
+          {mode === 'cdk' && webOnly && (
+            <>
+              <p role="status">当前客户端无法正常跳转到 Mirror酱 下载地址。为避免重复消耗 CDK 次数，已暂停内置下载。请前往网页或使用下方免费渠道下载。</p>
+              {props.purchase && (
+                <button type="button" className="nu-primary" disabled={busy} onClick={props.purchase}>
+                  <ExternalLink size={16} />前往 Mirror酱 网页高速下载
+                </button>
+              )}
+            </>
+          )}
           {mode === 'downloading' && mc && (
             <div role="status" className="nu-progress">
               <div className="nu-row"><strong>Mirror酱 高速下载中 {mc.downloadProgress}%</strong>
@@ -176,7 +187,7 @@ export function NativeUpdatePanel(props: Props) {
         </div>
       )}
       {mc?.error && <p className="nu-error" role="alert">{mc.error}</p>}
-      {mc && <MirrorSettings {...props} mc={mc} guide={mode === 'free'} />}
+      {mc && <MirrorSettings {...props} mc={mc} guide={mode === 'free' && !webOnly} />}
     </section>
   );
 }
