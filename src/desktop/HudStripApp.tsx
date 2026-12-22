@@ -714,8 +714,67 @@ function HudWaveList({ waves, showAll, anchor, roundNo, matchKey, bossRounds, on
   );
 }
 
-function HudRibbonSummary({ comp, banned }: { comp: MetaCompGuide; banned: readonly string[] }) {
-  const { strategist, avatar, covenants, title } = useMemo(() => buildRibbonSummary(comp, banned), [comp, banned]);
+type RibbonSummary = ReturnType<typeof buildRibbonSummary>;
+
+function useRibbonPopover(enabled: boolean, compId: string | undefined, matchKey: string) {
+  const [open, setPopoverOpen] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  const cancel = () => window.clearTimeout(timer.current);
+  const close = () => {
+    cancel();
+    setPopoverOpen(false);
+  };
+  useLayoutEffect(() => {
+    close();
+    if (!enabled) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', close);
+    return () => {
+      cancel();
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', close);
+    };
+  }, [enabled, compId, matchKey]);
+
+  return {
+    open: enabled && open,
+    close,
+    enter() {
+      cancel();
+      if (enabled && !open) timer.current = window.setTimeout(() => setPopoverOpen(true), 120);
+    },
+    leave() {
+      cancel();
+      if (open) timer.current = window.setTimeout(close, 180);
+    },
+    toggle() {
+      cancel();
+      setPopoverOpen(value => !value);
+    },
+  };
+}
+
+function HudRibbonCovenant({ cov, hidden }: { cov: RibbonSummary['covenants'][number]; hidden?: boolean }) {
+  const label = cov.hit ? '本局已禁' : cov.isRequired ? '刚需' : cov.isCore ? '核心' : cov.qual;
+  return (
+    <span
+      className={`d-hud-v2-covenant${cov.isCore ? ' is-core' : ''}${cov.isRequired ? ' is-required' : ''}${cov.hit ? ' is-hit' : ''}`}
+      aria-hidden={hidden}
+    >
+      {cov.count && <b>{cov.count}</b>}
+      <span>{cov.name}</span>
+      {hidden === undefined && label && <small>{label}</small>}
+    </span>
+  );
+}
+
+function HudRibbonSummary({ summary, popover, disabled }: {
+  summary: RibbonSummary; popover: ReturnType<typeof useRibbonPopover>; disabled: boolean;
+}) {
+  const { strategist, avatar, covenants, title } = summary;
   const rowRef = useRef<HTMLSpanElement>(null);
   const moreRef = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(() => Math.min(covenants.length, MAX_RIBBON_COVENANTS));
@@ -723,26 +782,39 @@ function HudRibbonSummary({ comp, banned }: { comp: MetaCompGuide; banned: reado
     if (!covenants.length) return;
     const row = rowRef.current!;
     const more = moreRef.current!;
-    // 收纳项仍参与测量，换字号、字体加载或窗口变宽时可以原位恢复。
+    const trigger = row.parentElement!;
+    const ribbon = trigger.parentElement!;
+    const siblings = Array.from(ribbon.children).filter(el => el !== trigger);
+    const strategy = trigger.querySelector('.d-hud-v2-strategist');
     const badges = Array.from(row.querySelectorAll('.d-hud-v2-covenant'));
-    const measure = () => setVisible(fittingRibbonCovenants(
-      badges.map(el => el.getBoundingClientRect().width),
-      row.getBoundingClientRect().width,
-      parseFloat(getComputedStyle(row).columnGap),
-      more.getBoundingClientRect().width,
-    ));
+    const measure = () => {
+      // 标题可让出剩余空间，不能用上次收纳后的行宽限制本次测量。
+      const style = getComputedStyle(ribbon);
+      let available = ribbon.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      for (const el of siblings) {
+        if (!el.getClientRects().length) continue;
+        available -= parseFloat(style.columnGap) + (el.classList.contains('d-hud-v2-comp-title')
+          ? parseFloat(getComputedStyle(el).minWidth) : el.getBoundingClientRect().width);
+      }
+      if (strategy) available -= strategy.getBoundingClientRect().width + parseFloat(getComputedStyle(trigger).columnGap);
+      setVisible(fittingRibbonCovenants(
+        badges.map(el => el.getBoundingClientRect().width), available,
+        parseFloat(getComputedStyle(row).columnGap), more.getBoundingClientRect().width,
+      ));
+    };
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(row);
-    for (const badge of badges) observer.observe(badge, { box: 'border-box' });
+    for (const el of [ribbon, ...siblings, ...badges, more]) observer.observe(el, { box: 'border-box' });
+    if (strategy) observer.observe(strategy, { box: 'border-box' });
     return () => observer.disconnect();
-  }, [comp, covenants.length]);
+  }, [summary.compTitle, title, covenants.length]);
 
-  if (!strategist && !covenants.length) return null;
   const hidden = covenants.length - visible;
-  const tooltip = `${comp.title}\n${title}`;
   return (
-    <span className="d-hud-v2-summary" data-testid="hud-v2-summary" title={tooltip} aria-label={title}>
+    <button type="button" className="d-hud-v2-summary" data-testid="hud-v2-summary"
+      disabled={disabled} aria-label={`${summary.compTitle}\n${title}`} aria-expanded={popover.open}
+      onMouseEnter={popover.enter} onMouseLeave={popover.leave} onPointerDown={e => e.stopPropagation()}
+      onClick={popover.toggle}>
       {strategist && (
         <span className="d-hud-v2-strategist">
           {avatar && <img src={avatar} alt="" draggable={false} />}
@@ -752,20 +824,40 @@ function HudRibbonSummary({ comp, banned }: { comp: MetaCompGuide; banned: reado
       {covenants.length > 0 && (
         <span ref={rowRef} className="d-hud-v2-covenants">
           {covenants.map((cov, index) => (
-            <span
-              key={`${index}:${cov.name}`}
-              className={`d-hud-v2-covenant${cov.isCore ? ' is-core' : ''}${cov.isRequired ? ' is-required' : ''}${cov.hit ? ' is-hit' : ''}`}
-              aria-hidden={index >= visible}
-            >
-              {cov.count && <b>{cov.count}</b>}
-              {cov.name}
-              {cov.qual && <small>{cov.qual}</small>}
-            </span>
+            <HudRibbonCovenant key={`${index}:${cov.name}`} cov={cov} hidden={index >= visible} />
           ))}
-          <span ref={moreRef} className="d-hud-v2-more" title={tooltip} aria-hidden={hidden <= 0}>{hidden > 0 && `+${hidden}`}</span>
+          <span ref={moreRef} className="d-hud-v2-more" aria-hidden={hidden <= 0}>{hidden > 0 && `+${hidden}`}</span>
         </span>
       )}
-    </span>
+    </button>
+  );
+}
+
+function HudRibbonPopover({ summary, popover, onExpand }: {
+  summary: RibbonSummary; popover: ReturnType<typeof useRibbonPopover>; onExpand(): void;
+}) {
+  const { strategist, avatar, compTitle, covenants } = summary;
+  const banned = covenants.filter(cov => cov.hit).map(cov => cov.name);
+  return (
+    <section className="d-hud-v2-summary-popover" aria-label="阵容简报"
+      onMouseEnter={popover.enter} onMouseLeave={popover.leave}>
+      <div className="d-hud-v2-summary-head">
+        {avatar && <img src={avatar} alt="" draggable={false} />}
+        {strategist && <strong>{strategist}</strong>}
+        <span>{compTitle}</span>
+        <button type="button" className="d-hud-v2-expand-btn" onClick={onExpand}>
+          展开详情<ChevronDown size={12} aria-hidden />
+        </button>
+      </div>
+      {covenants.length > 0 && (
+        <div className="d-hud-v2-summary-list">
+          {covenants.map((cov, index) => <HudRibbonCovenant key={`${index}:${cov.name}`} cov={cov} />)}
+        </div>
+      )}
+      {banned.length > 0 && (
+        <div className="d-hud-v2-summary-warning">禁选冲突：{banned.join('、')}本局不可用</div>
+      )}
+    </section>
   );
 }
 
@@ -2155,6 +2247,15 @@ export default function HudStripApp({
     [isLiteBrand, isLiveHudReport, parsed, poolAlertTargetKeys, ribbonBans],
   );
 
+  const showRibbonSummary = isRibbonV2 && !ribbonExpanded && !isLiveBossRibbon && !isLiveCombatLeakRibbon
+    && !prepReminders.length && !prepReadyState?.soloBottleneckSeat && !deckPoolAlerts.length;
+  const ribbonSummary = useMemo(
+    () => showRibbonSummary && activeRibbonComp ? buildRibbonSummary(activeRibbonComp, effectiveBannedCovs) : null,
+    [showRibbonSummary, activeRibbonComp, effectiveBannedCovs],
+  );
+  const summaryEnabled = Boolean(ribbonSummary?.title && state.open && !isUiLocked && !ribbonCardMounted && !flyingAlert);
+  const summaryPopover = useRibbonPopover(summaryEnabled, activeRibbonComp?.id, matchKey);
+
   const miniSummary = useMemo(() => {
     const miniOps = trackedOps.filter(op => op.remaining !== null).slice(0, 2).map(op => {
       const odds = parsed?.deckPool ? computeOperatorOdds(parsed.deckPool, op, liveShopLevel, selfSeat) : null;
@@ -2446,7 +2547,7 @@ export default function HudStripApp({
   }, [companionCalOpen, isRibbonV2, ribbonExpanded]);
 
   // Keep the same width when collapsed and expanded so buttons never shift.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isRibbonV2 || previewState || !hudApi || !state.open) return;
     lastRibbonSizeKeyRef.current = '';
 
@@ -2455,10 +2556,7 @@ export default function HudStripApp({
       if (hasNativeContentHeight && sRect && sRect.height > 0) {
         const availW = typeof window !== 'undefined' && window.screen?.availWidth ? window.screen.availWidth - 24 : 640;
         const unifiedW = Math.min(isLiteBrand ? 580 : 640, Math.max(460, availW));
-        let targetH = Math.max(30, Math.ceil(sRect.height + 2));
-        if (ribbonCardMounted) {
-          targetH = Math.max(targetH, 120);
-        }
+        const targetH = ribbonCardMounted ? Math.max(120, Math.ceil(sRect.height + 2)) : Math.ceil(sRect.height);
         const clampedW = Math.max(320, Math.min(760, unifiedW));
         const clampedH = Math.max(30, Math.min(496, targetH));
         const key = `${clampedW}x${clampedH}`;
@@ -2521,6 +2619,7 @@ export default function HudStripApp({
     ribbonCardMounted,
     ribbonExpanded,
     ribbonTab,
+    summaryPopover.open,
     selectedStackBondId,
     showPrepRemindersBar,
     flyingAlert?.roundKey,
@@ -3751,6 +3850,7 @@ export default function HudStripApp({
           <div
             ref={ribbonRef}
             className={`d-hud-v2-ribbon${isLiveBossRibbon ? ' is-boss-live' : ''}`}
+            onPointerDown={summaryPopover.close}
             data-testid="hud-v2-ribbon"
             data-dock={dock}
             data-stage={!isLiveHudReport ? 'idle' : isLiveBossRibbon ? 'boss' : isLiveCombatLeakRibbon ? 'combat' : 'prep'}
@@ -3857,9 +3957,8 @@ export default function HudStripApp({
               </button>
             )}
 
-            {!isLiteBrand && !ribbonExpanded && !isLiveBossRibbon && !isLiveCombatLeakRibbon && activeRibbonComp
-              && prepReminders.length === 0 && !prepReadyState?.soloBottleneckSeat && deckPoolAlerts.length === 0 && (
-              <HudRibbonSummary comp={activeRibbonComp} banned={effectiveBannedCovs} />
+            {ribbonSummary?.title && (
+              <HudRibbonSummary summary={ribbonSummary} popover={summaryPopover} disabled={!summaryEnabled} />
             )}
 
             {deckPoolAlerts.length > 0 && (
@@ -3969,6 +4068,10 @@ export default function HudStripApp({
 
           </div>
 
+          {summaryPopover.open && ribbonSummary && (
+            <HudRibbonPopover summary={ribbonSummary} popover={summaryPopover}
+              onExpand={() => setRibbonExpandedAnimated(true)} />
+          )}
           {flyingAlertBar}
           {showPrepRemindersBar && (
             <div

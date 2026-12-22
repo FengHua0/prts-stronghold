@@ -23,13 +23,18 @@ export const MAX_RIBBON_COVENANTS = 3;
 export function buildRibbonSummary(comp: MetaCompGuide, bannedCovenants: readonly string[]) {
   const strategist = comp.strategist.trim();
   const entries = strategiesFor(strategist);
-  const covenants = comp.covenants.map(raw => parseHeaderCovenant(raw, bannedCovenants))
+  const covenants = comp.covenants.map(raw => {
+    const cov = parseHeaderCovenant(raw, bannedCovenants);
+    // 主窗沿用原有高亮，顶栏单独区分核心与必须凑齐的盟约。
+    return { ...cov, isCore: cov.isCore || cov.qual.includes('核心'), isRequired: /刚需|必选/.test(cov.qual) };
+  })
     .sort((a, b) => (
       Number(b.isRequired) - Number(a.isRequired)
       || Number(b.isCore) - Number(a.isCore)
       || (Number(b.count) || 0) - (Number(a.count) || 0)
     ));
   return {
+    compTitle: comp.title,
     strategist: entries.length ? entries.map(s => s.name).join(' / ') : strategist,
     avatar: entries[0]?.image,
     covenants,

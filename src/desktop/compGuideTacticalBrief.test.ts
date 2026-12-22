@@ -74,9 +74,30 @@ test('HUD 折叠条允许只选策略家、只填盟约及空阵容，不臆造�
   const bonds = buildRibbonSummary({ ...empty, covenants: ['精准', '迅捷(核心)', '3炎（必选）'] }, []);
   assert.equal(bonds.avatar, undefined);
   assert.equal(bonds.strategist, '');
-  assert.deepEqual(bonds.covenants.map(c => [c.name, c.count, c.isRequired]), [
-    ['炎', '3', true], ['迅捷', '', true], ['精准', '', false],
+  assert.deepEqual(bonds.covenants.map(c => [c.name, c.count, c.isRequired, c.isCore]), [
+    ['炎', '3', true, true], ['迅捷', '', false, true], ['精准', '', false, false],
   ]);
+});
+
+test('HUD 顶栏按完整工坊推荐折叠，禁选不丢失刚需信息，宽度恢复时不预留 +N', () => {
+  const comp = workshopLineupToMetaCompGuide({
+    ...createDefaultWorkshopLineup(),
+    strategist: '大嘴莫布',
+    title: '大嘴莫布不屈骑士团-卡西米尔玛恩纳',
+    alliances: [
+      { name: '突袭', count: 3, required: false },
+      { name: '不屈', count: 4, required: true },
+      { name: '卡西米尔', count: 6, required: true },
+    ],
+  });
+  const summary = buildRibbonSummary(comp, ['不屈']);
+  assert.equal(summary.compTitle, comp.title);
+  assert.equal(summary.avatar, '/assets/strategies/11.png');
+  assert.deepEqual(summary.covenants.map(c => [c.name, c.isRequired, c.hit]), [
+    ['卡西米尔', true, false], ['不屈', true, true], ['突袭', false, false],
+  ]);
+  const widths = [56.5, 36.5, 34];
+  assert.deepEqual([131, 118.5, 119, 131].map(w => fittingRibbonCovenants(widths, w, 2, 22)), [3, 1, 2, 3]);
 });
 
 test('HUD 折叠条按优先级（刚需 > 核心 > 人数 > 原序）排序，且多刚需上限折成 +N', () => {

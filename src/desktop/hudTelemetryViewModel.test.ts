@@ -1910,6 +1910,16 @@ test('HUD 2.0: HudStripApp renders draggable ribbon, ON/OFF [左标], and stream
   assert.match(foldedHtml, /data-testid="hud-v2-comp-title"/);
   assert.match(foldedHtml, /data-testid="hud-v2-summary"/);
   assert.match(foldedHtml, /class="d-hud-v2-strategist"><img src="\/assets\/strategies\//);
+  const summary = foldedHtml.match(/<button [^>]*data-testid="hud-v2-summary"[^>]*>.*?<\/button>/s)?.[0];
+  assert.ok(summary);
+  assert.match(summary, /aria-expanded="false"/);
+  assert.match(summary, /class="d-hud-v2-more"/);
+  assert.doesNotMatch(summary, / title=|<small>/);
+  assert.doesNotMatch(foldedHtml, /d-hud-v2-summary-popover/);
+  const locked = renderToStaticMarkup(createElement(HudStripApp, {
+    previewState: { ...previewState, locked: true }, ribbonV2: true,
+  }));
+  assert.match(locked, /data-testid="hud-v2-summary"[^>]*disabled=""/);
   assert.doesNotMatch(foldedHtml, /本回合优先拿牌/);
   assert.match(foldedHtml, />左标开</);
   assert.match(foldedHtml, /阵容\/详情 ▾/);
@@ -3304,6 +3314,9 @@ test('HUD 收起时 R1 按所选归档阵容显示策略家和盟约，不从本
   assert.match(ribbon('aegir-clemencia-erosion'), /策略家：Pith（优等生）\n阿戈尔\n调和\n灵巧优先/);
   assert.match(ribbon('ursus-gravel-machine'), /策略家：森蚺 \(Eunectes\)\n3卡西米尔\n3乌萨斯/);
   assert.match(ribbon('fuzou-tier1-leithanien'), /策略家：复奏 \(二重奏\)\n3莱塔尼亚\n精准/);
+  const core = ribbon('sargon-pozy-pepe-swift');
+  assert.match(core, /class="d-hud-v2-covenant is-core" aria-hidden="false"><span>迅捷<\/span>/);
+  assert.doesNotMatch(core, /<small>核心<\/small>/);
 });
 
 test('HudStripApp v2 renders Plan-B guide font stepper and locked inner-scroll layout for global & round tabs', async () => {
