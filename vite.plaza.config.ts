@@ -151,7 +151,7 @@ function plazaPagesPlugin(): Plugin {
         fs.copyFileSync(iconSource, path.join(outDir, STRONGHOLD_MANIFEST.faviconFile));
       }
       const htmlCacheControl = 'Cache-Control: public, max-age=0, s-maxage=300, stale-while-revalidate=600';
-      const htmlRoutes = ['/', '/index.html', '/plaza', '/meta', '/workshop', '/wiki', '/board', '/companion', '/comp/*', '/docs', '/docs/*'];
+      const htmlRoutes = ['/', '/index.html', '/plaza', '/meta', '/workshop', '/wiki', '/board', '/companion', '/comp/*', '/docs.html', '/docs', '/docs/*'];
       fs.writeFileSync(
         path.join(outDir, '_headers'),
         `${htmlRoutes.map(route => `${route}\n  ${htmlCacheControl}`).join('\n')}\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n`,
@@ -223,7 +223,10 @@ export default defineConfig({
         deps.filter(dep => !dep.includes('data-opref-') && !dep.includes('data-encyclopedia-')),
     },
     rollupOptions: {
-      input: path.resolve(ROOT_DIR, 'plaza.html'),
+      input: {
+        plaza: path.resolve(ROOT_DIR, 'plaza.html'),
+        docs: path.resolve(ROOT_DIR, 'docs.html'),
+      },
       output: {
         manualChunks(id) {
           const norm = id.replace(/\\/g, '/');

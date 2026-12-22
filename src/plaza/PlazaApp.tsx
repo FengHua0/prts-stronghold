@@ -1729,7 +1729,7 @@ export function PlazaApp() {
       <PlazaVisualWorld isHome={route.view === 'home'} motionEnabled={motionEnabled} />
 
       {/* Top 2px Reading Progress Bar */}
-      <div ref={progressRef} className="wp-reading-progress" aria-hidden="true" />
+      {route.view !== 'docs' && <div ref={progressRef} className="wp-reading-progress" aria-hidden="true" />}
       {/* Route Transition 1px Sweep Rule */}
       <div ref={transitionRuleRef} className="wp-transition-rule" aria-hidden="true" />
 
@@ -3243,13 +3243,7 @@ export function PlazaApp() {
         {route.view === 'docs' && (
           <PlazaChunkBoundary label="使用手册">
             <Suspense fallback={<div className="wp-empty">正在加载使用手册…</div>}>
-              <PlazaDocsView
-                route={route}
-                desktop={isDesktopViewport}
-                navigate={navigate}
-                onOpenImage={handleOpenLightboxImage}
-                onCopy={async url => notify(await copyShareTextWithFallback(url) ? '已复制手册链接' : '复制失败，请复制地址栏链接')}
-              />
+              <PlazaDocsView route={route} navigate={navigate} />
             </Suspense>
           </PlazaChunkBoundary>
         )}

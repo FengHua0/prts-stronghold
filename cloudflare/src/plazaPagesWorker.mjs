@@ -1,9 +1,9 @@
 // 青逝痕 Tenkinoko 制作
 // Static SPA fallback worker for prts-stronghold-plaza:
 // Existing static assets in dist-plaza are served directly by Workers Static Assets at zero Worker cost.
-// Only unmatched paths reach this worker so missing hashed JS/CSS chunks return 404 no-store
-// instead of poisoning EdgeOne/browser caches with 200 text/html + immutable.
+// 两个 HTML 入口先按真实主机分流；普通资源仍由 Static Assets 优先处理。
 
+const DOC_HOSTS = new Set(['doc.prts325.top', 'origin-doc.prts325.top']);
 const HTML_CACHE_CONTROL = 'public, max-age=0, s-maxage=300, stale-while-revalidate=600';
 const STATIC_ASSET_EXT_RE = /\.(?:js|mjs|css|map|png|webp|jpe?g|gif|svg|ico|woff2?|ttf|eot|json|txt|xml|wasm)$/i;
 
@@ -32,7 +32,8 @@ export default {
       });
     }
 
-    const indexReq = new Request(new URL('/index.html', url.origin), {
+    const entry = DOC_HOSTS.has(url.hostname) ? '/docs.html' : '/index.html';
+    const indexReq = new Request(new URL(entry, url.origin), {
       method,
       headers: request.headers,
     });

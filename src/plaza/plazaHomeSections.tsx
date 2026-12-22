@@ -1,5 +1,5 @@
 // 青逝痕 Tenkinoko 制作
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Ban,
@@ -22,7 +22,7 @@ import {
   Users,
   Wrench,
 } from 'lucide-react';
-import { hypergeometricAtLeastOne, repeatedRollProb } from '../desktop/deckPoolMath';
+import { lazyWithRetry, PlazaChunkBoundary } from './lazyWithRetry';
 import type { SeasonCatalog } from '../data/seasonCatalog';
 import { HOME_CATALOG_SUMMARY, PACT_BOSS_COUNT } from '../data/seasonMeta';
 import { TRANSFER_ITEM_RECIPES } from '../data/strongholdData';
@@ -31,27 +31,8 @@ import { CovenantEmblemSvg } from '../components/StrongholdSvgIcons';
 import { EquipIcon } from '../desktop/EquipIcon';
 import { DownloadChannelGrid } from './ClientDownloadDialog';
 
-export interface DeckLabInput {
-  poolTotal: number;
-  targetRemaining: number;
-  shopSlots: number;
-  exactTierTotal: number;
-}
-
-export interface DeckLabOutput {
-  perRollProb: number;
-  fiveRollProb: number;
-  tripleDiscoverProb: number;
-  expectedRolls: number | null;
-}
-
-export function computeDeckLabOdds(input: DeckLabInput): DeckLabOutput {
-  const perRollProb = hypergeometricAtLeastOne(input.poolTotal, input.targetRemaining, input.shopSlots);
-  const fiveRollProb = repeatedRollProb(perRollProb, 5);
-  const tripleDiscoverProb = hypergeometricAtLeastOne(input.exactTierTotal, input.targetRemaining, 3);
-  const expectedRolls = perRollProb > 0 ? 1 / perRollProb : null;
-  return { perRollProb, fiveRollProb, tripleDiscoverProb, expectedRolls };
-}
+// 牌库计算会引入完整赛季图鉴，只在打开实时态势演示时加载。
+const DeckLabMetrics = lazyWithRetry(() => import('./DeckLabMetrics'));
 
 /* ==================== 1. SESSION BOOT OVERLAY (RE-EXPORT) ==================== */
 export { PlazaBootOverlay } from './PlazaBootOverlay';
@@ -193,16 +174,6 @@ export const LiveTelemetryHudPreview = memo(function LiveTelemetryHudPreview({ c
   const [targetRemaining, setTargetRemaining] = useState<number>(9);
 
   const preset = SHOP_TIER_PRESETS.find(p => p.id === presetId) ?? SHOP_TIER_PRESETS[0];
-  const odds = useMemo(
-    () => computeDeckLabOdds({
-      poolTotal: preset.poolTotal,
-      targetRemaining,
-      shopSlots: preset.shopSlots,
-      exactTierTotal: preset.exactTierTotal,
-    }),
-    [preset, targetRemaining],
-  );
-
   const maxMetric = 14;
 
   return (
@@ -314,24 +285,11 @@ export const LiveTelemetryHudPreview = memo(function LiveTelemetryHudPreview({ c
           </div>
         </div>
 
-        <div className="wp-decklab-metrics">
-          <div className="wp-decklab-metric is-accent">
-            <small>单刷命中率</small>
-            <strong>{(odds.perRollProb * 100).toFixed(1)}%</strong>
-          </div>
-          <div className="wp-decklab-metric">
-            <small>5连刷出率</small>
-            <strong>{(odds.fiveRollProb * 100).toFixed(1)}%</strong>
-          </div>
-          <div className="wp-decklab-metric">
-            <small>三连升阶三选一</small>
-            <strong>{(odds.tripleDiscoverProb * 100).toFixed(1)}%</strong>
-          </div>
-          <div className="wp-decklab-metric">
-            <small>期望刷新次数</small>
-            <strong>{odds.expectedRolls === null ? '—' : `${odds.expectedRolls.toFixed(1)} 次`}</strong>
-          </div>
-        </div>
+        <PlazaChunkBoundary label="牌库概率">
+          <Suspense fallback={<div className="wp-decklab-metrics" role="status">正在计算概率…</div>}>
+            <DeckLabMetrics {...preset} targetRemaining={targetRemaining} />
+          </Suspense>
+        </PlazaChunkBoundary>
       </div>
     </div>
   );

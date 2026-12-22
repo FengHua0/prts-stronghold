@@ -13,11 +13,32 @@ export interface Question extends Media {
   featured?: boolean;
 }
 
+export type PlatformKey = NonNullable<Article['start']>;
+
+export interface GuideStep {
+  title: string;
+  action: string;
+  expected: string;
+  issue: string;
+  target: Question['target'];
+  images?: Media['images'];
+}
+
+export interface PlatformGuide {
+  key: PlatformKey;
+  label: string;
+  checks: string[];
+  steps: GuideStep[];
+}
+
 export interface Section extends Media {
   id: string;
   title: string;
   text?: string;
   steps?: string[];
+  download?: true;
+  guideSteps?: GuideStep[];
+  platforms?: PlatformGuide[];
   entries?: [label: string, explanation: string][];
   note?: string;
   warning?: string;
@@ -28,6 +49,7 @@ export interface Section extends Media {
 export interface Article {
   slug: string;
   title: string;
+  short?: string;
   scope: string;
   intro: string;
   aliases: string[];

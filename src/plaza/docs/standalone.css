@@ -1,0 +1,26 @@
+html[data-doc-theme] {
+  --wp-boot-bg: #f5f6f3;
+  --wp-boot-fg: #16181d;
+  --wp-boot-accent: #0e7490;
+  --wp-surface: #fbfcf9;
+  --wp-border: #d7deda;
+  --wp-yellow: #d97706;
+  --wpt-accent: var(--wp-boot-accent);
+  --wpt-text-sec: #536268;
+  --wpt-text: var(--wp-boot-fg);
+  color-scheme: light;
+  color: var(--wpt-text);
+  background: var(--wp-boot-bg);
+  font-family: MiSans, "Segoe UI", system-ui, sans-serif;
+}
+html[data-doc-theme="dark"] {
+  --wp-boot-bg: #13161b;
+  --wp-boot-fg: #e5e9ed;
+  --wp-boot-accent: #22d3ee;
+  --wp-surface: #1b2026;
+  --wp-border: #363e49;
+  --wp-yellow: #fbb457;
+  --wpt-text-sec: #a9b6c0;
+  color-scheme: dark;
+}
+body { margin: 0; }

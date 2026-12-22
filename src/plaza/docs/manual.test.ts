@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
+import { parseSync } from 'vite';
 import { parsePlazaRoute } from '../plazaRoute';
-import type { Media } from './content/schema';
-import { articles, buildIndex, bySlug, docPath, searchDocs } from './manual';
+import type { GuideStep, Media, Section } from './content/schema';
+import { articles, buildIndex, bySlug, docPath, searchDocs, siteHref, startPath } from './manual';
 
 const parse = (path: string) => parsePlazaRoute(new URL(path, 'https://example.org'));
 const ids = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -12,6 +13,15 @@ test('首页、文章、问答和私密入口使用同一套导航解析', () =>
   assert.deepEqual(parse('/docs/'), { view: 'docs', slug: '', anchor: '' });
   assert.deepEqual(parse('/docs/trouble?_r=1#shop'), { view: 'docs', slug: 'trouble', anchor: 'shop' });
   assert.deepEqual(parse('/docs/no-frame/#status'), { view: 'docs', slug: 'no-frame', anchor: 'status' });
+  const android = docPath(bySlug.get('choose')!, 'first', 'android');
+  assert.equal(android, '/docs/choose?platform=android#first');
+  assert.deepEqual(parse(android), { view: 'docs', slug: 'choose', anchor: 'first', platform: 'android' });
+  assert.deepEqual(parse('/docs/choose?platform=invalid#first'), { view: 'docs', slug: 'choose', anchor: 'first' });
+  for (const path of ['/board?private=1', '/plaza', '/wiki?tab=bosses', '/workshop', '/']) {
+    assert.equal(siteHref(path, true), `https://plaza.prts325.top${path}`);
+    assert.equal(siteHref(path, false), path);
+  }
+  for (const path of ['/docs', android, 'https://example.org/']) assert.equal(siteHref(path, true), path);
   assert.equal(parse('/docs/a/b').view, 'home');
   assert.deepEqual(parse('/board?private=1'), { view: 'board', privateEntry: true });
   assert.deepEqual(parse('/board'), { view: 'board', privateEntry: false });
@@ -21,9 +31,11 @@ test('首页、文章、问答和私密入口使用同一套导航解析', () =>
 
 function checkMedia(item: Media) {
   for (const image of item.images ?? []) {
-    assert.match(image.src, /^\/assets\/docs\/(?:[\w-]+\/)*[\w-]+\.webp$/);
-    assert.ok(image.caption.trim() && image.width > 0 && image.height > 0);
+    assert.match(image.src, /^\/assets\/docs\/[a-z0-9-]+\/[\w-]+\.webp$/);
+    assert.ok(image.caption.trim(), image.src);
+    for (const size of [image.width, image.height]) assert.ok(Number.isInteger(size) && size > 0, image.src);
     assert.ok(existsSync(`public${image.src}`), image.src);
+    assert.ok(existsSync(`dist-plaza${image.src}`), image.src);
   }
   for (const video of item.videos ?? []) {
     assert.match(video.url, /^https:\/\/www\.bilibili\.com\/video\/(?:BV[\da-zA-Z]+|av\d+)\/?(?:\?p=[1-9]\d*)?$/);
@@ -31,14 +43,41 @@ function checkMedia(item: Media) {
   }
 }
 
+function checkSteps(section: Section, refs: string[]) {
+  const { platforms, steps, guideSteps, download } = section;
+  assert.ok([steps, guideSteps, platforms].filter(Boolean).length <= 1, section.id);
+  if (download !== undefined) assert.equal(download, true);
+  const check = (items: GuideStep[]) => {
+    assert.ok(items.length, section.id);
+    for (const step of items) {
+      for (const value of [step.title, step.action, step.expected, step.issue]) assert.ok(value.trim(), section.id);
+      refs.push(step.target);
+      checkMedia(step);
+    }
+  };
+  if (guideSteps) check(guideSteps);
+  if (!platforms) return;
+  assert.ok(platforms.length);
+  assert.equal(new Set(platforms.map(p => p.key)).size, platforms.length, section.id);
+  for (const p of platforms) {
+    assert.ok(['windows', 'android', 'lite', 'web'].includes(p.key));
+    assert.ok(p.label.trim() && p.checks.every(text => text.trim()));
+    check(p.steps);
+  }
+}
+
 test('文章和单问标识唯一，目录、关联文章、步骤与锚点均可达', () => {
   const paths = new Set<string>();
-  const refs = ['/docs/choose#compare', '/docs/trouble', '/docs/support', '/docs/no-frame#status', '/docs/trouble#shop'];
+  const refs = ['/docs/choose#compare', '/docs/trouble', '/docs/support', '/docs/no-frame#status', '/docs/trouble#shop',
+    '/docs/no-frame#check', '/docs/no-report', '/docs/offset', '/docs/overlay', '/docs/permissions#vpn',
+    '/docs/companion#network', '/docs/update#android', '/docs/guide#ban', '/docs/privacy'];
   assert.equal(bySlug.size, articles.length);
   assert.ok(articles.length >= 20);
   let count = 0;
   for (const article of articles) {
     assert.match(article.slug, ids);
+    if (article.short !== undefined) assert.ok(article.short.trim());
+    if (article.start) refs.push(startPath(article));
     assert.ok(article.sections.length);
     paths.add(docPath(article));
     refs.push(...article.related.map(slug => `/docs/${slug}`));
@@ -50,6 +89,7 @@ test('文章和单问标识唯一，目录、关联文章、步骤与锚点均�
         paths.add(href);
         checkMedia(item);
       }
+      checkSteps(section, refs);
       for (const [, href] of section.links ?? []) {
         if (href.startsWith('https://')) continue;
         if (href.startsWith('/docs/')) refs.push(href);
@@ -66,7 +106,17 @@ test('文章和单问标识唯一，目录、关联文章、步骤与锚点均�
     }
   }
   assert.ok(count >= 20);
-  for (const href of refs) assert.ok(paths.has(href), `失效链接：${href}`);
+  for (const href of refs) {
+    const url = new URL(href, 'https://example.org');
+    assert.ok(paths.has(url.pathname + url.hash), `失效链接：${href}`);
+    if (url.search) {
+      const route = parse(href);
+      assert.ok(route.view === 'docs' && route.platform, href);
+      const sections = bySlug.get(route.slug)!.sections;
+      assert.ok(sections.some(s => (!route.anchor || route.anchor === s.id)
+        && s.platforms?.some(p => p.key === route.platform)), href);
+    }
+  }
 });
 
 test('问题俗称、原文状态、正文均命中实际目标，未匹配返回空列表', () => {
@@ -91,15 +141,73 @@ test('后续图片说明和 B 站分 P 说明均可检索到小节', () => {
   }
 });
 
-test('构建后的首页不预载手册或大词典，正文只在手册分包内，禁止本地 MP4', () => {
+test('分平台自检、步骤和所有层级的图注命中对应锚点，问答精确别名优先', () => {
+  const image = (caption: string) => ({ src: '/assets/docs/choose/example.webp' as const, width: 900, height: 600, caption });
+  const step: GuideStep = {
+    title: '授权终端', action: '打开权限列表', expected: '显示绿色勾选', issue: '无法启用本机采集',
+    target: '/docs/permissions#vpn', images: [image('权限示意图')],
+  };
+  const first: Section = { id: 'first', title: '第一局', download: true, platforms: [
+    { key: 'android', label: '安卓手机', checks: ['没有其他加速器'], steps: [step] },
+  ] };
+  const question = bySlug.get('trouble')!.sections[0].questions![0];
+  const index = buildIndex([{ ...bySlug.get('choose')!, title: question.aliases[0], sections: [
+    first, { id: 'start', title: '起步', guideSteps: [{ ...step, images: [image('通用步骤配图')] }] },
+    { id: 'qa', title: '问题', questions: [{ ...question, images: [image('单问配图')] }] },
+  ] }]);
+  for (const term of ['安卓手机', '没有其他加速器', '授权终端', step.action, step.expected, step.issue, '权限示意图']) {
+    assert.equal(searchDocs(term, index)[0].href, '/docs/choose?platform=android#first', term);
+  }
+  assert.equal(searchDocs('通用步骤配图', index)[0].href, '/docs/choose#start');
+  for (const term of ['单问配图', question.aliases[0]]) {
+    assert.equal(searchDocs(term, index)[0].href, `/docs/choose#${question.id}`);
+  }
+  assert.throws(() => checkSteps({ ...first, steps: ['重复'] }, []));
+  assert.throws(() => checkSteps({ ...first, platforms: [...first.platforms!, ...first.platforms!] }, []));
+  assert.throws(() => checkSteps(first, []), /example\.webp/);
+});
+
+test('两入口沿产物依赖图只共享一份手册，广场首页不预载手册，独立页不加载广场业务', () => {
   const root = 'dist-plaza';
-  const html = readFileSync(`${root}/index.html`, 'utf8');
   const assets = readdirSync(`${root}/assets`);
-  const docs = assets.filter(name => /^PlazaDocsView-.*\.js$/.test(name));
-  assert.equal(docs.length, 1, '先运行 npm run build:plaza');
-  assert.doesNotMatch(html, /(?:PlazaDocsView|data-encyclopedia|data-opref)-/);
-  const chunks = assets.filter(name => name.endsWith('.js'));
-  const body = articles.find(article => article.slug === 'no-frame')!.intro;
-  assert.deepEqual(chunks.filter(name => readFileSync(`${root}/assets/${name}`, 'utf8').includes(body)), docs);
+  const chunks = new Map(assets.filter(name => name.endsWith('.js'))
+    .map(name => [name, readFileSync(`${root}/assets/${name}`, 'utf8')]));
+  function dependencies(entry: string, startup: string[] = []) {
+    const html = readFileSync(`${root}/${entry}`, 'utf8');
+    assert.match(html, /__prtsEntryFail/);
+    const seen = new Set<string>();
+    function visit(name: string) {
+      if (seen.has(name)) return;
+      seen.add(name);
+      const source = chunks.get(name)!;
+      assert.ok(source, name);
+      const { module, errors } = parseSync(name, source);
+      assert.deepEqual(errors, []);
+      for (const { moduleRequest } of [...module.staticImports, ...module.staticExports.flatMap(e => e.entries)]) {
+        if (moduleRequest) visit(moduleRequest.value.replace(/^\.\/|^\/assets\//, ''));
+      }
+    }
+    for (const [, name] of html.matchAll(/(?:src|href)="\/assets\/([^"]+\.js)"/g)) visit(name);
+    for (const name of startup) visit(name);
+    assert.ok(seen.size);
+    assert.doesNotMatch([...seen].join(' '), /data-(?:opref|encyclopedia)-/);
+    return seen;
+  }
+  // 广场入口在启动时还会动态加载 PlazaApp，不能只检查 HTML 里的 modulepreload。
+  const plaza = [...chunks.keys()].filter(name => name.startsWith('PlazaApp-'));
+  assert.equal(plaza.length, 1);
+  const home = dependencies('index.html', plaza);
+  const docs = dependencies('docs.html');
+  assert.doesNotMatch([...docs].join(' '), /PlazaApp|plaza-|PlazaAuth|WebComp|WebLineup|PactEncyclopedia|ClientDownloadDialog|data-comps|guidePresentation/);
+  for (const article of articles) {
+    const matches = [...chunks].filter(([, text]) => text.includes(article.intro));
+    assert.equal(matches.length, 1, article.slug);
+    const [[name]] = matches;
+    assert.ok(docs.has(name) && !home.has(name), name);
+  }
+  const headers = readFileSync(`${root}/_headers`, 'utf8');
+  for (const path of ['/', '/index.html', '/docs.html', '/docs', '/docs/*']) {
+    assert.ok(headers.includes(`${path}\n  Cache-Control: public, max-age=0, s-maxage=300, stale-while-revalidate=600`));
+  }
   assert.ok(!readdirSync(root, { recursive: true, encoding: 'utf8' }).some(file => /\.mp4$/i.test(file)));
 });

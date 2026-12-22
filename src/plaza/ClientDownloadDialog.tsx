@@ -14,15 +14,11 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
-import { PRODUCT_BRAND } from '../brand/productBrand';
+import { GITHUB_RELEASE_URL, MIRROR_DOWNLOAD_URL, OFFICIAL_QQ_GROUP, QUARK_DOWNLOAD_URL } from './downloadChannels';
 import { DesktopDialog } from '../desktop/DesktopDialog';
 import { copyTextWithFallback } from '../shared/clipboard';
 
-export const QUARK_DOWNLOAD_URL = 'https://pan.quark.cn/s/ef6c74639c03';
-export const GITHUB_RELEASE_URL = 'https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest';
-export const OFFICIAL_QQ_GROUP = '1042680905';
-const DEFAULT_MIRRORCHYAN_PLAZA_URL =
-  'https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_plaza';
+export { GITHUB_RELEASE_URL, OFFICIAL_QQ_GROUP, QUARK_DOWNLOAD_URL };
 
 export function DownloadChannelGrid({
   variant,
@@ -41,7 +37,7 @@ export function DownloadChannelGrid({
     if (qqTimerRef.current !== null) window.clearTimeout(qqTimerRef.current);
   }, []);
 
-  const mirrorUrl = PRODUCT_BRAND.mirrorchyanPlaza?.url || DEFAULT_MIRRORCHYAN_PLAZA_URL;
+  const mirrorUrl = MIRROR_DOWNLOAD_URL;
 
   const handleCopyUrl = async () => {
     const ok = await copyTextWithFallback(QUARK_DOWNLOAD_URL);

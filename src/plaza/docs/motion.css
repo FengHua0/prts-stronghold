@@ -1,0 +1,56 @@
+.wp-manual {
+  --doc-dur-fast: 140ms;
+  --doc-dur-base: 220ms;
+  --doc-dur-slow: 300ms;
+  --doc-ease-standard: cubic-bezier(0.32, 0.72, 0, 1);
+  --doc-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --doc-ease-spring: cubic-bezier(0.34, 1.35, 0.64, 1);
+}
+.wp-view-stage:has(> .wp-manual) { animation: none; }
+.md-cards a::after {
+  content: ""; position: absolute; right: 4px; top: 4px; width: 8px; height: 8px;
+  border-top: 1px solid var(--md-accent); border-right: 1px solid var(--md-accent); opacity: 0;
+}
+.md-cards a:hover { border-color: var(--md-accent); }
+.md-cards a:hover::after { opacity: 1; }
+@keyframes md-rise { from { opacity: .62; transform: translateY(4px); } }
+@keyframes md-mark { from { transform: scale(.55); opacity: 0; } }
+@keyframes md-arrive {
+  0%, 100% { border-left-color: var(--wp-border); }
+  35% { border-left-color: var(--md-accent); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="off"]) .wp-manual {
+    & .md-progress { transition: transform 90ms linear; }
+    & .md-rail, & .md-switch i { transition: transform var(--doc-dur-base) var(--doc-ease-standard); }
+    & .md-guide { animation: md-rise 150ms var(--doc-ease-enter); }
+    & .md-arrival > .md-caption { animation: md-arrive 900ms var(--doc-ease-standard); }
+    & .md-guide input:checked + svg, & .md-copy [role="status"] { animation: md-mark 160ms var(--doc-ease-spring); }
+    & .md-enter .md-cards a { animation: md-rise 120ms var(--doc-ease-enter) backwards; }
+    & .md-cards a {
+      transition: transform var(--doc-dur-fast) var(--doc-ease-standard), border-color var(--doc-dur-fast);
+    }
+    & .md-cards a::after { transition: opacity var(--doc-dur-fast); }
+    & .md-cards svg:last-child { transition: transform var(--doc-dur-fast) var(--doc-ease-standard); }
+    & .md-mascot img { transition: transform var(--doc-dur-slow) var(--doc-ease-enter); }
+    @media (hover: hover) {
+      & .md-cards a:hover { transform: translateY(-1.5px); }
+      & .md-cards a:hover svg:last-child { transform: translateX(3px); }
+      & .md-mascot img:hover { transform: translateY(-3px) rotate(-4deg); }
+    }
+    & .md-cards a:active { transform: scale(.985); }
+    & .md-dialog {
+      --duration: 180ms;
+      --start: scale(.97);
+      opacity: 0;
+      transform: var(--start);
+      transition: transform var(--duration) var(--doc-ease-enter), opacity var(--duration),
+        overlay var(--duration) allow-discrete, display var(--duration) allow-discrete;
+    }
+    & .md-drawer { --duration: var(--doc-dur-base); --start: translateX(-100%); }
+    & .md-dialog[open] { opacity: 1; transform: none; }
+    @starting-style {
+      & .md-dialog[open] { opacity: 0; transform: var(--start); }
+    }
+  }
+}

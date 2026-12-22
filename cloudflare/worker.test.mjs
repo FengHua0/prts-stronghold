@@ -3128,6 +3128,52 @@ test('meta summary defaults to 30d and supports all-time aggregation across old 
   assert.equal(allBody.strategies[0].sampleCount, 3);
 });
 
+test('plaza routes only the HTML entry paths through the Worker before static assets', () => {
+  const config = fs.readFileSync(new URL('./wrangler.plaza.toml', import.meta.url), 'utf8');
+  for (const domain of ['origin-doc', 'origin-plaza']) {
+    assert.ok(config.includes(`{ pattern = "${domain}.prts325.top", custom_domain = true }`));
+  }
+  assert.match(config, /^html_handling = "none"$/m);
+  assert.match(config, /^not_found_handling = "none"$/m);
+  assert.deepEqual(JSON.parse(config.match(/^run_worker_first = (.+)$/m)[1]),
+    ['/', '/index.html', '/docs', '/docs/', '/docs.html', '/docs/*']);
+});
+
+test('plaza and manual select the HTML shell by exact request host, including direct and recovery URLs', async () => {
+  const env = {
+    ASSETS: {
+      async fetch(req) {
+        return new Response(new URL(req.url).pathname, {
+          headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Method': req.method },
+        });
+      },
+    },
+  };
+  for (const [host, expected] of [
+    ['doc.prts325.top', '/docs.html'], ['origin-doc.prts325.top', '/docs.html'],
+    ['plaza.prts325.top', '/index.html'], ['origin-plaza.prts325.top', '/index.html'],
+    ['doc.prts325.top.example.org', '/index.html'], ['other-doc.prts325.top', '/index.html'],
+  ]) {
+    for (const route of ['/', '/index.html', '/docs', '/docs/', '/docs.html', '/docs/trouble#shop',
+      '/docs/choose?platform=android#first', '/docs/no-frame/', '/docs?_r=1', '/?_r=2']) {
+      const url = `https://${host}${route}`;
+      for (const method of ['GET', 'HEAD']) {
+        const req = new Request(url, { method, headers: { 'X-Forwarded-Host': 'doc.prts325.top' } });
+        const res = await plazaPagesWorker.fetch(req, env);
+        assert.equal(res.status, 200, url);
+        assert.equal(res.headers.get('X-Method'), method);
+        assert.equal(res.headers.get('Cache-Control'), route.includes('_r=') ? 'private, no-store'
+          : 'public, max-age=0, s-maxage=300, stale-while-revalidate=600');
+        assert.equal(await res.text(), method === 'HEAD' ? '' : expected, url);
+      }
+    }
+    const post = await plazaPagesWorker.fetch(new Request(`https://${host}/docs`, { method: 'POST' }), env);
+    assert.equal(post.status, 405);
+    assert.equal(post.headers.get('Allow'), 'GET, HEAD');
+    assert.equal(post.headers.get('Cache-Control'), 'no-store');
+  }
+});
+
 test('plazaPagesWorker returns 404 no-store for missing static assets and serves SPA HTML with proper cache headers', async () => {
   const fetchedUrls = [];
   const env = {
@@ -3147,6 +3193,9 @@ test('plazaPagesWorker returns 404 no-store for missing static assets and serves
     'https://origin-plaza.prts325.top/assets/plaza-oldhash.css',
     'https://origin-plaza.prts325.top/assets/avatars/missing.webp',
     'https://origin-plaza.prts325.top/assets/docs/missing.webp',
+    'https://origin-doc.prts325.top/assets/docs/missing.webp',
+    'https://doc.prts325.top/docs/missing.css',
+    'https://doc.prts325.top/assets/docs-missing.js?_r=1',
     'https://origin-plaza.prts325.top/robots.txt',
   ]) {
     const res = await plazaPagesWorker.fetch(new Request(missingAsset), env);
