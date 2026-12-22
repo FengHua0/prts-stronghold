@@ -92,24 +92,23 @@ npm run build
 
 ## 4. 当前状态快照（七线分区看板 · 滚动覆写）
 
-- **最后更新**：2026-12-22（主线最新提交 **`edb2464`**，已打标发布 **`v3.25.0`** 正式版；描框底层基线仍锁 `dc747eb`、`check:overlay` 19 核心差异 0 / 仅 1 关联复核 `OverlayService.java` 顶栏 UI 与简卡；全量 `npm test` 与网页广场构建均绿）。
-- **现网已正式上线（`v3.25.0` 全四端 + 云端 + 网页广场 + 独立文档站）**：
-  - **`v3.25.0` 全四端正式版（2026-12-22 已上线）**：GitHub Release `v3.25.0`（`Latest`，基于 `edb2464`，8/8 附件完整，含 Android 换签卸载重装须知与 SHA-256 校验表）；Mirror酱 `mirrorchyan_release.yml`（Run `51049469491`）**4/4 槽位全部同步绿灯**；云端 `api.prts325.top/v1/manifest.json` 4 通道与阿里云杭州 OSS 静态清单已无损升级 `native = 3.25.0`（国内 EdgeOne 20/20 + OSS 4/4 验通；既有 `3.2.5-p4`/`3.2.5-p5` 及安卓 `3.3.2-p1` 热更条目逐字节保留，`3.25.0` `ui = null`）；仓库 [README.md](../README.md) 与 `.github/readme/`（`hero.jpg`、`button-release.png`、`button-docs.png`）已同步 `v3.25.0`；GitHub Issue `#2`（网易 UU 回环采集）已结单关闭；**外部待办：夸克网盘需用户手动上传 `release/v3.25.0/` 4 个主包**。
-  - **网页广场 & 独立文档站（`prts-stronghold-plaza` `6a8385fb-436d-4606-b64d-cd3cf13f30da`）**：`https://plaza.prts325.top/`（含 `v3.25.0` 正式版公告 `v3250-formal-release-v1`、下载须知与 `/docs` 内嵌手册）与 **`https://doc.prts325.top/`**（独立轻量暖纸/柔和深色/跟随系统三态 + 7 处阅读动效 + 20 篇新手向指南 + 34 条问答 / 190 口语别名 + 16 张程序模拟标注图 WebP）双域零串壳验通。
-  - **云端 API & D1**：`prts-stronghold-api`（`86d380a6`）+ D1 `0008`/`0009` 已上线验通。
-- **已合入 `v3.25.0` 的核心包与增量基线（位于本机 `release/v3.25.0/`，供后续首轮 `3.25.0-p1` 增量热更 `--delta-base` 使用）**：
-  - Win64 Full `144.0 MB`（`6472ca7`，SHA-256 `e9d6cc4a...`，R4 DLL `e2a3d2db...`，`base-stronghold-win.zip` `f86f42c8...` / `builtinBuildId=2f893272c9071f28`）/ Win64 Lite `126.4 MB`（`6de7dd5`，`ce9e1420...`，R4 DLL `70927d5d...`）；
-  - Android Full `PRTS-Stronghold-Full-3.25.0-Android.apk` `vc=39`（`60047c5`，`2d985c4a...`，证书 `d891d4a70c2b...`，`base-stronghold-android.zip` `5a72b502...` / `builtinBuildId=3e914a6a96bf51bc`）/ Android Lite `vc=18`（`6de7dd5`，`74a47289...`，证书 `f91a34e9e448...`）；
-  - 4 份实包 `delta-bases/` 均 100% 字节往返验通（`110 / 51 / 46 / 35` 项，Android 另过 Java `restoreDelta` 50/50）。
+- **最后更新**：2026-12-22（主线最新提交 **`01419bc`**，已正式发布 **Windows `v3.25.1` 定向修复版**，Android 保持 **`v3.25.0`**；描框底层基线仍锁 `dc747eb`、`check:overlay` 19 核心差异 0 / 仅 1 关联复核 `OverlayService.java`；全量 `npm test` 含真实 Electron 45.3.1 302 回归与三端构建均绿）。
+- **现网已正式上线（Windows `v3.25.1` / Android `v3.25.0` + 双源热更止血 + 网页广场 & 独立文档站）**：
+  - **Windows `v3.25.1` 定向修复（2026-12-22 已上线）**：根治 Electron 45.3.1 `net.fetch` 手动 302 取消导致 Mirror酱 重复扣次（改走单次 `net.request` + `mirrorChyanSafeRedirect: true` 能力标记，`7217743`）；GitHub Release **`v3.25.1`**（`Latest`，基于 `01419bc`，仅 Win64 4 附件，正文置顶 Android `v3.25.0` 直链）；Mirror酱 `mirrorchyan_release.yml`（Run `51072573618`）Win 2/2 绿灯，公网 API 实测 Win = `v3.25.1`、Android = `v3.25.0`（零污染）；云端 & 杭州 OSS Win 清单已升 `native = 3.25.1`（`3.25.1→ui:null`、`3.25.0→3.25.0-p4` 含实包增量覆盖昨日 `p1~p3` 测试机、`3.2.5→3.2.5-p5` 老壳隔离 worktree 止血），国内 EdgeOne 6/6 无参命中 `HIT`；仓库 [README.md](../README.md) 与 `.github/readme/` 已同步；**外部待办：夸克网盘需用户手动上传 Windows `release/v3.25.1/` 2 个主包（及确认 `release/v3.25.0/` 2 个 Android APK 已同步）**。
+  - **Android `v3.25.0` 正式版（零变动）**：GitHub Release `v3.25.0`、Mirror酱 Android 双槽位与云端/OSS `stronghold/android` & `telemetry/android` 均保持 `native = 3.25.0`（`3.25.0→ui:null`、`3.2.5→3.2.5-p5`、`3.3.2→3.3.2-p1`），GH `#2` 与 `tk-7d60f01b3ee3` 已结单。
+  - **网页广场 & 独立文档站（`prts-stronghold-plaza` `32140c92-501f-465a-bcd6-ab7efd2ec16f`）**：`https://plaza.prts325.top/`（含 Windows `v3.25.1` / Android `v3.25.0` 下载分流与公告）与 **`https://doc.prts325.top/`**（20 篇指南 + 34 条问答 + 16 张模拟图 + 7 处阅读动效）双域零串壳验通；云端 API `prts-stronghold-api`（`86d380a6`）+ D1 `0008`/`0009` 稳定在线。
+- **本地正式包与首轮增量基线（供后续 `ui` 热更 `--delta-base` 使用）**：
+  - **Windows `release/v3.25.1/`**：Full `144,030,962 B`（`b748f442...`，R4 DLL `e2a3d2db...`，`base-stronghold-win.zip` `110` 项 / `builtinBuildId=2242fbf8513b4460`）/ Lite `126,426,064 B`（`6f6a947a...`，R4 DLL `e2a3d2db...`，`base-telemetry-win.zip` `51` 项 / `builtinBuildId=691b63f4bbdadbeb`）。
+  - **Android `release/v3.25.0/`**：Full `vc=39`（`2d985c4a...`，证书 `d891d4a70c2b...`，`base-stronghold-android.zip` `46` 项 / `3e914a6a96bf51bc`）/ Lite `vc=18`（`74a47289...`，证书 `f91a34e9e448...`，`base-telemetry-android.zip` `35` 项）。
 - **全线实时态（01~10，模型分工：`01`/`07` 留 `Neon`，`02~06/08~10` 统一 `Astra`）**：
-  - **① `01｜总控 & 四端客户端`**：`v3.25.0` 全四端已正式发布并同步 README / 广场 / Mirror酱 / 云端清单；待收集线上真机反馈，回合资金继续暂缓（见 [B13-9](WORK_PLAN.md#b13-332-r4)）。
-  - **② `02｜网页广场 & 云端服务`**：独立文档站 `doc.prts325.top`、双壳分流、阅读动效与 `v3.25.0` 公告全部上线（`6a8385fb`），当前空闲待命。
-  - **③ `03｜阵容采编 & 图鉴运营`**：北京四源（含 B 站 9 位白名单 UP 主 + WBI 热评防毒）运行中，现网 D1 为 **76 套严选官方 + 15 套社区 = 91 套**。
-  - **④ `04｜用户工单 & 社区反馈`**：现网公开版已切换 **`v3.25.0`**（旧 `v3.2.5` 安卓升级须先导出留存再卸载重装），GH `#2` 与 `tk-7d60f01b3ee3` 均已结单；日常排障可直接引用 `https://doc.prts325.top/` 直链。
-  - **⑤ `05｜发布总闸 & 集中推送`（待推池已清零 · 锁闸待命）**：现网正式底壳已切至 **`v3.25.0`**（保留 `3.2.5-p4`/`3.2.5-p5` 与安卓 `3.3.2-p1` 热更槽无损）；后续 `3.25.0` UI 热更首次增量基线取 `release/v3.25.0/delta-bases/`。
-  - **⑥ `06｜需求预演 & 产品想法`**：独立文档站方案已上线，当前空闲待命。
-  - **⑦ `07｜宣发视频 & 物料制作`**：保留 `Neon (high)` 视听导演；V00 竖屏总宣发终版已封版归档（`release/v3.25.0-promo/v00/`），横屏 `16:9` 第一批 P1–P3 制作中。
-  - **⑧ `08｜赞助鸣谢直推` / ⑨ `09｜接入 Mirror酱`**：Mirror酱 `v3.25.0` 四槽位同步绿灯，空闲待命。
-  - **⑩ `10｜使用手册维护和新增`**：20 篇重写 + 34 条问答（190 口语别名）+ 16 张模拟图已上线 `doc.prts325.top` 与 `/docs`；后续随 `07` P1–P9 成片发布持续挂接 B 站分 P 视频卡片与新工单 Q&A。
+  - **① `01｜总控 & 四端客户端`**：Windows `v3.25.1` 定向修复与旧壳热更止血全链路收口；待收集实机与覆盖安装反馈，回合资金继续暂缓（[B13-9](WORK_PLAN.md#b13-332-r4)）。
+  - **② `02｜网页广场 & 云端服务`**：广场与 `doc.prts325.top` 已同步 `v3.25.1 / v3.25.0` 上线（`32140c92`），空闲待命。
+  - **③ `03｜阵容采编 & 图鉴运营`**：北京四源运行中，现网 D1 为 **76 套严选官方 + 15 套社区 = 91 套**。
+  - **④ `04｜用户工单 & 社区反馈`**：现网基线已同步为 **Windows `v3.25.1` / Android `v3.25.0`**（旧 Win 壳已推 `3.25.0-p4` / `3.2.5-p5` 止血防 Mirror酱 重复扣次）；日常排障可直引 `https://doc.prts325.top/`。
+  - **⑤ `05｜发布总闸 & 集中推送`（待推池已清零 · 锁闸待命）**：现网 Windows `v3.25.1`（`delta-bases` 取 `release/v3.25.1/`）、Android `v3.25.0`（`delta-bases` 取 `release/v3.25.0/`）；保留 `3.2.5-p5`、`3.25.0-p4` 与安卓 `3.3.2-p1` 槽位无损。
+  - **⑥ `06｜需求预演 & 产品想法`**：独立文档站已上线，空闲待命。
+  - **⑦ `07｜宣发视频 & 物料制作`**：保留 `Neon (high)` 视听导演；V00 终版已封版（`release/v3.25.0-promo/v00/`），横屏 `16:9` 第一批 P1–P3 制作中。
+  - **⑧ `08｜赞助鸣谢直推` / ⑨ `09｜接入 Mirror酱`**：Mirror酱 Win `v3.25.1` + Android `v3.25.0` 四槽位正常，空闲待命。
+  - **⑩ `10｜使用手册维护和新增`**：20 篇 + 34 问 + 16 图已上线，待 `07` P1–P9 成片后挂接 B 站分 P 视频卡片。
 - **运维与发版硬提醒**：
-  - 腾讯云旧 CDN `tenkinoko.fun` 与旧 COS 桶已清空销毁，账户已充 20 元余额；EdgeOne 50GB 包已耗尽走后付费，`2027-01-03` 到期（自动续费关）、`2027-01-30` 转国内办 ICP 备案；**请确认已把 `release/v3.25.0/` 4 个主安装包手动上传至夸克网盘**；`self-retrospective` 下次瘦身 `iteration_count = 12`。
+  - 腾讯云旧 CDN `tenkinoko.fun` 与旧 COS 桶已清空销毁；EdgeOne 50GB 包已耗尽走后付费，`2027-01-03` 到期（自动续费关）、`2027-01-30` 转国内办 ICP 备案；**外部待办：手动上传 Windows `release/v3.25.1/` 2 个主包（及确认 Android `v3.25.0` 2 个 APK）至夸克网盘**；`self-retrospective` 下次瘦身 `iteration_count = 12`。

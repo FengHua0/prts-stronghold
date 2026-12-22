@@ -173,6 +173,7 @@
 - 首次增量用实际内置文件相对路径。APK 的四份业务词表在 `assets/` 根层，网页构建目录里在 `catalog/`。直接拿网页目录做首次增量基线会误判可复用，复原失败后又下载整个界面包。用 APK 实际同路径文件或已验的基线 ZIP，桌面用 ASAR 中的 `dist/`。每次都保留可独立安装的完整界面包，七类默认排除资源从底壳起累计补齐。
 - 每次正式升级都从真实对外下载包核对应用 ID、版本码、签名证书与轮换记录。同版本的公司包、公开包可能异签。不得仅凭历史文档、本地同名文件或签名配置判断覆盖安装。安卓应用签名与热更签名是两套独立信任关系。
 - `android/src/com/prts/stronghold/mobile/` 严禁显式编写同包 `import com.prts.stronghold.mobile.*`（`scripts/build-android.ps1` 构建 Lite 时仅改写首行 `package` 声明，显式同包 `import` 会直接导致 Lite 编译失败，`69e41b0`）。
+- **测试期发过 `pN` 的同大版本号严禁回绕到 `p1`**：同一 `nativeVersion` 在测试阶段发过 `<ver>-pN` 后，正式发版后的首枚热更补丁号必须从 `<ver>-p(N+1)` 起步并配全新 URL 路径（同时防 `immutable` 旧路径缓存冲突），否则已安装测试补丁的机器会因 `p1 < pN` 判为最新而吃不到止血热更（`3.25.0` 曾因测试发过 `p3` 后回绕 `p1` 导致测试机漏接，后抬至 `3.25.0-p4` 补齐）。
 
 ### 5.6 Mirror酱 票据 GET 可能已计次，不能按普通热更资源重试
 - Electron 45.3.1 的 `net.fetch` 在手动 302 时会先命中票据再报 `Redirect was cancelled`。`electron/main.cjs` 注入 `electron/electron-manual-fetch.cjs`，手动跳转每跳直接用一次 `net.request`，禁止先 `fetch` 再补发、自动跟随或把票据交给热更多源重试。`electron/mirrorchyan.cjs` 和 `electron/hot-update.cjs` 分别校验下一跳；只有明确的过期响应按既有规则刷票一次。
