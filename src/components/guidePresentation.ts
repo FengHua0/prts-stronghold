@@ -38,6 +38,8 @@ export function summarizeBlockedReasons(reasons: string[], fallback: string) {
     { pattern: /^绝对核心【([^】]+)】/, label: '核心被禁' },
     { pattern: /^终盘主力【([^】]+)】被禁/, label: '主力被禁' },
     { pattern: /^关键卡【([^】]+)】被禁/, label: '关键干员被禁' },
+    { pattern: /^【([^】]+)】被禁 → 可选替代【([^】]+)】/, label: '可选替代·未验证',
+      format: match => `${match[1]} → ${match[2]}` },
     { pattern: /^(?:关键附加盟约|关键核心词条|刚需词条|关键词条)【([^】]+)】(?:受限|被禁)/, label: '关键受限' },
     { pattern: /^转职底材【([^】]+)】/, label: '转职移除' },
     { pattern: /^专属装备【([^】]+)】/, label: '装备移除' },

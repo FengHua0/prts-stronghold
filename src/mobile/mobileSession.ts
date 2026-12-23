@@ -12,7 +12,7 @@ export type OperatorOwnership = 'owned' | 'elite';
 
 export interface MobileSession {
   step: MobileStep;
-  bans: BanPickState;
+  bans: Pick<BanPickState, 'bannedCovenants' | 'bannedOperators'>;
   compId: string | null;
   rounds: Record<string, number>;
   /** 每套阵容已抓干员打卡（owned=已到手，elite=已精锐）；开新局自动清空 */
@@ -23,7 +23,7 @@ export interface MobileSession {
   confirmedCovenants?: string[];
   captureMatchSerial?: number;
   /** Only these per-item choices override a later packet of the same match. */
-  manualBans?: Partial<BanPickState>;
+  manualBans?: Partial<MobileSession['bans']>;
   captureRound?: number;
   liveRound?: number;
 }
@@ -155,7 +155,7 @@ export function restoreSession(raw: string | null): MobileSession {
 export type MobileAction =
   | { type: 'applyScan'; scan: CovenantScan; capture?: 'active' | 'confirmed' }
   | { type: 'applyCaptureSync'; matchSerial: number; bansConfirmed: boolean; bannedCovenants: string[]; bannedOperators?: string[]; round: number }
-  | { type: 'ban'; group: keyof BanPickState; name: string }
+  | { type: 'ban'; group: keyof MobileSession['bans']; name: string }
   | { type: 'step'; step: MobileStep }
   | { type: 'choose'; id: string }
   | { type: 'resetComp'; resetBans: boolean; ignoredScanId?: string }
@@ -173,7 +173,7 @@ function sameStringArray(a: readonly string[] | undefined, b: readonly string[])
   return true;
 }
 
-function applyManualBans(state: MobileSession, group: keyof BanPickState, incoming: string[]) {
+function applyManualBans(state: MobileSession, group: keyof MobileSession['bans'], incoming: string[]) {
   const edits = state.manualBans?.[group];
   if (!edits?.length) return incoming;
   const touched = new Set(edits.map(normalizeBanOperatorName));

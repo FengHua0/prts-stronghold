@@ -1047,7 +1047,9 @@ export function WebCompDetailView({
               <div>
                 <h2>核心构筑与出装指南</h2>
               </div>
-              <span className="d-muted" style={{ fontSize: 12 }}>高亮装备名可核对转职与战力搭配</span>
+              {!featuredEquips.length && !comp.equipmentTips.some(tip => tip.trim()) && (
+                <span className="d-muted" style={{ fontSize: 12 }}>未提供出装</span>
+              )}
             </div>
 
             {featuredEquips.length > 0 && (

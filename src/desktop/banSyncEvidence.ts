@@ -1,11 +1,35 @@
 // 青逝痕 Tenkinoko 制作
 import type { CovenantOcrState } from './battleReports';
+import type { BanPickState } from '../utils/tacticalLogic';
+import { normalizeOperatorName } from './covenantBonds';
 
 /** 缺字段代表尚未收到。空数组代表该类已收到且没有禁选。 */
 export interface PacketBanFields {
   covenants?: string[];
   operators?: string[];
   confirmed?: boolean;
+}
+
+export function sameCovenantSet(a: readonly string[], b: readonly string[]): boolean {
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every(name => right.has(name));
+}
+
+export function sameOperatorSet(a: readonly string[], b: readonly string[]): boolean {
+  return sameCovenantSet(a.map(normalizeOperatorName), b.map(normalizeOperatorName));
+}
+
+/** 手工改动、补扫或副屏合并后，确认位只对原来那份名单有效。 */
+export function matchesConfirmedBans(bans: BanPickState, fields: PacketBanFields): boolean {
+  return fields.confirmed === true && Array.isArray(fields.covenants) && Array.isArray(fields.operators)
+    && sameCovenantSet(bans.bannedCovenants, fields.covenants)
+    && sameOperatorSet(bans.bannedOperators, fields.operators);
+}
+
+export function reportBanFields(raw: unknown, report: BanPickState | null): PacketBanFields {
+  const config = (raw as { battle_config?: Record<string, unknown> } | null)?.battle_config;
+  return report ? packetBanFields(config ?? null, report.bannedCovenants, report.bannedOperators) : {};
 }
 
 export function packetBanFields(

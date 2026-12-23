@@ -598,7 +598,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
   const [zoomImage, setZoomImage] = useState<{ url: string; title: string } | null>(null);
 
   // Preview states
-  const [simBanState, setSimBanState] = useState<BanPickState>({ bannedCovenants: [], bannedOperators: [] });
+  const [simBanState, setSimBanState] = useState<BanPickState>({ bannedCovenants: [], bannedOperators: [], confirmed: false });
   const [previewRound, setPreviewRound] = useState(1);
 
   // View 2 (Map formations) states
@@ -2041,13 +2041,9 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
     return [...names];
   }, [catalog.coreCovenants, catalog.subCovenants, previewReadyLineup.alliances]);
 
-  const coreOpCandidates = useMemo(
-    () => [
-      ...new Set(
-        lineup.stages.flatMap(s => s.units.filter(u => u.isCore).map(u => u.opId)),
-      ),
-    ],
-    [lineup.stages],
+  const terminalUnits = useMemo(
+    () => [...previewReadyLineup.stages].reverse().find(s => s.units.length)?.units ?? [],
+    [previewReadyLineup.stages],
   );
 
   // Ensure all Workshop <dialog> modals expose explicit ARIA modal attributes for a11y tooling
@@ -3335,7 +3331,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
                       return (
                         <div className="w-ban-policy-box">
                           <div className="w-ban-policy-head">
-                            <strong>防 Ban 核心配置</strong>
+                            <strong>阵容刚需与禁选适配</strong>
                             {lineup.banPolicy && (
                               <button
                                 type="button"
@@ -3353,13 +3349,13 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
                               checked={effectivePolicy.strictCoreOnly}
                               onChange={e => updatePolicy({ strictCoreOnly: e.target.checked })}
                             />
-                            <span>仅按核心条件判 Ban（关则全部盟约展示并参与扣分）</span>
+                            <span>卡片优先展示刚需盟约</span>
                           </label>
 
                           <div className="w-summary-field">
-                            <label>必留干员 · 悬停看名（联动其核心盟约）</label>
+                            <label>终盘必留干员 · 只需勾选不可替代的干员与盟约</label>
                             <div className="w-op-avatar-grid">
-                              {deployablePool.map(opName => {
+                              {terminalUnits.map(({ opId: opName }) => {
                                 const active = effectivePolicy.criticalOperators.includes(opName);
                                 const avatarUrl = getPrimaryOperatorAvatar(opName);
                                 const tierRoman = unitTiers.get(opName) ?? catalog.operatorByName.get(opName)?.tierRoman;
@@ -3393,38 +3389,24 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
                                   </button>
                                 );
                               })}
-                              {deployablePool.length === 0 && (
+                              {terminalUnits.length === 0 && (
                                 <span className="d-muted">先在左侧阶段加入干员</span>
                               )}
                             </div>
                           </div>
 
                           <div className="w-summary-field">
-                            <label>核心与卡片盟约 · 最多 5 项</label>
+                            <label>刚需盟约</label>
                             <div className="w-cover-ops-grid">
                               {alliancePool.map(a => {
-                                const active = effectivePolicy.coreCovenants.includes(a.name);
+                                const active = a.required;
                                 return (
                                   <button
                                     key={a.name}
                                     type="button"
                                     className="w-cover-op-btn"
                                     aria-pressed={active}
-                                    onClick={() => {
-                                      if (active) {
-                                        updatePolicy({
-                                          coreCovenants: effectivePolicy.coreCovenants.filter(n => n !== a.name),
-                                        });
-                                        return;
-                                      }
-                                      if (effectivePolicy.coreCovenants.length >= 5) {
-                                        showToast('核心与卡片盟约最多勾选 5 项', 'warn');
-                                        return;
-                                      }
-                                      updatePolicy({
-                                        coreCovenants: [...effectivePolicy.coreCovenants, a.name],
-                                      });
-                                    }}
+                                    onClick={() => applyEdit(prev => toggleAllianceRequired(prev, a.name, active))}
                                   >
                                     {active && <Check size={10} />}
                                     <span>{a.count}{a.name}{a.required ? '·刚需' : ''}</span>
@@ -4349,12 +4331,17 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
           <div className="w-modal-stack w-dialog-preview">
             <div className="w-ban-sim-box">
               <div className="w-ban-sim-head">
-                <span>禁选模拟开关（点击标签实时验证适配分与扣分原因）</span>
+                <span>禁选模拟</span>
+                <label className="d-muted">
+                  <input type="checkbox" checked={simBanState.confirmed === true}
+                    onChange={e => setSimBanState({ ...simBanState, confirmed: e.currentTarget.checked })} />
+                  禁选名单已完整
+                </label>
                 {(simBanState.bannedCovenants.length > 0 || simBanState.bannedOperators.length > 0) && (
                   <button
                     type="button"
                     className="w-btn w-btn-ghost w-btn-xs"
-                    onClick={() => setSimBanState({ bannedCovenants: [], bannedOperators: [] })}
+                    onClick={() => setSimBanState({ bannedCovenants: [], bannedOperators: [], confirmed: false })}
                   >
                     清空模拟禁用
                   </button>
@@ -4373,6 +4360,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
                       onClick={() =>
                         setSimBanState(prev => ({
                           ...prev,
+                          confirmed: false,
                           bannedCovenants: banned
                             ? prev.bannedCovenants.filter(x => x !== a.name)
                             : [...prev.bannedCovenants, a.name],
@@ -4384,7 +4372,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
                     </button>
                   );
                 })}
-                {coreOpCandidates.map(opName => {
+                {terminalUnits.map(({ opId: opName }) => {
                   const banned = simBanState.bannedOperators.includes(opName);
                   return (
                     <button
@@ -4395,6 +4383,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
                       onClick={() =>
                         setSimBanState(prev => ({
                           ...prev,
+                          confirmed: false,
                           bannedOperators: banned
                             ? prev.bannedOperators.filter(x => x !== opName)
                             : [...prev.bannedOperators, opName],
@@ -4402,11 +4391,11 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
                       }
                     >
                       {banned && <Ban size={11} />}
-                      <span>核心干员：{opName}</span>
+                      <span>{opName}</span>
                     </button>
                   );
                 })}
-                {!previewReadyLineup.alliances.length && !coreOpCandidates.length && (
+                {!previewReadyLineup.alliances.length && !terminalUnits.length && (
                   <span className="d-muted">当前暂无阶段干员盟约，请展开下方全部盟约测试</span>
                 )}
               </div>
@@ -4427,6 +4416,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
                         onClick={() =>
                           setSimBanState(prev => ({
                             ...prev,
+                            confirmed: false,
                             bannedCovenants: banned
                               ? prev.bannedCovenants.filter(x => x !== name)
                               : [...prev.bannedCovenants, name],

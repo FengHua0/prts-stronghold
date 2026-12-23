@@ -89,6 +89,7 @@ import {
   useMobileCaptureSync,
   type MobileCaptureState,
 } from './MobileCapturePanel';
+import { matchesConfirmedBans } from '../desktop/banSyncEvidence';
 import { mobileMatchState } from './mobileCaptureMatch';
 import { buildMobileReportMetrics, MobileLeakPills, MobileReportMatrix } from './MobileReportMatrix';
 import { isOverlayRuntime, parseOverlayExpandEvent, readBestNativeLiveRound, resetRoundSync, useRoundScannerSync, type RoundSyncProgress } from './RoundSync';
@@ -642,7 +643,25 @@ export default function MobileApp(props: MobileAppProps) {
     const indexText = compSearchIndexById.get(compId) ?? '';
     return matchesOperatorQuery(indexText, trimmed);
   }, [compSearchIndexById]);
-  const ranked = useMemo(() => rankCompsByBanState(allComps, session.bans), [allComps, session.bans]);
+  const handleCaptureSync = useCallback((data: {
+    matchSerial: number;
+    bansConfirmed: boolean;
+    bannedCovenants: string[];
+    bannedOperators?: string[];
+    round: number;
+  }) => {
+    roundSyncProgress.current.blockOverlayRound = false;
+    dispatch({ type: 'applyCaptureSync', ...data });
+  }, []);
+  const captureSync = useMobileCaptureSync(handleCaptureSync);
+  const capture = captureSync.capture;
+  const confirmed = capture !== null && shouldEmitMobileAutoSync(capture)
+    && session.captureMatchSerial === (capture.matchSerial || 1)
+    && matchesConfirmedBans(session.bans, {
+      confirmed: capture.bansConfirmed, covenants: capture.bannedCovenants, operators: capture.bannedOperators,
+    });
+  const scoringBans = useMemo(() => ({ ...session.bans, confirmed }), [session.bans, confirmed]);
+  const ranked = useMemo(() => rankCompsByBanState(allComps, scoringBans), [allComps, scoringBans]);
   const available = useMemo(() => {
     const viable = ranked.filter(item => item.status !== 'blocked');
     return [...viable].sort((a, b) => Number(favSet.has(b.comp.id)) - Number(favSet.has(a.comp.id)));
@@ -791,17 +810,6 @@ export default function MobileApp(props: MobileAppProps) {
   }, []);
   const handleGuideBack = useCallback(() => dispatch({ type: 'step', step: 'plans' }), []);
   const handleRequireAuth = useCallback((hint?: string) => setAuthModalState({ open: true, hint }), []);
-  const handleCaptureSync = useCallback((data: {
-    matchSerial: number;
-    bansConfirmed: boolean;
-    bannedCovenants: string[];
-    bannedOperators?: string[];
-    round: number;
-  }) => {
-    roundSyncProgress.current.blockOverlayRound = false;
-    dispatch({ type: 'applyCaptureSync', ...data });
-  }, []);
-  const captureSync = useMobileCaptureSync(handleCaptureSync);
   const scanCapture = !shouldEmitMobileAutoSync(captureSync.capture) ? undefined
     : captureSync.capture?.bansConfirmed ? 'confirmed' : 'active';
   const applyScan = useCallback((scan: CovenantScan) => {
@@ -866,7 +874,7 @@ export default function MobileApp(props: MobileAppProps) {
     const progressText = phaseTargets.length > 0
       ? (ownedCount >= phaseTargets.length ? `✓ 齐牌 ${ownedCount}/${phaseTargets.length}` : `核心 ${ownedCount}/${phaseTargets.length}`)
       : '';
-    const evaluation = evaluateCompUnderBans(comp, session.bans);
+    const evaluation = evaluateCompUnderBans(comp, scoringBans);
     const banWarning = evaluation.blockedReasons.length > 0
       ? summarizeBlockedReasons(evaluation.blockedReasons, evaluation.statusLabel)
       : '';
@@ -884,7 +892,7 @@ export default function MobileApp(props: MobileAppProps) {
       fallbackAdvice,
       action,
     };
-  }, [comp, round, ownedMapForComp, session.bans]);
+  }, [comp, round, ownedMapForComp, scoringBans]);
   useEffect(() => {
     if (!(overlay || (typeof document !== 'undefined' && !document.hidden))) return;
     if (window.PRTSOverlay?.updateStripV2) {
@@ -1591,7 +1599,7 @@ export default function MobileApp(props: MobileAppProps) {
                 overlayTab={ovTab}
                 comp={comp}
                 round={round}
-                bans={session.bans}
+                bans={scoringBans}
                 ownedMap={ownedMapForComp}
                 liveCapture={captureSync.capture}
                 seasonCatalog={seasonCatalog}
@@ -2061,7 +2069,7 @@ export default function MobileApp(props: MobileAppProps) {
               <MobileGuide
                 comp={comp}
                 round={round}
-                bans={session.bans}
+                bans={scoringBans}
                 ownedMap={ownedMapForComp}
                 liveCapture={captureSync.capture}
                 roundSyncProgress={roundSyncProgress}

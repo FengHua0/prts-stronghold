@@ -288,8 +288,8 @@ export const MetaCompsView = React.memo(function MetaCompsView(props: MetaCompsV
     [activeComp.id, evaluations],
   );
   const banSignature = useMemo(
-    () => `${[...banState.bannedCovenants].sort().join(',')}|${[...banState.bannedOperators].sort().join(',')}`,
-    [banState.bannedCovenants, banState.bannedOperators],
+    () => `${[...banState.bannedCovenants].sort().join(',')}|${[...banState.bannedOperators].sort().join(',')}|${banState.confirmed === true}`,
+    [banState.bannedCovenants, banState.bannedOperators, banState.confirmed],
   );
   useEffect(() => { setPage(0); }, [sequence, difficulty, sourceFilter, sortMode, deferredSearchQuery, banSignature]);
   useEffect(() => {
@@ -327,7 +327,7 @@ export const MetaCompsView = React.memo(function MetaCompsView(props: MetaCompsV
       : undefined),
     [activeCompCloudId, canDeleteActiveOnline, onDeleteOnlineCompProp, setStage],
   );
-  const toggle = (key: keyof BanPickState, name: string) => onChangeBanState(previous => {
+  const toggle = (key: 'bannedCovenants' | 'bannedOperators', name: string) => onChangeBanState(previous => {
     if (key === 'bannedOperators') {
       const targetNorm = normalizeBanOperatorName(name) || name;
       const exists = previous.bannedOperators.some(item => (normalizeBanOperatorName(item) || item) === targetNorm);

@@ -248,6 +248,9 @@ export const WebCompCard: React.FC<WebCompCardProps> = React.memo(({
             ))}
           </div>
         )}
+        {!featuredEquips.length && !comp.equipmentTips.some(tip => tip.trim()) && (
+          <small className="d-muted">未提供出装</small>
+        )}
       </div>
 
       {/* Context-Aware Hook OR Ban Fit Status */}

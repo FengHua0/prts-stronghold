@@ -510,7 +510,7 @@ export function PlazaApp() {
   const [pulseStart, setPulseStart] = useState(0);
 
   // Ban & Plaza Filter state
-  const [banState, setBanState] = useState<BanPickState>({ bannedCovenants: [], bannedOperators: [] });
+  const [banState, setBanState] = useState<BanPickState>({ bannedCovenants: [], bannedOperators: [], confirmed: false });
   const [banPanelOpen, setBanPanelOpen] = useState(false);
   const [opBanFoldOpen, setOpBanFoldOpen] = useState(false);
   const [opBanModalOpen, setOpBanModalOpen] = useState(false);
@@ -1275,6 +1275,7 @@ export function PlazaApp() {
   const handleToggleBan = useCallback((name: string) => {
     setBanState(prev => ({
       ...prev,
+      confirmed: false,
       bannedCovenants: prev.bannedCovenants.includes(name)
         ? prev.bannedCovenants.filter(x => x !== name)
         : [...prev.bannedCovenants, name],
@@ -1288,6 +1289,7 @@ export function PlazaApp() {
       const exists = prev.bannedOperators.some(x => normalizeBanOperatorName(x) === key);
       return {
         ...prev,
+        confirmed: false,
         bannedOperators: exists
           ? prev.bannedOperators.filter(x => normalizeBanOperatorName(x) !== key)
           : [...prev.bannedOperators, name],
@@ -1296,8 +1298,16 @@ export function PlazaApp() {
   }, []);
 
   const handleClearBannedOperators = useCallback(() => {
-    setBanState(prev => ({ ...prev, bannedOperators: [] }));
+    setBanState(prev => ({ ...prev, bannedOperators: [], confirmed: false }));
   }, []);
+
+  const confirmBans = totalBanCount > 0 && (
+    <label className="d-muted">
+      <input type="checkbox" checked={banState.confirmed === true}
+        onChange={e => setBanState({ ...banState, confirmed: e.currentTarget.checked })} />
+      禁选名单已完整
+    </label>
+  );
 
   const handleToggleFavorite = useCallback((compId: string) => {
     const prevLocal = localFavoritesRef.current;
@@ -2156,7 +2166,7 @@ export function PlazaApp() {
                             <button
                               type="button"
                               className="d-text-button"
-                              onClick={() => setBanState({ bannedCovenants: [], bannedOperators: [] })}
+                              onClick={() => setBanState({ bannedCovenants: [], bannedOperators: [], confirmed: false })}
                             >
                               清空 ({totalBanCount})
                             </button>
@@ -2202,6 +2212,7 @@ export function PlazaApp() {
                         </button>
                       </div>
 
+                      {confirmBans}
                       {homeShowSubBans && (
                         <div className="wp-qf-chips is-sub">
                           {ALL_SUB_COVENANT_NAMES.map(name => {
@@ -2585,7 +2596,8 @@ export function PlazaApp() {
             {(banPanelOpen || totalBanCount > 0) && (
               <section className="wp-ban-bar d-panel">
                 <div className="wp-ban-bar-head">
-                  <strong style={{ fontSize: 13, textWrap: 'balance' }}>本局受限条件筛选 · 勾选盟约或干员实时评分</strong>
+                  <strong style={{ fontSize: 13, textWrap: 'balance' }}>本局禁选</strong>
+                  {confirmBans}
                   {totalBanCount > 0 && (
                     <div className="wp-active-bans">
                       {banState.bannedCovenants.map(name => (
@@ -2595,7 +2607,7 @@ export function PlazaApp() {
                           <X size={11} />
                         </button>
                       ))}
-                      <button type="button" className="d-text-button" onClick={() => setBanState({ bannedCovenants: [], bannedOperators: [] })}>
+                      <button type="button" className="d-text-button" onClick={() => setBanState({ bannedCovenants: [], bannedOperators: [], confirmed: false })}>
                         清空 Ban 选
                       </button>
                     </div>

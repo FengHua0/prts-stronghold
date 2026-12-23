@@ -40,6 +40,7 @@ import { formatTelemetryRate, formatTelemetryTotal, isNonOperatorEnvRow, isSoloM
 import { computeFlooredBossHpPct } from './bossAttribution';
 import { maxRoundForMode } from './battleBanSync';
 import { formatCovenantChipLabel, formatCovenantChipTitle, formatCovenantsTooltip, normalizeOperatorName } from './covenantBonds';
+import { matchesConfirmedBans, reportBanFields } from './banSyncEvidence';
 import { computeDeckPoolAlerts, shopAlertExclusions } from './deckPoolAlerts';
 import { computeOperatorOdds } from './deckPoolMath';
 import {
@@ -2137,11 +2138,13 @@ export default function HudStripApp({
           comp: activeRibbonComp,
           phaseIndex: activeCompPhaseIndex,
           bans: ribbonBans,
-          evaluation: evaluateCompUnderBans(activeRibbonComp, ribbonBans),
+          evaluation: evaluateCompUnderBans(activeRibbonComp, {
+            ...ribbonBans, confirmed: matchesConfirmedBans(ribbonBans, reportBanFields(state.report, parsed)),
+          }),
           catalog: seasonCatalog,
         })
       : null),
-    [activeCompPhaseIndex, activeRibbonComp, ribbonBans, seasonCatalog],
+    [activeCompPhaseIndex, activeRibbonComp, ribbonBans, seasonCatalog, state.report, parsed],
   );
 
   const { bannedCovenants: effectiveBannedCovs, bannedOperators: effectiveBannedOps, bannedCharIds } = ribbonBans;

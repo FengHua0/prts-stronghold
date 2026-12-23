@@ -541,7 +541,7 @@ export default function App() {
   const [selectedCompId, setSelectedCompId] = useState<string>('');
   const [currentRound, setCurrentRound] = useState<number>(1);
   const [autoFollowRound, setAutoFollowRound] = useState<boolean>(true);
-  const [banState, setBanState] = useState<BanPickState>({ bannedCovenants: [], bannedOperators: [] });
+  const [banState, setBanState] = useState<BanPickState>({ bannedCovenants: [], bannedOperators: [], confirmed: false });
   const manualBanDiffRef = useRef<{
     addedOperators: Map<string, string>;
     removedOperators: Set<string>;
@@ -561,7 +561,7 @@ export default function App() {
   }, []);
   const handleManualBanStateChange = useCallback<React.Dispatch<React.SetStateAction<BanPickState>>>(updater => {
     setBanState(prev => {
-      const next = typeof updater === 'function' ? updater(prev) : updater;
+      const next = { ...(typeof updater === 'function' ? updater(prev) : updater), confirmed: false };
       const diff = manualBanDiffRef.current;
       const prevCovSet = new Set(prev.bannedCovenants);
       const nextCovSet = new Set(next.bannedCovenants);
@@ -872,7 +872,7 @@ export default function App() {
     clearManualBanDiff();
     manualCompPreselectedRef.current = false;
     prevLiveRoundRef.current = null;
-    const emptyBanState: BanPickState = { bannedCovenants: [], bannedOperators: [] };
+    const emptyBanState: BanPickState = { bannedCovenants: [], bannedOperators: [], confirmed: false };
     guideSyncRef.current = {
       matchSyncId: '',
       matchSyncSource: null,

@@ -1,7 +1,10 @@
 // 青逝痕 Tenkinoko 制作
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { extractRawBannedOperators } from './battleReportData';
-import { mergePacketBanFields, OcrReceiptGuard, packetBanFields, samePacketSession, type PacketBanFields } from './banSyncEvidence';
+import {
+  matchesConfirmedBans, mergePacketBanFields, OcrReceiptGuard, reportBanFields,
+  sameCovenantSet, sameOperatorSet, samePacketSession, type PacketBanFields,
+} from './banSyncEvidence';
 import { mapBannedBondsToCovenants, normalizeOperatorName } from './covenantBonds';
 import type { CovenantOcrState, NpcapInstallState, ReportFeed, ReportStatus } from './battleReports';
 import type { BanPickState } from '../utils/tacticalLogic';
@@ -211,7 +214,7 @@ export function resolvePacketSyncSnapshot(
       matchKey = `${feed.reportRun}:${meta.match ?? 'live'}`;
       packetBans = meta.bannedCovenants;
       packetBannedOperators = meta.bannedOperators;
-      banFields = packetBanFields(asObject(asObject(feed.report)?.battle_config), packetBans, packetBannedOperators);
+      banFields = reportBanFields(feed.report, meta);
       hasDownlink = Boolean(banFields.confirmed) || meta.current !== null || Boolean(meta.mode) || packetBans.length > 0 || packetBannedOperators.length > 0;
       hasMatchActivity = meta.hasMatchActivity;
       matchEnded = Boolean(meta.matchEnded);
@@ -411,6 +414,7 @@ export interface BanSyncPayload {
   matchKey: string;
   bannedCovenants: string[];
   bannedOperators?: string[];
+  confirmed?: boolean;
   source: BanSyncSource;
   liveRound: number | null;
   manualResync?: boolean;
@@ -512,30 +516,11 @@ export function normalizeBanSignature(
   matchKey: string,
   bannedCovenants: readonly string[],
   bannedOperators: readonly string[] = [],
+  confirmed = false,
 ): string {
   const covPart = [...new Set(bannedCovenants)].sort().join(',');
   const opPart = dedupeOperators(bannedOperators).map(op => normalizeOperatorName(op) || op).sort().join(',');
-  return opPart ? `${matchKey}:${covPart}|ops:${opPart}` : `${matchKey}:${covPart}`;
-}
-
-function sameCovenantSet(a: readonly string[], b: readonly string[]): boolean {
-  const setA = new Set(a);
-  const setB = new Set(b);
-  if (setA.size !== setB.size) return false;
-  for (const item of setA) {
-    if (!setB.has(item)) return false;
-  }
-  return true;
-}
-
-function sameOperatorSet(a: readonly string[], b: readonly string[]): boolean {
-  const setA = new Set(a.map(item => normalizeOperatorName(item) || item));
-  const setB = new Set(b.map(item => normalizeOperatorName(item) || item));
-  if (setA.size !== setB.size) return false;
-  for (const item of setA) {
-    if (!setB.has(item)) return false;
-  }
-  return true;
+  return `${matchKey}:${covPart}${opPart ? `|ops:${opPart}` : ''}${confirmed ? '|confirmed' : ''}`;
 }
 
 export function decideBanSyncAction(
@@ -544,6 +529,15 @@ export function decideBanSyncAction(
 ): BanSyncAction {
   const normalizedIncomingBans = [...new Set(incoming.bannedCovenants)];
   const normalizedIncomingOps = dedupeOperators(incoming.bannedOperators ?? []);
+  const nextState = (bannedCovenants: string[], bannedOperators: string[]): BanPickState => {
+    const bans: BanPickState = { bannedCovenants, bannedOperators };
+    if (incoming.confirmed !== undefined) {
+      bans.confirmed = incoming.source === 'packet' && matchesConfirmedBans(bans, {
+        confirmed: incoming.confirmed, covenants: incoming.bannedCovenants, operators: incoming.bannedOperators,
+      });
+    }
+    return bans;
+  };
   const hasIncomingOps = normalizedIncomingOps.length > 0;
   const sameBans = sameCovenantSet(current.banState.bannedCovenants, normalizedIncomingBans);
   const sameOps = sameOperatorSet(current.banState.bannedOperators, normalizedIncomingOps);
@@ -614,10 +608,7 @@ export function decideBanSyncAction(
     );
     return {
       isNewMatch: true,
-      nextBanState: {
-        bannedCovenants: normalizedIncomingBans,
-        bannedOperators: normalizedIncomingOps,
-      },
+      nextBanState: nextState(normalizedIncomingBans, normalizedIncomingOps),
       nextMatchSyncId: incoming.matchKey,
       nextMatchSyncSource: incoming.source,
       nextStage: preserveSelectedComp ? 'detail' : 'picker',
@@ -687,10 +678,7 @@ export function decideBanSyncAction(
 
   return {
     isNewMatch: false,
-    nextBanState: {
-      bannedCovenants: nextBannedCovenants,
-      bannedOperators: nextBannedOperators,
-    },
+    nextBanState: nextState(nextBannedCovenants, nextBannedOperators),
     nextMatchSyncId: incoming.matchKey || current.matchSyncId,
     nextMatchSyncSource: incoming.matchKey ? incoming.source : current.matchSyncSource,
     nextStage: current.stage,
@@ -1081,7 +1069,7 @@ export function useBattleBanSync(
     const bans = fields.covenants ?? prevBannedRef.current;
     const operators = fields.operators ?? prevBannedOpsRef.current;
     const key = lastPacketMatchKeyRef.current;
-    const signature = normalizeBanSignature(key, bans, operators);
+    const signature = normalizeBanSignature(key, bans, operators, fields.confirmed);
     const publish = packetConfirmsBans
       && (signature !== appliedPacketRef.current || prevSyncSourceRef.current !== 'packet');
     const clearOcrFields = changed || publish || (starting && prevSyncSourceRef.current !== 'ocr');
@@ -1106,7 +1094,7 @@ export function useBattleBanSync(
     if (publish || freshMatch) {
       const payload: BanSyncPayload = {
         matchKey: key, bannedCovenants: bans, bannedOperators: operators,
-        source: 'packet', liveRound, resolved: true,
+        source: 'packet', liveRound, resolved: true, confirmed: fields.confirmed === true,
         sameMatch: sameSession || (matchKeySwitched && !freshMatch),
         newMatch: freshMatch,
       };
@@ -1352,6 +1340,7 @@ export function useBattleBanSync(
           bannedCovenants: effectiveBannedCovenants,
           bannedOperators: effectiveBannedOperators,
           source: effectiveSource,
+          confirmed: false,
           liveRound: active ? lastRoundRef.current : null,
           ocrSource: nextOcrSource,
           ocrIsSupplement,

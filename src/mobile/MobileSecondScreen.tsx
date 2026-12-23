@@ -55,7 +55,8 @@ import { formatCovenantChipLabel, formatCovenantChipTitle, visibleSeatCovenants 
 import { computeDeckPoolAlerts, shopAlertExclusions } from '../desktop/deckPoolAlerts';
 import { computeMobilePrepReadyState, computePrepReadyState } from '../desktop/hudTelemetryViewModel';
 import { formatModuleBadgeLabel, resolveUniequipModule } from '../data/uniequipModuleMap';
-import { formatMobileBondLabel, formatMobileBondTitle, visibleMobileBonds, type MobileCaptureState } from './MobileCapturePanel';
+import { formatMobileBondLabel, formatMobileBondTitle, shouldEmitMobileAutoSync, visibleMobileBonds, type MobileCaptureState } from './MobileCapturePanel';
+import { matchesConfirmedBans, reportBanFields } from '../desktop/banSyncEvidence';
 import { useDesktopTheme } from '../desktop/desktopTheme';
 import { getThemeChartPalette, PRTS_CHART } from '../desktop/prtsChartKit';
 import { PRODUCT_BRAND } from '../brand/productBrand';
@@ -617,6 +618,13 @@ export function MobileSecondScreen({
     return merged;
   }, [comps, fallbackExtraComps, syncedHostComp]);
 
+  const scoringBans = useMemo(() => {
+    const bans = { bannedCovenants, bannedOperators };
+    const fields = mobileCapture && shouldEmitMobileAutoSync(mobileCapture) ? {
+      confirmed: mobileCapture.bansConfirmed, covenants: mobileCapture.bannedCovenants, operators: mobileCapture.bannedOperators,
+    } : reportBanFields(lan.payload?.report, report);
+    return { ...bans, confirmed: matchesConfirmedBans(bans, fields) };
+  }, [bannedCovenants, bannedOperators, mobileCapture, lan.payload?.report, report]);
   const hostCompLocked = Boolean(guide?.selectedCompId || guide?.compTitle);
   const activeComp = useMemo(() => {
     if (guide?.selectedCompId) {
@@ -629,13 +637,13 @@ export function MobileSecondScreen({
     }
     const seq1Pool = mergedComps.filter(c => resolveCompSequence(c.seasonId) === CURRENT_SEQUENCE_ID);
     const defaultPool = seq1Pool.length > 0 ? seq1Pool : mergedComps;
-    const ranked = rankCompsByBanState(defaultPool, { bannedCovenants, bannedOperators });
+    const ranked = rankCompsByBanState(defaultPool, scoringBans);
     return ranked.find(item => item.status !== 'blocked')?.comp ?? defaultPool[0] ?? META_COMPS[0];
-  }, [guide?.selectedCompId, guide?.compTitle, mergedComps, bannedCovenants, bannedOperators]);
+  }, [guide?.selectedCompId, guide?.compTitle, mergedComps, scoringBans]);
 
   const compEvaluation = useMemo(
-    () => evaluateCompUnderBans(activeComp, { bannedCovenants, bannedOperators }),
-    [activeComp, bannedCovenants, bannedOperators],
+    () => evaluateCompUnderBans(activeComp, scoringBans),
+    [activeComp, scoringBans],
   );
 
   const prevLiveRoundRef = useRef<number>(liveRound);

@@ -286,16 +286,18 @@ function withAlliances(lineup: WorkshopLineup, stageId: string, catalog: SeasonC
 export function toggleAllianceRequired(
   lineup: WorkshopLineup,
   name: string,
-  fallbackCurrentRequired = false,
+  currentRequired = lineup.alliances.find(a => a.name === name)?.required ?? false,
 ) {
-  const current = lineup.alliances.find(a => a.name === name);
-  const nextRequired = current ? !current.required : !fallbackCurrentRequired;
+  const nextRequired = !currentRequired;
+  const alliances = lineup.alliances.map(a => a.name === name ? {...a, required: nextRequired} : a);
   return {
     ...lineup,
     allianceRequirements: {...lineup.allianceRequirements, [name]: nextRequired},
-    alliances: current
-      ? lineup.alliances.map(a => a === current ? {...a, required: nextRequired} : a)
-      : lineup.alliances,
+    alliances,
+    ...(lineup.banPolicy ? {banPolicy: {
+      ...lineup.banPolicy,
+      coreCovenants: alliances.filter(a => a.required).map(a => a.name),
+    }} : {}),
   };
 }
 function editUnits(lineup: WorkshopLineup, id: string, edit: (units: WorkshopUnit[]) => WorkshopUnit[], catalog: SeasonCatalog) {
@@ -475,7 +477,8 @@ export function validateWorkshopLineup(lineup: WorkshopLineup) {
 }
 
 export function getDefaultCoreOperators(lineup: Pick<WorkshopLineup, 'stages'>): string[] {
-  return [...new Set(lineup.stages.flatMap(s => s.units.filter(u => u.isCore).map(u => u.opId)))];
+  const terminal = [...lineup.stages].reverse().find(stage => stage.units.length > 0);
+  return [...new Set(terminal?.units.filter(u => u.isCore).map(u => u.opId))];
 }
 
 export function getDefaultCardCovenantNames(lineup: Pick<WorkshopLineup, 'alliances'>, limit = 4): string[] {
@@ -490,8 +493,8 @@ export function resolveEffectiveBanPolicy(lineup: Pick<WorkshopLineup, 'alliance
     ? [...new Set(explicit.criticalOperators.filter(Boolean))]
     : getDefaultCoreOperators(lineup);
   const coreCovenants = explicit && Array.isArray(explicit.coreCovenants)
-    ? [...new Set(explicit.coreCovenants.filter(Boolean))].slice(0, 5)
-    : getDefaultCardCovenantNames(lineup, 4);
+    ? [...new Set(explicit.coreCovenants.filter(Boolean))]
+    : lineup.alliances.filter(a => a.required).map(a => a.name);
   return {
     strictCoreOnly: explicit?.strictCoreOnly ?? true,
     criticalOperators,
@@ -642,7 +645,7 @@ export function metaCompGuideToWorkshopLineup(
 ): WorkshopLineup {
   const base = createDefaultWorkshopLineup(catalog);
   const phases = comp.phases.slice(0, 15);
-  const fromWorkshop = comp.id.startsWith('workshop-');
+  const fromWorkshop = Boolean(comp.banPolicy) || comp.id.startsWith('workshop-');
   let nextStart = 1;
   const stages = phases.map((p,i) => {
     const range = p.rounds.match(/^(\d+)\s*[~～-]\s*(\d+)/);

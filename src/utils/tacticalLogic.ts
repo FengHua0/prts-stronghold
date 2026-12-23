@@ -514,7 +514,7 @@ function extractTerminalOperatorEquips(
   phaseName: string,
   op: { name: string; note?: string },
   equipmentTips: readonly string[],
-  isWorkshopOrPlaza: boolean,
+  useLegacyNotes: boolean,
 ): OperatorTerminalEquipInfo {
   const explicitEquips: string[] = [];
   const rawPrefix = `${phaseName} · ${op.name}：`;
@@ -532,7 +532,7 @@ function extractTerminalOperatorEquips(
   }
 
   const note = op.note ?? '';
-  const allowNoteFallback = !isWorkshopOrPlaza && explicitEquips.length === 0;
+  const allowNoteFallback = useLegacyNotes && explicitEquips.length === 0;
   const hasShapeshifter =
     explicitEquips.includes(SHAPESHIFTER_NAME)
     || (allowNoteFallback && /(?<!无|不带|没有|没|缺)(?:变形)?同构体/.test(note));
@@ -580,16 +580,39 @@ function extractTerminalOperatorEquips(
 
 function resolveEffectiveTerminalPhase(
   comp: MetaCompGuide,
-  isWorkshopOrPlaza: boolean,
+  usePreset: boolean,
+  legacy: boolean,
 ): CompPhase | undefined {
   if (!comp.phases.length) return undefined;
-  if (isWorkshopOrPlaza) {
-    return [...comp.phases].reverse().find(p => p.fieldOperators.length > 0) ?? comp.phases.at(-1);
+  if (!usePreset) {
+    return legacy ? [...comp.phases].reverse().find(p => p.fieldOperators.length > 0) : comp.phases.at(-1);
   }
   const r15PhaseName = getRecommendedPaceForRound(comp, 15).activePhaseName;
   return comp.phases.find(p => p.phaseName === r15PhaseName)
     ?? [...comp.phases].reverse().find(p => p.fieldOperators.length > 0)
     ?? comp.phases.at(-1);
+}
+
+function terminalShopLevel(shopTier: string): number | undefined {
+  const match = /^([1-6一二三四五六])本$/.exec(shopTier);
+  if (!match) return undefined;
+  return Number(match[1]) || '一二三四五六'.indexOf(match[1]) + 1;
+}
+
+/** 沿用商店池顺序。只说明同盟约仍有牌，不推断技能、强度或可同时替换。 */
+function survivingAlternatives(
+  name: string, level: number, occupied: ReadonlySet<string>,
+  bannedCovenants: ReadonlySet<string>, bannedOperators: ReadonlySet<string>,
+): string[] {
+  const profile = getOperatorBondProfile(name);
+  if (!profile || profile.isHidden) return [];
+  const bonds = profile.bonds.filter(bond => !bannedCovenants.has(bond));
+  return VISIBLE_BAN_OPERATORS.filter(op =>
+    op.tier > 0 && op.tier <= level + 1
+    && op.bonds.some(bond => bonds.includes(bond))
+    && !occupied.has(normalizeBanOperatorName(op.name))
+    && !isOperatorUnavailableInMatch(op.name, bannedCovenants, bannedOperators),
+  ).map(op => op.name);
 }
 
 /**
@@ -854,6 +877,8 @@ export function extractConciseEffectBadges(effect: string): {
 export interface BanPickState {
   bannedCovenants: string[];
   bannedOperators: string[];
+  /** 仅本局完整禁选包可确认，不能从名单长度或 OCR 进度推断。 */
+  confirmed?: boolean;
 }
 
 export interface CompBanEvaluation {
@@ -1142,40 +1167,37 @@ export function evaluateCompUnderBans(
   comp: MetaCompGuide,
   banState: BanPickState
 ): CompBanEvaluation {
-  const isWorkshopOrPlaza = Boolean(
-    comp.banPolicy
-    || comp.id.startsWith('workshop-')
-    || comp.id.startsWith('plaza-')
-    || comp.sourceKind === 'plaza'
-    || comp.sourceKind === 'custom'
-  );
+  const confirmed = banState.confirmed === true;
+  // 老调用方未传确认位时保留历史禁选预估。显式 false 只禁用替代，不改变刚需判定。
+  const legacy = banState.confirmed === undefined;
+  const usePreset = Object.hasOwn(COMP_BAN_PROFILES, comp.id);
+  const terminalPhase = resolveEffectiveTerminalPhase(comp, usePreset, legacy);
   const parsedEntries = parseCompCovenantEntries(comp.covenants);
   const parsedByName = new Map(parsedEntries.map(entry => [entry.name, entry]));
-
-  let profile = Object.hasOwn(COMP_BAN_PROFILES, comp.id) ? COMP_BAN_PROFILES[comp.id] : undefined;
+  const terminalNames = new Set(terminalPhase?.fieldOperators.map(op => normalizeBanOperatorName(op.name)));
+  let profile: CompBanRuleProfile = COMP_BAN_PROFILES[comp.id];
   let strictCoreOnly = false;
   let strictSoftSubCovenants: string[] = [];
-  if (isWorkshopOrPlaza) {
+  if (!usePreset) {
     const parsedHard = parsedEntries.filter(e => e.isExplicitRequired).map(e => e.name);
-    const parsedSoft = parsedEntries.filter(e => !e.isExplicitRequired).map(e => e.name);
-    const hardRequiredCovenants = comp.banPolicy?.coreCovenants !== undefined
-      ? [...new Set(comp.banPolicy.coreCovenants.filter(Boolean))]
-      : parsedHard;
+    const hardRequiredCovenants = parsedHard.length ? parsedHard
+      : [...new Set(comp.banPolicy?.coreCovenants?.filter(Boolean))];
     const hardSet = new Set(hardRequiredCovenants);
-    const nonHardSoft = parsedSoft.filter(name => !hardSet.has(name));
-    strictCoreOnly = comp.banPolicy?.strictCoreOnly ?? true;
+    const nonHardSoft = parsedEntries.map(e => e.name).filter(name => !hardSet.has(name));
+    strictCoreOnly = !legacy || (comp.banPolicy?.strictCoreOnly ?? true);
     strictSoftSubCovenants = strictCoreOnly ? nonHardSoft : [];
-    const criticalOperators = comp.banPolicy?.criticalOperators !== undefined
-      ? [...new Set(comp.banPolicy.criticalOperators.filter(Boolean))]
-      : [...new Set(comp.phases.flatMap(p => p.fieldOperators.filter(op => op.role === '核心').map(op => op.name)))];
+    const criticalOperators = [...new Set(comp.banPolicy?.criticalOperators
+      ?? terminalPhase?.fieldOperators.filter(op => op.role === '核心').map(op => op.name))]
+      .filter(name => terminalNames.has(normalizeBanOperatorName(name)));
     profile = {
       hardRequiredCovenants,
       softSupportCovenants: strictCoreOnly ? [] : nonHardSoft,
       importantOperators: [],
       criticalOperators,
       pivotTipWhenSoftBanned: strictCoreOnly
-        ? '未列入核心的按需副盟约被禁不影响核心，按发牌替换挂件即可。'
+        ? '优先保留刚需盟约与必留干员，其他位置按来牌调整。'
         : '优先保留刚需盟约，按来牌替换按需组件。',
+      setupCheck: !hardSet.size && !criticalOperators.length ? '未声明刚需，核心条件待确认' : undefined,
     };
   }
 
@@ -1193,7 +1215,7 @@ export function evaluateCompUnderBans(
     }
   }
 
-  let score = profile?.setupCheck ? 80 : 100;
+  let score = profile.setupCheck ? 80 : 100;
   const blockedReasons: string[] = [];
   const safeHighlights: string[] = [];
   let coreUnavailable = false;
@@ -1209,12 +1231,11 @@ export function evaluateCompUnderBans(
     blockedReasons.push('尚未满足禁叙保莱的特殊卡池，不能预期贾维被动稳定给复奏；按普通精奥莱准备备选');
   }
 
-  const isPlazaChiaveBanSiracusa =
-    isWorkshopOrPlaza
-    && comp.id !== 'chiave-leithanien-refresh'
+  const isChiaveBanSiracusa =
+    legacy && !usePreset
     && /贾维/.test(comp.strategist || '')
     && /Ban叙|禁叙/i.test(comp.title || '');
-  if (isPlazaChiaveBanSiracusa && !bannedCovSet.has('叙拉古')) {
+  if (isChiaveBanSiracusa && !bannedCovSet.has('叙拉古')) {
     score -= 20;
     blockedReasons.push('尚未满足禁叙拉古特化卡池，复奏刷新率下降');
   }
@@ -1230,15 +1251,16 @@ export function evaluateCompUnderBans(
     blockedReasons.push(`主阵营【${papyrusLineBans[0]}】被禁，渡桥仅保留另一条出口`);
   }
 
-  const hardRequiredSet = new Set(profile?.hardRequiredCovenants ?? []);
+  const hardRequiredSet = new Set(profile.hardRequiredCovenants);
+  // 按需盟约本身不能推导出额外的终盘损失，筛商店候选仍用全部禁选。
+  const impactCovenants = legacy ? bannedCovSet : new Set([...bannedCovSet].filter(c => hardRequiredSet.has(c)));
   const penalizedHardCoreSet = new Set<string>();
   const penalizedSubSet = new Set<string>();
   const absorbedHardSubSet = new Set<string>();
-  const terminalPhase = resolveEffectiveTerminalPhase(comp, isWorkshopOrPlaza);
   const terminalOpEquipPairs = terminalPhase
-    ? [...terminalPhase.fieldOperators, ...terminalPhase.benchOperators].map(op => ({
+    ? terminalPhase.fieldOperators.map(op => ({
         op,
-        info: extractTerminalOperatorEquips(terminalPhase.phaseName, op, comp.equipmentTips, isWorkshopOrPlaza),
+        info: extractTerminalOperatorEquips(terminalPhase.phaseName, op, comp.equipmentTips, usePreset),
       }))
     : [];
   const hasHarmonyEntry = parsedEntries.some(e => e.name === '调和' && e.count >= 1);
@@ -1280,12 +1302,29 @@ export function evaluateCompUnderBans(
   const isHarmonyCollapse = coreCount2Count >= 2;
   const isPureSecondaryComp =
     !parsedEntries.some(entry => CORE_COVENANT_SET.has(entry.name) && entry.count >= 3)
-    && !(profile?.hardRequiredCovenants.some(cov => CORE_COVENANT_SET.has(cov)) ?? false);
+    && !profile.hardRequiredCovenants.some(cov => CORE_COVENANT_SET.has(cov));
 
-  if (profile) {
+  {
     // L1 — Core Main Faction (10 core covenants) & L2-① — Hard-Required Secondary Covenants
     for (const hardCov of profile.hardRequiredCovenants) {
       const isMainFaction = CORE_COVENANT_SET.has(hardCov);
+      const entry = parsedByName.get(hardCov);
+      const legacyOmission = legacy && !usePreset && entry?.isExplicitRequired
+        && comp.banPolicy?.coreCovenants && !comp.banPolicy.coreCovenants.includes(hardCov);
+      if (legacyOmission && bannedCovSet.has(hardCov) && !(hardCov === '调和' && isHarmonyCollapse)) {
+        if (isMainFaction && entry.count >= 3) {
+          score -= 45;
+          coreUnavailable = true;
+          penalizedHardCoreSet.add(hardCov);
+          blockedReasons.push(`主阵营【${hardCov}】被禁`);
+        } else {
+          const high = entry.count >= 3 || hardCov === '协防干员' || hardCov === '调和';
+          score -= isMainFaction ? 25 : high ? 30 : 20;
+          penalizedSubSet.add(hardCov);
+          blockedReasons.push(`刚需词条【${hardCov}】受限，核对存活干员与组件`);
+        }
+        continue;
+      }
       if (isMainFaction) {
         if (bannedCovSet.has(hardCov)) {
           score -= 55;
@@ -1314,7 +1353,7 @@ export function evaluateCompUnderBans(
           penalizedSubSet.add('调和');
           blockedReasons.push('关键词条【调和】被禁，多组2人核心盟约无法激活');
         } else {
-          const entryCount = parsedByName.get(hardCov)?.count ?? 0;
+          const entryCount = entry?.count ?? 0;
           const isHighPrioritySub =
             isPureSecondaryComp
             || entryCount >= 4
@@ -1332,46 +1371,7 @@ export function evaluateCompUnderBans(
       }
     }
 
-    // L2-② — Dropped [刚需] Covenants Recovery (e.g. truncated past the 4/5-item coreCovenants cap)
-    if (isWorkshopOrPlaza) {
-      for (const entry of parsedEntries) {
-        if (
-          !entry.isExplicitRequired
-          || hardRequiredSet.has(entry.name)
-          || penalizedHardCoreSet.has(entry.name)
-          || penalizedSubSet.has(entry.name)
-          || !bannedCovSet.has(entry.name)
-        ) {
-          continue;
-        }
-        if (entry.name === '调和' && isHarmonyCollapse) {
-          score -= 45;
-          coreUnavailable = true;
-          penalizedSubSet.add('调和');
-          blockedReasons.push('关键词条【调和】被禁，多组2人核心盟约无法激活');
-        } else if (CORE_COVENANT_SET.has(entry.name)) {
-          if (entry.count >= 3) {
-            score -= 45;
-            coreUnavailable = true;
-            penalizedHardCoreSet.add(entry.name);
-            blockedReasons.push(`主阵营【${entry.name}】被禁`);
-          } else {
-            score -= 25;
-            penalizedSubSet.add(entry.name);
-            blockedReasons.push(`刚需词条【${entry.name}】受限，核对存活干员与组件`);
-          }
-        } else if (entry.count >= 3 || entry.name === '协防干员' || entry.name === '调和') {
-          score -= 30;
-          penalizedSubSet.add(entry.name);
-          blockedReasons.push(`刚需词条【${entry.name}】受限，核心机制与羁绊受阻`);
-        } else {
-          score -= 20;
-          penalizedSubSet.add(entry.name);
-          blockedReasons.push(`刚需词条【${entry.name}】受限，需核对替代组件`);
-        }
-      }
-
-      // L2-③ — Unlisted High-Tier Secondary Engines, 调和 Collapse & Title-Named Secondary Covenants
+    if (legacy && !usePreset) {
       for (const entry of parsedEntries) {
         if (
           entry.isExplicitOptional
@@ -1412,7 +1412,7 @@ export function evaluateCompUnderBans(
     }
 
     // L2-④ — Non-strictCoreOnly Soft Support Covenants
-    for (const softCov of profile.softSupportCovenants) {
+    for (const softCov of legacy ? profile.softSupportCovenants : []) {
       if (penalizedHardCoreSet.has(softCov) || penalizedSubSet.has(softCov)) continue;
       if (bannedCovSet.has(softCov)) {
         if (softCov === '调和' && isHarmonyCollapse) {
@@ -1431,6 +1431,7 @@ export function evaluateCompUnderBans(
 
     // L3 — Bound Shop Emblem (变形同构体 + giveBond) & Standalone Bound Equip Removal
     const terminalEquipInfoByOp = new Map<string, OperatorTerminalEquipInfo>();
+    const chargedHolders = new Set<string>();
     if (terminalPhase) {
       const opEquipPairs = terminalOpEquipPairs;
       const penalizedEmblemBonds = new Set<string>();
@@ -1447,13 +1448,14 @@ export function evaluateCompUnderBans(
         if (!info.hasShapeshifter) continue;
         for (const { equipName, giveBond } of info.boundEquips) {
           if (
-            !bannedCovSet.has(giveBond)
+            !impactCovenants.has(giveBond)
             || penalizedHardCoreSet.has(giveBond)
             || penalizedEmblemBonds.has(giveBond)
           ) {
             continue;
           }
           penalizedEmblemBonds.add(giveBond);
+          chargedHolders.add(cleanName);
           if (penalizedSubSet.has(giveBond)) {
             score -= 15;
             blockedReasons.push(`转职底材【${equipName}】移除，无法合成【${giveBond}】转职`);
@@ -1464,11 +1466,11 @@ export function evaluateCompUnderBans(
         }
       }
 
-      for (const { info } of opEquipPairs) {
+      for (const { op, info } of opEquipPairs) {
         if (info.hasShapeshifter) continue;
         for (const { equipName, giveBond } of info.boundEquips) {
           if (
-            !bannedCovSet.has(giveBond)
+            !impactCovenants.has(giveBond)
             || penalizedHardCoreSet.has(giveBond)
             || penalizedSubSet.has(giveBond)
             || penalizedEmblemBonds.has(giveBond)
@@ -1477,6 +1479,7 @@ export function evaluateCompUnderBans(
             continue;
           }
           penalizedStandaloneBonds.add(giveBond);
+          chargedHolders.add(normalizeBanOperatorName(op.name));
           score -= 10;
           blockedReasons.push(`专属装备【${equipName}】随【${giveBond}】被禁移除`);
         }
@@ -1487,10 +1490,11 @@ export function evaluateCompUnderBans(
     const accountedOpNormSet = new Set<string>();
     for (const critOp of profile.criticalOperators) {
       const cleanCrit = normalizeBanOperatorName(critOp);
+      if (chargedHolders.has(cleanCrit) || accountedOpNormSet.has(cleanCrit)) continue;
       if (cleanCrit) accountedOpNormSet.add(cleanCrit);
       const impact = getCriticalOperatorBanImpact(
         critOp,
-        bannedCovSet,
+        impactCovenants,
         bannedOpSet,
         penalizedHardCoreSet,
         penalizedSubSet,
@@ -1503,13 +1507,29 @@ export function evaluateCompUnderBans(
       }
     }
 
+    const occupied = new Set(terminalNames);
+    for (const op of terminalPhase?.benchOperators ?? []) occupied.add(normalizeBanOperatorName(op.name));
+    const level = terminalPhase && terminalShopLevel(terminalPhase.shopTier);
+    const replaceable = new Set<string>();
+    const accountAlternative = (name: string, clean: string) => {
+      if (!confirmed || !terminalNames.has(clean)) return false;
+      if (!level) {
+        blockedReasons.push(`【${name}】被禁，替代条件待确认`);
+        return false;
+      }
+      const pool = survivingAlternatives(name, level, occupied, bannedCovSet, bannedOpNormSet);
+      if (!pool.length) return false;
+      replaceable.add(clean);
+      blockedReasons.push(`【${name}】被禁 → 可选替代【${pool.slice(0, 2).join('/')}】（同池存活 ${pool.length} 人，未验证）`);
+      return true;
+    };
     for (const impOp of profile.importantOperators) {
       const cleanImp = normalizeBanOperatorName(impOp);
+      if (chargedHolders.has(cleanImp) || accountedOpNormSet.has(cleanImp)) continue;
       if (cleanImp) accountedOpNormSet.add(cleanImp);
-      if (!isOperatorUnavailableInMatch(impOp, bannedCovSet, bannedOpNormSet)) continue;
-      if (isOpImpliedByPenalizedCore(impOp, bannedCovSet, penalizedHardCoreSet)) {
-        continue;
-      }
+      if (!isOperatorUnavailableInMatch(impOp, impactCovenants, bannedOpNormSet)) continue;
+      if (isOpImpliedByPenalizedCore(impOp, impactCovenants, penalizedHardCoreSet)) continue;
+      if (accountAlternative(impOp, cleanImp)) continue;
       const opProfile = getOperatorBondProfile(impOp);
       const overlappingHardSub = opProfile?.secondaryBonds.find(
         sub => penalizedSubSet.has(sub) && !absorbedHardSubSet.has(sub),
@@ -1550,16 +1570,19 @@ export function evaluateCompUnderBans(
       const deadRegularOps: string[] = [];
 
       for (const [clean, opInfo] of uniqueTerminalOps) {
-        if (!isOperatorUnavailableInMatch(opInfo.name, bannedCovSet, bannedOpNormSet)) continue;
-        totalDeadTerminal++;
+        if (chargedHolders.has(clean) || replaceable.has(clean)) continue;
+        if (!isOperatorUnavailableInMatch(opInfo.name, impactCovenants, bannedOpNormSet)) continue;
         if (
           accountedOpNormSet.has(clean)
-          || isOpImpliedByPenalizedCore(opInfo.name, bannedCovSet, penalizedHardCoreSet)
+          || isOpImpliedByPenalizedCore(opInfo.name, impactCovenants, penalizedHardCoreSet)
         ) {
+          totalDeadTerminal++;
           continue;
         }
+        if (accountAlternative(opInfo.name, clean)) continue;
+        totalDeadTerminal++;
         const isPrimaryCarry =
-          isWorkshopOrPlaza
+          !usePreset
           && (opInfo.isCoreRole || opInfo.equipCount >= 2 || topCoverNormSet.has(clean));
         const opProfile = getOperatorBondProfile(opInfo.name);
         const demoteSubOverlapCarry =
@@ -1601,7 +1624,7 @@ export function evaluateCompUnderBans(
           regularDeduct = 38;
         } else if (deadRegularOps.length === 2) {
           regularDeduct = 20;
-        } else if (isWorkshopOrPlaza) {
+        } else if (!usePreset || !legacy) {
           regularDeduct = 8;
         }
         if (regularDeduct > 0) {
@@ -1617,6 +1640,7 @@ export function evaluateCompUnderBans(
         majorityWiped = true;
       }
     }
+    score -= Math.min(15, replaceable.size * 5);
 
     // L6 — Mathematical Covenant Headcount Deadlock
     const compUsesPith = /Pith/i.test(comp.strategist || '');
@@ -1629,6 +1653,7 @@ export function evaluateCompUnderBans(
     for (const entry of parsedEntries) {
       if (
         entry.count < 3
+        || (!legacy && !hardRequiredSet.has(entry.name))
         || bannedCovSet.has(entry.name)
         || penalizedHardCoreSet.has(entry.name)
       ) {
@@ -1665,7 +1690,14 @@ export function evaluateCompUnderBans(
     }
   }
 
-  if (profile?.setupCheck) blockedReasons.push(profile.setupCheck);
+  const missing = !parsedEntries.length ? '无盟约'
+    : !comp.phases.at(-1)?.fieldOperators.length ? '末阶段空' : '';
+  if (missing) {
+    blockedReasons.unshift(`资料不足：${missing}`);
+    if (!legacy) score = Math.min(score, 80);
+  } else if (profile.setupCheck) {
+    blockedReasons.push(profile.setupCheck);
+  }
   if (majorityWiped) {
     score = Math.min(score, 40);
   } else if (coreUnavailable) {
@@ -1692,14 +1724,12 @@ export function evaluateCompUnderBans(
         cov => bannedCovSet.has(cov) && !penalizedSubSet.has(cov) && !penalizedHardCoreSet.has(cov),
       )
     : [];
-  const basePivotAdvice = profile
-    ? profile.pivotTipWhenSoftBanned
-    : '根据本局未禁用盟约灵活替换副羁绊。';
+  const basePivotAdvice = profile.pivotTipWhenSoftBanned;
   const rawPivotAdvice = bannedOptionalSubs.length > 0
     ? `按需副盟约【${bannedOptionalSubs.join('、')}】受限不影响核心；${basePivotAdvice}`
     : basePivotAdvice;
   const partialSecondaryCriticalOps =
-    bannedOpNormSet.size === 0 && profile
+    !confirmed && bannedOpNormSet.size === 0
       ? [...new Set(profile.criticalOperators.filter((critOp) => {
           const opProfile = getOperatorBondProfile(critOp);
           if (!opProfile || opProfile.isHidden || opProfile.coreBonds.length > 0 || opProfile.secondaryBonds.length < 2) {
@@ -1717,7 +1747,7 @@ export function evaluateCompUnderBans(
     comp,
     score,
     status,
-    statusLabel,
+    statusLabel: missing ? `资料不足：${missing}` : statusLabel,
     blockedReasons,
     safeHighlights: safeHighlights.slice(0, 4),
     pivotAdvice,

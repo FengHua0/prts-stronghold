@@ -530,14 +530,8 @@ export const WebLineupEditor = React.memo(function WebLineupEditor({
     return targetStage ? computeLineupAlliances(lineup, targetStage.id, catalog) : lineup.alliances;
   }, [activeStage, catalog, lineup]);
 
-  const allLineupOps = useMemo(() => {
-    const set = new Set<string>();
-    for (const st of lineup.stages) {
-      for (const u of st.units) set.add(u.opId);
-    }
-    for (const p of lineup.prepZone) set.add(p);
-    return [...set];
-  }, [lineup.prepZone, lineup.stages]);
+  const terminalOps = useMemo(() =>
+    [...lineup.stages].reverse().find(s => s.units.length)?.units.map(u => u.opId) ?? [], [lineup.stages]);
 
   const effectiveBan = useMemo(
     () => resolveEffectiveBanPolicy({ ...lineup, alliances: terminalAlliances }),
@@ -562,23 +556,11 @@ export const WebLineupEditor = React.memo(function WebLineupEditor({
 
   const handleToggleAllianceRequired = useCallback(
     (name: string, currentRequired: boolean) => {
-      applyEdit(prev => {
-        const next = toggleAllianceRequired(prev, name, currentRequired);
-        const toggled = next.allianceRequirements?.[name];
-        if (toggled !== undefined && toggled === currentRequired) {
-          const desired = !currentRequired;
-          return {
-            ...next,
-            allianceRequirements: { ...next.allianceRequirements, [name]: desired },
-            alliances: next.alliances.map(a => (a.name === name ? { ...a, required: desired } : a)),
-          };
-        }
-        return next;
-      });
+      applyEdit(prev => toggleAllianceRequired(prev, name, currentRequired));
     },
     [applyEdit],
   );
-  const isFreshEmpty = !lineup.title.trim() && allLineupOps.length === 0;
+  const isFreshEmpty = !lineup.title.trim() && !terminalOps.length && !lineup.prepZone.length;
   const hasAdvancedBasicConfig = Boolean(lineup.strategistNote.trim()) || Boolean(lineup.banPolicy);
   const hasGuideSummaryData = Boolean(
     lineup.summary.build.trim()
@@ -663,7 +645,7 @@ export const WebLineupEditor = React.memo(function WebLineupEditor({
     const finalStageId = deferredLineup.stages.at(-1)?.id ?? activeStage?.id ?? '';
     const normalized = normalizeForSave(deferredLineup, finalStageId, catalog);
     const guide = workshopLineupToMetaCompGuide(normalized, catalog);
-    return evaluateCompUnderBans(guide, { bannedCovenants: [], bannedOperators: [] });
+    return evaluateCompUnderBans(guide, { bannedCovenants: [], bannedOperators: [], confirmed: false });
   }, [activeStage?.id, catalog, deferredLineup]);
 
   const readinessIssues = useMemo(
@@ -1488,7 +1470,7 @@ export const WebLineupEditor = React.memo(function WebLineupEditor({
                 onClick={() => setAdvancedBasicOpen(v => !v)}
               >
                 {advancedBasicOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                <span>展开选填：局外避坑短备注 &amp; 防 Ban 核心配置（仅计核心盟约 / 必留干员）</span>
+                <span>选填：局外备注与阵容刚需</span>
                 {hasAdvancedBasicConfig && <span className="we-filled-pill">已配置</span>}
               </button>
 
@@ -1512,9 +1494,9 @@ export const WebLineupEditor = React.memo(function WebLineupEditor({
 
                   <div className="we-ban-policy">
                     <div className="we-ban-policy-head">
-                      <strong>防 Ban 核心配置（未 Ban 即 100% 可玩）</strong>
+                      <strong>阵容刚需与禁选适配</strong>
                       <div className="we-ban-policy-head-actions">
-                        <span className="d-muted">默认已按 ★ 核心标记与刚需盟约自动推导</span>
+                        <span className="d-muted">只需勾选不可替代的干员与盟约。缺少出装或节奏不扣适配分。</span>
                         {lineup.banPolicy && (
                           <button
                             type="button"
@@ -1529,22 +1511,21 @@ export const WebLineupEditor = React.memo(function WebLineupEditor({
 
                     <label
                       className="we-ban-policy-toggle"
-                      title="开启后，卡片与防 Ban 评分仅按核心盟约与必留干员判定；关闭后全部激活盟约均展示并参与扣分"
                     >
                       <input
                         type="checkbox"
                         checked={effectiveBan.strictCoreOnly}
                         onChange={e => updateBanPolicy({ strictCoreOnly: e.target.checked })}
                       />
-                      <span>仅按核心条件判 Ban（仅计核心盟约；关则全部盟约展示并参与扣分）</span>
+                      <span>卡片优先展示刚需盟约</span>
                     </label>
 
-                    {allLineupOps.length > 0 ? (
+                    {terminalOps.length > 0 ? (
                       <>
                         <div className="we-ban-sub-group">
-                          <span className="we-ban-sub-label">必留干员（联动其核心盟约）</span>
+                          <span className="we-ban-sub-label">终盘必留干员</span>
                           <div className="we-ban-op-chips">
-                            {allLineupOps.map(opName => {
+                            {terminalOps.map(opName => {
                               const selected = effectiveBan.criticalOperators.includes(opName);
                               return (
                                 <button
@@ -1570,31 +1551,17 @@ export const WebLineupEditor = React.memo(function WebLineupEditor({
                         </div>
 
                         <div className="we-ban-sub-group">
-                          <span className="we-ban-sub-label">核心与卡片盟约（最多 5 项）</span>
+                          <span className="we-ban-sub-label">刚需盟约</span>
                           <div className="we-ban-cov-chips">
                             {terminalAlliances.length > 0 ? terminalAlliances.map(al => {
-                              const active = effectiveBan.coreCovenants.includes(al.name);
+                              const active = al.required;
                               return (
                                 <button
                                   key={al.name}
                                   type="button"
                                   className={`we-ban-cov-chip${active ? ' is-core' : ''}`}
                                   aria-pressed={active}
-                                  onClick={() => {
-                                    if (active) {
-                                      updateBanPolicy({
-                                        coreCovenants: effectiveBan.coreCovenants.filter(n => n !== al.name),
-                                      });
-                                      return;
-                                    }
-                                    if (effectiveBan.coreCovenants.length >= 5) {
-                                      notify('核心与卡片盟约最多勾选 5 项', 'warn');
-                                      return;
-                                    }
-                                    updateBanPolicy({
-                                      coreCovenants: [...effectiveBan.coreCovenants, al.name],
-                                    });
-                                  }}
+                                  onClick={() => handleToggleAllianceRequired(al.name, active)}
                                 >
                                   <CovenantEmblemSvg name={al.name} size={12} />
                                   <span>{al.count}{al.name}{al.required ? '·刚需' : ''}</span>
@@ -1609,7 +1576,7 @@ export const WebLineupEditor = React.memo(function WebLineupEditor({
                       </>
                     ) : (
                       <p className="d-muted" style={{ margin: 0, fontSize: 12 }}>
-                        在下方加入干员并标 ★ 核心后，会自动同步为防 Ban 必留干员与核心盟约，无需重复勾选。
+                        暂无终盘干员
                       </p>
                     )}
                   </div>
