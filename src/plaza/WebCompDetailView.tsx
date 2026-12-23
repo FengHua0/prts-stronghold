@@ -28,7 +28,7 @@ import {
 } from '../utils/tacticalLogic';
 import { resolveOperatorAvatars } from '../data/prtsAvatars';
 import { equipmentNames, isCorrection, mentionedOperators, type GuideOperator } from '../mobile/guideContent';
-import { loadoutSummary, summarizeBlockedReasons } from '../components/guidePresentation';
+import { GENERIC_LOADOUT_FALLBACK, loadoutSummary, summarizeBlockedReasons } from '../components/guidePresentation';
 import { ESCAPE_PRIORITY, hasBlockingEscapeLayer, useEscapeLayer } from '../shared/escapeStack';
 import { OperatorAvatar } from '../components/OperatorAvatar';
 import { OperatorDetails } from '../components/OperatorDetails';
@@ -77,7 +77,6 @@ function stripMarkdownBold(text: string): string {
   return text.replace(/\*\*([^*\n]+?)\*\*/g, '$1').replace(/\*\*/g, '');
 }
 
-const GENERIC_LOADOUT_FALLBACK = '按当前输出、生存与回转缺口补装备。';
 const CN_TIER_NUM = ['', '一', '二', '三', '四', '五', '六'];
 const CN_COUNT_PATTERNS: Record<number, string> = {
   2: '(?:双|两|二|2)',

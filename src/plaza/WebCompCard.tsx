@@ -10,26 +10,16 @@ import { OperatorAvatar } from '../components/OperatorAvatar';
 import { StrategyBadge } from '../components/StrategyBadge';
 import { CovenantEmblemSvg } from '../components/StrongholdSvgIcons';
 import { PlanAPortrait } from '../components/PlanACardParts';
-import { loadoutSummary, summarizeBlockedReasons } from '../components/guidePresentation';
+import { fieldEquipNames, isOfficialPlazaComp, loadoutSummary, OFFICIAL_AUTHOR_RE, summarizeBlockedReasons } from '../components/guidePresentation';
+import { createEquipScanner, isDefaultEquip } from '../shared/equipCaveat';
+
+export { isOfficialPlazaComp };
 
 const DIFF_TONE: Record<string, string> = {
   '新手轮椅': 'is-easy',
   '进阶公式': 'is-mid',
   '高难上限': 'is-hard',
 };
-
-const OFFICIAL_AUTHOR_RE = /^(?:官方|PRTS\s*官方.*|森空岛官方.*)$/i;
-
-export function isOfficialPlazaComp(
-  comp: Pick<MetaCompGuide, 'id' | 'sourceKind' | 'authorId' | 'authorNickname'>,
-): boolean {
-  if (comp.sourceKind === 'builtin') return false;
-  if (comp.id.startsWith('plaza-skland-') || comp.id.startsWith('plaza-official-')) return true;
-  const nick = (comp.authorNickname || '').trim();
-  if (!nick) return false;
-  if (!comp.authorId && OFFICIAL_AUTHOR_RE.test(nick)) return true;
-  return /^(?:官方|PRTS\s*官方(?:精选|预设)?|森空岛官方)$/i.test(nick);
-}
 
 export function extractCovenantDisplayName(raw: string): { count: string; name: string; qual: string; isCore: boolean; isRequired: boolean } {
   const m = /^(\d+)?\s*([^（(]+?)(?:[（(]([^）)]+)[）)])?$/.exec(raw.trim());
@@ -46,27 +36,39 @@ export function extractCompFeaturedEquips(
   equips: readonly SeasonEquipEntry[],
   limit = 4,
 ): SeasonEquipEntry[] {
-  if (!equips.length) return [];
-  const corpus = [
-    loadoutSummary(comp),
-    comp.coreHighlight,
-    ...comp.equipmentTips,
-    ...comp.phases.flatMap(p => p.fieldOperators.map(op => op.note || '')),
-  ].join('\n');
-  if (!corpus.trim()) return [];
-  const sorted = [...equips].sort((a, b) => b.name.length - a.name.length);
-  const picked: SeasonEquipEntry[] = [];
-  const seen = new Set<string>();
-  for (const eq of sorted) {
-    const clean = eq.name.replace(/★$/, '').trim();
-    if (clean.length < 2 || seen.has(clean)) continue;
-    if (corpus.includes(clean)) {
-      seen.add(clean);
-      picked.push(eq);
-      if (picked.length >= limit) break;
+  if (!equips.length || limit <= 0) return [];
+  const byName = new Map<string, SeasonEquipEntry>();
+  for (const eq of equips) {
+    const name = eq.name.replace(/★$/, '').trim();
+    if (!byName.has(name) || !eq.name.endsWith('★')) byName.set(name, eq);
+  }
+  const tips = new Set(comp.equipmentTips);
+  const fields = comp.phases.flatMap(p => p.fieldOperators.map(op => ({
+    core: /核心|主C/i.test(op.role), slots: fieldEquipNames(op, p.phaseName, tips),
+  })));
+  const picked = new Set<SeasonEquipEntry>();
+  for (const field of fields.sort((a, b) => Number(b.core) - Number(a.core))) {
+    for (const token of field.slots) {
+      const eq = byName.get(token.replace(/★$/, '')) ?? equips.find(e => e.id === token);
+      if (eq) picked.add(eq);
+      if (picked.size === limit) return [...picked];
     }
   }
-  return picked;
+  if (picked.size) return [...picked];
+
+  const scan = createEquipScanner(byName.keys());
+  const corpus = [
+    isOfficialPlazaComp(comp) ? '' : loadoutSummary(comp),
+    ...comp.equipmentTips,
+    comp.coreHighlight,
+    ...comp.phases.flatMap(p => p.fieldOperators.map(op => op.note || '')),
+  ].join('\n');
+  for (const hit of scan(corpus)) {
+    if (!isDefaultEquip(hit.caveat)) continue;
+    picked.add(byName.get(hit.name)!);
+    if (picked.size === limit) break;
+  }
+  return [...picked];
 }
 
 export interface WebCompCardProps {

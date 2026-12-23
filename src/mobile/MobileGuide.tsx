@@ -10,7 +10,7 @@ import { equipmentNames, isCorrection, mentionedOperators, roundGuideTargets, ty
 import { StrategyBadge } from '../components/StrategyBadge';
 import { RoundSync, type RoundScannerController, type RoundSyncProgress } from './RoundSync';
 import { TacticalRichText } from '../components/TacticalRichText';
-import { loadoutSummary, summarizeBlockedReasons } from '../components/guidePresentation';
+import { visibleLoadoutSummary, summarizeBlockedReasons } from '../components/guidePresentation';
 import { TacticalOperatorCard } from '../components/TacticalOperatorCard';
 import {
   MobileLiveLeakStrip,
@@ -265,6 +265,8 @@ export const MobileGuide = memo(function MobileGuide({
       : null),
     [overlayMode, comp, phaseIndex, bans, evaluation, activeCatalog],
   );
+  const loadout = visibleLoadoutSummary(comp, comp.equipmentTips.some(t => t.trim()) || Boolean(tacticalBrief?.featuredLoadouts.length));
+  const summaryLine = loadout && <p className="m-loadout-summary"><strong>核心出装</strong><EquipmentText text={loadout} /></p>;
   const [syncRevision, setSyncRevision] = useState(0);
   const waves = useMemo(() => resolveMobileWaves(liveCapture), [liveCapture]);
   const syncButton = (
@@ -519,10 +521,10 @@ export const MobileGuide = memo(function MobileGuide({
 
         {overlayTab === 'equip' && (
           <>
-            <div className="m-ov-pace-banner">
+            {loadout && <div className="m-ov-pace-banner">
               <b>核心出装：</b>
-              <EquipmentText text={loadoutSummary(comp)} />
-            </div>
+              <EquipmentText text={loadout} />
+            </div>}
 
             {tacticalBrief && tacticalBrief.featuredLoadouts.length > 0 && (
               <>
@@ -831,14 +833,14 @@ export const MobileGuide = memo(function MobileGuide({
         {tab === '总览' && <section className="m-card m-overview"><h2>阶段路线</h2><nav aria-label="查看阶段编队">{comp.phases.map((item, index) => <button key={item.phaseName} aria-current={index === automaticPhaseIndex ? 'step' : undefined} onClick={() => { previewPhase(index); setTab('阵容'); }}>
           <small>{index + 1} · {item.rounds}</small><strong>{item.phaseName}</strong>{index === automaticPhaseIndex && <span>当前阶段</span>}
         </button>)}</nav><StrategyBadge text={comp.strategist} /></section>}
-        {tab === '装备' && <section className="m-card"><h2>装备与技能</h2><p className="m-loadout-summary"><strong>核心出装</strong><EquipmentText text={loadoutSummary(comp)} /></p><div className="m-equipment-list">{comp.equipmentTips.map((tip, i) => {
+        {tab === '装备' && <section className="m-card"><h2>装备与技能</h2>{summaryLine}<div className="m-equipment-list">{comp.equipmentTips.map((tip, i) => {
           const names = mentionedOperators(tip);
           return <article className={`m-equipment-row ${isCorrection(tip) ? 'is-correction' : ''}`} key={i}>
             <div className="m-equipment-avatars">{names.slice(0, 2).map(name => <button key={name} aria-label={`查看${name}详情`} onClick={() => setOperator({ name, tier: '', role: '配装干员' })}><OperatorAvatar name={name} size="sm" /></button>)}{!names.length && <span>通用</span>}</div>
             <details><summary><span>{isCorrection(tip) ? '注意 · ' : ''}<EquipmentText text={tip.split(/[。；]/)[0]} /></span></summary><p><EquipmentText text={tip} /></p></details>
           </article>;
         })}</div></section>}
-        {tab === '思路' && <section className="m-card"><StrategyBadge text={comp.strategist} detailed />{comp.strategistTip && <p><TacticalRichText text={comp.strategistTip} /></p>}{comp.coreHighlight && <p><TacticalRichText text={comp.coreHighlight} /></p>}{comp.subtitle && <p><TacticalRichText text={comp.subtitle} /></p>}<p className="m-loadout-summary"><strong>核心出装</strong><EquipmentText text={loadoutSummary(comp)} /></p><div className="m-tags">{comp.covenants.map(cov => <span key={cov}>{cov}</span>)}</div></section>}
+        {tab === '思路' && <section className="m-card"><StrategyBadge text={comp.strategist} detailed />{comp.strategistTip && <p><TacticalRichText text={comp.strategistTip} /></p>}{comp.coreHighlight && <p><TacticalRichText text={comp.coreHighlight} /></p>}{comp.subtitle && <p><TacticalRichText text={comp.subtitle} /></p>}{summaryLine}<div className="m-tags">{comp.covenants.map(cov => <span key={cov}>{cov}</span>)}</div></section>}
         {tab === '全程' && <section className="m-card"><h2>完整回合表</h2><ol className="m-timeline">{comp.roundPace.map(item => <li key={item.round} className={item.round === round ? 'is-active' : ''}><button aria-current={item.round === round ? 'step' : undefined} onClick={() => { manualRound(item.round); setTab('阵容'); }}><strong>R{item.round} · {item.tier} 本</strong><span><TacticalRichText text={item.action} /></span></button></li>)}</ol><h2>完整阶段操作</h2>{comp.phases.map((item, i) => <details key={i} className="m-subdetail"><summary>{item.phaseName} · {item.rounds}</summary><PhaseInfo phase={item} compId={comp.id} ownedMap={ownedMap} isOpBanned={isGuideOpBanned} onToggleOwned={onToggleOwned} onOperator={setOperator} /></details>)}</section>}
         {tab === '评论' && (
           <section className="m-card">

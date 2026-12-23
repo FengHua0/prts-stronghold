@@ -2,7 +2,8 @@ import { TRANSFER_ITEM_RECIPES, ALL_CORE_COVENANT_NAMES, type MetaCompGuide, typ
 import { strategiesFor } from '../data/operatorReferenceMeta';
 import { getActiveSeasonCatalog, type SeasonCatalog } from '../data/seasonCatalog';
 import { computeLineupAlliances, metaCompGuideToWorkshopLineup, SHAPESHIFTER_EQUIP_NAME } from './lineupWorkshopModel';
-import { loadoutSummary } from '../components/guidePresentation';
+import { fieldEquipNames, isOfficialPlazaComp, loadoutSummary, phaseGearNote } from '../components/guidePresentation';
+import { createEquipScanner, isDefaultEquip, nonDefaultEquipNames } from '../shared/equipCaveat';
 import { isCorrection, operatorMentionsInClause, tierRank } from '../mobile/guideContent';
 import type { BanPickState, CompBanEvaluation } from '../utils/tacticalLogic';
 import type { BattleReport } from './battleReportData';
@@ -310,13 +311,15 @@ function loadoutEvidence(comp: MetaCompGuide, phase: Phase, catalog: SeasonCatal
   const rows: LoadoutEvidence[] = [];
   const tips = new Set(comp.equipmentTips);
   const names = new Map<string, string>();
-  const pattern = new RegExp(equipNames.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+  const scan = createEquipScanner(equipNames);
+  const excluded = nonDefaultEquipNames(scan, phaseGearNote(comp, phase.phaseName));
   const add = (line: string, source: LoadoutEvidence['source'], stageBound: boolean, owner?: string) => {
-    for (const text of equipmentClauses(line)) {
-      const equips = new Set<string>();
-      for (const match of text.matchAll(pattern)) {
-        if (!/(?:没有|不带|不要|无|缺|零)[「【\s]*$/.test(text.slice(0, match.index))) equips.add(match[0]);
-      }
+    // 先按原句排除条件装备，拆括号后已无法判断“默认不带”属于哪一件。
+    for (const hit of scan(line).reverse()) {
+      if (!isDefaultEquip(hit.caveat)) line = line.slice(0, hit.index) + ' ' + line.slice(hit.index + hit.name.length);
+    }
+    for (const text of equipmentClauses(line.replace(/[（(]条件[:：][^）)]*[）)]/g, ''))) {
+      const equips = new Set(scan(text).map(hit => hit.name));
       if (equips.size || text.includes('转')) rows.push({ text, equips, source, stageBound, owner });
     }
   };
@@ -325,11 +328,12 @@ function loadoutEvidence(comp: MetaCompGuide, phase: Phase, catalog: SeasonCatal
     for (const op of [...p.fieldOperators, ...p.benchOperators]) {
       names.set(normalizeName(op.name), op.name);
       const [header, ...notes] = (op.note ?? '').split('\n');
-      // 工坊和广场都将 equips 同时写入备注首行与「阶段 · 干员：装备列表」，不依赖攻略 ID。
       const prefix = `${p.phaseName} · ${op.name}：`;
-      const loadout = header.split(' · ').find(part => tips.has(prefix + part));
-      if (loadout) {
-        const equips = loadout.split('、').map(item => catalog.equips.find(eq => eq.id === item)?.name ?? item);
+      const slots = fieldEquipNames(op, p.phaseName, tips);
+      if (slots.length) {
+        const loadout = slots.join('、');
+        const equips = slots.map(item => catalog.equips.find(eq => eq.id === item)?.name ?? item);
+        if (current) for (const eq of equips) excluded.delete(cleanEquipName(eq));
         rows.push({ text: loadout, source: 'workshop', owner: op.name, stageBound: current, equips: new Set(equips.map(cleanEquipName)) });
         tips.delete(prefix + loadout);
       } else {
@@ -343,8 +347,10 @@ function loadoutEvidence(comp: MetaCompGuide, phase: Phase, catalog: SeasonCatal
     const p = comp.phases.find(p => tip.startsWith(`${p.phaseName}：`));
     add(p ? tip.slice(p.phaseName.length + 1) : tip, 'tip', p === phase);
   }
-  for (const line of [loadoutSummary(comp), comp.coreHighlight, comp.strategistTip, ...comp.covenants]) add(line, 'general', false);
-  return { rows: rows.sort(stageFirst), names };
+  // 官方摘要是已扫描的原文截断，不能把截掉条件的半句当作新证据。
+  if (!isOfficialPlazaComp(comp)) add(loadoutSummary(comp), 'general', false);
+  for (const line of [comp.coreHighlight, comp.strategistTip, ...comp.covenants]) add(line, 'general', false);
+  return { rows: rows.sort(stageFirst), names, excluded };
 }
 
 function assignedOperators(text: string, equipName: string, target?: string) {
@@ -390,10 +396,10 @@ function loadouts(comp: MetaCompGuide, phase: Phase, catalog: SeasonCatalog) {
     if (name && (!byName.has(name) || byName.get(name)!.name.endsWith('★') && !eq.name.endsWith('★'))) byName.set(name, eq);
   }
   const recipes = [...TRANSFER_ITEM_RECIPES].sort((a, b) => b.baseEquipmentName.length - a.baseEquipmentName.length);
-  const equipNames = [...new Set([...byName.keys(), ...recipes.map(r => r.baseEquipmentName), SHAPESHIFTER_EQUIP_NAME])]
-    .sort((a, b) => b.length - a.length);
-  const { rows, names } = loadoutEvidence(comp, phase, catalog, equipNames);
+  const equipNames = [...byName.keys(), ...recipes.map(r => r.baseEquipmentName), SHAPESHIFTER_EQUIP_NAME];
+  const { rows, names, excluded } = loadoutEvidence(comp, phase, catalog, equipNames);
   const transfers = recipes.flatMap(recipe => {
+    if (excluded.has(recipe.baseEquipmentName) || excluded.has(SHAPESHIFTER_EQUIP_NAME)) return [];
     const target = recipe.targetCovenant;
     const explicit = new RegExp(`(?<!无|不|缺|没有|无需)(?:${target}转(?!型|场|移|交|为)|转${target})`);
     const matches = rows.filter(({ text, equips }) => explicit.test(text)
@@ -412,6 +418,7 @@ function loadouts(comp: MetaCompGuide, phase: Phase, catalog: SeasonCatalog) {
   const equips: GuideFeaturedLoadoutItem[] = [];
   // 最长词优先用于识别；展示与商店优先级仍按攻略原文顺序。
   for (const name of new Set(rows.flatMap(row => [...row.equips]))) {
+    if (excluded.has(name)) continue;
     const eq = byName.get(name);
     if (!eq) continue;
     const matches = rows.filter(row => row.equips.has(name) && (!represented.has(name)

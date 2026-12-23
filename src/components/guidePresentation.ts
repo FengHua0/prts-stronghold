@@ -121,8 +121,49 @@ export function summarizeBlockedReasons(reasons: string[], fallback: string) {
   return `${reasons.length} 项构筑限制，点击查看`;
 }
 
+export const GENERIC_LOADOUT_FALLBACK = '按当前输出、生存与回转缺口补装备。';
+export const OFFICIAL_AUTHOR_RE = /^(?:官方|PRTS\s*官方.*|森空岛官方.*)$/i;
+
+export function isOfficialPlazaComp(
+  comp: Pick<MetaCompGuide, 'id' | 'sourceKind' | 'authorId' | 'authorNickname'>,
+): boolean {
+  if (comp.sourceKind === 'builtin') return false;
+  if (/^(?:workshop-)?plaza-(?:skland|official)-/.test(comp.id)) return true;
+  const nick = (comp.authorNickname || '').trim();
+  if (!comp.authorId && OFFICIAL_AUTHOR_RE.test(nick)) return true;
+  return /^(?:官方|PRTS\s*官方(?:精选|预设)?|森空岛官方)$/i.test(nick);
+}
+
 export function loadoutSummary(comp: MetaCompGuide) {
-  return routeLoadouts[comp.id] || '按当前输出、生存与回转缺口补装备。';
+  if (isOfficialPlazaComp(comp)) {
+    // 转换器先写入 summary.gear 的各行，随后才追加阶段和干员条目。
+    const first = comp.equipmentTips.find(tip => tip.trim())?.trim();
+    if (first && !comp.phases.some(p => first.startsWith(`${p.phaseName}：`) || first.startsWith(`${p.phaseName} · `))) {
+      const sentence = first.match(/^[^。！？!?\n]*[。！？!?]?/)![0];
+      return [...sentence].slice(0, 60).join('');
+    }
+  }
+  return routeLoadouts[comp.id] || GENERIC_LOADOUT_FALLBACK;
+}
+
+export function visibleLoadoutSummary(comp: MetaCompGuide, hasDetails: boolean) {
+  const summary = loadoutSummary(comp);
+  return hasDetails && summary === GENERIC_LOADOUT_FALLBACK ? '' : summary;
+}
+
+export function phaseGearNote(comp: MetaCompGuide, phaseName: string) {
+  const prefix = `${phaseName}：`;
+  return comp.equipmentTips.find(tip => tip.startsWith(prefix))?.slice(prefix.length) ?? '';
+}
+
+// 工坊转为攻略时，槽位同时写入备注首行与“阶段 · 干员：装备列表”。两者相符才按槽位读取。
+export function fieldEquipNames(
+  op: { name: string; note?: string }, phaseName: string, tips: ReadonlySet<string>,
+): string[] {
+  if ('equips' in op && Array.isArray(op.equips)) return op.equips;
+  const header = op.note?.split('\n', 1)[0];
+  const slot = header?.split(' · ').find(part => tips.has(`${phaseName} · ${op.name}：${part}`));
+  return slot ? slot.split('、') : [];
 }
 
 // 对原 equipmentTips 的首屏提炼，完整分支与获取条件仍在“装备与技能”。

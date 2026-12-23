@@ -11,6 +11,7 @@ import {
 import { mentionedOperators } from '../src/mobile/guideContent';
 import { validLineup } from '../src/shared/lineupValidator.mjs';
 import { containsBlockedWord } from '../src/shared/blockedWords.mjs';
+import { createEquipScanner, nonDefaultEquipNames } from '../src/shared/equipCaveat';
 
 export const readJSON = (file: URL | string) => JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 const { abilities } = readJSON(new URL('../src/data/operatorReference.json', import.meta.url));
@@ -21,6 +22,7 @@ if (catalog.seasonId !== season || !pact.version.endsWith('V3_1_1')) throw Error
 const clean = (s: string) => s.replace(/[“”"「」]/g, '');
 const ops = new Map(catalog.operators.filter(o => !o.retired).map(o => [clean(o.name), o]));
 const equipment = new Map(catalog.equips.flatMap(e => [[e.id, e] as const, [e.name, e] as const]));
+const scanGear = createEquipScanner(catalog.equips.map(e => e.name.replace(/★$/, '')));
 const strategies = new Set(catalog.strategists.map(s => s.name));
 const names = [...ops.keys()].sort((a,b) => b.length - a.length);
 const battle = new Set<string>(), gain = new Set<string>(), prepEnd = new Set<string>();
@@ -202,6 +204,7 @@ function inspect(l: WorkshopLineup, report: Reporter) {
     if (new Set(s.units.map(u=>clean(u.opId))).size!==s.units.length) report('同名重复',s.id,s.name);
     if (s.units.length>9 || (s.units.length===9 && !list.some(f=>f.text.includes('人事部文档')))) report('人口超限',s.id,s.name);
     if (l.rounds[s.endRound-1].level!==s.recommendedLevel) report('阶段本数漂移',s.id,s.name);
+    const caveats = nonDefaultEquipNames(scanGear, s.gearNote);
     for (const u of s.units) {
       const name=clean(u.opId), op=ops.get(name), key=`${s.id}.${u.opId}`;
       if (!op) continue;
@@ -215,6 +218,7 @@ function inspect(l: WorkshopLineup, report: Reporter) {
         const item=equipment.get(e);
         if (!item) report('未知装备',key,e);
         else if (consumables.has(item.name)) report('消耗品占槽',key,item.name);
+        else if (caveats.has(item.name.replace(/★$/, ''))) report('装备条件冲突',`${key}.equips`,`${item.name}：${s.gearNote}`);
       }
     }
   }

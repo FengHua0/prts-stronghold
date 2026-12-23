@@ -3,6 +3,8 @@ import { PRODUCT_BRAND } from '../brand/productBrand';
 import { PACT_ALL_OPERATORS, PACT_WEAPONS, type PactOperator, type PactWeapon } from '../data/pactEncyclopedia';
 import type { MetaCompGuide } from '../data/strongholdData';
 import type { WorkshopLineup, WorkshopStage, WorkshopUnit } from '../shared/lineupSchema';
+import { createEquipScanner, isDefaultEquip, nonDefaultEquipNames } from '../shared/equipCaveat';
+import { phaseGearNote } from '../components/guidePresentation';
 import { shopSceneReasonText, type ShopSceneReason } from '../shared/overlaySceneReasons';
 import type { BattleReport } from './battleReportData';
 import type { DeckPoolOperator } from './combatTelemetry';
@@ -407,9 +409,20 @@ for (const weapon of PACT_WEAPONS) {
   }
 }
 
-const WEAPONS_LONGEST_FIRST: readonly { cleanName: string; weapon: PactWeapon }[] = [...WEAPON_BY_CLEAN_NAME.entries()]
-  .map(([cleanName, weapon]) => ({ cleanName, weapon }))
-  .sort((a, b) => b.cleanName.length - a.cleanName.length);
+const scanWeapons = createEquipScanner(WEAPON_BY_CLEAN_NAME.keys());
+
+function extractLongestWeaponHits(text: string) {
+  const seen = new Set<string>();
+  const hits: { weapon: PactWeapon; cleanName: string; pos: number }[] = [];
+  for (const { name, index, caveat } of scanWeapons(text)) {
+    if (seen.has(name) || !isDefaultEquip(caveat)) continue;
+    const weapon = WEAPON_BY_CLEAN_NAME.get(name)!;
+    if (weapon.hideInShop) continue;
+    seen.add(name);
+    hits.push({ weapon, cleanName: name, pos: index });
+  }
+  return hits;
+}
 
 export function extractCanonicalEquipNamesFromTexts(texts: readonly string[]): string[] {
   const out: string[] = [];
@@ -425,11 +438,8 @@ export function extractCanonicalEquipNamesFromTexts(texts: readonly string[]): s
       }
       continue;
     }
-    let remaining = rawText;
-    for (const { cleanName, weapon } of WEAPONS_LONGEST_FIRST) {
-      if (!remaining.includes(cleanName)) continue;
-      remaining = remaining.replaceAll(cleanName, ' '.repeat(cleanName.length));
-      if (weapon.hideInShop || seen.has(cleanName)) continue;
+    for (const { cleanName, weapon } of extractLongestWeaponHits(rawText)) {
+      if (seen.has(cleanName)) continue;
       seen.add(cleanName);
       out.push(weapon.name.replace(/★$/, '').trim());
     }
@@ -2130,22 +2140,6 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
   }
 
   // Equipment derivation: stage-explicit equips always allowed; non-stage comp-level equips gated by lookaheadMaxTier
-  const extractLongestWeaponHits = (text: string): { weapon: PactWeapon; cleanName: string; pos: number }[] => {
-    let remainingText = text;
-    if (!remainingText) return [];
-    const textHits: { weapon: PactWeapon; cleanName: string; pos: number }[] = [];
-    for (const { cleanName, weapon } of WEAPONS_LONGEST_FIRST) {
-      const pos = remainingText.indexOf(cleanName);
-      if (pos < 0) continue;
-      // Consume longest keyword first to prevent substring false positives (e.g. 终极维式重锤 vs 维式重锤)
-      remainingText = remainingText.replaceAll(cleanName, ' '.repeat(cleanName.length));
-      if (weapon.hideInShop) continue;
-      textHits.push({ weapon, cleanName, pos });
-    }
-    textHits.sort((a, b) => a.pos - b.pos);
-    return textHits;
-  };
-
   const weaponKeyOf = (weapon: PactWeapon): string => weapon.trapId || cleanEquipName(weapon.name);
 
   // Stage-scoped operator notes & gearNote (never scans loose prose in activePhase.keyActions)
@@ -2155,12 +2149,18 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
     activeWorkshopStage?.gearNote ?? '',
   ].filter(Boolean).join('\n');
 
+  // 本阶段明确缓买的装备不能被全局简报、后期槽位或文本兜底重新带回。
+  const gearNote = activeWorkshopStage?.gearNote ?? (activePhase ? phaseGearNote(comp, activePhase.phaseName) : '');
+  const excluded = nonDefaultEquipNames(scanWeapons, gearNote);
   const currentStageEquipKeys = new Set<string>();
   if (activeWorkshopStage) {
     for (const unit of activeWorkshopStage.units) {
       for (const eqName of unit.equips) {
         const w = resolveCatalogWeapon(eqName);
-        if (w && !w.hideInShop) currentStageEquipKeys.add(weaponKeyOf(w));
+        if (w && !w.hideInShop) {
+          currentStageEquipKeys.add(weaponKeyOf(w));
+          excluded.delete(cleanEquipName(w.name));
+        }
       }
     }
   }
@@ -2228,7 +2228,7 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
     const weapon = resolveCatalogWeapon(trapIdOrName);
     if (!weapon || weapon.hideInShop) return;
     const key = weaponKeyOf(weapon);
-    if (!key || seenEquipIds.has(key)) return;
+    if (!key || seenEquipIds.has(key) || excluded.has(cleanEquipName(weapon.name))) return;
     if (!stageExplicit) {
       if (parseTierNumber(weapon.tier, 1) > lookaheadMaxTier) return;
       if (otherStageOnlyEquipKeys.has(key)) return;
@@ -2238,7 +2238,7 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
   };
 
   const scanTextForEquips = (text: string, priority: number, stageExplicit: boolean, limit?: number) => {
-    const textHits = extractLongestWeaponHits(text);
+    const textHits = extractLongestWeaponHits(text).filter(hit => !excluded.has(hit.cleanName));
     const cappedHits = limit !== undefined ? textHits.slice(0, limit) : textHits;
     for (let i = 0; i < cappedHits.length; i++) {
       pushEquip(cappedHits[i].weapon.trapId || cappedHits[i].weapon.name, priority, i, stageExplicit);
@@ -2277,10 +2277,7 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
     const longestCompHits = isAutoBrief ? extractLongestWeaponHits(compTextForValidation) : [];
     const longestCompPosByClean = new Map(longestCompHits.map(h => [h.cleanName, h.pos]));
     const morphWeapon = resolveCatalogWeapon('变形同构体');
-    const morphStageExplicit = Boolean(
-      stageNotesCorpus.includes('变形同构体')
-      || (morphWeapon && currentStageEquipKeys.has(weaponKeyOf(morphWeapon))),
-    );
+    const morphStageExplicit = Boolean(morphWeapon && currentStageEquipKeys.has(weaponKeyOf(morphWeapon)));
 
     let idx = 0;
     let acceptedCompLevel = 0;
@@ -2294,7 +2291,7 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
         const explicitTransfer = !isAutoBrief
           || compTextForValidation.includes(`${item.targetCovenant}转`)
           || compTextForValidation.includes(`转${item.targetCovenant}`)
-          || compTextForValidation.includes('变形同构体')
+          || longestCompPosByClean.has('变形同构体')
           || compTextForValidation.includes('转职');
 
         const baseWeapon = resolveCatalogWeapon(item.baseTrapId || item.baseEquipName);
@@ -2302,7 +2299,6 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
           item.stageBound && (
             !activeWorkshopStage
             || (baseWeapon && currentStageEquipKeys.has(weaponKeyOf(baseWeapon)))
-            || (cleanBase && stageNotesCorpus.includes(cleanBase))
             || stageNotesCorpus.includes(`${item.targetCovenant}转`)
             || stageNotesCorpus.includes(`转${item.targetCovenant}`)
           ),
@@ -2333,7 +2329,6 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
           item.stageBound && (
             !activeWorkshopStage
             || (eqWeapon && currentStageEquipKeys.has(weaponKeyOf(eqWeapon)))
-            || (cleanName && stageNotesCorpus.includes(cleanName))
           ),
         );
         const priority = eqStageExplicit ? 0 : 2;
