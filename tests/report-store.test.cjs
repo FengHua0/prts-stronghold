@@ -205,7 +205,7 @@ test('report-store async setCustomDirectoryAsync and resetDirectoryAsync migrate
   const store = createReportStore({ userDataDir, defaultDir, asyncIo: true });
 
   for (let i = 1; i <= 5; i++) {
-    assert.equal(store.saveRecord(sampleRecord(i, 1732780100000 + i * 1000)).ok, true);
+    assert.equal((await store.saveRecord(sampleRecord(i, 1732780100000 + i * 1000))).ok, true);
   }
   const switched = await store.setCustomDirectoryAsync(customDir, { migrate: true });
   assert.equal(switched.migratedCount, 5);
@@ -226,7 +226,7 @@ test('report-store setCustomDirectoryAsync preserves concurrent saveRecord/delet
   // Seed 24 initial records + 1 record to delete mid-migration
   const initialIds = [];
   for (let i = 1; i <= 25; i++) {
-    const res = store.saveRecord(sampleRecord(i, 1732780100000 + i * 1000));
+    const res = await store.saveRecord(sampleRecord(i, 1732780100000 + i * 1000));
     assert.equal(res.ok, true);
     initialIds.push(res.storageId);
   }
@@ -234,14 +234,17 @@ test('report-store setCustomDirectoryAsync preserves concurrent saveRecord/delet
 
   // Start async migration and fire concurrent saves & a delete while copying is in progress
   const migratePromise = store.setCustomDirectoryAsync(customDir, { migrate: true });
-  const concurrentIds = [];
+  const concurrent = [];
   for (let j = 26; j <= 30; j++) {
-    const res = store.saveRecord(sampleRecord(j, 1732780100000 + j * 1000));
-    assert.equal(res.ok, true);
-    concurrentIds.push(res.storageId);
+    concurrent.push(store.saveRecord(sampleRecord(j, 1732780100000 + j * 1000)));
   }
   const deletedId = initialIds[0];
-  assert.equal(store.deleteRecord(deletedId).ok, true);
+  const deleting = store.deleteRecord(deletedId);
+  const concurrentIds = (await Promise.all(concurrent)).map(res => {
+    assert.equal(res.ok, true);
+    return res.storageId;
+  });
+  assert.equal((await deleting).ok, true);
 
   const switched = await migratePromise;
   await store.flush();
@@ -263,4 +266,402 @@ test('report-store setCustomDirectoryAsync preserves concurrent saveRecord/delet
   const cfgAsync = await store.getConfigAsync();
   assert.equal(cfgAsync.count, 29);
   assert.equal(cfgAsync.dir, path.resolve(customDir));
+});
+
+function seededHistory(t, count = 100, padding = '') {
+  const env = { ...makeTempEnv(t), asyncIo: true };
+  fs.mkdirSync(env.defaultDir, { recursive: true });
+  for (let n = 1; n <= count; n++) {
+    const record = sampleRecord(n, n);
+    if (padding) record.report.telemetry = { detail: padding };
+    // 文件名和内容顺序相反，不能按文件名决定保留哪 100 局。
+    const file = `report-${1000 - n}-old.json`;
+    fs.writeFileSync(path.join(env.defaultDir, file), JSON.stringify({ schemaVersion: 1, record }));
+  }
+  return env;
+}
+
+async function assertReopened(env, store, expected) {
+  await store.flush();
+  const live = await store.loadRecordsAsync();
+  const reopened = await createReportStore(env).loadRecordsAsync();
+  assert.equal(live.config.count, expected.length);
+  assert.equal((await store.getConfigAsync()).count, expected.length);
+  assert.deepEqual(live.records.map(item => item.report.match), expected);
+  assert.deepEqual(reopened, live);
+  assert.equal(fs.readdirSync(live.config.dir).filter(f => f.startsWith('report-')).length, expected.length);
+}
+
+const latest100 = Array.from({ length: 100 }, (_, i) => 101 - i);
+
+test('full history commits the 101st file before removing the oldest by content', async t => {
+  const env = seededHistory(t);
+  const store = createReportStore(env);
+  await store.warmCacheAsync();
+  const remove = fs.promises.rm;
+  const order = [];
+  t.mock.method(fs.promises, 'rm', async (file, options) => {
+    if (file.endsWith('.json')) order.push([path.basename(file), fs.existsSync(path.join(env.defaultDir, 'report-101-101.json'))]);
+    return remove(file, options);
+  });
+  const saved = await store.saveRecord(sampleRecord(101, 101));
+  assert.equal(saved.ok, true);
+  assert.equal(saved.config.count, 100);
+  await assertReopened(env, store, latest100);
+  assert.deepEqual(order, [['report-999-old.json', true]]);
+});
+
+test('ENOSPC during the 101st temporary write preserves all 100 files and permits retry', async t => {
+  const env = seededHistory(t);
+  const store = createReportStore(env);
+  const original = await store.loadRecordsAsync();
+  const write = fs.promises.writeFile;
+  const fail = t.mock.method(fs.promises, 'writeFile', async (file, data, options) => {
+    if (!file.includes('report-101-101.json.')) return write(file, data, options);
+    await write(file, data.slice(0, 20), options);
+    throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+  });
+  const record = sampleRecord(101, 101);
+  const result = await store.saveRecord(record);
+  await store.flush();
+  fail.mock.restore();
+  assert.equal(result.ok, false);
+  assert.match(result.error, /ENOSPC/);
+  assert.deepEqual(await store.loadRecordsAsync(), original);
+  await assertReopened(env, store, original.records.map(item => item.report.match));
+  assert.equal((await store.saveRecord(record)).ok, true);
+  await assertReopened(env, store, latest100);
+});
+
+test('quit reports a failed synchronous replacement without rotating out a saved game', async t => {
+  const env = seededHistory(t);
+  const store = createReportStore(env);
+  const history = await store.loadRecordsAsync();
+  const fail = t.mock.method(fs, 'renameSync', () => {
+    throw Object.assign(new Error('read only'), { code: 'EACCES' });
+  });
+  const result = store.saveRecord(sampleRecord(101, 101));
+  store.flushSync();
+  fail.mock.restore();
+  assert.deepEqual(await result, { ok: false, error: 'EACCES' });
+  assert.deepEqual(await store.loadRecordsAsync(), history);
+  await assertReopened(env, store, history.records.map(item => item.report.match));
+});
+
+async function pauseSecondRead(t, store) {
+  const read = fs.promises.readFile;
+  const paused = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const files = [];
+  t.mock.method(fs.promises, 'readFile', async (file, options) => {
+    if (path.basename(file).startsWith('report-') && path.basename(file) !== 'report-storage.json') {
+      files.push(file);
+      if (files.length === 2) {
+        paused.resolve();
+        await resume.promise;
+      }
+    }
+    return read(file, options);
+  });
+  const warming = store.warmCacheAsync();
+  await paused.promise;
+  const first = JSON.parse(fs.readFileSync(files[0], 'utf8')).record;
+  first.storageId = path.basename(files[0], '.json');
+  return { first, warming, resume: resume.resolve };
+}
+
+for (const action of ['delete', 'overwrite', 'clear']) {
+  test(`warmup does not undo a completed ${action} while the second file is blocked`, async t => {
+    const env = seededHistory(t, 3);
+    const store = createReportStore(env);
+    const { first, warming, resume } = await pauseSecondRead(t, store);
+    try {
+      const result = await (action === 'delete' ? store.deleteRecord(first.storageId)
+        : action === 'clear' ? store.clearRecords()
+        : store.saveRecord({ ...first, manualNames: { 2: '修改后' } }));
+      assert.equal(result.ok, true);
+      await store.flush();
+    } finally {
+      resume();
+    }
+    const records = await warming;
+    if (action === 'overwrite') {
+      assert.equal(records.find(r => r.storageId === first.storageId).manualNames[2], '修改后');
+    }
+    const expected = action === 'clear' ? [] : [3, 2, 1].filter(n => action !== 'delete' || n !== first.report.match);
+    await assertReopened(env, store, expected);
+  });
+}
+
+test('first save during warmup never exposes a partial history or a count of 101', async t => {
+  const env = seededHistory(t);
+  const store = createReportStore(env);
+  const { warming, resume } = await pauseSecondRead(t, store);
+  const saving = store.saveRecord(sampleRecord(101, 101));
+  const loading = store.loadRecordsAsync();
+  resume();
+  const [saved, loaded, warm] = await Promise.all([saving, loading, warming]);
+  assert.equal(saved.config.count, 100);
+  assert.equal(loaded.config.count, 100);
+  assert.deepEqual(loaded.records.map(item => item.report.match), latest100);
+  assert.deepEqual(warm, loaded.records);
+  await assertReopened(env, store, latest100);
+});
+
+test('cold save without an explicit warmup rotates on disk before acknowledging', async t => {
+  const env = seededHistory(t);
+  const store = createReportStore(env);
+  assert.equal((await store.saveRecord(sampleRecord(101, 101))).ok, true);
+  assert.equal(fs.readdirSync(env.defaultDir).length, 100);
+  await assertReopened(env, store, latest100);
+});
+
+test('consecutive snapshots share a disk failure and do not coalesce across deletion', async t => {
+  const env = seededHistory(t, 0);
+  const store = createReportStore(env);
+  await store.warmCacheAsync();
+  const fail = t.mock.method(fs.promises, 'writeFile', async () => {
+    throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+  });
+  const rounds = Array.from({ length: 15 }, (_, i) => sampleRecord(1, 1, i + 1));
+  const replies = await Promise.all(rounds.map(item => store.saveRecord(item)));
+  assert.equal(fail.mock.callCount(), 1);
+  fail.mock.restore();
+  assert.ok(replies.every(reply => !reply.ok && reply.error === 'ENOSPC'));
+  await assertReopened(env, store, []);
+  const before = store.saveRecord(rounds[0]);
+  const deleted = store.deleteRecord(storageIdFromRecord(rounds[0]));
+  const after = store.saveRecord(rounds[14]);
+  assert.deepEqual((await Promise.all([before, deleted, after])).map(r => r.config.count), [1, 0, 1]);
+  await assertReopened(env, store, [1]);
+  assert.equal((await store.loadRecordsAsync()).records[0].report.current, 15);
+});
+
+test('a synchronous read during warmup keeps the full set and completes a deferred rotation', async t => {
+  const env = seededHistory(t);
+  const store = createReportStore(env);
+  const { warming, resume } = await pauseSecondRead(t, store);
+  await store.saveRecord(sampleRecord(101, 101));
+  const loaded = store.loadRecords();
+  resume();
+  assert.deepEqual(loaded.records.map(item => item.report.match), latest100);
+  assert.deepEqual(await warming, loaded.records);
+  await assertReopened(env, store, latest100);
+});
+
+test('a failed migration replay keeps the committed source history readable and retryable', async t => {
+  const env = seededHistory(t, 2);
+  const store = createReportStore(env);
+  const first = (await store.loadRecordsAsync()).records[0];
+  const copy = fs.promises.copyFile;
+  t.mock.method(fs.promises, 'copyFile', async (src, dst, flags) => {
+    await copy(src, dst, flags);
+    if (src.endsWith(`${first.storageId}.json`)) {
+      assert.equal((await store.saveRecord({ ...first, label: '新标题' })).ok, true);
+    }
+  });
+  const rename = fs.promises.rename;
+  const deny = t.mock.method(fs.promises, 'rename', async (src, dst) => {
+    if (path.dirname(dst) === env.customDir) throw Object.assign(new Error('read only'), { code: 'EACCES' });
+    return rename(src, dst);
+  });
+  await assert.rejects(store.setCustomDirectoryAsync(env.customDir), { code: 'EACCES' });
+  deny.mock.restore();
+  assert.equal(store.activeDir(), env.defaultDir);
+  assert.equal((await store.loadRecordsAsync()).records[0].label, '新标题');
+  assert.equal((await store.saveRecord(sampleRecord(3, 3))).ok, true);
+  await assertReopened(env, store, [3, 2, 1]);
+});
+
+for (const method of ['writeFile', 'rename']) {
+  test(`quit flush wins over a delayed ${method} for the same game`, async t => {
+    const env = seededHistory(t, 0);
+    const store = createReportStore(env);
+    await store.warmCacheAsync();
+    const execute = fs.promises[method];
+    const started = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    t.mock.method(fs.promises, method, async (...args) => {
+      started.resolve();
+      await resume.promise;
+      return execute(...args);
+    });
+    const first = store.saveRecord(sampleRecord(1, 1, 1));
+    await started.promise;
+    const last = store.saveRecord(sampleRecord(1, 1, 15));
+    store.flushSync();
+    resume.resolve();
+    assert.equal((await first).ok, true);
+    assert.equal((await last).ok, true);
+    assert.equal((await store.loadRecordsAsync()).records[0].report.current, 15);
+    await assertReopened(env, store, [1]);
+  });
+}
+
+for (const phase of ['delete', 'cutover', 'cutover-denied']) {
+  test(`quit during ${phase} cannot strand the last round or let a stale delete remove it`, async t => {
+    const env = seededHistory(t, 0);
+    const store = createReportStore(env);
+    const first = await store.saveRecord(sampleRecord(1, 1, 1));
+    const started = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const method = phase === 'delete' ? 'rm' : 'rename';
+    const execute = fs.promises[method];
+    t.mock.method(fs.promises, method, async (...args) => {
+      if (phase === 'delete' ? args[0].endsWith(`${first.storageId}.json`) : args[1].endsWith('report-storage.json')) {
+        started.resolve();
+        await resume.promise;
+      }
+      return execute(...args);
+    });
+    const earlier = phase === 'delete' ? store.deleteRecord(first.storageId) : store.setCustomDirectoryAsync(env.customDir);
+    await started.promise;
+    const last = store.saveRecord(sampleRecord(1, 1, 15));
+    if (phase === 'cutover-denied') {
+      const deny = t.mock.method(fs, 'renameSync', () => {
+        throw Object.assign(new Error('read only'), { code: 'EACCES' });
+      });
+      const failed = store.flushSync();
+      deny.mock.restore();
+      resume.resolve();
+      await earlier;
+      assert.deepEqual(failed, { ok: false, error: 'EACCES' });
+      assert.deepEqual(await last, failed);
+      assert.equal((await store.loadRecordsAsync()).records[0].report.current, 1);
+      assert.equal((await store.saveRecord(sampleRecord(1, 1, 15))).ok, true);
+      await assertReopened(env, store, [1]);
+      return;
+    }
+    store.flushSync();
+    const onQuit = createReportStore(env).loadRecords();
+    resume.resolve();
+    await earlier;
+    assert.equal(onQuit.records[0].report.current, 15);
+    assert.equal((await last).ok, true);
+    assert.equal((await store.loadRecordsAsync()).records[0].report.current, 15);
+    await assertReopened(env, store, [1]);
+  });
+}
+
+test('async IPC returns full reports and a failed replacement can be retried', async t => {
+  const { userDataDir, defaultDir, customDir } = makeTempEnv(t);
+  const handlers = new Map();
+  const store = installReportStore({
+    app: { getPath: () => userDataDir, on() {} }, defaultDirOverride: defaultDir,
+    ipcMain: { handle: (name, fn) => handlers.set(name, fn), removeHandler: name => handlers.delete(name) },
+    dialog: { showOpenDialog: async () => ({ filePaths: [customDir] }) },
+  });
+  t.after(() => store.dispose());
+  const invoke = (name, ...args) => handlers.get(`report-store-${name}`)({}, ...args);
+  const record = { ...sampleRecord(4, 4, 15), manualSelfSeat: 2 };
+  record.report.telemetry = { operators: [{ totalDamage: 700 }] };
+  assert.equal((await invoke('save', record)).ok, true);
+  const initial = await invoke('load');
+  assert.deepEqual(initial.records[0].report, record.report);
+  assert.equal(initial.records[0].manualSelfSeat, 2);
+  assert.deepEqual((await invoke('choose-dir', { migrate: true })).records, initial.records);
+  assert.deepEqual((await invoke('reset-dir')).records, initial.records);
+  const reject = t.mock.method(fs.promises, 'rename', async () => {
+    throw Object.assign(new Error('read only'), { code: 'EACCES' });
+  });
+  const updated = { ...record, label: '更新' };
+  const failed = await invoke('save', updated);
+  reject.mock.restore();
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /EACCES/);
+  assert.deepEqual(await invoke('load'), initial);
+  assert.deepEqual(await createReportStore({ userDataDir, defaultDir, asyncIo: true }).loadRecordsAsync(), initial);
+  assert.equal((await invoke('save', updated)).ok, true);
+  assert.equal((await invoke('load')).records[0].label, '更新');
+});
+
+test('round updates during a real copy, flush and synchronous quit keep the final snapshot', async t => {
+  const env = seededHistory(t, 4);
+  const store = createReportStore(env);
+  const old = (await store.loadRecordsAsync()).records[0];
+  const copy = fs.promises.copyFile;
+  const copied = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  t.mock.method(fs.promises, 'copyFile', async (src, dst, flags) => {
+    await copy(src, dst, flags);
+    if (src.endsWith(`${old.storageId}.json`)) {
+      copied.resolve();
+      await resume.promise;
+    }
+  });
+  const switching = store.setCustomDirectoryAsync(env.customDir, { migrate: true });
+  await copied.promise;
+  const round = n => ({ ...sampleRecord(4, 4, n), storageId: old.storageId });
+  const saves = Array.from({ length: 14 }, (_, i) => store.saveRecord(round(i + 1)));
+  const removing = store.deleteRecord('report-999-old');
+  resume.resolve();
+  await store.flush();
+  const switched = await switching;
+  assert.equal(switched.config.dir, env.customDir);
+  assert.ok((await Promise.all([...saves, removing])).every(result => result.ok));
+  assert.equal((await store.loadRecordsAsync()).records[0].report.current, 14);
+  const final = store.saveRecord(round(15));
+  store.flushSync();
+  assert.equal((await final).ok, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(env.customDir, `${old.storageId}.json`))).record.report.current, 15);
+  await assertReopened(env, store, [4, 3, 2]);
+});
+
+test('heavy warmup yields between reads, skips corrupt and oversized files and reuses the complete cache', async t => {
+  const env = seededHistory(t, 100, 'x'.repeat(120 * 1024));
+  fs.writeFileSync(path.join(env.defaultDir, 'report-bad.json'), '{');
+  fs.writeFileSync(path.join(env.defaultDir, 'report-large.json'), JSON.stringify({
+    ...sampleRecord(110, 110), extra: 'x'.repeat(8 * 1024 * 1024),
+  }));
+  const read = fs.promises.readFile;
+  const files = [];
+  let beats = 0;
+  let longestBatch = 0;
+  let lastCount = 0;
+  let heartbeat;
+  function beat() {
+    longestBatch = Math.max(longestBatch, files.length - lastCount);
+    lastCount = files.length;
+    if (lastCount > 0) beats++;
+    heartbeat = setImmediate(beat);
+  }
+  t.mock.method(fs.promises, 'readFile', async (file, options) => {
+    const raw = await read(file, options);
+    if (path.dirname(file) === env.defaultDir) files.push(path.basename(file));
+    return raw;
+  });
+  const store = createReportStore(env);
+  beat();
+  try {
+    const [, loaded] = await Promise.all([store.warmCacheAsync(), store.loadRecordsAsync()]);
+    assert.equal(loaded.records.length, 100);
+    assert.equal(loaded.records[0].report.telemetry.detail.length, 120 * 1024);
+    assert.deepEqual(await store.loadRecordsAsync(), loaded);
+  } finally {
+    clearImmediate(heartbeat);
+  }
+  assert.equal(files.includes('report-large.json'), false);
+  assert.equal(files.length, 101);
+  assert.ok(beats > 10 && longestBatch <= 8, `beats=${beats}, longest batch=${longestBatch}`);
+});
+
+test('prewarmed filesystem responses still yield to the main loop during parsing', async t => {
+  const env = seededHistory(t, 100, 'x'.repeat(120 * 1024));
+  const raw = new Map(fs.readdirSync(env.defaultDir).map(file => {
+    const full = path.join(env.defaultDir, file);
+    return [full, fs.readFileSync(full, 'utf8')];
+  }));
+  const read = fs.promises.readFile;
+  const stat = fs.promises.stat;
+  t.mock.method(fs.promises, 'stat', async file => raw.has(file) ? { size: raw.get(file).length } : stat(file));
+  const batches = [0];
+  t.mock.method(fs.promises, 'readFile', async (file, options) => {
+    if (!raw.has(file)) return read(file, options);
+    if (batches.at(-1) === 0) setImmediate(() => batches.push(0));
+    batches[batches.length - 1]++;
+    return raw.get(file);
+  });
+  const store = createReportStore(env);
+  assert.equal((await store.loadRecordsAsync()).records.length, 100);
+  assert.ok(Math.max(...batches) <= 8, `reads per turn: ${batches}`);
 });

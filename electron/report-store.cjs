@@ -2,6 +2,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { setImmediate: yieldToMain } = require('node:timers/promises');
 
 const MAX_STORED_REPORTS = 100;
 const CAREER_LEDGER_FILENAME = 'career-ledger.json';
@@ -45,8 +46,8 @@ function atomicWriteJson(filePath, data) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmpPath, typeof data === 'string' ? data : JSON.stringify(data), 'utf8');
   try {
+    fs.writeFileSync(tmpPath, typeof data === 'string' ? data : JSON.stringify(data), { flush: true });
     fs.renameSync(tmpPath, filePath);
   } catch (err) {
     try { fs.rmSync(tmpPath, { force: true }); } catch {}
@@ -54,13 +55,16 @@ function atomicWriteJson(filePath, data) {
   }
 }
 
-async function atomicWriteJsonAsync(filePath, data) {
+async function atomicWriteJsonAsync(filePath, data, mutation) {
   const dir = path.dirname(filePath);
   const content = typeof data === 'string' ? data : JSON.stringify(data);
   await fs.promises.mkdir(dir, { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  await fs.promises.writeFile(tmpPath, content, 'utf8');
   try {
+    await fs.promises.writeFile(tmpPath, content, { flush: true });
+    // 退出时已同步提交了更新的快照，不能再用旧临时文件覆盖它。
+    if (mutation?.result) return fs.promises.rm(tmpPath, { force: true });
+    if (mutation) mutation.renaming = tmpPath;
     await fs.promises.rename(tmpPath, filePath);
   } catch (err) {
     try { await fs.promises.rm(tmpPath, { force: true }); } catch {}
@@ -170,13 +174,14 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
   let cachedCustomDir = null;
   let cachedRecords = null;
   let cachedRecordsDir = '';
-  let warmCachePromise = null;
-  let cacheEpoch = 0;
+  let warmup = null;
 
-  // Per-file serialized async write/unlink queue + pending map for safe sync flush on quit/migration
-  const fileOpQueues = new Map();
-  const pendingFileOps = new Map();
-  let fileOpSeq = 0;
+  // 写入和它触发的淘汰必须有同一个提交顺序，不能按文件各自排队。
+  const pending = new Set();
+  let reportTail = Promise.resolve();
+  let queuedWrite = null;
+  let removing = null;
+  let switchingTo = null;
   let activeMigrationTracker = null;
   let migrationChain = Promise.resolve();
 
@@ -186,66 +191,38 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     return next;
   }
 
-  function fileKey(filePath) {
-    return path.resolve(filePath).toLowerCase();
-  }
-
-  function enqueueFileOp(filePath, opSpec) {
-    const key = fileKey(filePath);
-    const seq = ++fileOpSeq;
-    const entry = { ...opSpec, filePath, seq };
-    pendingFileOps.set(key, entry);
-    const prev = fileOpQueues.get(key) || Promise.resolve();
-    const next = prev.catch(() => {}).then(async () => {
-      // Skip stale superseded write or already synchronously flushed op
-      const latest = pendingFileOps.get(key);
-      if (!latest || latest.seq !== seq) return;
-      try {
-        if (entry.kind === 'write') {
-          await atomicWriteJsonAsync(filePath, entry.serialized);
-        } else if (entry.kind === 'delete') {
-          await fs.promises.rm(filePath, { force: true });
-        }
-      } catch {
-        // Ignore individual background I/O errors to avoid crashing main process
-      } finally {
-        const current = pendingFileOps.get(key);
-        if (current && current.seq === seq) {
-          pendingFileOps.delete(key);
-        }
-      }
-    });
-    const tracked = next.finally(() => {
-      if (fileOpQueues.get(key) === tracked) {
-        fileOpQueues.delete(key);
-      }
-    });
-    fileOpQueues.set(key, tracked);
-    return tracked;
+  function runReportTask(task) {
+    queuedWrite = null;
+    const next = reportTail.then(task);
+    // 失败只交给本次调用方；后续读写等待的是完成顺序。
+    reportTail = next.catch(() => {});
+    return next;
   }
 
   async function flush() {
-    while (fileOpQueues.size > 0) {
-      await Promise.all([...fileOpQueues.values()]);
-    }
+    let tail;
+    do {
+      tail = reportTail;
+      await tail;
+    } while (tail !== reportTail);
   }
 
   function flushSync() {
-    if (pendingFileOps.size === 0) return;
-    const entries = [...pendingFileOps.entries()];
-    pendingFileOps.clear();
-    for (const [, entry] of entries) {
-      try {
-        if (entry.kind === 'write') {
-          atomicWriteJson(entry.filePath, entry.serialized);
-        } else if (entry.kind === 'delete') {
-          if (fs.existsSync(entry.filePath)) {
-            fs.rmSync(entry.filePath, { force: true });
-          }
-        }
-      } catch {
-        // Ignore individual flush errors on quit
+    queuedWrite = null;
+    try {
+      // 目标目录已完成回放，只有配置替换尚在途。退出时先确定重开会读的目录。
+      if (pending.size && switchingTo) {
+        writeCustomDir(switchingTo === resolvedDefaultDir ? null : switchingTo);
+        invalidateCache();
       }
+      for (const op of pending) op.result = commitSync(op);
+      if (warmup?.wrote) ensureCacheSync(activeDir());
+    } catch (err) {
+      // 目录配置或预热期间的延后淘汰失败，不让 I/O 异常中断 before-quit。
+      for (const op of pending) op.result ??= ioFailure(err);
+      return ioFailure(err);
+    } finally {
+      pending.clear();
     }
   }
 
@@ -285,21 +262,16 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
 
   async function readCustomDirAsync() {
     if (customDirLoaded) return cachedCustomDir;
+    let custom;
     try {
-      const raw = await fs.promises.readFile(configFile, 'utf8');
-      const parsed = JSON.parse(raw);
+      custom = JSON.parse(await fs.promises.readFile(configFile, 'utf8'))?.customDir;
+    } catch {}
+    // 冷启时其他调用可能已先读完配置，甚至已经切换目录。
+    if (!customDirLoaded) {
       customDirLoaded = true;
-      if (parsed && typeof parsed.customDir === 'string' && parsed.customDir.trim()) {
-        cachedCustomDir = path.resolve(parsed.customDir.trim());
-        return cachedCustomDir;
-      }
-      cachedCustomDir = null;
-      return null;
-    } catch {
-      customDirLoaded = true;
-      cachedCustomDir = null;
-      return null;
+      if (typeof custom === 'string' && custom.trim()) cachedCustomDir = path.resolve(custom.trim());
     }
+    return cachedCustomDir;
   }
 
   async function activeDirAsync() {
@@ -309,33 +281,39 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
 
   async function writeCustomDirAsync(customDir) {
     const resolved = customDir ? path.resolve(customDir) : null;
-    await atomicWriteJsonAsync(configFile, JSON.stringify({
-      schemaVersion: 1,
-      customDir: resolved,
-      updatedAt: new Date().toISOString(),
-    }, null, 2));
-    customDirLoaded = true;
-    cachedCustomDir = resolved;
+    switchingTo = resolved || resolvedDefaultDir;
+    try {
+      await atomicWriteJsonAsync(configFile, {
+        schemaVersion: 1,
+        customDir: resolved,
+        updatedAt: new Date().toISOString(),
+      });
+      customDirLoaded = true;
+      cachedCustomDir = resolved;
+    } finally {
+      switchingTo = null;
+    }
+  }
+
+  function isReportFile(entry) {
+    return entry.isFile() && entry.name !== 'report-storage.json' && SAFE_FILE_RE.test(entry.name);
   }
 
   function listReportFiles(dir) {
     if (!fs.existsSync(dir)) return [];
     const entries = fs.readdirSync(dir, { withFileTypes: true });
-    return entries
-      .filter((entry) => entry.isFile() && SAFE_FILE_RE.test(entry.name))
-      .map((entry) => entry.name);
+    return entries.filter(isReportFile).map(entry => entry.name);
   }
 
   async function listReportFilesAsync(dir) {
     let entries;
     try {
       entries = await fs.promises.readdir(dir, { withFileTypes: true });
-    } catch {
-      return [];
+    } catch (err) {
+      if (err.code === 'ENOENT') return [];
+      throw err;
     }
-    return entries
-      .filter((entry) => entry.isFile() && SAFE_FILE_RE.test(entry.name))
-      .map((entry) => entry.name);
+    return entries.filter(isReportFile).map(entry => entry.name);
   }
 
   function buildConfig(dir, count) {
@@ -344,7 +322,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
       dir,
       defaultDir: resolvedDefaultDir,
       isCustom: Boolean(custom && path.resolve(custom).toLowerCase() !== resolvedDefaultDir.toLowerCase()),
-      count,
+      count: Math.min(count, maxReports),
       maxCount: maxReports,
     };
   }
@@ -374,10 +352,9 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
   }
 
   function invalidateCache() {
-    cacheEpoch += 1;
     cachedRecords = null;
     cachedRecordsDir = '';
-    warmCachePromise = null;
+    warmup = null;
   }
 
   function loadRecordsFromDiskSync(dir) {
@@ -399,84 +376,70 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     return records;
   }
 
-  async function warmCacheAsync() {
-    const dir = activeDir();
-    if (cachedRecords !== null && cachedRecordsDir === dir) {
-      return cachedRecords;
-    }
-    if (warmCachePromise) return warmCachePromise;
-    const startEpoch = cacheEpoch;
-    const task = (async () => {
+  async function readHistory(dir, generation, inQueue) {
+    const files = await listReportFilesAsync(dir);
+    const byId = new Map();
+    for (let i = 0; i < files.length; i++) {
+      if (i && i % 6 === 0) await yieldToMain();
+      if (generation !== warmup) return;
+      const file = files[i];
+      const fullPath = path.join(dir, file);
       try {
-        await fs.promises.mkdir(dir, { recursive: true });
-      } catch {}
-      let entries = [];
-      try {
-        entries = await fs.promises.readdir(dir, { withFileTypes: true });
-      } catch {
-        entries = [];
-      }
-      const files = entries
-        .filter((entry) => entry.isFile() && SAFE_FILE_RE.test(entry.name))
-        .map((entry) => entry.name);
-      const loaded = [];
-      for (const file of files) {
-        const fullPath = path.join(dir, file);
-        try {
-          const stat = await fs.promises.stat(fullPath);
-          if (stat.size <= 0 || stat.size > MAX_RECORD_BYTES) continue;
-          const raw = await fs.promises.readFile(fullPath, 'utf8');
-          const parsed = parseStoredRecordPayload(file, raw);
-          if (parsed) loaded.push(parsed);
-        } catch {
-          // Ignore corrupt individual record files
-        }
-      }
-      if (startEpoch !== cacheEpoch || activeDir() !== dir) {
-        return cachedRecords || loaded;
-      }
-      // Merge with any records saved/deleted while async warmup was running
-      const byId = new Map();
-      for (const rec of loaded) {
-        const key = fileKey(path.join(dir, `${rec.storageId}.json`));
-        const pending = pendingFileOps.get(key);
-        if (pending && pending.kind === 'delete') continue;
-        byId.set(rec.storageId, rec);
-      }
-      const dirNorm = path.resolve(dir).toLowerCase();
-      for (const [, pending] of pendingFileOps.entries()) {
-        if (pending.kind !== 'write' || typeof pending.serialized !== 'string') continue;
-        if (path.resolve(path.dirname(pending.filePath)).toLowerCase() !== dirNorm) continue;
-        const fname = path.basename(pending.filePath);
-        const parsed = parseStoredRecordPayload(fname, pending.serialized);
+        const stat = await fs.promises.stat(fullPath);
+        if (stat.size <= 0 || stat.size > MAX_RECORD_BYTES) continue;
+        const parsed = parseStoredRecordPayload(file, await fs.promises.readFile(fullPath, 'utf8'));
         if (parsed) byId.set(parsed.storageId, parsed);
+      } catch {
+        // 单个文件损坏或刚被删除，不影响其余战报。
       }
-      if (cachedRecords !== null && cachedRecordsDir === dir) {
-        for (const rec of cachedRecords) {
-          byId.set(rec.storageId, rec);
-        }
+    }
+    function publish() {
+      if (generation !== warmup) return;
+      // 本轮扫描开始后已提交的最后一次变更优先。null 是删除墓碑，不能随写队列出队。
+      for (const [id, record] of generation.changes) {
+        if (record) byId.set(id, record);
+        else byId.delete(id);
       }
-      const merged = [...byId.values()].sort((a, b) => b.seenAt - a.seenAt);
-      cachedRecords = merged;
+      cachedRecords = [...byId.values()].sort((a, b) => b.seenAt - a.seenAt);
       cachedRecordsDir = dir;
-      return cachedRecords;
-    })().finally(() => {
-      if (warmCachePromise === task) warmCachePromise = null;
+      warmup = null;
+      if (generation.wrote) return trimCommitted(dir);
+    }
+    return inQueue ? publish() : runReportTask(publish);
+  }
+
+  function startWarmup(dir, inQueue = false) {
+    const generation = { changes: new Map(), wrote: false };
+    warmup = generation;
+    generation.ready = readHistory(dir, generation, inQueue).finally(() => {
+      if (warmup === generation) warmup = null;
     });
-    warmCachePromise = task;
-    return task;
+    return generation.ready;
+  }
+
+  async function warmCacheAsync() {
+    const dir = await activeDirAsync();
+    if (cachedRecordsDir !== dir) {
+      await (warmup ? warmup.ready : startWarmup(dir));
+      if (cachedRecordsDir !== activeDir()) return warmCacheAsync();
+    }
+    return cachedRecords.slice(0, maxReports);
   }
 
   function ensureCacheSync(dir) {
     if (cachedRecords !== null && cachedRecordsDir === dir) {
       return cachedRecords;
     }
+    const needsTrim = warmup?.wrote;
+    warmup = null;
     cachedRecords = loadRecordsFromDiskSync(dir);
     cachedRecordsDir = dir;
+    if (needsTrim) removeFilesSync(dir, excessFiles());
     return cachedRecords;
   }
 
   function loadRecords() {
+    flushSync();
     const dir = activeDir();
     const records = ensureCacheSync(dir);
     return {
@@ -486,50 +449,128 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
   }
 
   async function loadRecordsAsync() {
-    const dir = activeDir();
+    await reportTail;
     const records = await warmCacheAsync();
-    const list = Array.isArray(records) ? records : [];
-    return {
-      config: buildConfig(dir, list.length),
-      records: list.slice(0, maxReports),
-    };
+    return { config: buildConfig(activeDir(), records.length), records };
   }
 
-  function trimOldRecordsSync(dir) {
-    const files = listReportFiles(dir);
-    if (files.length <= maxReports) return;
-    const weighted = files.map((file) => {
-      const fullPath = path.join(dir, file);
-      let ts = 0;
-      const m = /^report-(\d+)-/.exec(file);
-      if (m) ts = Number(m[1]) || 0;
-      if (!ts) {
-        try { ts = fs.statSync(fullPath).mtimeMs; } catch {}
+  function committed(filename, record = null, serialized = null) {
+    const id = filename.slice(0, -5);
+    if (warmup) {
+      warmup.changes.set(id, record);
+      if (record) warmup.wrote = true;
+    }
+    if (cachedRecords) {
+      cachedRecords = cachedRecords.filter(item => item.storageId !== id);
+      if (record) {
+        cachedRecords.push(record);
+        cachedRecords.sort((a, b) => b.seenAt - a.seenAt);
       }
-      return { file, fullPath, ts };
+    }
+    // 同步退出可能在异步删除或迁移回放期间写入同一局。
+    if (removing?.filename === filename) removing.replacement = serialized;
+    if (activeMigrationTracker) {
+      activeMigrationTracker.delete(filename);
+      activeMigrationTracker.set(filename, serialized);
+    }
+  }
+
+  async function removeFiles(dir, files, op) {
+    for (const file of files) {
+      if (op?.result) return;
+      const target = path.join(dir, file);
+      removing = { filename: file, replacement: null };
+      try {
+        await fs.promises.rm(target, { force: true });
+        if (removing.replacement) await atomicWriteJsonAsync(target, removing.replacement);
+        else if (!op?.result) committed(file);
+      } finally {
+        removing = null;
+      }
+    }
+  }
+
+  function removeFilesSync(dir, files) {
+    for (const file of files) {
+      fs.rmSync(path.join(dir, file), { force: true });
+      committed(file);
+    }
+  }
+
+  function excessFiles() {
+    return cachedRecords.slice(maxReports).map(item => `${item.storageId}.json`);
+  }
+
+  async function trimCommitted(dir, op) {
+    if (cachedRecords && cachedRecords.length > maxReports) await removeFiles(dir, excessFiles(), op);
+  }
+
+  function success(op, config) {
+    return op.record ? { ok: true, storageId: op.record.storageId, config } : { ok: true, config };
+  }
+
+  function ioFailure(err) {
+    return { ok: false, error: err.code || 'report_io_failed' };
+  }
+
+  function commitSync(op) {
+    const dir = activeDir();
+    try {
+      let files;
+      if (op.record) {
+        // 已提交给系统的异步 rename 仍可能迟到，先撤掉其源文件再接管。
+        if (op.renaming) fs.rmSync(op.renaming, { force: true });
+        ensureCacheSync(dir);
+        atomicWriteJson(path.join(dir, op.filename), op.serialized);
+        committed(op.filename, op.record, op.serialized);
+        files = excessFiles();
+      } else {
+        files = op.clear ? listReportFiles(dir) : [op.filename];
+      }
+      removeFilesSync(dir, files);
+      return success(op, getConfig());
+    } catch (err) {
+      return ioFailure(err);
+    }
+  }
+
+  async function commitAsync(op) {
+    const dir = await activeDirAsync();
+    try {
+      // 未启动预热的首次写入本身已持有队列，直接完成扫描，不能再次排队等待自己。
+      if (op.record && !cachedRecords && !warmup) await startWarmup(dir, true);
+      if (op.result) return op.result;
+      if (op.record) {
+        await atomicWriteJsonAsync(path.join(dir, op.filename), op.serialized, op);
+        if (op.result) return op.result;
+        committed(op.filename, op.record, op.serialized);
+        await trimCommitted(dir, op);
+      } else {
+        await removeFiles(dir, op.clear ? await listReportFilesAsync(dir) : [op.filename], op);
+      }
+      return op.result || success(op, await getConfigAsync());
+    } catch (err) {
+      return op.result || ioFailure(err);
+    }
+  }
+
+  function mutate(op) {
+    if (!asyncIo) return commitSync(op);
+    // 仅合并还未开始的连续同局快照，期间有删除或切目录就必须另排。
+    if (op.record && queuedWrite?.filename === op.filename) {
+      queuedWrite.record = op.record;
+      queuedWrite.serialized = op.serialized;
+      return queuedWrite.done;
+    }
+    pending.add(op);
+    op.done = runReportTask(async () => {
+      if (queuedWrite === op) queuedWrite = null;
+      const result = await commitAsync(op);
+      pending.delete(op);
+      return result;
     });
-    weighted.sort((a, b) => b.ts - a.ts);
-    for (const victim of weighted.slice(maxReports)) {
-      try { fs.rmSync(victim.fullPath, { force: true }); } catch {}
-    }
-  }
-
-  function upsertInMemoryRecord(dir, storedRecord) {
-    if (cachedRecords === null || cachedRecordsDir !== dir) {
-      if (asyncIo) {
-        cachedRecords = [storedRecord];
-        cachedRecordsDir = dir;
-        void warmCacheAsync().catch(() => {});
-        return [];
-      }
-      return [];
-    }
-    const next = cachedRecords.filter((item) => item.storageId !== storedRecord.storageId);
-    next.push(storedRecord);
-    next.sort((a, b) => b.seenAt - a.seenAt);
-    const evicted = next.length > maxReports ? next.slice(maxReports) : [];
-    cachedRecords = next.slice(0, maxReports);
-    return evicted;
+    if (op.record) queuedWrite = op;
+    return op.done;
   }
 
   function saveRecord(record) {
@@ -550,7 +591,6 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     const filename = filenameFromStorageId(storageId);
     if (!filename) return { ok: false, error: 'invalid_storage_id' };
 
-    const dir = activeDir();
     const storedRecord = {
       key: `saved:${storageId}`,
       storageId,
@@ -569,59 +609,17 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     if (Buffer.byteLength(serialized, 'utf8') > MAX_RECORD_BYTES) {
       return { ok: false, error: 'record_too_large' };
     }
-    const targetPath = path.join(dir, filename);
-    const evicted = upsertInMemoryRecord(dir, storedRecord);
-    if (activeMigrationTracker) {
-      activeMigrationTracker.writes.set(filename, serialized);
-      activeMigrationTracker.deletes.delete(filename);
-      for (const victim of evicted) {
-        const victimFile = filenameFromStorageId(victim.storageId);
-        if (victimFile) {
-          activeMigrationTracker.deletes.add(victimFile);
-          activeMigrationTracker.writes.delete(victimFile);
-        }
-      }
-    }
-
-    if (asyncIo) {
-      enqueueFileOp(targetPath, { kind: 'write', serialized });
-      for (const victim of evicted) {
-        const victimFile = filenameFromStorageId(victim.storageId);
-        if (victimFile) {
-          enqueueFileOp(path.join(dir, victimFile), { kind: 'delete' });
-        }
-      }
-      return { ok: true, storageId, config: getConfig() };
-    }
-
-    atomicWriteJson(targetPath, serialized);
-    trimOldRecordsSync(dir);
-    return { ok: true, storageId, config: getConfig() };
+    return mutate({ filename, record: storedRecord, serialized });
   }
 
   function deleteRecord(keyOrId) {
     const filename = filenameFromStorageId(keyOrId);
     if (!filename) return { ok: false, config: getConfig() };
-    const dir = activeDir();
-    const storageId = filename.replace(/\.json$/, '');
-    if (cachedRecords !== null && cachedRecordsDir === dir) {
-      cachedRecords = cachedRecords.filter((item) => item.storageId !== storageId);
-    }
-    if (activeMigrationTracker) {
-      activeMigrationTracker.deletes.add(filename);
-      activeMigrationTracker.writes.delete(filename);
-    }
-    const fullPath = path.join(dir, filename);
-    if (asyncIo) {
-      enqueueFileOp(fullPath, { kind: 'delete' });
-      return { ok: true, config: getConfig() };
-    }
-    try {
-      if (fs.existsSync(fullPath)) fs.rmSync(fullPath, { force: true });
-      return { ok: true, config: getConfig() };
-    } catch {
-      return { ok: false, config: getConfig() };
-    }
+    return mutate({ filename });
+  }
+
+  function clearRecords() {
+    return mutate({ clear: true });
   }
 
   function loadCareerLedger() {
@@ -716,7 +714,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
       const resolvedNext = path.resolve(nextDir.trim());
       await verifyWritableDirAsync(resolvedNext);
 
-      const tracker = { writes: new Map(), deletes: new Set() };
+      const tracker = new Map();
       activeMigrationTracker = tracker;
       try {
         await flush();
@@ -753,37 +751,24 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
           }
         }
 
-        const isDefault = resolvedNext.toLowerCase() === resolvedDefaultDir.toLowerCase();
-        await writeCustomDirAsync(isDefault ? null : resolvedNext);
-
-        // Detach tracker and replay all mid-migration mutations synchronously in the same turn
-        // so zero writes/deletes can strand in prevDir between config switch and handoff.
-        activeMigrationTracker = null;
-        if (prevDir.toLowerCase() !== resolvedNext.toLowerCase()) {
-          for (const [file, serialized] of tracker.writes.entries()) {
-            const dst = path.join(resolvedNext, file);
-            if (asyncIo) {
-              enqueueFileOp(dst, { kind: 'write', serialized });
-            } else {
-              atomicWriteJson(dst, serialized);
-            }
-            if (!copiedFiles.has(file)) {
-              copiedFiles.add(file);
-              migratedCount += 1;
+        // 复制可以并发，回放和切换必须独占提交队列。之后排队的写入直接使用新目录。
+        await runReportTask(async () => {
+          if (prevDir.toLowerCase() !== resolvedNext.toLowerCase()) {
+            for (const [file, serialized] of tracker) {
+              const dst = path.join(resolvedNext, file);
+              if (serialized === null) {
+                await fs.promises.rm(dst, { force: true });
+              } else {
+                await atomicWriteJsonAsync(dst, serialized);
+                if (!copiedFiles.has(file)) migratedCount += 1;
+              }
             }
           }
-          for (const file of tracker.deletes.values()) {
-            const dst = path.join(resolvedNext, file);
-            if (asyncIo) {
-              enqueueFileOp(dst, { kind: 'delete' });
-            } else {
-              try { fs.rmSync(dst, { force: true }); } catch {}
-            }
-          }
-        }
-
-        await flush();
-        invalidateCache();
+          const isDefault = resolvedNext.toLowerCase() === resolvedDefaultDir.toLowerCase();
+          await writeCustomDirAsync(isDefault ? null : resolvedNext);
+          activeMigrationTracker = null;
+          invalidateCache();
+        });
         const loaded = await loadRecordsAsync();
         return { ...loaded, migratedCount };
       } finally {
@@ -796,9 +781,10 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
 
   async function resetDirectoryAsync() {
     return runSerializedMigration(async () => {
-      await flush();
-      await writeCustomDirAsync(null);
-      invalidateCache();
+      await runReportTask(async () => {
+        await writeCustomDirAsync(null);
+        invalidateCache();
+      });
       return loadRecordsAsync();
     });
   }
@@ -817,6 +803,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     warmCacheAsync,
     saveRecord,
     deleteRecord,
+    clearRecords,
     removeRecord: deleteRecord,
     setCustomDirectory,
     setCustomDirectoryAsync,

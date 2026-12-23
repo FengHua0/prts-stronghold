@@ -3867,27 +3867,27 @@ test('Track 2A shell decoupling: hotUpdate.getActiveUiDir, gameOverlay.getTarget
       br.dispose();
     }
 
-    // 4. reportStore asyncIo: true caches in memory and serializes per-file async writes without racing
+    // 4. Async saves acknowledge the disk commit before publishing the cached snapshot.
     const rsUserData = path.join(tmpRoot, 'rs-ud');
     const rsDefaultDir = path.join(tmpRoot, 'rs-reports');
     const store = createReportStore({ userDataDir: rsUserData, defaultDir: rsDefaultDir, maxReports: 3, asyncIo: true });
     await store.warmCacheAsync();
     for (let i = 1; i <= 4; i++) {
-      const saved = store.saveRecord({
+      const saved = await store.saveRecord({
         label: `Async #${i}`,
         seenAt: 1700000000000 + i * 1000,
         report: { match: i, rounds: [{ round: i }] },
       });
       assert.equal(saved.ok, true);
     }
-    // In-memory cache already has newest 3 records synchronously
+    // The committed cache has the newest 3 records
     assert.deepEqual(store.loadRecords().records.map(r => r.report.match), [4, 3, 2]);
     // Flush async queue and verify disk state matches exactly
     await store.flush();
     const verifyStore = createReportStore({ userDataDir: rsUserData, defaultDir: rsDefaultDir, maxReports: 3 });
     assert.deepEqual(verifyStore.loadRecords().records.map(r => r.report.match), [4, 3, 2]);
     // Async delete removes from cache and disk
-    store.removeRecord(verifyStore.loadRecords().records[0].storageId);
+    await store.removeRecord(verifyStore.loadRecords().records[0].storageId);
     assert.deepEqual(store.loadRecords().records.map(r => r.report.match), [3, 2]);
     await store.flush();
     assert.deepEqual(createReportStore({ userDataDir: rsUserData, defaultDir: rsDefaultDir, maxReports: 3 }).loadRecords().records.map(r => r.report.match), [3, 2]);
