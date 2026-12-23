@@ -5702,6 +5702,7 @@ html[data-theme="closure"] .wp-desktop-only-gate p {
 }
 
 .wp-footer-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.wp-footer-link { text-decoration: none; }
 
 /* ==================== MOTION OFF & REDUCED MOTION ==================== */
 html[data-motion="off"] .wp-vw-orbit,

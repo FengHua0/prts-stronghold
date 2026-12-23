@@ -269,7 +269,7 @@ npm run clean:work
 </tr>
 <tr>
 <td><img src=".github/readme/chip-community.png" alt="社区交流" width="112"></td>
-<td>交流与反馈 QQ 群 <b>1042680905</b>（非强制加群）。欢迎在 <a href="https://github.com/Tenkinoko-Hen/prts-stronghold/issues"><b>GitHub Issues</b></a> 提建议或直接通过软件内「工单与意见反馈」贴图/传短视频反馈。</td>
+<td>交流与反馈 QQ 群 <b>1042680905</b>（非强制加群）。欢迎在 <a href="https://github.com/Tenkinoko-Hen/prts-stronghold/issues"><b>GitHub Issues</b></a> 提建议或直接通过软件内「工单与意见反馈」贴图/传短视频反馈。<br><b>友情链接</b>：<a href="https://linux.do/"><b>LINUX DO</b></a>（真诚、友善、团结、专业的开源与技术交流社区）。</td>
 </tr>
 <tr>
 <td><img src=".github/readme/chip-license.png" alt="开源许可" width="112"></td>

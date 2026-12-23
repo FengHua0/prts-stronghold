@@ -3272,6 +3272,14 @@ export function PlazaApp() {
           <button type="button" className="d-text-button" onClick={() => setNoticeOpen(true)}>
             站点公告
           </button>
+          <a
+            className="d-text-button wp-footer-link"
+            href="https://linux.do/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            友链：LINUX DO
+          </a>
         </div>
         <span>青逝痕 Tenkinoko 制作 · 仅作玩家战术交流工具，非鹰角网络官方站点</span>
       </footer>
