@@ -1,13 +1,15 @@
 // 青逝痕 Tenkinoko 制作
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import {
-  markArchivedBattleReport,
   mergeLoadedHistory,
+  mergePreparedHistory,
+  prepareHistoryRecord,
   rememberReportNumbers,
   recordStorageId,
   removeHistoryRecord,
   type ReportRecord,
   type ReportRecords,
+  type ReportStoreBridge,
   type ReportStoreConfig,
 } from './battleReports';
 
@@ -66,6 +68,167 @@ function fingerprintRecord(entry: ReportRecord): string {
   ].join('|');
 }
 
+type DirectoryAction = 'load' | 'choose' | 'reset';
+
+// 同一目录只保留最新待写快照；目录更换、卸载后忽略上一代 IPC 回执。
+export class ReportPersistence {
+  private generation = 0;
+  private hydrated = false;
+  private saved = new WeakSet<ReportRecord>();
+  private fingerprints = new Map<string, string>();
+  private pending = new Map<string, ReportRecord>();
+  private deleted = new Set<string>();
+  private writing = false;
+  private cancelStart?: () => void;
+
+  constructor(
+    private store: ReportStoreBridge,
+    private setRecords: Dispatch<SetStateAction<ReportRecords>>,
+    private setConfig: (config: ReportStoreConfig) => void,
+    private setHydrated: (ready: boolean) => void,
+    private setError: (error: string) => void,
+    private setNotice: (notice: string) => void,
+    private setBusy: (busy: boolean) => void,
+  ) {}
+
+  start() {
+    // 首帧先交给首页和输入事件。最小化启动时 rAF 可能暂停，仍要恢复战报。
+    const load = () => { void this.restore('load'); };
+    const timer = window.setTimeout(load, 500);
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(load);
+    });
+    this.cancelStart = () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }
+
+  cancel() {
+    this.cancelStart?.();
+    this.cancelStart = undefined;
+    this.generation++;
+    this.hydrated = false;
+    this.pending.clear();
+  }
+
+  async restore(action: DirectoryAction, previous: ReportRecord[] = []): Promise<void> {
+    const wasReady = this.hydrated;
+    this.cancel();
+    const gen = this.generation;
+    this.setHydrated(false);
+    if (action !== 'load') {
+      this.setBusy(true);
+      this.setError('');
+      this.setNotice('');
+    }
+    const before = new Set(previous.filter(item => this.saved.has(item) || item.key.startsWith('saved:')));
+    const deleted = this.deleted = new Set<string>();
+    const started = performance.now();
+    try {
+      const choice = action === 'choose' ? await this.store.chooseDir({ migrate: true }) : null;
+      const result = choice ?? await (action === 'reset' ? this.store.resetDir() : this.store.load());
+      if (gen !== this.generation) return;
+      const switched = action !== 'load' && !choice?.canceled && !choice?.error;
+      if (choice?.error) this.setError(choice.error);
+      if (!switched && wasReady) return;
+      const saved = new WeakSet<ReportRecord>();
+      const prepared: ReportRecord[] = [];
+      let sliceStart = performance.now();
+      let yields = 0;
+      for (const item of result.records) {
+        if (performance.now() - sliceStart >= 8 || (prepared.length && prepared.length % 6 === 0)) {
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+          if (gen !== this.generation) return;
+          sliceStart = performance.now();
+          yields++;
+        }
+        prepared.push(prepareHistoryRecord(item, saved));
+      }
+      this.saved = saved;
+      this.fingerprints.clear();
+      this.setConfig(result.config);
+      this.setRecords(prev => {
+        if (gen !== this.generation) return prev;
+        const history = switched ? prev.history.filter(item => !before.has(item)) : prev.history;
+        const loaded = prepared.filter(item => !deleted.has(recordStorageId(item)));
+        return mergePreparedHistory({ live: prev.live, history }, loaded);
+      });
+      if (action === 'reset') this.setNotice(`已恢复默认战报路径：${result.config.dir}`);
+      if (switched && choice) this.setNotice(choice.migratedCount > 0
+        ? `已切换保存路径，并自动迁移 ${choice.migratedCount} 局本地战报。`
+        : '已切换本地战报保存路径。');
+      console.info(`[reports] ${action}: ${prepared.length} records, ${yields} yields, ${Math.round(performance.now() - started)}ms`);
+    } catch {
+      if (gen !== this.generation) return;
+      this.setError(action === 'choose' ? '切换保存路径失败，请确认目标文件夹可写入。'
+        : action === 'reset' ? '恢复默认路径失败。' : '读取本地战报失败。');
+      if (action !== 'load' && !wasReady) return this.restore('load');
+    } finally {
+      if (gen === this.generation) {
+        this.hydrated = true;
+        this.setHydrated(true);
+        this.setBusy(false);
+      }
+    }
+  }
+
+  async remove(entry: ReportRecord) {
+    const id = recordStorageId(entry);
+    const gen = this.generation;
+    this.deleted.add(id);
+    this.pending.delete(id);
+    this.fingerprints.delete(id);
+    this.setRecords(prev => removeHistoryRecord(prev, entry.key));
+    const result = await this.store.remove(id).catch(() => ({ ok: false, config: undefined }));
+    if (gen === this.generation && result.config) this.setConfig(result.config);
+  }
+
+  async open() {
+    const gen = this.generation;
+    this.setError('');
+    const ok = await this.store.openDir().catch(() => false);
+    if (gen === this.generation && !ok) this.setError('无法打开战报目录，请检查文件夹是否存在。');
+  }
+
+  async persist(entries: ReportRecord[]) {
+    if (!this.hydrated) return;
+    for (const entry of entries) {
+      if (this.saved.has(entry) || !isPersistable(entry)) continue;
+      const id = recordStorageId(entry);
+      if (!this.deleted.has(id)) this.pending.set(id, entry);
+    }
+    if (this.writing) return;
+    this.writing = true;
+    while (this.pending.size) {
+      const [id, entry] = this.pending.entries().next().value!;
+      this.pending.delete(id);
+      const fp = fingerprintRecord(entry);
+      if (this.fingerprints.get(id) === fp) {
+        this.saved.add(entry);
+        continue;
+      }
+      const gen = this.generation;
+      this.fingerprints.set(id, fp);
+      const res = await this.store.save({ ...entry, storageId: id }).catch(() => ({ ok: false, config: undefined }));
+      if (gen !== this.generation || this.deleted.has(id)) continue;
+      if (!res.ok) this.fingerprints.delete(id);
+      else {
+        this.saved.add(entry);
+        if (res.config) this.setConfig(res.config);
+      }
+    }
+    this.writing = false;
+  }
+
+  flushLive(entry: ReportRecord) {
+    const id = recordStorageId(entry);
+    if (this.fingerprints.get(id) !== fingerprintRecord(entry)) {
+      void this.store.save({ ...entry, storageId: id });
+    }
+  }
+}
+
 function loadFallbackRecords(): ReportRecord[] {
   try {
     const raw = window.localStorage.getItem(FALLBACK_STORAGE_KEY);
@@ -112,33 +275,27 @@ export function useReportPersistence({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const savedFingerprintsRef = useRef<Map<string, string>>(new Map());
   const latestRecordsRef = useRef(records);
   latestRecordsRef.current = records;
 
   const [hydrated, setHydrated] = useState(false);
+  const persistence = useMemo(() => storeApi && !disabled
+    ? new ReportPersistence(storeApi, setRecords, setConfig, setHydrated, setError, setNotice, setBusy)
+    : null, [disabled, storeApi, setRecords]);
   useEffect(() => {
     if (!disabled && hydrated) rememberReportNumbers(latestRecordsRef.current);
   }, [disabled, hydrated, records.live?.label, records.history]);
 
   // 1. 启动自动加载已落盘战报（桌面优先本地目录，旧壳或浏览器回退 localStorage）
   useEffect(() => {
-    if (disabled) return;
-    let mounted = true;
-    if (storeApi) {
-      void storeApi.load()
-        .then(res => {
-          if (!mounted) return;
-          setConfig(res.config);
-          for (const item of res.records) {
-            savedFingerprintsRef.current.set(recordStorageId(item), fingerprintRecord(item));
-          }
-          if (res.records.length > 0) {
-            setRecords(prev => mergeLoadedHistory(prev, res.records));
-          }
-        })
-        .catch(() => {})
-        .finally(() => { if (mounted) setHydrated(true); });
+    if (disabled) {
+      setHydrated(false);
+      setBusy(false);
+      return;
+    }
+    if (persistence) {
+      persistence.start();
+      return () => persistence.cancel();
     } else {
       setHydrated(true);
       const localSaved = loadFallbackRecords();
@@ -146,40 +303,14 @@ export function useReportPersistence({
         setRecords(prev => mergeLoadedHistory(prev, localSaved));
       }
     }
-    return () => { mounted = false; };
-  }, [disabled, setRecords, storeApi]);
-
-  const persistSingle = useCallback(async (entry: ReportRecord) => {
-    if (!storeApi || !isPersistable(entry)) return;
-    const id = recordStorageId(entry);
-    const fp = fingerprintRecord(entry);
-    if (savedFingerprintsRef.current.get(id) === fp) return;
-    savedFingerprintsRef.current.set(id, fp);
-    try {
-      const res = await storeApi.save({ ...entry, storageId: id });
-      if (res.ok && res.config) {
-        setConfig(res.config);
-      } else if (!res.ok) {
-        savedFingerprintsRef.current.delete(id);
-      }
-    } catch {
-      savedFingerprintsRef.current.delete(id);
-    }
-  }, [storeApi]);
+  }, [disabled, setRecords, persistence]);
 
   // 2. 历史归档 / 手动改名 / 席位确认立刻落盘（仅监听 records.history，避免 4Hz live 包触发全量扫描）
   useEffect(() => {
     if (disabled || !hydrated) return;
-    if (!storeApi) {
-      saveFallbackRecords(latestRecordsRef.current);
-      return;
-    }
-    for (const item of records.history) {
-      if (isPersistable(item)) {
-        void persistSingle(item);
-      }
-    }
-  }, [disabled, hydrated, persistSingle, records.history, storeApi]);
+    if (persistence) void persistence.persist(records.history);
+    else saveFallbackRecords(latestRecordsRef.current);
+  }, [disabled, hydrated, persistence, records.history]);
 
   // 3. 实时对局节流落盘（1.2s）+ 退出前兜底刷盘
   useEffect(() => {
@@ -187,105 +318,41 @@ export function useReportPersistence({
     // A trailing debounce never fires while snapshots arrive every 250ms.
     const timer = window.setInterval(() => {
       const target = latestRecordsRef.current.live;
-      if (!storeApi) saveFallbackRecords(latestRecordsRef.current);
-      else if (target) void persistSingle(target);
+      if (!persistence) saveFallbackRecords(latestRecordsRef.current);
+      else if (target) void persistence.persist([target]);
     }, 1200);
     return () => window.clearInterval(timer);
-  }, [disabled, hydrated, persistSingle, records.live?.key, records.live?.storageId, !!records.live?.report.rounds.length, !!records.live?.report.telemetry?.operators?.length, storeApi]);
+  }, [disabled, hydrated, persistence, records.live?.key, records.live?.storageId, !!records.live?.report.rounds.length, !!records.live?.report.telemetry?.operators?.length]);
 
   useEffect(() => {
     if (disabled) return;
     const onUnload = () => {
       const cur = latestRecordsRef.current;
-      if (!storeApi) {
-        saveFallbackRecords(cur);
-        return;
-      }
-      if (isPersistable(cur.live)) {
-        const id = recordStorageId(cur.live);
-        const fp = fingerprintRecord(cur.live);
-        if (savedFingerprintsRef.current.get(id) !== fp) {
-          savedFingerprintsRef.current.set(id, fp);
-          void storeApi.save({ ...cur.live, storageId: id });
-        }
-      }
+      if (!persistence) saveFallbackRecords(cur);
+      else if (isPersistable(cur.live)) persistence.flushLive(cur.live);
     };
     window.addEventListener('beforeunload', onUnload);
     return () => window.removeEventListener('beforeunload', onUnload);
-  }, [disabled, storeApi]);
+  }, [disabled, persistence]);
 
   const chooseDir = useCallback(async () => {
-    if (!storeApi || busy) return;
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      const res = await storeApi.chooseDir({ migrate: true });
-      if (res.config) setConfig(res.config);
-      if (res.error) {
-        setError(res.error);
-      } else if (!res.canceled) {
-        savedFingerprintsRef.current.clear();
-        for (const item of res.records) {
-          markArchivedBattleReport(item.report);
-          savedFingerprintsRef.current.set(recordStorageId(item), fingerprintRecord(item));
-        }
-        setRecords(prev => mergeLoadedHistory({ live: prev.live, history: [] }, res.records));
-        setNotice(res.migratedCount > 0
-          ? `已切换保存路径，并自动迁移 ${res.migratedCount} 局本地战报。`
-          : '已切换本地战报保存路径。');
-      }
-    } catch {
-      setError('切换保存路径失败，请确认目标文件夹可写入。');
-    } finally {
-      setBusy(false);
-    }
-  }, [busy, setRecords, storeApi]);
+    if (!busy && persistence) await persistence.restore('choose', latestRecordsRef.current.history);
+  }, [busy, persistence]);
 
   const resetDir = useCallback(async () => {
-    if (!storeApi || busy) return;
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      const res = await storeApi.resetDir();
-      setConfig(res.config);
-      savedFingerprintsRef.current.clear();
-      for (const item of res.records) {
-        markArchivedBattleReport(item.report);
-        savedFingerprintsRef.current.set(recordStorageId(item), fingerprintRecord(item));
-      }
-      setRecords(prev => mergeLoadedHistory({ live: prev.live, history: [] }, res.records));
-      setNotice(res.config?.dir ? `已恢复默认战报路径：${res.config.dir}` : '已恢复为默认战报路径。');
-    } catch {
-      setError('恢复默认路径失败。');
-    } finally {
-      setBusy(false);
-    }
-  }, [busy, setRecords, storeApi]);
+    if (!busy && persistence) await persistence.restore('reset', latestRecordsRef.current.history);
+  }, [busy, persistence]);
 
   const openDir = useCallback(async () => {
-    if (!storeApi) return;
-    setError('');
-    const ok = await storeApi.openDir().catch(() => false);
-    if (!ok) setError('无法打开战报目录，请检查文件夹是否存在。');
-  }, [storeApi]);
+    if (persistence) await persistence.open();
+  }, [persistence]);
 
   const deleteRecord = useCallback(async (entry: ReportRecord) => {
-    const id = recordStorageId(entry);
     setError('');
     setNotice('');
-    if (storeApi) {
-      const res = await storeApi.remove(id).catch(() => ({ ok: false, config: undefined }));
-      if (res.config) setConfig(res.config);
-    }
-    savedFingerprintsRef.current.delete(id);
-    setRecords(prev => {
-      const next = removeHistoryRecord(prev, entry.key);
-      if (!storeApi) saveFallbackRecords(next);
-      return next;
-    });
-  }, [setRecords, storeApi]);
+    if (persistence) await persistence.remove(entry);
+    else setRecords(prev => removeHistoryRecord(prev, entry.key));
+  }, [setRecords, persistence]);
 
   return useMemo(() => ({
     config,

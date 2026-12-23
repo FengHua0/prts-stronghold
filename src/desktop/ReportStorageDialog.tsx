@@ -32,12 +32,13 @@ export function ReportStorageButton({
       <button
         type="button"
         className={compact ? 'lite-tool-btn d-storage-trigger' : 'd-button d-small d-storage-trigger'}
+        aria-busy={storage.initializing}
         title={storage.config ? `本地战报保存路径：${storage.config.dir}` : '本地战报持久化与路径设置'}
         onClick={() => setOpen(true)}
       >
         <FolderCog size={13} />
-        <span>战报目录</span>
-        {archivedCount > 0 && <em className="d-storage-count">{archivedCount}</em>}
+        <span>{storage.initializing ? '战报加载中' : '战报目录'}</span>
+        {!storage.initializing && archivedCount > 0 && <em className="d-storage-count">{archivedCount}</em>}
       </button>
 
       {open && (
@@ -57,7 +58,7 @@ export function ReportStorageButton({
               </div>
 
               <div className="d-storage-path" title={storage.config?.dir ?? ''}>
-                {storage.config?.dir ?? '本地缓存（升级含战报存储的外壳后自动落盘至「我的文档」）'}
+                {storage.initializing ? '正在读取战报目录…' : storage.config?.dir ?? '本地缓存（升级含战报存储的外壳后自动落盘至「我的文档」）'}
               </div>
 
               <p className="d-storage-desc">
@@ -104,14 +105,16 @@ export function ReportStorageButton({
 
             <div className="d-storage-list-wrap">
               <div className="d-storage-list-head">
-                <span>已归档本地战报（{archivedCount} 局）</span>
-                {unarchivedLiveCount > 0 && (
+                <span>{storage.initializing ? '已归档本地战报' : `已归档本地战报（${archivedCount} 局）`}</span>
+                {!storage.initializing && unarchivedLiveCount > 0 && (
                   <small className="d-storage-live-note">
                     另有 {unarchivedLiveCount} 局进行中对局已实时防丢落盘，结束后自动归入列表
                   </small>
                 )}
               </div>
-              {archivedCount === 0 ? (
+              {storage.initializing ? (
+                <div className="d-storage-empty" role="status">正在加载历史战报…</div>
+              ) : archivedCount === 0 ? (
                 <div className="d-storage-empty">
                   {unarchivedLiveCount > 0
                     ? '当前进行中的对局已实时防丢保存至本地目录；待对局结束或开启新局后，将自动归档显示在此列表。'

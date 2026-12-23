@@ -617,24 +617,38 @@ function resumeCandidate(entry: ReportRecord, report: BattleReport, now: number)
 function resumeRecord(previous: ReportRecord, incoming: ReportRecord): ReportRecord {
   const report = mergeSameMatch(previous.report, incoming.report);
   archivedHistoryReports.delete(report);
+  // 历史迟到时，用户可能已在当前对局补录昵称、选席或取消选席。
+  const seat = Object.hasOwn(incoming, 'manualSelfSeat') ? incoming : previous;
   return { ...incoming, report, storageId: recordStorageId(previous), seenAt: previous.seenAt,
-    manualNames: previous.manualNames, manualSelfSeat: report.self === null ? previous.manualSelfSeat : undefined,
+    manualNames: incoming.manualNames ?? previous.manualNames,
+    ...(Object.hasOwn(seat, 'manualSelfSeat') ? { manualSelfSeat: report.self === null ? seat.manualSelfSeat : undefined } : {}),
     label: previous.label };
 }
 
+export function prepareHistoryRecord(item: ReportRecord, saved?: WeakSet<ReportRecord>): ReportRecord {
+  const repaired = repairReportDiyOperators(item.report, { seenAt: item.seenAt });
+  const report = withFallbackDeckPool(repaired);
+  const next = report === item.report && item.storageId ? item : { ...item, report, storageId: recordStorageId(item) };
+  // 推导牌库只用于展示。干员修复或之后的重编号产生新对象，需正常回写。
+  if (repaired === item.report) saved?.add(next);
+  return next;
+}
+
 export function mergeLoadedHistory(current: ReportRecords, loaded: ReportRecord[]): ReportRecords {
+  return mergePreparedHistory(current, loaded.map(item => prepareHistoryRecord(item)));
+}
+
+export function mergePreparedHistory(current: ReportRecords, loaded: ReportRecord[]): ReportRecords {
   if (!loaded.length) return current;
   const seenIds = new Set<string>();
   if (current.live) seenIds.add(recordStorageId(current.live));
   const merged: ReportRecord[] = [];
-  for (const item of [...current.history, ...loaded]) {
+  for (const item of [...current.history.map(entry => prepareHistoryRecord(entry)), ...loaded]) {
     const id = recordStorageId(item);
     if (seenIds.has(id)) continue;
     seenIds.add(id);
-    const repairedReport = withFallbackDeckPool(repairReportDiyOperators(item.report, { seenAt: item.seenAt }));
-    archivedHistoryReports.add(repairedReport);
-    const nextItem = repairedReport !== item.report ? { ...item, report: repairedReport } : item;
-    merged.push(nextItem.storageId ? nextItem : { ...nextItem, storageId: id });
+    archivedHistoryReports.add(item.report);
+    merged.push(item);
   }
   merged.sort((a, b) => b.seenAt - a.seenAt);
   // Repair legacy reset/duplicate labels in chronological order, without changing file ids.
@@ -681,10 +695,7 @@ export function setReportPlayerNames(records: ReportRecords, key: string, values
 export function setReportSelfSeat(records: ReportRecords, key: string, value: ReportSeat | null): ReportRecords {
   const update = (entry: ReportRecord): ReportRecord => {
     if (entry.key !== key || !canConfirmSelfSeat(entry)) return entry;
-    const next = { ...entry };
-    if (value === null) delete next.manualSelfSeat;
-    else next.manualSelfSeat = value;
-    return next;
+    return { ...entry, manualSelfSeat: value ?? undefined };
   };
   return { live: records.live && update(records.live), history: records.history.map(update) };
 }

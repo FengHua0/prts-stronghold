@@ -163,6 +163,7 @@ function BattleReportsViewInner({
   const prevLiveKeyRef = useRef<string | undefined>(records.live?.key);
   const status = shared ? shared.status : localStatus;
   const careerLedger = useCareerLedger({ records, storageDir: storage.config?.dir,
+    disabled: storage.initializing,
     recording: status === 'listening' && !(shared ? shared.reportEnded : localEnded) });
   const availableReportIds = useMemo(() => {
     const ids = new Set<string>();
@@ -322,7 +323,7 @@ function BattleReportsViewInner({
           </button>
         </div>
         <span className="d-report-domain-hint">
-          {domainMode === 'career' ? '跨局永久生涯归档与车队默契统计' : '实时采集与本地对局复盘'}
+          {storage.initializing ? '正在加载历史战报…' : domainMode === 'career' ? '跨局永久生涯归档与车队默契统计' : '实时采集与本地对局复盘'}
         </span>
       </div>
       <div hidden={domainMode !== 'match'}>
@@ -519,7 +520,7 @@ function BattleReportsViewInner({
         <div className="d-report-body">
           <CareerArchiveView
             entries={careerLedger.entries}
-            loading={careerLedger.loading}
+            loading={storage.initializing || careerLedger.loading}
             backfillCount={careerLedger.backfillCount}
             availableReportIds={availableReportIds}
             onJumpToReport={handleJumpToReport}

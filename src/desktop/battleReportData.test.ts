@@ -4,6 +4,8 @@ import { register } from 'node:module';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { heavyReportHistory } from '../../tests/reportHistoryFixture';
+import { ReportPersistence } from './useReportPersistence';
 import { BossDamage, LeaderInlineBar } from './BattleReportPanels';
 import { NpcapSetupBanner } from './NpcapSetupBanner';
 import { RoundMatrix, WaveDetails } from './BattleReportRounds';
@@ -15,7 +17,8 @@ import { readDeckPool } from './combatTelemetry';
 import { computeEquipOdds, computeOperatorOdds } from './deckPoolMath';
 import { defaultBossRound, detectWorkerCatalogOrigin, groupForecastWaves, hasBossDamage, ownLeakKinds, ownLeakPower, ownRoundLeaks, readBattleReport, repairReportDiyOperators, reportProgress, resolvePreviewRound,
   roundMetrics, visibleSpawnRows, type BattleReport, type ReportRoundFilter } from './battleReportData';
-import { captureChannel, isArchivedBattleReport, reportWithPlayerNames, setReportPlayerNames, setReportSelfSeat, updateLiveReport } from './battleReports';
+import { captureChannel, isArchivedBattleReport, mergeLoadedHistory, reportWithPlayerNames, setReportPlayerNames, setReportSelfSeat,
+  updateLiveReport, type ReportRecord, type ReportRecords, type ReportStoreBridge } from './battleReports';
 import { BOND_ID_TO_COVENANT, mapBannedBondsToCovenants } from './covenantBonds';
 import { ALL_CORE_COVENANT_NAMES, ALL_SUB_COVENANT_NAMES } from '../data/strongholdData';
 import portraits from './enemyPortraits.json';
@@ -3371,6 +3374,181 @@ test('buildBossHpBarLayout never emits 100% dealt + 0.1% remaining contradiction
   const barNoLive = buildBossHpBarLayout(attrNoLive);
   assert.ok(barNoLive);
   assert.ok(Number(barNoLive.dealtPctText) + Number(barNoLive.remainPctText) <= 100.0001);
+});
+
+function historyStore(records: ReportRecord[], overrides: Partial<ReportStoreBridge> = {}) {
+  const config = { dir: 'default', defaultDir: 'default', isCustom: false, count: records.length, maxCount: 100 };
+  const store: ReportStoreBridge = {
+    load: async () => ({ records, config }),
+    save: async () => ({ ok: true }),
+    chooseDir: async () => ({ records, config, canceled: false, migratedCount: 0 }),
+    resetDir: async () => ({ records, config }),
+    openDir: async () => true,
+    remove: async () => ({ ok: true }),
+    ...overrides,
+  };
+  const state = { records: { history: [] } as ReportRecords, dir: '', initializing: true, commits: 0, error: '' };
+  const persistence = new ReportPersistence(store, next => {
+    state.records = typeof next === 'function' ? next(state.records) : next;
+    state.commits++;
+  }, value => { state.dir = value.dir; }, ready => { state.initializing = !ready; },
+  error => { state.error = error; }, () => {}, () => {});
+  return { persistence, state };
+}
+
+const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+test('60 heavy records yield repeatedly, match synchronous hydration, and skip unchanged history', async () => {
+  const records = heavyReportHistory();
+  records[1].report.names[1] = '';
+  records[1].report.self = null;
+  const first = records[0].report;
+  assert.equal(first.rounds.length, 15);
+  assert.equal(Object.keys(first.roundLineups![15]).length, 4);
+  assert.equal(first.rounds.filter(r => r.bossOfficial.length > 0).length, 2);
+  assert.equal(Object.keys(first.telemetry!.rounds).length, 15);
+  const expected = mergeLoadedHistory({ history: [] }, structuredClone(records));
+  const writes: ReportRecord[] = [];
+  const { state, persistence } = historyStore(records, { save: async item => { writes.push(item); return { ok: true }; } });
+  const restoring = persistence.restore('load');
+  let yields = 0;
+  while (state.initializing && yields < 100) {
+    assert.equal(state.commits, 0);
+    await nextTask();
+    yields++;
+  }
+  await restoring;
+  assert.ok(yields > 1);
+  assert.equal(state.error, '');
+  assert.equal(state.commits, 1);
+  assert.deepEqual(state.records, expected);
+  assert.ok(state.records.history.every(item => isArchivedBattleReport(item.report)));
+  await persistence.persist(state.records.history);
+  assert.equal(writes.length, 0);
+  state.records = setReportPlayerNames(state.records, records[1].key, { 1: '补录' });
+  state.records = setReportSelfSeat(state.records, records[1].key, 3);
+  await persistence.persist(state.records.history);
+  assert.deepEqual(writes.map(r => r.storageId), [records[1].storageId]);
+  assert.equal(writes[0].manualNames?.[1], '补录');
+  assert.equal(writes[0].manualSelfSeat, 3);
+});
+
+test('legacy operators and duplicate labels are saved once, sequentially, without restoring a queued deletion', async () => {
+  const records = heavyReportHistory();
+  for (const item of records) item.label = '本地对局 1';
+  const oldest = records.at(-1)!;
+  oldest.report.telemetry!.operators[0].charId = 'slot_266';
+  const expected = mergeLoadedHistory({ history: [] }, structuredClone(records));
+  assert.notEqual(expected.history.at(-1)!.report.telemetry!.operators[0].charId, 'slot_266');
+  const writes: ReportRecord[] = [];
+  let active = 0;
+  let peak = 0;
+  const { state, persistence } = historyStore(records, { save: async item => {
+    peak = Math.max(peak, ++active);
+    writes.push(item);
+    await nextTask();
+    active--;
+    return { ok: true };
+  } });
+  await persistence.restore('load');
+  assert.deepEqual(state.records, expected);
+  const saving = persistence.persist(state.records.history);
+  await persistence.remove(records[2]);
+  await saving;
+  await persistence.persist(state.records.history);
+  assert.equal(peak, 1);
+  assert.deepEqual(writes, expected.history.filter(item => item.key !== records[2].key));
+});
+
+test('live arrival, manual edits and deletion during slices win over the disk snapshot', async () => {
+  const records = heavyReportHistory();
+  const stored = records[0];
+  stored.report.self = null;
+  stored.report.names = { 1: '', 2: '', 3: '', 4: '' };
+  stored.manualNames = { 1: '旧名' };
+  stored.manualSelfSeat = 1;
+  const { state, persistence } = historyStore(records);
+  const restoring = persistence.restore('load');
+  await nextTask();
+  assert.equal(state.initializing, true);
+  const live = readBattleReport({ capture: { match: 99, round: 15, continuity: stored.report.continuity },
+    players: {}, rounds: { 15: { phase: 'end' } } });
+  state.records = updateLiveReport(state.records, live, 3, stored.seenAt + 1000);
+  const key = state.records.live!.key;
+  state.records = setReportPlayerNames(state.records, key, { 1: '新名' });
+  state.records = setReportSelfSeat(state.records, key, 3);
+  state.records = updateLiveReport(state.records, live, 3, stored.seenAt + 2000);
+  await persistence.remove(records[1]);
+  await restoring;
+  assert.equal(state.records.live?.storageId, stored.storageId);
+  assert.equal(state.records.live?.label, stored.label);
+  assert.equal(state.records.live?.report.rounds.length, 15);
+  assert.equal(state.records.live?.manualNames?.[1], '新名');
+  assert.equal(state.records.live?.manualSelfSeat, 3);
+  assert.deepEqual(state.records.history.map(r => r.key), records.slice(2).map(r => r.key));
+  const cleared = setReportSelfSeat(updateLiveReport({ history: [] }, live, 3, stored.seenAt + 1000), key, null);
+  assert.equal(mergeLoadedHistory(cleared, [stored]).live?.manualSelfSeat, undefined);
+});
+
+test('reset keeps concurrent history edits and an unsaved match, retries rejected saves, and drops the old directory', async () => {
+  const records = heavyReportHistory();
+  const previous = structuredClone(records.slice(0, 2));
+  previous[1].report.names[1] = '';
+  previous[1].report.self = null;
+  const writes: ReportRecord[] = [];
+  const { state, persistence } = historyStore(records.slice(1, 23), {
+    load: async () => ({ records: previous, config: { dir: 'old', defaultDir: 'default', count: 2, maxCount: 100, isCustom: true } }),
+    save: async entry => {
+      writes.push(entry);
+      if (writes.length === 1) throw new Error('write failed');
+      return { ok: true };
+    },
+  });
+  await persistence.restore('load');
+  state.records = updateLiveReport(state.records, records[28].report, 5, records[0].seenAt + 1);
+  state.records = updateLiveReport(state.records, null, 5, records[0].seenAt + 2);
+  const reset = persistence.restore('reset', state.records.history);
+  await nextTask();
+  state.records = setReportPlayerNames(state.records, previous[1].key, { 1: '改名' });
+  state.records = setReportSelfSeat(state.records, previous[1].key, 4);
+  await reset;
+  assert.equal(state.dir, 'default');
+  assert.equal(state.records.history.length, 23);
+  assert.ok(!state.records.history.some(entry => entry.key === previous[0].key));
+  assert.equal(state.records.history[0].report.match, records[28].report.match);
+  assert.equal(state.records.history[1].manualNames?.[1], '改名');
+  assert.equal(state.records.history[1].manualSelfSeat, 4);
+  await persistence.persist(state.records.history);
+  await persistence.persist(state.records.history);
+  assert.deepEqual(writes.map(entry => entry.key), [state.records.history[0].key, previous[1].key, state.records.history[0].key]);
+});
+
+test('a new directory cancels old slices, cancellation prevents commits, and load failure releases the career gate', async () => {
+  const records = heavyReportHistory();
+  const chosen = records.slice(0, 12);
+  const config = { dir: 'custom', defaultDir: 'default', count: 12, maxCount: 100, isCustom: true };
+  const { state, persistence } = historyStore(records, { chooseDir: async options => {
+    assert.deepEqual(options, { migrate: true });
+    return { records: chosen, config, canceled: false, migratedCount: 12 };
+  } });
+  const old = persistence.restore('load');
+  await nextTask();
+  await Promise.all([old, persistence.restore('choose')]);
+  assert.equal(state.dir, 'custom');
+  assert.equal(state.commits, 1);
+  assert.deepEqual(state.records.history, chosen);
+  const reset = persistence.restore('reset', state.records.history);
+  await nextTask();
+  persistence.cancel();
+  await reset;
+  assert.equal(state.dir, 'custom');
+  assert.equal(state.commits, 1);
+  assert.equal(state.initializing, true);
+  const failed = historyStore(records, { load: async () => { throw new Error('disk'); } });
+  await failed.persistence.restore('load');
+  assert.equal(failed.state.initializing, false);
+  assert.equal(failed.state.commits, 0);
+  assert.match(failed.state.error, /读取/);
 });
 
 test('same seeded game resumes a single stored record across worker runs and slow hydration', async () => {

@@ -1241,7 +1241,7 @@ export default function TelemetryApp({
                   {roundSubMode === 'career' ? (
                     <CareerArchiveView
                       entries={careerLedger.entries}
-                      loading={careerLedger.loading}
+                      loading={reportStorage.initializing || careerLedger.loading}
                       backfillCount={careerLedger.backfillCount}
                       availableReportIds={availableReportIds}
                       onJumpToReport={handleJumpToReport}
