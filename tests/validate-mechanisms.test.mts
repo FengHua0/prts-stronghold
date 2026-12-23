@@ -3,6 +3,79 @@ import assert from 'node:assert/strict';
 import type { WorkshopLineup } from '../src/desktop/lineupWorkshopModel';
 import { validate, consumables, readJSON } from '../scripts/validate-mechanisms.mts';
 
+const official: WorkshopLineup = readJSON(new URL('./fixtures/v311-mechanism-sample.json', import.meta.url))[0].lineup;
+
+function checkRound(round: number, level: number, instruction: string) {
+  const lineup = structuredClone(official);
+  Object.assign(lineup.rounds[round - 1], { level, instruction });
+  return validate([lineup]).map(({ rule, field }) => `${field}:${rule}`);
+}
+
+test('R2 升二本后不能直接买普通干员，真理、锁牌或策略家名称不豁免其他购买', () => {
+  for (const text of [
+    '升二本抓云迹与承曦格雷伊过渡', '升二本抓蓝毒与瑰盐',
+    '升二本全力搜砾与云迹或真理，同步买两件装备',
+    '升二本全力搜砾（核心）与云迹或真理，同步买入不屈弹射器与精打细算玩偶。',
+    '升 2 本搜雪猎，与灰喉开2精准，补承曦格雷伊开3精准。',
+    '二本找砾，临时精锐给野鬃或摆渡人守线，不给砾。',
+    '升二本买真理和云迹', '先锁蓝毒，升二本再拿云迹', '大嘴莫布升二本补砾',
+    '升二本先抓蓝毒，下回合再搜瑰盐', '升二本买普通干员', '升二本买真理再搜蓝毒',
+    '大嘴莫布没有额外资金，升二本抓云迹', '升二本拿砾，伊奥莱塔下回合获得3资金',
+    '升二本直接买蓝毒，资金够再升三本', '升二本，余1资金直接抓云迹',
+    '大嘴莫布获得1资金后升二本拿云迹', '升二本，没钱就不要买云迹，否则抓蓝毒',
+  ]) assert.deepEqual(checkRound(2, 2, text), ['R2:R2升本资金冲突'], text);
+});
+
+test('R2 允许一费、延后抓牌、明确资金前提和不涉及买人的指令', () => {
+  for (const text of [
+    '升二本，余1资金买低费装或锁云迹、承曦格雷伊，下回合再搜',
+    '升二本买真理（只需1资金）', '升二本并购入1件低费装，血线吃紧延至R3升二',
+    '升二本锁云迹，下回合再搜蓝毒与瑰盐', '升二本不要全力搜砾，R3再找云迹',
+    '先买蓝毒，资金够再升二', '先留买牌费，拿云迹后再升二',
+    '伊奥莱塔有额外资金时才升二本买云迹', '大嘴莫布获得3资金后再抓蓝毒',
+    '升二本买装备给云迹，补对空和阻挡', '二本抓真理补三乌。按开局禁选检查，四本的灵巧治疗位被禁就现在留云迹。',
+    '云迹补灵巧，波登可补迅捷。', '升二本买真理不搜砾，余1资金就只锁云迹',
+    '升二本，余1资金不够买云迹，只锁牌', '升二本，买牌顺延至下一回合。',
+    '升二本买1费装备，没钱买云迹', '小贾斯汀获得3资金后升二本买蓝毒',
+    '升二本，余1资金锁牌下回合再买蓝毒', '升二本买低费装，别搜云迹', '升二本，买牌留到下回合',
+  ]) assert.deepEqual(checkRound(2, 2, text), [], text);
+  assert.deepEqual(checkRound(2, 1, '继续停一本抓野鬃'), []);
+  assert.deepEqual(checkRound(3, 2, '二本抓蓝毒与瑰盐'), []);
+  assert.deepEqual(checkRound(2, 2, '开启信仰搅拌机策略获得3资金后买云迹'), ['R2:R4前使用策略']);
+});
+
+test('高一阶必须说明来源，当前操作不借用其他句的升本计划', () => {
+  for (const [round, level, text, count] of [
+    [5, 2, '交空弦', 1], [7, 3, '补华法琳', 1], [6, 3, '找齐华法琳和仇白', 2],
+    [6, 3, '继续用简易通讯机与对子找齐华法琳和 1 技能仇白', 2],
+    [6, 3, '升三本搜华法琳', 1], [6, 3, '补华法琳，准备升四', 1],
+    [6, 3, '三连奖励拿仇白。直接搜华法琳', 1],
+    [6, 3, '没三连就补华法琳', 1], [6, 3, '三连没出，补华法琳', 1],
+    [6, 3, '下轮再升四，三本拿华法琳', 1], [6, 3, '不升四本，直接补华法琳', 1],
+    [8, 4, '没碰到就直接搜佩佩', 1], [6, 3, '没碰到就直接补华法琳', 1],
+    [6, 3, '没碰到华法琳就直接搜仇白', 1], [6, 3, '准备升三本搜华法琳', 1],
+    [6, 3, '三连拿仇白，本轮直接搜华法琳', 1],
+  ] as const) {
+    assert.deepEqual(checkRound(round, level, text), Array(count).fill(`R${round}:低本超阶缺语境`), text);
+  }
+  assert.deepEqual(checkRound(4, 2, '三连碰华法琳'), ['R4:超本搜牌']);
+  assert.deepEqual(checkRound(1, 1, '下回合再找云迹'), ['R1:超本搜牌']);
+});
+
+test('高一阶允许三连奖励、变牌、升本规划、缺卡与留装语境', () => {
+  for (const text of [
+    '三碰四拿到华法琳再开聚合', '有三连，优先拿华法琳或仇白', '合对子碰四找华法琳',
+    '合出华法琳', '晋升奖励选华法琳', '发现华法琳', '变牌变出华法琳',
+    '留钱升四找华法琳', '准备升4拿华法琳', '准备上四补华法琳', '等钱够升四再找华法琳',
+    '上四补华法琳', '下回合拿华法琳', '下轮找华法琳', '若华法琳先来就换云迹',
+    '备选华法琳', '先留治疗装备给华法琳', '华法琳不到先稳血', '华法琳没来就留云迹',
+    '别为华法琳在三本空刷', '外援锁华法琳，先保治疗', '先用云迹，等华法琳上场再开聚合',
+    '没碰到华法琳先留云迹', '没三连就升四找华法琳', '未碰到华法琳就等下轮',
+  ]) assert.deepEqual(checkRound(6, 3, text), [], text);
+  assert.deepEqual(checkRound(8, 4, '没碰到佩佩先留青枳，鸿雪没来让空弦和承曦格雷伊守空路。'), []);
+  assert.deepEqual(checkRound(8, 4, '四本期间用三连对子碰五阶，优先抢迷迭香（替换夏栎，与旅骨开精准）与艾丽妮。'), []);
+});
+
 test('V3_1_1 mechanism gate passes clean official samples, rejects fault injections, and allows valid phrasings', () => {
   const rows = readJSON(new URL('./fixtures/v311-mechanism-sample.json', import.meta.url));
   const all: WorkshopLineup[] = rows.map((r: { lineup: WorkshopLineup }) => r.lineup);

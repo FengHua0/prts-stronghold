@@ -4603,6 +4603,21 @@ html[data-theme="closure"] .wp-sync-close-btn:hover {
 
 .wd-pace-r { font-weight: 800; color: #f4c63d; font-variant-numeric: tabular-nums; }
 .wd-pace-lv { font-size: 11px; color: #7dd3fc; }
+.wd-root .guide-pace-hint {
+  color: var(--wpt-text-sec, var(--text-secondary));
+  border-color: var(--wpt-accent, var(--wp-yellow));
+}
+.wd-root .wd-pace-row .wd-pace-lv.is-levelup,
+.wd-root .wd-cmd-head .d-tier.is-levelup,
+.wd-root .wd-mobile-bar-tier.is-levelup {
+  color: var(--wpt-accent, var(--wp-yellow));
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-color: currentColor;
+  border-radius: 2px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.wd-pace-lv.is-levelup { text-align: center; }
 .wd-pace-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .wd-comments-wrap { padding: 18px 22px; }

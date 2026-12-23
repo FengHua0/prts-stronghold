@@ -4,9 +4,29 @@ import test from 'node:test';
 import { PRTS_OPERATOR_TIERS } from '../data/prtsAvatars';
 import { META_COMPS } from '../data/strongholdData';
 import { getRecommendedPaceForRound } from '../utils/tacticalLogic';
-import { mentionedOperators, roundGuideTargets, roundOperators, loadoutTags } from './guideContent';
+import { mentionedOperators, roundGuideTargets, roundOperators, loadoutTags, roundTierBadge, ROUND_PACE_HINT } from './guideContent';
 import { emptySession, mobileReducer, restoreSession } from './mobileSession';
 import { parseCovenantScan } from './covenantScan';
+
+test('升本徽标按相邻回合号判定，驻留、跳本与乱序使用同一文案', () => {
+  const pace = [1, 2, 2, 4].map((tier, i) => ({ round: i + 1, tier }));
+  for (const steps of [pace, [...pace].reverse()]) {
+    assert.deepEqual([1, 2, 3, 4].map(round => roundTierBadge(steps, round)), [
+      { tier: 1, isLevelUp: false, label: '1本' },
+      { tier: 2, isLevelUp: true, label: '升2本' },
+      { tier: 2, isLevelUp: false, label: '2本' },
+      { tier: 4, isLevelUp: true, label: '升4本' },
+    ]);
+  }
+  assert.equal(ROUND_PACE_HINT, '回合节奏供升本与抓牌参考，发牌不顺以稳血优先；升本回合通常余钱不足，买牌顺延至下一回合。');
+});
+
+test('缺前轮不推断升级，缺本轮沿用最近本数，空表不预告升本', () => {
+  const sparse = [{ round: 4, tier: 4 }, { round: 1, tier: 2 }];
+  assert.equal(roundTierBadge(sparse, 4).label, '4本');
+  assert.equal(roundTierBadge(sparse, 3).label, '2本');
+  assert.equal(roundTierBadge([], 2).label, '1本');
+});
 
 test('回合指令匹配完整干员姓名，区分奶羊与小羊，不把余钱当干员', () => {
   assert.deepEqual(['纯烬艾雅法拉', '艾雅法拉', '砾'], mentionedOperators('纯烬艾雅法拉治疗，小羊输出；有余钱再买砾。'));

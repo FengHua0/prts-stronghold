@@ -27,7 +27,7 @@ import {
   type BanPickState,
 } from '../utils/tacticalLogic';
 import { resolveOperatorAvatars } from '../data/prtsAvatars';
-import { equipmentNames, isCorrection, mentionedOperators, type GuideOperator } from '../mobile/guideContent';
+import { equipmentNames, isCorrection, mentionedOperators, roundTierBadge, ROUND_PACE_HINT, type GuideOperator } from '../mobile/guideContent';
 import { GENERIC_LOADOUT_FALLBACK, loadoutSummary, summarizeBlockedReasons } from '../components/guidePresentation';
 import { ESCAPE_PRIORITY, hasBlockingEscapeLayer, useEscapeLayer } from '../shared/escapeStack';
 import { OperatorAvatar } from '../components/OperatorAvatar';
@@ -324,7 +324,7 @@ function deduplicateEquipmentTips(
 
 interface RoundTimelineRow {
   round: number;
-  tier: number;
+  badge: ReturnType<typeof roundTierBadge>;
   displayText: string;
   fullText: string;
 }
@@ -402,7 +402,7 @@ function buildRoundTimelineRows(comp: MetaCompGuide): RoundTimelineRow[] {
     const cleaned = stripLeadingRoundOrPhase(body || rPace.activePhaseName || '', round, rPace.activePhaseName);
     return {
       round,
-      tier: rPace.recommendedTier,
+      badge: roundTierBadge(comp.roundPace, round),
       phaseName: rPace.activePhaseName,
       fullText,
       derived,
@@ -420,11 +420,10 @@ function buildRoundTimelineRows(comp: MetaCompGuide): RoundTimelineRow[] {
 
   const usedSummaryByPhase = new Map<string, Set<string>>();
 
-  return rawEntries.map((entry, idx) => {
+  return rawEntries.map(entry => {
     const group = phaseGroups.get(entry.phaseName) ?? [entry];
     const distinctInGroup = [...new Set(group.map(g => g.cleaned).filter(Boolean))];
-    const prev = idx > 0 ? rawEntries[idx - 1] : null;
-    const isTierUp = prev !== null && entry.tier > prev.tier;
+    const { tier, isLevelUp, label } = entry.badge;
     const phase = phaseByName.get(entry.phaseName);
     let summary = entry.cleaned;
 
@@ -460,8 +459,8 @@ function buildRoundTimelineRows(comp: MetaCompGuide): RoundTimelineRow[] {
         summary = stripLeadingRoundOrPhase(roundClause, entry.round, entry.phaseName);
       } else if (isFirstInGroup) {
         summary = entry.cleaned.split(/[。；;\n]/)[0]?.trim() || entry.cleaned;
-      } else if (isTierUp) {
-        const tierPat = new RegExp(`(?:升|上|拉|进|到|点)?(?:${entry.tier}|${CN_TIER_NUM[entry.tier] ?? ''})本`);
+      } else if (isLevelUp) {
+        const tierPat = new RegExp(`(?:升|上|拉|进|到|点)?(?:${tier}|${CN_TIER_NUM[tier] ?? ''})本`);
         const tierClause = rawClauses.find(c => tierPat.test(c) && !used.has(c) && !mentionsOtherRound(c, entry.round));
         if (tierClause) {
           summary = tierClause;
@@ -469,9 +468,7 @@ function buildRoundTimelineRows(comp: MetaCompGuide): RoundTimelineRow[] {
           const extraLine = (phase?.keyActions ?? [])
             .map(l => stripMarkdownBold(l).replace(/^【推导】\s*/, '').trim())
             .find(l => l && l !== entry.cleaned && !used.has(l) && !mentionsOtherRound(l, entry.round));
-          summary = extraLine
-            ? `升${entry.tier}本 · ${extraLine}`
-            : `升${entry.tier}本 · ${phase?.covenantTarget || entry.phaseName || summary}`;
+          summary = `${label} · ${extraLine || phase?.covenantTarget || entry.phaseName || summary}`;
         }
       } else {
         const extraAction = (phase?.keyActions ?? [])
@@ -489,7 +486,7 @@ function buildRoundTimelineRows(comp: MetaCompGuide): RoundTimelineRow[] {
           } else if (group[group.length - 1].round === entry.round && phase?.covenantTarget && !used.has(`阶段目标：${phase.covenantTarget}`)) {
             summary = `阶段目标：${phase.covenantTarget}`;
           } else {
-            summary = `延续「${entry.phaseName || `${entry.tier}本`}」运营节奏`;
+            summary = `延续「${entry.phaseName || label}」运营节奏`;
           }
         }
       }
@@ -501,7 +498,7 @@ function buildRoundTimelineRows(comp: MetaCompGuide): RoundTimelineRow[] {
     const displayText = entry.derived ? `【推导】${summary}` : summary;
     return {
       round: entry.round,
-      tier: entry.tier,
+      badge: entry.badge,
       displayText,
       fullText: entry.fullText || summary,
     };
@@ -663,6 +660,22 @@ export function WebCompDetailView({
   const fullBlockedReasonsText = evaluation.blockedReasons.join('；');
   const currentRoundActionText = stripMarkdownBold(pace.currentAction || comp.strategistTip || pace.activePhaseName);
   const timelineRows = useMemo(() => buildRoundTimelineRows(comp), [comp]);
+  const badge = roundTierBadge(comp.roundPace, round);
+  const levelUpClass = badge.isLevelUp ? ' is-levelup' : '';
+  const timeline = timelineRows.map(row => (
+    <button
+      key={row.round}
+      type="button"
+      className={`wd-pace-row${row.round === round ? ' is-active' : ''}`}
+      aria-pressed={row.round === round}
+      title={row.fullText}
+      onClick={() => onRound(row.round)}
+    >
+      <span className="wd-pace-r">R{row.round}</span>
+      <span className={`wd-pace-lv${row.badge.isLevelUp ? ' is-levelup' : ''}`}>{row.badge.label}</span>
+      <span className="wd-pace-text"><DerivedText text={row.displayText} /></span>
+    </button>
+  ));
   const rawLoadout = stripMarkdownBold(loadoutSummary(comp)).trim();
   const cleanHighlight = stripMarkdownBold(comp.coreHighlight || '').trim();
   const hasSubstantialGuideBody = Boolean(cleanHighlight) || comp.equipmentTips.some(t => t.trim().length > 0);
@@ -1166,7 +1179,7 @@ export function WebCompDetailView({
                 <strong>{String(round).padStart(2, '0')} <span>/ 15</span></strong>
               </div>
               <div className="wd-cmd-meta">
-                <span className="d-tier">推荐 {pace.recommendedTier} 本</span>
+                <span className={`d-tier${levelUpClass}`}>推荐 {badge.label}</span>
                 <div className="d-inline">
                   <button
                     type="button"
@@ -1197,27 +1210,8 @@ export function WebCompDetailView({
               <p><DerivedText text={currentRoundActionText} /></p>
             </div>
 
-            <div className="wd-pace-list" aria-label="R1到R15完整回合轴">
-              {timelineRows.map(row => {
-                const isCur = row.round === round;
-                return (
-                  <button
-                    key={row.round}
-                    type="button"
-                    className={`wd-pace-row${isCur ? ' is-active' : ''}`}
-                    aria-pressed={isCur}
-                    title={row.fullText}
-                    onClick={() => onRound(row.round)}
-                  >
-                    <span className="wd-pace-r">R{row.round}</span>
-                    <span className="wd-pace-lv">{row.tier}本</span>
-                    <span className="wd-pace-text">
-                      <DerivedText text={row.displayText} />
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <p className="guide-pace-hint">{ROUND_PACE_HINT}</p>
+            <div className="wd-pace-list" aria-label="R1到R15完整回合轴">{timeline}</div>
           </section>
         </aside>
       </div>
@@ -1275,7 +1269,7 @@ export function WebCompDetailView({
           <div className="wd-mobile-sheet-head">
             <div className="wd-mobile-sheet-title">
               <strong>R{String(round).padStart(2, '0')}/15</strong>
-              <span className="wd-mobile-bar-tier">推荐 {pace.recommendedTier} 本</span>
+              <span className={`wd-mobile-bar-tier${levelUpClass}`}>推荐 {badge.label}</span>
               {pace.activePhaseName && <small>{pace.activePhaseName}</small>}
             </div>
             <div className="wd-mobile-sheet-controls">
@@ -1331,27 +1325,8 @@ export function WebCompDetailView({
               </div>
             )}
 
-            <div className="wd-mobile-sheet-pace" aria-label="R1到R15完整回合轴">
-              {timelineRows.map(row => {
-                const isCur = row.round === round;
-                return (
-                  <button
-                    key={row.round}
-                    type="button"
-                    className={`wd-pace-row${isCur ? ' is-active' : ''}`}
-                    aria-pressed={isCur}
-                    title={row.fullText}
-                    onClick={() => onRound(row.round)}
-                  >
-                    <span className="wd-pace-r">R{row.round}</span>
-                    <span className="wd-pace-lv">{row.tier}本</span>
-                    <span className="wd-pace-text">
-                      <DerivedText text={row.displayText} />
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <p className="guide-pace-hint">{ROUND_PACE_HINT}</p>
+            <div className="wd-mobile-sheet-pace" aria-label="R1到R15完整回合轴">{timeline}</div>
           </div>
         </section>
       )}
@@ -1365,7 +1340,7 @@ export function WebCompDetailView({
             onClick={() => setMobileSheetOpen(v => !v)}
           >
             <strong className="wd-mobile-bar-round">R{String(round).padStart(2, '0')}<span>/15</span></strong>
-            <span className="wd-mobile-bar-tier">推荐 {pace.recommendedTier} 本</span>
+            <span className={`wd-mobile-bar-tier${levelUpClass}`}>推荐 {badge.label}</span>
             <span className="wd-mobile-bar-expand">
               <span>{mobileSheetOpen ? '收起' : '回合轴'}</span>
               {mobileSheetOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}

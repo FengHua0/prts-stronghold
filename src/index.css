@@ -174,6 +174,15 @@
 }
 
 /* Unified 4-Tier Tactical Text Semantic Highlights (Theme-Aware Across All Clients) */
+.guide-pace-hint {
+  margin: 0;
+  padding-left: 7px;
+  border-left: 3px solid var(--accent-endfield);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
 .prts-hl-danger {
   display: inline;
   padding: 0 4px;

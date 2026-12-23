@@ -5,7 +5,7 @@ import { TRANSFER_ITEM_RECIPES, type MetaCompGuide, type TransferItemRecipe } fr
 import { CURRENT_SEQUENCE_ID, resolveCompSequence } from '../data/seasonCatalog';
 import { evaluateCompUnderBans, getRecommendedPaceForRound, matchesCovenantQuery, normalizeBanOperatorName, type BanPickState, type CompBanEvaluation } from '../utils/tacticalLogic';
 import { OperatorAvatar } from '../components/OperatorAvatar';
-import { equipmentNames, isCorrection, mentionedOperators, roundGuideTargets, type GuideOperator } from '../mobile/guideContent';
+import { equipmentNames, isCorrection, mentionedOperators, roundGuideTargets, roundTierBadge, ROUND_PACE_HINT, type GuideOperator } from '../mobile/guideContent';
 import { StrategyBadge } from '../components/StrategyBadge';
 import { CovenantEmblemSvg, TransferEquipmentSvg } from '../components/StrongholdSvgIcons';
 import { DesktopDialog } from './DesktopDialog';
@@ -994,7 +994,7 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
           <div className="d-round-head">
             <div className="chamfer-box"><small>回合 / ROUND</small><strong>{String(round).padStart(2, '0')} <span>/ 15</span></strong></div>
             <div className="d-round-badges">
-              <span className="d-tier">推荐 {pace.recommendedTier} 本</span>
+              <span className="d-tier">推荐 {roundTierBadge(comp.roundPace, round).label}</span>
               {liveRound != null && onToggleAutoFollow && (
                 <button
                   type="button"
@@ -1105,9 +1105,10 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
           )}
           {tab === '全回合轴' && (
             <div className="d-guide-tab-content">
+              <p className="guide-pace-hint">{ROUND_PACE_HINT}</p>
               <ol className="d-timeline">{comp.roundPace.map(item => {
                 const stepAction = cleanMd(item.action);
-                return <li key={item.round} className={item.round === round ? 'is-active' : ''}><button ref={item.round === round ? activeRound : null} className="d-button d-timeline-row" aria-current={item.round === round ? 'step' : undefined} onClick={() => selectRound(item.round)}><span>R{item.round} · {item.tier} 本</span><span>{stepAction ? <TacticalRichText text={stepAction} /> : <em className="d-guide-placeholder">暂未填写指令</em>}</span></button></li>;
+                return <li key={item.round} className={item.round === round ? 'is-active' : ''}><button ref={item.round === round ? activeRound : null} className="d-button d-timeline-row" aria-current={item.round === round ? 'step' : undefined} onClick={() => selectRound(item.round)}><span>R{item.round} · {roundTierBadge(comp.roundPace, item.round).label}</span><span>{stepAction ? <TacticalRichText text={stepAction} /> : <em className="d-guide-placeholder">暂未填写指令</em>}</span></button></li>;
               })}</ol>
             </div>
           )}

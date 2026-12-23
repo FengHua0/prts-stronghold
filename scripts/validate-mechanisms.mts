@@ -8,7 +8,7 @@ import {
   computeLineupAlliances, isActivatedAlliance, recomputeDerivedRounds,
   workshopLineupToMetaCompGuide, type WorkshopLineup,
 } from '../src/desktop/lineupWorkshopModel';
-import { mentionedOperators } from '../src/mobile/guideContent';
+import { mentionedOperators, operatorMentionsInClause } from '../src/mobile/guideContent';
 import { validLineup } from '../src/shared/lineupValidator.mjs';
 import { containsBlockedWord } from '../src/shared/blockedWords.mjs';
 import { createEquipScanner, nonDefaultEquipNames } from '../src/shared/equipCaveat';
@@ -186,6 +186,48 @@ function prose(l: WorkshopLineup, list: Field[], roster: Set<string>, report: Re
   }
 }
 
+const nextRound = /下(?:一)?(?:回合|轮)/;
+const budgetPlan = /先留买牌费|留足买牌钱|(?:(?:钱|资金)够再升|延至(?:R3|下回合)升)(?![三四五六3-6])/i;
+const incomeSources = ['策略家', '伊奥莱塔', '大嘴莫布', ...catalog.strategists.filter(s => s.effect.includes('资金')).map(s => s.name)];
+const extraIncome = /额外(?:资金|钱|经济)|(?:提供|奖励|补贴|返还|获得|额外)[二两三四五六2-9]点?(?:资金|钱)|资金\+[2-9]/;
+const deferredPurchase = /R(?:[3-9]|1[0-5])|准备(?:[二2]本)?$|(?:不|别|勿|不要|不必|不够|没钱|无法|暂缓|留钱|存钱|钱够再|资金够再)(?:直接|全力|再|花钱)?$/i;
+
+function conflictsWithR2Budget(sentence: string) {
+  if (budgetPlan.test(sentence)) return false;
+  for (const action of sentence.matchAll(/[抓买搜找拿补]|购入/g)) {
+    const prefix = sentence.slice(0, action.index);
+    const before = prefix.split(/[，,]/).at(-1)!;
+    if (nextRound.test(before) || deferredPurchase.test(before)) continue;
+    if (extraIncome.test(prefix) && !/没有|无额外|未获得/.test(prefix) && incomeSources.some(name => prefix.includes(name))) continue;
+    // 保留动词供单字干员消歧；锁牌、留装与下一项操作另算。
+    const tail = sentence.slice(action.index + action[0].length);
+    if (/^(?:牌|人)?(?:顺延|延后|延至|留到|不到)/.test(tail)) continue;
+    const rest = tail.split(/[，,锁留给等抓买搜找拿补]|下回合|下轮|R3/)[0];
+    const targets = mentionedOperators(action[0] + rest);
+    if (targets.some(n => n !== '真理' && n !== robot) || /^(?:普通)?(?:干员|牌|人)/.test(rest)) return true;
+  }
+  return false;
+}
+
+const discovery = /碰|三连|合对子|合出|晋升.{0,6}(?:奖励|有机会)|发现|变牌|变出/;
+const failedSource = /(?:没[有能]?|未|无|不)(?:碰|三连|[升上][三四五六3-6]本?)|(?:三连|碰)(?:没出|失败|空)/g;
+function hasTierContext(tier: number, before: string, after: string, previous: string) {
+  const digit = `[${tier}${'一二三四五六'[tier-1]}]`;
+  const higher = new RegExp(`[升上][至到]?${digit}|${digit}本`);
+  // “没碰到就升四找”仍有升本来源；“没碰到就直接搜”没有。
+  const indicatesSource = (s: string) => {
+    const source = s.replace(failedSource, '');
+    return discovery.test(source) || higher.test(source) || nextRound.test(source);
+  };
+  if (indicatesSource(before) || /(?:留钱升|准备[升上]|等.*升)(?![一二三四五六1-6])|后续|备选|留给|先留.*装备给|已拿到/.test(before)) return true;
+  if (/(?:等|缺|未出|没有|没拿到|既无|没|[没未]碰到|不到|不搜|不找|别搜)$/.test(before) ||
+      /^(?:不到|没来|未到|晚[来到]|先来|到手再|到位再|到了再|来了再|到场|指令|点名|只是外援|预留|备选|需.*碰)/.test(after)) return true;
+  if (/(?:别|不)为/.test(before) && /空刷|刷光/.test(after)) return true;
+  if (/若.*(?:先来|提前到场)|(?:到[了场]|齐了|齐备).*再/.test(before + after)) return true;
+  // 同句的奖励或升本条件可以引出多项候选；显式回到本轮商店时不能借用。
+  return indicatesSource(previous) && !/直接[抓买搜找拿补]|商店|本轮|现在|本回合|[一二三四五六1-6]本/.test(before);
+}
+
 function inspect(l: WorkshopLineup, report: Reporter) {
   if (!validLineup(l)) return report('validLineup','lineup','结构无效');
   if (l.seasonId!==season || !strategies.has(l.strategist)) report('序列或策略','strategist',`${l.seasonId}/${l.strategist}`);
@@ -225,9 +267,24 @@ function inspect(l: WorkshopLineup, report: Reporter) {
   for (const r of l.rounds) {
     if (!r.instruction.trim() || (r.round>1 && r.level<l.rounds[r.round-2].level)) report('回合空缺或降本',`R${r.round}`,r.instruction);
     const cap=r.level===1 ? 1: Math.min(6,r.level+1);
-    for (const n of mentionedOperators(r.instruction).map(clean)) {
-      const tier=n==='莫菲丝'?5:ops.get(n)?.tier;
-      if (n!==robot && (!tier || tier>cap)) report('超本搜牌',`R${r.round}`,`${n} T${tier} > T${cap}`);
+    const sentences = r.instruction.split(/[。；;！？!?\n]/);
+    if (r.round === 2 && r.level >= 2 && sentences.some(s => conflictsWithR2Budget(clean(s).replace(/\s/g, '')))) {
+      report('R2升本资金冲突', 'R2', r.instruction);
+    }
+    for (const sentence of sentences) {
+      let previous = '';
+      for (const clause of sentence.split(/[，,]/)) {
+        for (const { name, before, after, nonShop } of operatorMentionsInClause(clause)) {
+          const n = clean(name);
+          if (nonShop || n === robot) continue;
+          const tier = n === '莫菲丝' ? 5 : ops.get(n)?.tier;
+          if (!tier || tier > cap) report('超本搜牌', `R${r.round}`, `${n} T${tier} > T${cap}`);
+          else if (tier > r.level && !hasTierContext(tier, before.replace(/\s/g, ''), after.replace(/\s/g, ''), previous)) {
+            report('低本超阶缺语境', `R${r.round}`, `${n} T${tier}：${clause}`);
+          }
+        }
+        previous += clause.replace(/\s/g, '') + '，';
+      }
     }
   }
   for (const {field,text} of list.filter(f=>f.field.endsWith('.gearNote') || f.field==='summary.gear')) {

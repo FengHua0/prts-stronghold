@@ -6,7 +6,7 @@ import type { CompPhase, MetaCompGuide } from '../data/strongholdData';
 import { resolveOperatorAvatars } from '../data/prtsAvatars';
 import { evaluateCompUnderBans, getRecommendedPaceForRound, normalizeBanOperatorName, type BanPickState } from '../utils/tacticalLogic';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
-import { equipmentNames, isCorrection, mentionedOperators, roundGuideTargets, type GuideOperator } from './guideContent';
+import { equipmentNames, isCorrection, mentionedOperators, roundGuideTargets, roundTierBadge, ROUND_PACE_HINT, type GuideOperator } from './guideContent';
 import { StrategyBadge } from '../components/StrategyBadge';
 import { RoundSync, type RoundScannerController, type RoundSyncProgress } from './RoundSync';
 import { TacticalRichText } from '../components/TacticalRichText';
@@ -169,6 +169,7 @@ export const MobileGuide = memo(function MobileGuide({
   const detailRef = useRef<HTMLDivElement>(null);
   const pickRef = useRef<HTMLDivElement>(null);
   const pace = getRecommendedPaceForRound(comp, round);
+  const badge = roundTierBadge(comp.roundPace, round);
   const phases = comp.phases?.length ? comp.phases : [];
   const automaticPhaseIndex = Math.max(0, phases.findIndex(item => item.phaseName === pace.activePhaseName));
   const phaseIndex = Math.min(Math.max(0, phaseOverride ?? automaticPhaseIndex), Math.max(0, phases.length - 1));
@@ -382,7 +383,7 @@ export const MobileGuide = memo(function MobileGuide({
                   <ChevronRight size={13} />
                 </button>
               </div>
-              <span className="m-ov-tier-pill">参考 {pace.recommendedTier} 本</span>
+              <span className="m-ov-tier-pill">{!badge.isLevelUp && '参考 '}{badge.label}</span>
               {syncButton}
               <button type="button" className="m-ov-expand-btn" aria-label="放大本回合完整指令" title="放大指令" onClick={() => setFullAction(true)}>
                 <Expand size={12} />
@@ -672,6 +673,7 @@ export const MobileGuide = memo(function MobileGuide({
               <span>R01~R15 全程节奏轴（点击切回合）</span>
               <span>当前 R{String(round).padStart(2, '0')}</span>
             </div>
+            <p className="guide-pace-hint">{ROUND_PACE_HINT}</p>
             <ol className="m-ov-timeline">
               {comp.roundPace.map(item => (
                 <li key={item.round} className={item.round === round ? 'is-now' : undefined}>
@@ -680,7 +682,7 @@ export const MobileGuide = memo(function MobileGuide({
                     aria-current={item.round === round ? 'step' : undefined}
                     onClick={() => manualRound(item.round)}
                   >
-                    <span className="m-ov-tl-r">R{String(item.round).padStart(2, '0')}·{item.tier}本</span>
+                    <span className="m-ov-tl-r">R{String(item.round).padStart(2, '0')}·{roundTierBadge(comp.roundPace, item.round).label}</span>
                     <span className="m-ov-tl-txt"><TacticalRichText text={item.action} /></span>
                   </button>
                 </li>
@@ -707,7 +709,7 @@ export const MobileGuide = memo(function MobileGuide({
                 </Suspense>
               ) : (
                 <>
-                  <h2>R{round} · 参考 {pace.recommendedTier} 本</h2>
+                  <h2>R{round} · 参考 {badge.label}</h2>
                   <p><TacticalRichText text={action} /></p>
                   <p className="m-muted">{pace.activePhaseName} · 按经济、来牌与承压调整。</p>
                 </>
@@ -754,7 +756,7 @@ export const MobileGuide = memo(function MobileGuide({
     <section className="m-guide-action m-round-card" aria-label="本回合指令">
       <div className="m-action-heading">
         <strong>本回合指令</strong>
-        <span className="m-tier">参考 {pace.recommendedTier} 本</span>
+        <span className="m-tier">参考 {badge.label}</span>
         <button aria-label="展开本回合完整指令" title="放大指令" onClick={() => setFullAction(true)}><Expand size={13} /></button>
       </div>
       <p className="m-action-text round-signal" key={round}><TacticalRichText text={action} /></p>
@@ -841,7 +843,19 @@ export const MobileGuide = memo(function MobileGuide({
           </article>;
         })}</div></section>}
         {tab === '思路' && <section className="m-card"><StrategyBadge text={comp.strategist} detailed />{comp.strategistTip && <p><TacticalRichText text={comp.strategistTip} /></p>}{comp.coreHighlight && <p><TacticalRichText text={comp.coreHighlight} /></p>}{comp.subtitle && <p><TacticalRichText text={comp.subtitle} /></p>}{summaryLine}<div className="m-tags">{comp.covenants.map(cov => <span key={cov}>{cov}</span>)}</div></section>}
-        {tab === '全程' && <section className="m-card"><h2>完整回合表</h2><ol className="m-timeline">{comp.roundPace.map(item => <li key={item.round} className={item.round === round ? 'is-active' : ''}><button aria-current={item.round === round ? 'step' : undefined} onClick={() => { manualRound(item.round); setTab('阵容'); }}><strong>R{item.round} · {item.tier} 本</strong><span><TacticalRichText text={item.action} /></span></button></li>)}</ol><h2>完整阶段操作</h2>{comp.phases.map((item, i) => <details key={i} className="m-subdetail"><summary>{item.phaseName} · {item.rounds}</summary><PhaseInfo phase={item} compId={comp.id} ownedMap={ownedMap} isOpBanned={isGuideOpBanned} onToggleOwned={onToggleOwned} onOperator={setOperator} /></details>)}</section>}
+        {tab === '全程' && <section className="m-card">
+          <h2>完整回合表</h2>
+          <p className="guide-pace-hint">{ROUND_PACE_HINT}</p>
+          <ol className="m-timeline">{comp.roundPace.map(item => (
+            <li key={item.round} className={item.round === round ? 'is-active' : ''}>
+              <button aria-current={item.round === round ? 'step' : undefined} onClick={() => { manualRound(item.round); setTab('阵容'); }}>
+                <strong>R{item.round} · {roundTierBadge(comp.roundPace, item.round).label}</strong>
+                <span><TacticalRichText text={item.action} /></span>
+              </button>
+            </li>
+          ))}</ol>
+          <h2>完整阶段操作</h2>{comp.phases.map((item, i) => <details key={i} className="m-subdetail"><summary>{item.phaseName} · {item.rounds}</summary><PhaseInfo phase={item} compId={comp.id} ownedMap={ownedMap} isOpBanned={isGuideOpBanned} onToggleOwned={onToggleOwned} onOperator={setOperator} /></details>)}
+        </section>}
         {tab === '评论' && (
           <section className="m-card">
             <CompCommentsPanel
@@ -870,7 +884,7 @@ export const MobileGuide = memo(function MobileGuide({
         <Suspense fallback={<div style={{ padding: 16 }}>正在加载干员详情…</div>}>
           <OperatorDetails key={operator.name} operator={operator} equipmentTips={comp.equipmentTips} compId={comp.id} />
         </Suspense>
-      ) : <><h2>R{round} · 参考 {pace.recommendedTier} 本</h2><p><TacticalRichText text={action} /></p><p className="m-muted">{pace.activePhaseName} · 按经济、来牌与承压调整。</p></>}
+      ) : <><h2>R{round} · 参考 {badge.label}</h2><p><TacticalRichText text={action} /></p><p className="m-muted">{pace.activePhaseName} · 按经济、来牌与承压调整。</p></>}
     </section></div>}
   </div>;
 });

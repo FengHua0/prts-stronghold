@@ -315,6 +315,7 @@
 .m-equipment-avatars button>div { max-width:54px; }
 .m-equipment-avatars .w-12 { width:36px; height:36px; }
 .mobile-app .badge-derived { display:inline-block; font-size:11px; line-height:1.45; color:#94a3b8; background:#1e293b; border:1px solid #334155; border-radius:4px; padding:1px 5px; margin-right:5px; vertical-align:1px; }
+.mobile-app .guide-pace-hint { margin:0; }
 .mobile-app .m-timeline { list-style:none; padding:0; margin:0 0 12px; }
 .mobile-app .m-timeline li { margin:5px 0; border:1px solid #30433e; border-left:3px solid transparent; border-radius:5px; }
 .m-timeline li.is-active { background:#facc1514; border-left-color:#facc15; }
@@ -3442,7 +3443,7 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   background: color-mix(in srgb, var(--ov-accent) 12%, var(--ov-card));
 }
 .m-ov-tl-r {
-  flex: none;
+  flex: 0 0 54px;
   font: 800 10px/1.4 var(--font-mono);
   color: var(--ov-accent);
   white-space: nowrap;

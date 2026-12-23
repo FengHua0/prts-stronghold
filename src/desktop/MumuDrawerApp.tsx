@@ -45,7 +45,7 @@ import {
 } from '../data/strongholdData';
 import { CURRENT_SEQUENCE_ID, resolveCompSequence } from '../data/seasonCatalog';
 import { resolveOperatorAvatars } from '../data/prtsAvatars';
-import { isCorrection, roundGuideTargets } from '../mobile/guideContent';
+import { isCorrection, roundGuideTargets, roundTierBadge } from '../mobile/guideContent';
 import { matchesOperatorQuery } from '../data/operatorSearchAlias';
 import {
   classifyBannedOperators,
@@ -492,6 +492,7 @@ export default function MumuDrawerApp({
     );
   }, [compSearchQuery, evaluations]);
   const pace = useMemo(() => getRecommendedPaceForRound(activeComp, currentRound), [activeComp, currentRound]);
+  const tierLabel = roundTierBadge(activeComp.roundPace, currentRound).label;
   const automaticPhaseIdx = Math.max(0, activeComp.phases.findIndex(p => p.phaseName === pace.activePhaseName));
   const phaseIndex = phaseOverride ?? automaticPhaseIdx;
   const activePhase = activeComp.phases[phaseIndex] || activeComp.phases[0];
@@ -926,7 +927,7 @@ export default function MumuDrawerApp({
               >
                 <div className="mumu-pace-top">
                   <span className="mumu-pace-badge">
-                    R{currentRound} · 推荐 {pace.recommendedTier} 本
+                    R{currentRound} · 推荐 {tierLabel}
                   </span>
                   <span className="mumu-pace-comp">{activeComp.title}</span>
                 </div>
@@ -1568,7 +1569,7 @@ export default function MumuDrawerApp({
                   )}
 
                   <div className="mumu-card-head" style={{ marginTop: 2 }}>
-                    <span className="mumu-pace-badge">R{currentRound} · 推荐 {pace.recommendedTier} 本</span>
+                    <span className="mumu-pace-badge">R{currentRound} · 推荐 {tierLabel}</span>
                     <button
                       type="button"
                       className={`mumu-foot-btn${autoFollowRound ? ' is-active' : ''}`}

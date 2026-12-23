@@ -5,6 +5,24 @@ import { romanTiers } from '../data/seasonCatalog';
 import { TRANSFER_ITEM_RECIPES, type CompPhase, type MetaCompGuide } from '../data/strongholdData';
 
 export type GuideOperator = CompPhase['fieldOperators'][number];
+export const ROUND_PACE_HINT = '回合节奏供升本与抓牌参考，发牌不顺以稳血优先；升本回合通常余钱不足，买牌顺延至下一回合。';
+
+export function roundTierBadge(roundPace: readonly { round: number; tier: number }[], round: number) {
+  // 缺回合时沿用已知本数；只有相邻两回合都有记录才能确认升本。
+  let latestRound = 0;
+  let tier = 1;
+  let previousTier: number | undefined;
+  for (const step of roundPace) {
+    if (step.round === round - 1) previousTier = step.tier;
+    if (step.round > latestRound && step.round <= round) {
+      latestRound = step.round;
+      tier = step.tier;
+    }
+  }
+  const isLevelUp = round > 1 && latestRound === round && previousTier !== undefined && tier > previousTier;
+  return { tier, isLevelUp, label: `${isLevelUp ? '升' : ''}${tier}本` };
+}
+
 const aliases: Record<string, string> = { 小羊: '艾雅法拉', 奶羊: '纯烬艾雅法拉', 塞爹: '塞雷娅', 罗比: '罗比菈塔', 火陈: '赤刃明霄陈', 大丑: '暴躁铁皮' };
 const canonicalName = (name: string) => resolveOperatorAvatars(name)[0]?.cleanName || name;
 const strategyUnits = new Map(PACT_OPERATORS.filter(op => op.isHidden).flatMap(op => {
