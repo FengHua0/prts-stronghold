@@ -13,6 +13,7 @@ if (!process.versions.electron) {
     const dir = fs.mkdtempSync(path.join(work, 'mc-'));
     const env = { ...process.env };
     delete env.PORTABLE_EXECUTABLE_DIR;
+    delete env.PORTABLE_EXECUTABLE_FILE;
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.PRTS_HOT_UPDATE_MANIFEST_URL;
     delete env.PRTS_MIRRORCHYAN_RID;
@@ -55,6 +56,8 @@ async function run(dir) {
   const hits = new Map();
   const ranges = [];
   const closed = new Map();
+  const ticketRequest = Promise.withResolvers();
+  const dataRequest = Promise.withResolvers();
   let manifest;
   const server = http.createServer((req, res) => {
     const route = new URL(req.url, base).pathname;
@@ -66,11 +69,13 @@ async function run(dir) {
       let ticket = '/ticket';
       if (route.includes('/refresh/')) ticket = hits.get(route) === 1 ? '/expired' : '/fresh';
       if (route.includes('/disk/')) ticket = '/disk-error';
+      if (route.includes('/gate/')) ticket = '/gate-ticket';
       return res.end(JSON.stringify({ code: 0, data: {
         version_name: '3.25.0', url: base + ticket, sha256, filesize: binary.length,
       } }));
     }
     if (route === '/expired') return res.writeHead(410).end();
+    if (route === '/gate-ticket') return ticketRequest.resolve(res);
     if (route === '/ticket') return redirect('/cdn/pkg.exe');
     if (route === '/fresh') return redirect('/cdn/fresh.exe');
     if (route.startsWith('/cdn/')) return res.end(binary);
@@ -81,6 +86,7 @@ async function run(dir) {
       if (req.headers.range) return redirect('/partial');
       res.writeHead(200, { 'Content-Length': binary.length, 'Accept-Ranges': 'bytes' });
       res.write(binary.subarray(0, 4096)); // 保持首段挂起，触发真实热更续传。
+      dataRequest.resolve();
       return;
     }
     if (route === '/redirect') return redirect('/unexpected');
@@ -135,6 +141,55 @@ async function run(dir) {
   await closed.get('/disk-error');
 
   const { buildCanonicalSignPayload, createHotUpdateManager } = require('../electron/hot-update.cjs');
+  const { installRenderModeIpc } = require('../electron/startup-guard.cjs');
+  const { createReportStore } = require('../electron/report-store.cjs');
+  const handlers = new Map();
+  const ipcMain = new (require('node:events').EventEmitter)();
+  ipcMain.handle = (name, fn) => handlers.set(name, fn);
+  const event = { sender: { send: (_, id) => ipcMain.emit('render-mode-flushed', event, id, true) } };
+  const trusted = e => e === event;
+  const reportStore = createReportStore({ userDataDir: dir, defaultDir: path.join(dir, 'reports'), asyncIo: true });
+  const installing = Promise.withResolvers();
+  const finishInstall = Promise.withResolvers();
+  const native = createHotUpdateManager({
+    ...options, product: { id: 'gate' }, builtinDistDir: path.join(dir, 'dist'),
+    configOverride: { apiBase: base, rid: 'gate', os: 'win', arch: 'x64' },
+    app: { getPath: () => dir }, shell: { openPath: () => { installing.resolve(); return finishInstall.promise; } },
+  });
+  native.installHotUpdateIpc(ipcMain, trusted);
+  let confirms = 0, downloading;
+  function guard(hotUpdate) {
+    installRenderModeIpc({
+      app: { relaunch: () => assert.fail('interrupted download'), quit: () => assert.fail('unexpected quit') },
+      ipcMain, mainWindow: {}, userDataDir: dir, startupPrefs: {}, reportStore, hotUpdate,
+      isTrustedMainSender: trusted, storageManager: { isMigrating: () => false }, isQuitting: () => false,
+      dialog: { showMessageBox: async () => {
+        confirms++;
+        downloading = handlers.get('hot-update-mirrorchyan-download')(event);
+        await ticketRequest.promise;
+        return { response: 1 };
+      } },
+    });
+    return () => handlers.get('render-mode-restart')(event, 'compat');
+  }
+  const restart = guard(native);
+  await handlers.get('hot-update-mirrorchyan-set-cdk')(event, 'local-test');
+  assert.match(await restart(), /更新/, 'download started while confirming');
+  assert.equal(native.getPublicState().mirrorchyan.status, 'downloading');
+  assert.match(await restart(), /更新/, 'download already running');
+  assert.equal(confirms, 1);
+  (await ticketRequest.promise).end(binary);
+  assert.equal((await downloading).mirrorchyan.status, 'ready');
+  assert.equal(hits.get('/gate-ticket'), 1);
+  const install = handlers.get('hot-update-mirrorchyan-install')(event);
+  await installing.promise;
+  assert.equal(native.getPublicState().mirrorchyan.status, 'ready');
+  assert.match(await restart(), /更新/, 'install verification or handoff in progress');
+  finishInstall.resolve('test canceled');
+  await install;
+  assert.equal(native.isDownloadActive(), false);
+  native.dispose();
+
   const keys = crypto.generateKeyPairSync('ed25519');
   const data = { kind: 'data', product: 'test', version: '3.2.5-p1', minNativeVersion: options.nativeVersion,
     url: base + '/patch', size: binary.length };
@@ -148,7 +203,15 @@ async function run(dir) {
     publicKeyPem: keys.publicKey.export({ type: 'spki', format: 'pem' }),
     manifestUrl: base + '/manifest', stallTimeoutMs: 500,
   });
-  const result = await manager.checkForUpdates();
+  const restartDuringData = guard(manager);
+  const checking = manager.checkForUpdates();
+  await dataRequest.promise;
+  assert.equal(manager.getPublicState().status, 'checking');
+  assert.match(await restartDuringData(), /更新/);
+  assert.equal(confirms, 1);
+  const result = await checking;
+  assert.equal(manager.isDownloadActive(), false);
+  console.log('Renderer restart blocked during single-use package download, install and checking/data');
   manager.dispose();
   assert.equal(result.activeData?.resumed, true, result.error);
   assert.deepEqual(ranges, [['/patch', undefined], ['/patch', 'bytes=4096-'], ['/partial', 'bytes=4096-']]);

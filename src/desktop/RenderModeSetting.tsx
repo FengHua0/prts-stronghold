@@ -11,7 +11,7 @@ export function RenderModeSetting({ busy }: { busy: boolean }) {
   const api = window.electronAPI?.renderCompatibility;
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState('');
-  if (api?.supported !== true) return null;
+  if (api?.supported !== true || !api.onFlushReports) return null;
 
   const change = async (mode: RenderMode) => {
     if (mode === api.mode) return;

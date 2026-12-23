@@ -26,42 +26,24 @@ const {
   createStartupLogger,
 } = require('../electron/startup-guard.cjs');
 const { patchPortableNsiTemplate } = require('../scripts/package-windows.cjs');
+const { createReportStore } = require('../electron/report-store.cjs');
 
-test('real Electron: Windows rendering modes, preload gating, HUD and shop passthrough', { skip: process.platform !== 'win32' }, t => {
-  const work = path.resolve(__dirname, '../work');
-  fs.mkdirSync(work, { recursive: true });
-  const dir = fs.mkdtempSync(path.join(work, 'gpu-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 }));
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE;
-  delete env.PORTABLE_EXECUTABLE_DIR;
-  require('esbuild').buildSync({
-    stdin: { resolveDir: path.resolve(__dirname, '../src'), loader: 'tsx', contents: `
-      import React from 'react';
-      import { createRoot } from 'react-dom/client';
-      import { flushSync } from 'react-dom';
-      import { RenderModeSetting } from './desktop/RenderModeSetting';
-      import GameOverlayApp from './desktop/GameOverlayApp';
-      import HudStripApp from './desktop/HudStripApp';
-      import './shared/fontScale.css';
-      const hud = location.search === '?hud=1', overlay = location.search === '?game-overlay=1';
-      document.documentElement.dataset.theme = 'protocol';
-      if (hud || overlay) document.documentElement.classList.add('prts-hud-transparent');
-      if (overlay) document.documentElement.classList.add('prts-game-overlay');
-      const root = createRoot(document.getElementById('root'));
-      flushSync(() => root.render(hud ? <HudStripApp/> : overlay ? <GameOverlayApp/> : <RenderModeSetting busy={false}/>));
-    ` },
-    bundle: true, format: 'esm', outfile: path.join(dir, 'panel.js'), loader: { '.png': 'file', '.webp': 'file' },
-    define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.DEV': 'false', '__PRODUCT_MODE__': '"full"' },
+require('./electron-render-mode.cjs')('stronghold');
+
+test('failed preference replacement leaves the old config intact and no shared temporary file', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-prefs-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  assert.equal(writeStartupPrefs(dir, { renderMode: 'srgb', preferNoSandbox: true }), true);
+  const original = readStartupPrefs(dir);
+  const paths = new Set();
+  t.mock.method(fs, 'renameSync', tmp => {
+    paths.add(tmp);
+    throw Object.assign(new Error('locked'), { code: 'EACCES' });
   });
-  for (const mode of ['default', 'srgb', 'compat']) {
-    assert.equal(readRenderMode(readStartupPrefs(dir)), mode);
-    const output = execFileSync(require('electron'), [path.join(__dirname, 'electron-render-mode.cjs'), dir],
-      { env, windowsHide: true, encoding: 'utf8', timeout: 45000 });
-    console.log(output.trim());
-    assert.ok(output.includes(`${mode} passed`));
-  }
-  assert.equal(readStartupPrefs(dir).renderMode, 'default');
+  for (const renderMode of ['compat', 'default']) assert.equal(writeStartupPrefs(dir, { renderMode }), false);
+  assert.deepEqual(readStartupPrefs(dir), original);
+  assert.deepEqual(fs.readdirSync(dir), ['startup-prefs.json']);
+  assert.equal(paths.size, 2);
 });
 
 test('Windows color/composition preferences never opt into GPU or sandbox rescue', t => {
@@ -88,21 +70,79 @@ test('Windows color/composition preferences never opt into GPU or sandbox rescue
   }
 });
 
+test('a dequeued disk failure or a renderer refusal prevents relaunch; retry strips stale switches', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-mode-store-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createReportStore({ userDataDir: dir, defaultDir: path.join(dir, 'reports'), asyncIo: true });
+  const record = { seenAt: 1, report: { match: 1, current: 15, rounds: [{ number: 15 }] } };
+  const fail = t.mock.method(fs.promises, 'writeFile', async () => {
+    throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+  });
+  assert.equal((await store.saveRecord(record)).ok, false);
+  fail.mock.restore();
+  const actions = [];
+  const argv = ['app.exe', '--foo', '--prts-normal-gpu', '--prts-render-mode=srgb', '--force-color-profile=srgb',
+    '--disable-gpu-compositing', '--prts-render-mode=default', '--no-sandbox', 'file name'];
+  const ipcMain = new (require('node:events').EventEmitter)();
+  let restart, accepted = true, update = {}, startDuringConfirm;
+  ipcMain.handle = (_, fn) => { restart = fn; };
+  const event = { sender: { send: (channel, id) => {
+    assert.equal(channel, 'render-mode-flush');
+    ipcMain.emit('render-mode-flushed', {}, id, true);
+    ipcMain.emit('render-mode-flushed', event, id + 'old', true);
+    ipcMain.emit('render-mode-flushed', event, id, accepted);
+  } } };
+  let confirms = 0;
+  installRenderModeIpc({
+    app: { relaunch: ({ args }) => actions.push(args), quit: () => actions.push('quit') },
+    ipcMain, mainWindow: {}, isTrustedMainSender: e => e === event, userDataDir: dir, argv, startupPrefs: {},
+    dialog: { showMessageBox: async () => { confirms++; startDuringConfirm?.(); return { response: 1 }; } },
+    reportStore: store, storageManager: { isMigrating: () => false },
+    hotUpdate: { getPublicState: () => update, isDownloadActive: () => update.active === true },
+    isQuitting: () => false,
+  });
+  assert.match(await restart(event, 'compat'), /战报保存失败/);
+  assert.equal((await store.saveRecord(record)).ok, true);
+  accepted = false;
+  assert.match(await restart(event, 'compat'), /战报保存失败/);
+  assert.equal(ipcMain.listenerCount('render-mode-flushed'), 0);
+  accepted = true;
+  for (const state of [{ status: 'checking' }, { mirrorchyan: { status: 'downloading' } }, { status: 'downloading' }]) {
+    const before = confirms;
+    update = { ...state, active: true };
+    assert.match(await restart(event, 'compat'), /更新/);
+    assert.equal(confirms, before);
+    update = {};
+    startDuringConfirm = () => { update = { ...state, active: true }; };
+    assert.match(await restart(event, 'compat'), /更新/);
+    assert.equal(confirms, before + 1);
+  }
+  assert.deepEqual(actions, []);
+  assert.deepEqual(readStartupPrefs(dir), {});
+  update = {};
+  startDuringConfirm = undefined;
+  await restart(event, 'compat');
+  assert.deepEqual(actions, [['--foo', '--no-sandbox', 'file name'], 'quit']);
+});
+
 test('render restart confirms once, waits for reports and refuses migrations, a newly staged UI or disk failure', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-restart-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const startupPrefs = { preferSafeGpu: false, preferNoSandbox: true, reason: 'auto-no-sandbox', updatedAt: '2026-12-01' };
-  const event = {};
+  const ipcMain = new (require('node:events').EventEmitter)();
+  const event = { sender: { send: (_, id) => ipcMain.emit('render-mode-flushed', event, id, true) } };
   const actions = [];
   let restart, response = 0, migrating = false, reportBusy = false, update = {}, saved = true;
   const gate = Promise.withResolvers();
+  const flushing = Promise.withResolvers();
+  ipcMain.handle = (key, fn) => { assert.equal(key, 'render-mode-restart'); restart = fn; };
   installRenderModeIpc({
     app: { relaunch: ({ args }) => {
       assert.deepEqual(args, process.argv.slice(1));
       actions.push('relaunch');
     }, quit: () => actions.push('quit') },
     mainWindow: {}, isTrustedMainSender: e => e === event, userDataDir: dir, startupPrefs,
-    ipcMain: { handle: (key, fn) => { assert.equal(key, 'render-mode-restart'); restart = fn; } },
+    ipcMain,
     dialog: { showMessageBox: async (_, options) => {
       assert.equal(options.defaultId, options.cancelId);
       actions.push('confirm');
@@ -110,9 +150,9 @@ test('render restart confirms once, waits for reports and refuses migrations, a 
     } },
     reportStore: {
       hasPendingDirectoryTasks: () => reportBusy,
-      flush: async () => { actions.push('flush'); await gate.promise; return saved; },
+      flush: async () => { actions.push('flush'); flushing.resolve(); await gate.promise; return saved; },
     },
-    hotUpdate: { getPublicState: () => update },
+    hotUpdate: { getPublicState: () => update, isDownloadActive: () => update.status === 'downloading' },
     storageManager: { isMigrating: () => migrating }, isQuitting: () => false,
   });
   await assert.rejects(restart({}, 'srgb'), /Forbidden/);
@@ -133,6 +173,7 @@ test('render restart confirms once, waits for reports and refuses migrations, a 
   response = 1;
   const pending = restart(event, 'compat');
   await restart(event, 'srgb');
+  await flushing.promise;
   assert.deepEqual(actions, ['confirm', 'confirm', 'flush']);
   update = { status: 'checking', stagedUiVersion: 'next' };
   gate.resolve();

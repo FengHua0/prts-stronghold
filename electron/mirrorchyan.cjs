@@ -48,7 +48,7 @@ function readJson(file) { try { return JSON.parse(fs.readFileSync(file,'utf8'));
 function createMirrorChyan({product, userDataDir, nativeVersion, getActiveUiDir, configOverride, fetchImpl = fetch,
   allowLocalhost = false, app, shell, publish = () => {}, checkTimeout = 12000, downloadTimeout = 30000}) {
   const secrets = path.join(userDataDir,'hot-update','mirrorchyan-secret.json');
-  let cdk = String(readJson(secrets).cdk || '').trim(), ticket, staged, busy = false, configKey;
+  let cdk = String(readJson(secrets).cdk || '').trim(), ticket, staged, activeTask = null, configKey;
   const blank = () => ({cdkExpiredAt:null, latestVersion:null, hasUpdate:false, releaseNote:null, filesize:null,
     canDownload:false,status:'idle',downloadProgress:0,downloadedBytes:0,totalBytes:0,errorCode:null,error:null,
     stagedFileName:null,needsInstallPermission:false,lastCheckedAt:null});
@@ -162,9 +162,9 @@ function createMirrorChyan({product, userDataDir, nativeVersion, getActiveUiDir,
       ticket = {url:url(d.url,true).href, hash:d.sha256.toLowerCase()}; state.canDownload = true;
     }
   }
-  async function run(fn, { preserveReadyOnError = false } = {}) {
-    if (busy) return snapshot();
-    busy = true;
+  async function run(fn, { preserveReadyOnError = false, task = 'other' } = {}) {
+    if (activeTask) return snapshot();
+    activeTask = task;
     const prevStaged = staged;
     const prevState = { ...state };
     try { await fn(); } catch (e) {
@@ -183,7 +183,7 @@ function createMirrorChyan({product, userDataDir, nativeVersion, getActiveUiDir,
       } else {
         Object.assign(state, { status: 'error', errorCode: code, error: errMsg });
       }
-    } finally { busy=false; publish(); }
+    } finally { activeTask=null; publish(); }
     return snapshot();
   }
   function directory() {
@@ -251,7 +251,8 @@ function createMirrorChyan({product, userDataDir, nativeVersion, getActiveUiDir,
     if(h.digest('hex')!==s.hash) { staged=null; state.stagedFileName=null; throw new Error('安装包已变更'); }
     return s.dest;
   }
-  return {snapshot,check:()=>run(checkInternal,{preserveReadyOnError:true}),download:()=>run(download),
+  return {snapshot,isDownloadActive:()=>activeTask==='transfer',check:()=>run(checkInternal,{preserveReadyOnError:true}),
+    download:()=>run(download,{task:'transfer'}),
     setCdk:value=>run(async()=>{
       if(typeof value!=='string') throw new Error('CDK 无效');
       fs.mkdirSync(path.dirname(secrets),{recursive:true});
@@ -271,7 +272,7 @@ function createMirrorChyan({product, userDataDir, nativeVersion, getActiveUiDir,
       }
       app.releaseSingleInstanceLock();
       app.exit(0);
-    }),
+    },{task:'transfer'}),
     reveal:()=>run(async()=>{ if(snapshot().configured && staged) shell.showItemInFolder(await verifiedPath()); }),
     openWeb:()=>run(async()=>{ const s=snapshot(); if(s.configured) await shell.openExternal(s.purchaseUrl); })};
 }

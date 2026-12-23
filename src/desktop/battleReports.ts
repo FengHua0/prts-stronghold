@@ -547,6 +547,7 @@ declare global {
         supported: boolean;
         mode: RenderMode;
         restart(mode: RenderMode): Promise<string>;
+        onFlushReports?(save: () => Promise<boolean>): () => void;
       };
       plazaNet?: PlazaNetBridge;
       hotUpdate?: HotUpdateBridge;

@@ -15,6 +15,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       supported: true,
       mode: renderMode,
       restart: mode => ipcRenderer.invoke('render-mode-restart', mode),
+      onFlushReports: save => {
+        const listener = async (_event, id) => {
+          const saved = await save().catch(() => false);
+          ipcRenderer.send('render-mode-flushed', id, saved);
+        };
+        ipcRenderer.on('render-mode-flush', listener);
+        return () => ipcRenderer.removeListener('render-mode-flush', listener);
+      },
     },
   } : {}),
   plazaNet: {

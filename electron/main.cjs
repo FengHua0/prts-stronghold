@@ -1005,7 +1005,8 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     onBeforeQuitForMigration: () => {
       isQuitting = true;
       flushWindowLayoutSync();
-      try { reportStore?.flushSync?.(); } catch {}
+      const saved = reportStore.flushSync();
+      if (!saved.ok) logStartup('report-migration-flush-failed', { code: saved.error });
       try { hudOverlay?.flushPersistedPrefs?.(); } catch {}
       try { battleReports?.stop?.(); } catch {}
       try { gameOverlay?.dispose?.(); } catch {}
@@ -1074,7 +1075,8 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     lanSync?.dispose();
     covenantOcr?.dispose();
     battleReports?.dispose();
-    reportStore?.dispose?.();
+    const saved = reportStore.dispose();
+    if (!saved.ok) logStartup('report-exit-flush-failed', { code: saved.error });
     storageManager?.dispose?.();
     plazaNet?.dispose?.();
   });

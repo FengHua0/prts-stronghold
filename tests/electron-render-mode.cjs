@@ -1,12 +1,74 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: wait } = require('node:timers/promises');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, ipcMain, net, protocol, session } = require('electron');
 const { applyStartupGpuWorkarounds, readStartupPrefs, readRenderMode, installRenderModeIpc } = require('../electron/startup-guard.cjs');
-const { createReportStore } = require('../electron/report-store.cjs');
+const { createReportStore, installReportStore } = require('../electron/report-store.cjs');
+
+if (!process.versions.electron) {
+  module.exports = id => require('node:test').test(`real Electron ${id}: rendering, passthrough and final report IPC`,
+    { skip: process.platform !== 'win32' }, t => runModes(t, id));
+  // startup-guard.test.cjs 注册 Full；单独传给 node --test 时验证 Lite。
+  if (require.main === module) module.exports('telemetry');
+  return;
+}
+
+function runModes(t, id) {
+  const work = path.resolve(__dirname, '../work');
+  fs.mkdirSync(work, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(work, 'gpu-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 }));
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.PORTABLE_EXECUTABLE_DIR;
+  require('esbuild').buildSync({
+    stdin: { resolveDir: path.resolve(__dirname, '../src'), loader: 'tsx', contents: `
+      import React, { useState } from 'react';
+      import { createRoot } from 'react-dom/client';
+      import { flushSync } from 'react-dom';
+      import { RenderModeSetting } from './desktop/RenderModeSetting';
+      import { useReportPersistence } from './desktop/useReportPersistence';
+      import { readBattleReport } from './desktop/battleReportData';
+      import { updateLiveReport } from './desktop/battleReports';
+      import GameOverlayApp from './desktop/GameOverlayApp';
+      import HudStripApp from './desktop/HudStripApp';
+      import './shared/fontScale.css';
+      const hud = location.search === '?hud=1', overlay = location.search === '?game-overlay=1';
+      document.documentElement.dataset.theme = 'protocol';
+      if (hud || overlay) document.documentElement.classList.add('prts-hud-transparent');
+      if (overlay) document.documentElement.classList.add('prts-game-overlay');
+      function Panel() {
+        const [records, setRecords] = useState({history: []});
+        const storage = useReportPersistence({records, setRecords, disabled: !window.electronAPI.renderCompatibility});
+        window.round = n => flushSync(() => setRecords(prev => updateLiveReport(prev, readBattleReport({
+          capture: {match: 1, round: n, self: 1}, players: {}, rounds: {[n]: {phase: 'settle'}}
+        }), 1, 1000)));
+        return <RenderModeSetting busy={storage.busy || storage.initializing}/>;
+      }
+      const root = createRoot(document.getElementById('root'));
+      flushSync(() => root.render(hud ? <HudStripApp/> : overlay ? <GameOverlayApp/> : <Panel/>));
+    ` },
+    bundle: true, format: 'esm', outfile: path.join(dir, 'panel.js'), loader: { '.png': 'file', '.webp': 'file' },
+    define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.DEV': 'false',
+      '__PRODUCT_MODE__': JSON.stringify(require(`../products/${id}/product.json`).mode) },
+  });
+  for (const mode of ['default', 'srgb', 'compat']) {
+    assert.equal(readRenderMode(readStartupPrefs(dir)), mode);
+    const output = execFileSync(require('electron'), [__filename, dir, id],
+      { env, windowsHide: true, encoding: 'utf8', timeout: 45000 });
+    console.log(output.trim());
+    assert.ok(output.includes(`${mode} passed`));
+  }
+  assert.equal(readStartupPrefs(dir).renderMode, 'default');
+}
+
+const { app, BrowserWindow, ipcMain, net, protocol, session } = require('electron');
+const fail = err => { console.error(err); app.exit(1); };
+process.on('uncaughtException', fail);
+process.on('unhandledRejection', fail);
 const { installHudOverlay } = require('../electron/hud-overlay.cjs');
 const { GAME_OVERLAY_PARTITION, installGameOverlay } = require('../electron/game-overlay.cjs');
 
@@ -17,9 +79,6 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'prts', privileges: { standard: 
 const startupPrefs = readStartupPrefs(dir);
 const mode = readRenderMode(startupPrefs);
 const safeGpu = applyStartupGpuWorkarounds({ app, platform: process.platform, argv: process.argv, startupPrefs });
-const fail = err => { console.error(err); app.exit(1); };
-process.on('uncaughtException', fail);
-process.on('unhandledRejection', fail);
 app.on('render-process-gone', (_, wc, details) => fail([wc.getURL(), details]));
 app.on('child-process-gone', (_, details) => fail(details));
 app.on('web-contents-created', (_, wc) => {
@@ -70,7 +129,7 @@ async function run() {
   };
   protocol.handle('prts', serve);
   session.fromPartition(GAME_OVERLAY_PARTITION).protocol.handle('prts', serve);
-  const product = require('../products/stronghold/product.json');
+  const product = require(`../products/${process.argv[3]}/product.json`);
   const create = args => new BrowserWindow({
     show: false, width: 296, height: 200, frame: false,
     webPreferences: {
@@ -85,6 +144,10 @@ async function run() {
   assert.equal(await old.webContents.executeJavaScript(
     'electronAPI.windowControls.mergedTitleBar && !electronAPI.renderCompatibility && !document.querySelector("[role=radio]")'), true);
   old.destroy();
+  const options = { userDataDir: dir, defaultDir: path.join(dir, `reports-${mode}`), asyncIo: true };
+  const isTrustedMainSender = e => e.sender === mainWindow.webContents && e.senderFrame === mainWindow.webContents.mainFrame;
+  const reportStore = installReportStore({ app, ipcMain, mainWindow, product, defaultDirOverride: options.defaultDir,
+    isTrustedSender: isTrustedMainSender });
   ipcMain.handle('relaunch-normal-gpu', () => true);
   await mainWindow.loadURL('prts://app/');
   const js = code => mainWindow.webContents.executeJavaScript(code);
@@ -138,26 +201,33 @@ async function run() {
   console.log('GPU', gpu.auxAttributes.glRenderer,
     'profile', app.commandLine.getSwitchValue('force-color-profile'), 'compositing', app.getGPUFeatureStatus().gpu_compositing);
   if (mode === 'compat') assert.match(app.getGPUFeatureStatus().gpu_compositing, /disabled/);
-  const options = { userDataDir: dir, defaultDir: path.join(dir, 'reports'), asyncIo: true };
-  const reportStore = createReportStore(options);
-  mainWindow.on('closed', () => { overlay.dispose(); hud.dispose(); });
+  mainWindow.on('closed', () => { overlay.dispose(); hud.dispose(); reportStore.dispose(); });
+  await until(() => js(`!document.querySelector('[role=radio]').disabled`), 'report hydration');
+  const blockedFile = path.join(options.defaultDir, 'report-1000-1.json');
+  fs.mkdirSync(blockedFile, { recursive: true });
   // 只替换确认答复和进程拉起；Node 父进程按顺序冷启下一档。
   installRenderModeIpc({
     app: { relaunch() {
-      assert.equal(createReportStore(options).loadRecords().records[0].label, mode);
+      const reopened = createReportStore(options).loadRecords().records[0];
+      assert.equal(reopened.report.current, 15);
+      assert.deepEqual(reopened.report.rounds.map(item => item.number), [1, 15]);
       console.log(`Electron ${process.versions.electron} Chromium ${process.versions.chrome} ${mode} passed`);
     }, quit: () => app.quit() },
     ipcMain, mainWindow, startupPrefs, userDataDir: dir, reportStore,
-    isTrustedMainSender: e => e.sender === mainWindow.webContents && e.senderFrame === mainWindow.webContents.mainFrame,
-    storageManager: { isMigrating: () => false }, hotUpdate: { getPublicState: () => ({}) }, isQuitting: () => false,
+    isTrustedMainSender, storageManager: { isMigrating: () => false },
+    hotUpdate: { getPublicState: () => ({}), isDownloadActive: () => false }, isQuitting: () => false,
     dialog: { showMessageBox: async () => {
-      void reportStore.saveRecord({ key: '1:1', label: mode, seenAt: Date.now(),
-        report: { match: 1, current: 1, rounds: [{ number: 1, phase: 'settle' }] } });
+      await js('window.round(15)');
       return { response: 1 };
     } },
   });
   const next = { default: 1, srgb: 2, compat: 0 }[mode];
-  await js(`document.querySelectorAll('[role=radio]')[${next}].click()`);
+  const click = `document.querySelectorAll('[role=radio]')[${next}].click()`;
+  await js(`window.round(1); ${click}`);
+  await until(() => js(`document.querySelector('[role=alert]')?.innerText.includes('战报保存失败')`), 'disk failure');
+  assert.equal(readRenderMode(readStartupPrefs(dir)), mode);
+  fs.renameSync(blockedFile, blockedFile + '.blocked');
+  await js(click);
 }
 
 app.whenReady().then(run).catch(fail);

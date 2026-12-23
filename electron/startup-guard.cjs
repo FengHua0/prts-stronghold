@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 
 const MAX_STARTUP_LOG_BYTES = 32 * 1024;
 const NO_SANDBOX_RELAUNCH_FLAGS = [
@@ -49,6 +50,8 @@ function readStartupPrefs(userDataDir) {
 
 function writeStartupPrefs(userDataDir, prefs) {
   if (!userDataDir || typeof userDataDir !== 'string') return false;
+  const file = path.join(userDataDir, STARTUP_PREFS_FILENAME);
+  const tmp = `${file}.${randomUUID()}.tmp`;
   try {
     fs.mkdirSync(userDataDir, { recursive: true });
     const payload = {
@@ -60,12 +63,12 @@ function writeStartupPrefs(userDataDir, prefs) {
       reason: typeof prefs?.reason === 'string' ? prefs.reason : '',
       updatedAt: typeof prefs?.updatedAt === 'string' && prefs.updatedAt ? prefs.updatedAt : new Date().toISOString(),
     };
-    const file = path.join(userDataDir, STARTUP_PREFS_FILENAME);
     // 切档写失败时仍须保留原有的启动救援偏好。
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify(payload, null, 2), 'utf8');
-    fs.renameSync(`${file}.tmp`, file);
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { flush: true });
+    fs.renameSync(tmp, file);
     return true;
   } catch {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
     return false;
   }
 }
@@ -141,18 +144,35 @@ function applyStartupGpuWorkarounds({ app, platform = process.platform, argv = p
 
 function installRenderModeIpc({
   app, ipcMain, dialog, mainWindow, isTrustedMainSender, userDataDir, startupPrefs,
-  reportStore, storageManager, hotUpdate, isQuitting,
+  reportStore, storageManager, hotUpdate, isQuitting, argv = process.argv,
 }) {
   let switching = false;
   function blockedReason() {
     if (storageManager.isMigrating() || reportStore.hasPendingDirectoryTasks()) {
       return '正在处理战报或迁移目录，请稍后重试。';
     }
-    const update = hotUpdate.getPublicState();
-    if (update.stagedUiVersion || update.status === 'downloading') {
-      return '请先完成界面更新，再切换渲染模式。';
+    if (hotUpdate.isDownloadActive() || hotUpdate.getPublicState().stagedUiVersion) {
+      return '请先完成更新，再切换渲染模式。';
     }
     return '';
+  }
+
+  async function flushRenderer(sender) {
+    const id = randomUUID();
+    const { promise, resolve } = Promise.withResolvers();
+    const onFlushed = (event, requestId, saved) => {
+      if (requestId === id && isTrustedMainSender(event)) resolve(saved === true);
+    };
+    // 窗口重载或旧界面未响应时，不能默认尾帧已落盘。
+    const timer = setTimeout(() => resolve(false), 15000);
+    ipcMain.on('render-mode-flushed', onFlushed);
+    try {
+      sender.send('render-mode-flush', id);
+      return await promise;
+    } finally {
+      clearTimeout(timer);
+      ipcMain.removeListener('render-mode-flushed', onFlushed);
+    }
   }
 
   ipcMain.handle('render-mode-restart', async (event, mode) => {
@@ -168,8 +188,8 @@ function installRenderModeIpc({
         detail: '重启会暂时中断对局记录和悬浮窗。请先保存未完成的编辑。',
         buttons: ['取消', '切换并重启'], defaultId: 0, cancelId: 0, noLink: true,
       });
-      if (response !== 1) return '';
-      const saved = await reportStore.flush();
+      if (response !== 1 || isQuitting() || !isTrustedMainSender(event)) return '';
+      const saved = await flushRenderer(event.sender) && await reportStore.flush();
       if (!saved) return '战报保存失败，已取消重启。请检查磁盘空间和目录权限。';
       // 确认弹窗或刷盘期间，迁移和热更可能已开始。
       if (isQuitting() || !isTrustedMainSender(event)) return '';
@@ -178,7 +198,9 @@ function installRenderModeIpc({
       if (!writeStartupPrefs(userDataDir, { ...startupPrefs, renderMode: mode })) {
         return '无法保存渲染模式，请检查数据目录权限。';
       }
-      app.relaunch({ args: process.argv.slice(1) });
+      const args = argv.slice(1).filter(arg =>
+        !/^--(?:prts-normal-gpu|prts-render-mode|force-color-profile|disable-gpu-compositing)(?:=|$)/.test(arg));
+      app.relaunch({ args });
       app.quit();
       return '';
     } finally {

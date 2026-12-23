@@ -3398,6 +3398,39 @@ function historyStore(records: ReportRecord[], overrides: Partial<ReportStoreBri
 
 const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
+test('restart waits for the writing queue, reads the latest live frame and rejects a failed disk or IPC reply', async () => {
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const writes: number[] = [];
+  const { persistence } = historyStore([], {
+    save: async entry => {
+      writes.push(entry.report.current!);
+      if (writes.length === 1) await gate;
+      if (writes.length === 2) return { ok: false, error: 'ENOSPC' };
+      if (writes.length === 3) throw new Error('IPC closed');
+      return { ok: true };
+    },
+  });
+  const empty = { history: [] };
+  assert.equal(await persistence.flushForRestart(() => empty), false);
+  await persistence.restore('load');
+  assert.equal(await persistence.flushForRestart(() => empty), true);
+  let current = updateLiveReport(empty, report(1, 1, { 1: {} }), 1, 1000);
+  const saving = persistence.persist([current.live!]);
+  const restart = persistence.flushForRestart(() => current);
+  current = updateLiveReport(current, report(1, 15, { 15: {} }), 1, 1500);
+  resume();
+  await saving;
+  assert.equal(await restart, false);
+  assert.deepEqual(writes, [1, 15]);
+  assert.equal(await persistence.flushForRestart(() => current), false);
+  assert.equal(await persistence.flushForRestart(() => current), true);
+  assert.deepEqual(writes, [1, 15, 15, 15]);
+  await persistence.remove(current.live!);
+  assert.equal(await persistence.flushForRestart(() => current), true);
+  assert.equal(writes.length, 4);
+});
+
 test('60 heavy records yield repeatedly, match synchronous hydration, and skip unchanged history', async () => {
   const records = heavyReportHistory();
   records[1].report.names[1] = '';

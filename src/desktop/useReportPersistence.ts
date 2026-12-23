@@ -78,7 +78,7 @@ export class ReportPersistence {
   private fingerprints = new Map<string, string>();
   private pending = new Map<string, ReportRecord>();
   private deleted = new Set<string>();
-  private writing = false;
+  private writing?: Promise<boolean>;
   private cancelStart?: () => void;
 
   constructor(
@@ -191,15 +191,19 @@ export class ReportPersistence {
     if (gen === this.generation && !ok) this.setError('无法打开战报目录，请检查文件夹是否存在。');
   }
 
-  async persist(entries: ReportRecord[]) {
-    if (!this.hydrated) return;
+  persist(entries: ReportRecord[]): Promise<boolean> {
+    if (!this.hydrated) return Promise.resolve(false);
     for (const entry of entries) {
       if (this.saved.has(entry) || !isPersistable(entry)) continue;
       const id = recordStorageId(entry);
       if (!this.deleted.has(id)) this.pending.set(id, entry);
     }
-    if (this.writing) return;
-    this.writing = true;
+    if (!this.writing) this.writing = Promise.resolve().then(() => this.writePending());
+    return this.writing;
+  }
+
+  private async writePending() {
+    let saved = true;
     while (this.pending.size) {
       const [id, entry] = this.pending.entries().next().value!;
       this.pending.delete(id);
@@ -209,23 +213,37 @@ export class ReportPersistence {
         continue;
       }
       const gen = this.generation;
-      this.fingerprints.set(id, fp);
       const res = await this.store.save({ ...entry, storageId: id }).catch(() => ({ ok: false, config: undefined }));
       if (gen !== this.generation || this.deleted.has(id)) continue;
-      if (!res.ok) this.fingerprints.delete(id);
-      else {
+      if (!res.ok) {
+        this.fingerprints.delete(id);
+        saved = false;
+      } else {
+        this.fingerprints.set(id, fp);
         this.saved.add(entry);
         if (res.config) this.setConfig(res.config);
       }
     }
-    this.writing = false;
+    this.writing = undefined;
+    return saved;
   }
 
-  flushLive(entry: ReportRecord) {
+  async flushForRestart(latest: () => ReportRecords) {
+    const gen = this.generation;
+    if (!await this.persist(latest().history) || gen !== this.generation) return false;
+    const { live } = latest();
+    if (!isPersistable(live)) return true;
+    // 节流指纹没有覆盖所有战斗字段。切档只在确认后强制补一次完整尾帧。
+    this.saved.delete(live);
+    this.fingerprints.delete(recordStorageId(live));
+    const saved = await this.persist([live]);
+    return saved && gen === this.generation;
+  }
+
+  async flushLive(entry: ReportRecord) {
     const id = recordStorageId(entry);
-    if (this.fingerprints.get(id) !== fingerprintRecord(entry)) {
-      void this.store.save({ ...entry, storageId: id });
-    }
+    if (this.deleted.has(id) || this.fingerprints.get(id) === fingerprintRecord(entry)) return true;
+    return this.store.save({ ...entry, storageId: id }).then(result => result.ok, () => false);
   }
 }
 
@@ -325,11 +343,18 @@ export function useReportPersistence({
   }, [disabled, hydrated, persistence, records.live?.key, records.live?.storageId, !!records.live?.report.rounds.length, !!records.live?.report.telemetry?.operators?.length]);
 
   useEffect(() => {
+    if (!persistence) return;
+    return window.electronAPI?.renderCompatibility?.onFlushReports?.(
+      () => persistence.flushForRestart(() => latestRecordsRef.current),
+    );
+  }, [persistence]);
+
+  useEffect(() => {
     if (disabled) return;
     const onUnload = () => {
       const cur = latestRecordsRef.current;
       if (!persistence) saveFallbackRecords(cur);
-      else if (isPersistable(cur.live)) persistence.flushLive(cur.live);
+      else if (isPersistable(cur.live)) void persistence.flushLive(cur.live);
     };
     window.addEventListener('beforeunload', onUnload);
     return () => window.removeEventListener('beforeunload', onUnload);

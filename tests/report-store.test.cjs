@@ -298,11 +298,11 @@ test('full history commits the 101st file before removing the oldest by content'
   const env = seededHistory(t);
   const store = createReportStore(env);
   await store.warmCacheAsync();
-  const remove = fs.promises.rm;
+  const rename = fs.renameSync;
   const order = [];
-  t.mock.method(fs.promises, 'rm', async (file, options) => {
-    if (file.endsWith('.json')) order.push([path.basename(file), fs.existsSync(path.join(env.defaultDir, 'report-101-101.json'))]);
-    return remove(file, options);
+  t.mock.method(fs, 'renameSync', (file, target) => {
+    if (target.endsWith('.deleted')) order.push([path.basename(file), fs.existsSync(path.join(env.defaultDir, 'report-101-101.json'))]);
+    return rename(file, target);
   });
   const saved = await store.saveRecord(sampleRecord(101, 101));
   assert.equal(saved.ok, true);
@@ -328,9 +328,14 @@ test('ENOSPC during the 101st temporary write preserves all 100 files and permit
   fail.mock.restore();
   assert.equal(result.ok, false);
   assert.match(result.error, /ENOSPC/);
+  assert.equal(await store.flush(), false, 'a failed write must survive dequeue');
+  assert.deepEqual(store.flushSync(), result);
+  await assert.rejects(store.setCustomDirectoryAsync(env.customDir), /ENOSPC/);
+  assert.equal(store.activeDir(), env.defaultDir);
   assert.deepEqual(await store.loadRecordsAsync(), original);
   await assertReopened(env, store, original.records.map(item => item.report.match));
   assert.equal((await store.saveRecord(record)).ok, true);
+  assert.equal(await store.flush(), true);
   await assertReopened(env, store, latest100);
 });
 
@@ -342,11 +347,53 @@ test('quit reports a failed synchronous replacement without rotating out a saved
     throw Object.assign(new Error('read only'), { code: 'EACCES' });
   });
   const result = store.saveRecord(sampleRecord(101, 101));
-  store.flushSync();
+  const failed = store.flushSync();
   fail.mock.restore();
   assert.deepEqual(await result, { ok: false, error: 'EACCES' });
+  assert.deepEqual(failed, await result);
+  assert.equal(await store.flush(), false);
   assert.deepEqual(await store.loadRecordsAsync(), history);
   await assertReopened(env, store, history.records.map(item => item.report.match));
+});
+
+test('a queued older success cannot clear a newer oversized snapshot failure', async t => {
+  const env = seededHistory(t, 0);
+  const store = createReportStore(env);
+  const first = store.saveRecord(sampleRecord(1, 1, 1));
+  const oversized = sampleRecord(1, 1, 15);
+  oversized.report.padding = 'x'.repeat(8 * 1024 * 1024);
+  const last = store.saveRecord(oversized);
+  assert.equal((await first).ok, true);
+  assert.deepEqual(await last, { ok: false, error: 'record_too_large' });
+  assert.equal(await store.flush(), false);
+  assert.equal((await store.saveRecord(sampleRecord(1, 1, 15))).ok, true);
+  assert.equal(await store.flush(), true);
+  await assertReopened(env, store, [1]);
+});
+
+test('only the failed game, its explicit deletion or a clear resolves a failed flush', async t => {
+  const env = seededHistory(t, 0);
+  const store = createReportStore(env);
+  const fail = t.mock.method(fs.promises, 'rename', async () => {
+    throw Object.assign(new Error('read only'), { code: 'EACCES' });
+  });
+  for (const n of [1, 2]) assert.equal((await store.saveRecord(sampleRecord(n, n))).error, 'EACCES');
+  fail.mock.restore();
+  await store.saveRecord(sampleRecord(3, 3));
+  await store.deleteRecord('report-1-1');
+  assert.equal(await store.flush(), false);
+  await store.deleteRecord('report-2-2');
+  assert.equal(await store.flush(), true);
+  const blocked = t.mock.method(fs, 'renameSync', () => {
+    throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+  });
+  const saving = store.saveRecord(sampleRecord(4, 4));
+  assert.deepEqual(store.flushSync(), { ok: false, error: 'ENOSPC' });
+  blocked.mock.restore();
+  assert.equal((await saving).ok, false);
+  assert.equal((await store.clearRecords()).ok, true);
+  assert.equal(await store.flush(), true);
+  await assertReopened(env, store, []);
 });
 
 async function pauseSecondRead(t, store) {
@@ -450,6 +497,84 @@ test('a synchronous read during warmup keeps the full set and completes a deferr
   await assertReopened(env, store, latest100);
 });
 
+test('ENOSPC on every copy cannot switch 100 reports to an empty directory', async t => {
+  const env = seededHistory(t);
+  const store = createReportStore(env);
+  const original = await store.loadRecordsAsync();
+  const fail = () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); };
+  t.mock.method(fs.promises, 'copyFile', async () => fail());
+  t.mock.method(fs, 'copyFileSync', fail);
+  await assert.rejects(store.setCustomDirectoryAsync(env.customDir), { code: 'ENOSPC' });
+  assert.throws(() => store.setCustomDirectory(env.customDir), { code: 'ENOSPC' });
+  assert.equal(store.activeDir(), env.defaultDir);
+  assert.equal(fs.existsSync(path.join(env.userDataDir, 'report-storage.json')), false);
+  assert.deepEqual(await createReportStore(env).loadRecordsAsync(), original);
+});
+
+test('migration retry replaces an earlier R1 copy with R15 without changing the source on failure', async t => {
+  const env = seededHistory(t, 0);
+  const store = createReportStore(env);
+  const { storageId } = await store.saveRecord(sampleRecord(1, 1, 1));
+  const rename = fs.promises.rename;
+  const fail = t.mock.method(fs.promises, 'rename', async (src, dst) => {
+    if (dst.endsWith('report-storage.json')) throw Object.assign(new Error('read only'), { code: 'EACCES' });
+    return rename(src, dst);
+  });
+  await assert.rejects(store.setCustomDirectoryAsync(env.customDir), { code: 'EACCES' });
+  fail.mock.restore();
+  assert.equal(store.activeDir(), env.defaultDir);
+  const dst = path.join(env.customDir, `${storageId}.json`);
+  assert.equal(JSON.parse(fs.readFileSync(dst)).record.report.current, 1);
+  assert.equal((await store.saveRecord(sampleRecord(1, 1, 15))).ok, true);
+  const result = await store.setCustomDirectoryAsync(env.customDir);
+  assert.equal(result.records[0].report.current, 15);
+  assert.equal(result.config.dir, env.customDir);
+  await assertReopened(env, store, [1]);
+});
+
+test('switching back to a newer destination must not overwrite its R15 with the old R1', async t => {
+  const env = seededHistory(t, 0);
+  const store = createReportStore(env);
+  await store.saveRecord(sampleRecord(1, 1, 1));
+  await store.setCustomDirectoryAsync(env.customDir);
+  await store.saveRecord(sampleRecord(1, 1, 15));
+  assert.equal((await store.resetDirectoryAsync()).records[0].report.current, 1);
+  assert.equal((await store.setCustomDirectoryAsync(env.customDir)).records[0].report.current, 15);
+  store.resetDirectory();
+  assert.equal(store.setCustomDirectory(env.customDir).records[0].report.current, 15);
+  await assertReopened(env, store, [1]);
+});
+
+test('migration repairs an incomplete destination without overwriting a valid target with corrupt JSON', async t => {
+  const env = seededHistory(t, 0);
+  const store = createReportStore(env);
+  const { storageId } = await store.saveRecord(sampleRecord(1, 1, 15));
+  fs.mkdirSync(env.customDir, { recursive: true });
+  fs.writeFileSync(path.join(env.customDir, `${storageId}.json`), '{"record":');
+  assert.equal((await store.setCustomDirectoryAsync(env.customDir)).records[0].report.current, 15);
+  fs.writeFileSync(path.join(env.defaultDir, `${storageId}.json`), '{');
+  await store.resetDirectoryAsync();
+  assert.equal((await store.setCustomDirectoryAsync(env.customDir)).records[0].report.current, 15);
+  await assertReopened(env, store, [1]);
+});
+
+test('failed save while copying prevents cutover even after the failed operation has left the queue', async t => {
+  const env = seededHistory(t, 1);
+  const store = createReportStore(env);
+  const copy = fs.promises.copyFile;
+  t.mock.method(fs.promises, 'copyFile', async (src, dst) => {
+    await copy(src, dst);
+    const fail = t.mock.method(fs.promises, 'writeFile', async () => {
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    });
+    assert.equal((await store.saveRecord(sampleRecord(2, 2))).error, 'ENOSPC');
+    fail.mock.restore();
+  });
+  await assert.rejects(store.setCustomDirectoryAsync(env.customDir), { code: 'ENOSPC' });
+  assert.equal(store.activeDir(), env.defaultDir);
+  await assertReopened(env, store, [1]);
+});
+
 test('a failed migration replay keeps the committed source history readable and retryable', async t => {
   const env = seededHistory(t, 2);
   const store = createReportStore(env);
@@ -463,7 +588,7 @@ test('a failed migration replay keeps the committed source history readable and 
   });
   const rename = fs.promises.rename;
   const deny = t.mock.method(fs.promises, 'rename', async (src, dst) => {
-    if (path.dirname(dst) === env.customDir) throw Object.assign(new Error('read only'), { code: 'EACCES' });
+    if (path.dirname(dst) === env.customDir && fs.existsSync(dst)) throw Object.assign(new Error('read only'), { code: 'EACCES' });
     return rename(src, dst);
   });
   const migration = store.setCustomDirectoryAsync(env.customDir);
@@ -502,23 +627,95 @@ for (const method of ['writeFile', 'rename']) {
   });
 }
 
-for (const phase of ['delete', 'cutover', 'cutover-denied']) {
+test('late unlink cannot remove the same game written on quit even when recovery would hit ENOSPC', async t => {
+  const env = seededHistory(t, 0);
+  const store = createReportStore(env);
+  const { storageId } = await store.saveRecord(sampleRecord(1, 1, 1));
+  const unlink = fs.promises.rm;
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  t.mock.method(fs.promises, 'rm', async (file, options) => {
+    started.resolve(file);
+    await resume.promise;
+    return unlink(file, options);
+  });
+  const deleting = store.deleteRecord(storageId);
+  const removedPath = await started.promise;
+  const saving = store.saveRecord(sampleRecord(1, 1, 15));
+  const flushed = store.flushSync();
+  const atQuit = createReportStore(env).loadRecords();
+  const denyRecovery = t.mock.method(fs.promises, 'writeFile', async () => {
+    throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+  });
+  resume.resolve();
+  assert.equal((await deleting).ok, true);
+  assert.equal((await saving).ok, true);
+  assert.equal(atQuit.records[0].report.current, 15);
+  assert.equal(await store.flush(), true);
+  await assertReopened(env, store, [1]);
+  assert.notEqual(removedPath, path.join(env.defaultDir, `${storageId}.json`));
+  assert.equal(denyRecovery.mock.callCount(), 0);
+  assert.equal(flushed.ok, true);
+});
+
+test('a denied cancellation must keep R15 queued behind the outstanding R1 rename', async t => {
+  const env = seededHistory(t, 0);
+  const app = new (require('node:events').EventEmitter)();
+  const quit = Promise.withResolvers();
+  app.quit = quit.resolve;
+  app.getPath = () => env.userDataDir;
+  const store = installReportStore({ app, ipcMain: { handle() {}, removeHandler() {} }, defaultDirOverride: env.defaultDir });
+  t.after(() => store.dispose());
+  const rename = fs.promises.rename;
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  t.mock.method(fs.promises, 'rename', async (src, dst) => {
+    started.resolve(src);
+    await resume.promise;
+    return rename(src, dst);
+  });
+  const first = store.saveRecord(sampleRecord(1, 1, 1));
+  const tmpPath = await started.promise;
+  const last = store.saveRecord(sampleRecord(1, 1, 15));
+  const rm = fs.rmSync;
+  const deny = t.mock.method(fs, 'rmSync', (file, opts) => {
+    if (file === tmpPath) throw Object.assign(new Error('locked'), { code: 'EACCES' });
+    return rm(file, opts);
+  });
+  const flushed = store.flushSync();
+  const atQuit = createReportStore(env).loadRecords();
+  let prevented = false;
+  app.emit('before-quit', { preventDefault() { prevented = true; } });
+  deny.mock.restore();
+  resume.resolve();
+  const replies = await Promise.all([first, last]);
+  const reopened = await createReportStore(env).loadRecordsAsync();
+  assert.equal(reopened.records[0].report.current, 15);
+  assert.deepEqual(flushed, { ok: false, error: 'EACCES' });
+  assert.equal(atQuit.records.length, 0);
+  assert.ok(replies.every(result => result.ok));
+  assert.equal(prevented, true);
+  await quit.promise;
+  assert.equal(await store.flush(), true);
+  await assertReopened(env, store, [1]);
+});
+
+for (const phase of ['cutover', 'cutover-denied']) {
   test(`quit during ${phase} cannot strand the last round or let a stale delete remove it`, async t => {
     const env = seededHistory(t, 0);
     const store = createReportStore(env);
-    const first = await store.saveRecord(sampleRecord(1, 1, 1));
+    await store.saveRecord(sampleRecord(1, 1, 1));
     const started = Promise.withResolvers();
     const resume = Promise.withResolvers();
-    const method = phase === 'delete' ? 'rm' : 'rename';
-    const execute = fs.promises[method];
-    t.mock.method(fs.promises, method, async (...args) => {
-      if (phase === 'delete' ? args[0].endsWith(`${first.storageId}.json`) : args[1].endsWith('report-storage.json')) {
+    const execute = fs.promises.rename;
+    t.mock.method(fs.promises, 'rename', async (...args) => {
+      if (args[1].endsWith('report-storage.json')) {
         started.resolve();
         await resume.promise;
       }
       return execute(...args);
     });
-    const earlier = phase === 'delete' ? store.deleteRecord(first.storageId) : store.setCustomDirectoryAsync(env.customDir);
+    const earlier = store.setCustomDirectoryAsync(env.customDir);
     await started.promise;
     const last = store.saveRecord(sampleRecord(1, 1, 15));
     if (phase === 'cutover-denied') {

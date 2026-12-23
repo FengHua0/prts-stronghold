@@ -42,12 +42,12 @@ function resolveDefaultReportDir(app, product) {
   return path.join(app.getPath('userData'), 'battle-reports');
 }
 
-function atomicWriteJson(filePath, data) {
+function atomicReplace(filePath, write) {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmpPath, typeof data === 'string' ? data : JSON.stringify(data), { flush: true });
+    write(tmpPath);
     fs.renameSync(tmpPath, filePath);
   } catch (err) {
     try { fs.rmSync(tmpPath, { force: true }); } catch {}
@@ -55,21 +55,33 @@ function atomicWriteJson(filePath, data) {
   }
 }
 
-async function atomicWriteJsonAsync(filePath, data, mutation) {
+function atomicWriteJson(filePath, data) {
+  atomicReplace(filePath, tmp => fs.writeFileSync(tmp, typeof data === 'string' ? data : JSON.stringify(data), { flush: true }));
+}
+
+async function atomicReplaceAsync(filePath, write, mutation) {
   const dir = path.dirname(filePath);
-  const content = typeof data === 'string' ? data : JSON.stringify(data);
   await fs.promises.mkdir(dir, { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
-    await fs.promises.writeFile(tmpPath, content, { flush: true });
+    await write(tmpPath);
     // 退出时已同步提交了更新的快照，不能再用旧临时文件覆盖它。
     if (mutation?.result) return fs.promises.rm(tmpPath, { force: true });
     if (mutation) mutation.renaming = tmpPath;
     await fs.promises.rename(tmpPath, filePath);
   } catch (err) {
+    // flushSync 已成功撤销这一次 rename 的唯一源文件。
+    if (mutation?.result && mutation.renaming === tmpPath && err.code === 'ENOENT') return;
     try { await fs.promises.rm(tmpPath, { force: true }); } catch {}
     throw err;
+  } finally {
+    if (mutation) mutation.renaming = null;
   }
+}
+
+function atomicWriteJsonAsync(filePath, data, mutation) {
+  const content = typeof data === 'string' ? data : JSON.stringify(data);
+  return atomicReplaceAsync(filePath, tmp => fs.promises.writeFile(tmp, content, { flush: true }), mutation);
 }
 
 function verifyWritableDir(dirPath) {
@@ -148,12 +160,20 @@ function buildCareerLedger(existing, incoming) {
   return ledger;
 }
 
-function parseStoredRecordPayload(file, rawText) {
-  const parsed = JSON.parse(rawText);
-  const rec = parsed && typeof parsed === 'object' && parsed.record ? parsed.record : parsed;
-  if (!rec || typeof rec !== 'object' || !rec.report || typeof rec.report !== 'object') return null;
-  const seenAt = Number(rec.seenAt);
+function decodeStoredRecord(rawText) {
+  let parsed;
+  try { parsed = JSON.parse(rawText); } catch { return null; }
+  const record = parsed?.record ?? parsed;
+  if (!record?.report || typeof record.report !== 'object') return null;
+  const seenAt = Number(record.seenAt);
   if (!Number.isFinite(seenAt) || seenAt <= 0) return null;
+  return { record, seenAt, savedAt: parsed.savedAt };
+}
+
+function parseStoredRecordPayload(file, rawText) {
+  const payload = decodeStoredRecord(rawText);
+  if (!payload) return null;
+  const { record: rec, seenAt } = payload;
   const storageId = file.replace(/\.json$/, '');
   return {
     key: `saved:${storageId}`,
@@ -164,6 +184,17 @@ function parseStoredRecordPayload(file, rawText) {
     ...(rec.manualNames && typeof rec.manualNames === 'object' ? { manualNames: rec.manualNames } : {}),
     ...(typeof rec.manualSelfSeat === 'number' ? { manualSelfSeat: rec.manualSelfSeat } : {}),
   };
+}
+
+// 迁移副本的文件时间是复制时间，不能用 mtime 判断哪一份是更新的战报。
+function newerDestination(sourceText, destinationText) {
+  const source = decodeStoredRecord(sourceText);
+  const destination = decodeStoredRecord(destinationText);
+  if (!source || !destination) return !source;
+  if (source.savedAt && destination.savedAt && source.savedAt !== destination.savedAt) {
+    return destination.savedAt > source.savedAt;
+  }
+  return destination.record.report.current > source.record.report.current;
 }
 
 function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_REPORTS, asyncIo = false }) {
@@ -178,9 +209,9 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
 
   // 写入和它触发的淘汰必须有同一个提交顺序，不能按文件各自排队。
   const pending = new Set();
+  const failures = new Map();
   let reportTail = Promise.resolve();
   let queuedWrite = null;
-  let removing = null;
   let switchingTo = null;
   let activeMigrationTracker = null;
   let migrationChain = Promise.resolve();
@@ -196,21 +227,26 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
   function runReportTask(task) {
     queuedWrite = null;
     const next = reportTail.then(task);
-    // 失败只交给本次调用方；后续读写等待的是完成顺序。
+    // 后续读写只等待完成顺序。战报失败由 finish 按局保留到重试或明确删除。
     reportTail = next.catch(() => {});
     return next;
   }
 
+  function finish(op, result) {
+    pending.delete(op);
+    if (!result.ok) failures.set(op.filename, result);
+    else if (op.clear) failures.clear();
+    else failures.delete(op.filename);
+    return result;
+  }
+
   async function flush() {
     let tail;
-    let saved = true;
     do {
       tail = reportTail;
-      const results = await Promise.all([...pending].map(op => op.done));
-      if (results.some(result => !result.ok)) saved = false;
       await tail;
     } while (tail !== reportTail);
-    return saved;
+    return failures.size === 0;
   }
 
   function flushSync() {
@@ -221,14 +257,19 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
         writeCustomDir(switchingTo === resolvedDefaultDir ? null : switchingTo);
         invalidateCache();
       }
-      for (const op of pending) op.result = commitSync(op);
+      for (const op of pending) {
+        // 撤销失败时保留原串行队列，绝不能抢先确认排在旧 rename 后的新版。
+        if (op.renaming) fs.rmSync(op.renaming, { force: true });
+        op.result = finish(op, commitSync(op));
+      }
       if (warmup?.wrote) ensureCacheSync(activeDir());
+      return failures.values().next().value ?? { ok: true };
     } catch (err) {
-      // 目录配置或预热期间的延后淘汰失败，不让 I/O 异常中断 before-quit。
-      for (const op of pending) op.result ??= ioFailure(err);
-      return ioFailure(err);
-    } finally {
-      pending.clear();
+      const failed = ioFailure(err);
+      if (switchingTo) {
+        for (const op of pending) op.result = finish(op, failed);
+      }
+      return failed;
     }
   }
 
@@ -473,33 +514,38 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
         cachedRecords.sort((a, b) => b.seenAt - a.seenAt);
       }
     }
-    // 同步退出可能在异步删除或迁移回放期间写入同一局。
-    if (removing?.filename === filename) removing.replacement = serialized;
     if (activeMigrationTracker) {
       activeMigrationTracker.delete(filename);
       activeMigrationTracker.set(filename, serialized);
     }
   }
 
+  function detachFile(dir, file) {
+    // 移走正式路径和发布删除不能被退出接管打断。异步清理只持有唯一墓碑。
+    const tombstone = path.join(dir, `.prts-${crypto.randomUUID()}.deleted`);
+    try {
+      fs.renameSync(path.join(dir, file), tombstone);
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+      committed(file);
+      return null;
+    }
+    committed(file);
+    return tombstone;
+  }
+
   async function removeFiles(dir, files, op) {
     for (const file of files) {
       if (op?.result) return;
-      const target = path.join(dir, file);
-      removing = { filename: file, replacement: null };
-      try {
-        await fs.promises.rm(target, { force: true });
-        if (removing.replacement) await atomicWriteJsonAsync(target, removing.replacement);
-        else if (!op?.result) committed(file);
-      } finally {
-        removing = null;
-      }
+      const tombstone = detachFile(dir, file);
+      if (tombstone) await fs.promises.rm(tombstone, { force: true });
     }
   }
 
   function removeFilesSync(dir, files) {
     for (const file of files) {
-      fs.rmSync(path.join(dir, file), { force: true });
-      committed(file);
+      const tombstone = detachFile(dir, file);
+      if (tombstone) fs.rmSync(tombstone, { force: true });
     }
   }
 
@@ -520,12 +566,11 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
   }
 
   function commitSync(op) {
+    if (op.rejected) return op.rejected;
     const dir = activeDir();
     try {
       let files;
       if (op.record) {
-        // 已提交给系统的异步 rename 仍可能迟到，先撤掉其源文件再接管。
-        if (op.renaming) fs.rmSync(op.renaming, { force: true });
         ensureCacheSync(dir);
         atomicWriteJson(path.join(dir, op.filename), op.serialized);
         committed(op.filename, op.record, op.serialized);
@@ -541,6 +586,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
   }
 
   async function commitAsync(op) {
+    if (op.rejected) return op.rejected;
     const dir = await activeDirAsync();
     try {
       // 未启动预热的首次写入本身已持有队列，直接完成扫描，不能再次排队等待自己。
@@ -554,14 +600,15 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
       } else {
         await removeFiles(dir, op.clear ? await listReportFilesAsync(dir) : [op.filename], op);
       }
-      return op.result || success(op, await getConfigAsync());
+      const config = await getConfigAsync();
+      return op.result ?? success(op, config);
     } catch (err) {
-      return op.result || ioFailure(err);
+      return ioFailure(err);
     }
   }
 
   function mutate(op) {
-    if (!asyncIo) return commitSync(op);
+    if (!asyncIo) return finish(op, commitSync(op));
     // 仅合并还未开始的连续同局快照，期间有删除或切目录就必须另排。
     if (op.record && queuedWrite?.filename === op.filename) {
       queuedWrite.record = op.record;
@@ -572,8 +619,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     op.done = runReportTask(async () => {
       if (queuedWrite === op) queuedWrite = null;
       const result = await commitAsync(op);
-      pending.delete(op);
-      return result;
+      return op.result ? result : finish(op, result);
     });
     if (op.record) queuedWrite = op;
     return op.done;
@@ -613,7 +659,8 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     };
     const serialized = JSON.stringify(payload);
     if (Buffer.byteLength(serialized, 'utf8') > MAX_RECORD_BYTES) {
-      return { ok: false, error: 'record_too_large' };
+      // 与同局在途的旧快照保持回执顺序，避免旧成功覆盖本次失败。
+      return mutate({ filename, rejected: { ok: false, error: 'record_too_large' } });
     }
     return mutate({ filename, record: storedRecord, serialized });
   }
@@ -672,11 +719,15 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     });
   }
 
+  function requireSaved(result = failures.values().next().value) {
+    if (result && !result.ok) throw Object.assign(new Error(`战报保存失败，未切换目录：${result.error}`), { code: result.error });
+  }
+
   function setCustomDirectory(nextDir, { migrate = true } = {}) {
     if (typeof nextDir !== 'string' || !nextDir.trim()) {
       throw new Error('请选择有效的保存目录');
     }
-    flushSync();
+    requireSaved(flushSync());
     const prevDir = activeDir();
     const resolvedNext = path.resolve(nextDir.trim());
     verifyWritableDir(resolvedNext);
@@ -689,12 +740,12 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
       for (const file of listReportFiles(prevDir)) {
         const src = path.join(prevDir, file);
         const dst = path.join(resolvedNext, file);
-        if (!fs.existsSync(dst)) {
-          try {
-            fs.copyFileSync(src, dst);
-            migratedCount += 1;
-          } catch {}
-        }
+        const { size } = fs.statSync(src);
+        if (size <= 0 || size > MAX_RECORD_BYTES) continue;
+        if (fs.existsSync(dst) && fs.statSync(dst).size <= MAX_RECORD_BYTES &&
+          newerDestination(fs.readFileSync(src, 'utf8'), fs.readFileSync(dst, 'utf8'))) continue;
+        atomicReplace(dst, tmp => fs.copyFileSync(src, tmp));
+        migratedCount += 1;
       }
     }
     const isDefault = resolvedNext.toLowerCase() === resolvedDefaultDir.toLowerCase();
@@ -705,7 +756,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
   }
 
   function resetDirectory() {
-    flushSync();
+    requireSaved(flushSync());
     writeCustomDir(null);
     invalidateCache();
     return loadRecords();
@@ -723,7 +774,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
       const tracker = new Map();
       activeMigrationTracker = tracker;
       try {
-        await flush();
+        if (!await flush()) requireSaved();
 
         let migratedCount = 0;
         const copiedFiles = new Set();
@@ -733,24 +784,30 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
             await writeCareerEntriesAsync(resolvedNext, sourceLedger);
           }
           const files = await listReportFilesAsync(prevDir);
+          const existing = new Set(await listReportFilesAsync(resolvedNext));
           const CONCURRENCY = 8;
           for (let i = 0; i < files.length; i += CONCURRENCY) {
             const batch = files.slice(i, i + CONCURRENCY);
-            const copied = await Promise.all(batch.map(async (file) => {
+            // 等整批结束再报错，避免重试时仍有上一批的迟到替换。
+            const copied = await Promise.allSettled(batch.map(async (file) => {
               const src = path.join(prevDir, file);
               const dst = path.join(resolvedNext, file);
-              try {
-                const st = await fs.promises.stat(src);
-                if (!st.isFile() || st.size <= 0 || st.size > MAX_RECORD_BYTES) return null;
-                await fs.promises.copyFile(src, dst, fs.constants.COPYFILE_EXCL);
-                return file;
-              } catch {
-                return null;
-              }
+              const st = await fs.promises.stat(src);
+              if (!st.isFile() || st.size <= 0 || st.size > MAX_RECORD_BYTES) return null;
+              if (existing.has(file) && (await fs.promises.stat(dst)).size <= MAX_RECORD_BYTES && newerDestination(
+                await fs.promises.readFile(src, 'utf8'), await fs.promises.readFile(dst, 'utf8'),
+              )) return null;
+              await atomicReplaceAsync(dst, tmp => fs.promises.copyFile(src, tmp));
+              return file;
             }));
-            for (const f of copied) {
-              if (f) {
-                copiedFiles.add(f);
+            for (const [index, result] of copied.entries()) {
+              if (result.status === 'rejected') {
+                // 只允许本轮已记录的并发删除；其它错误必须阻止切库。
+                if (result.reason.code === 'ENOENT' && tracker.get(batch[index]) === null) continue;
+                throw result.reason;
+              }
+              if (result.value) {
+                copiedFiles.add(result.value);
                 migratedCount += 1;
               }
             }
@@ -759,6 +816,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
 
         // 复制可以并发，回放和切换必须独占提交队列。之后排队的写入直接使用新目录。
         await runReportTask(async () => {
+          requireSaved();
           if (prevDir.toLowerCase() !== resolvedNext.toLowerCase()) {
             for (const [file, serialized] of tracker) {
               const dst = path.join(resolvedNext, file);
@@ -788,6 +846,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
   async function resetDirectoryAsync() {
     return runSerializedMigration(async () => {
       await runReportTask(async () => {
+        requireSaved();
         await writeCustomDirAsync(null);
         invalidateCache();
       });
@@ -816,6 +875,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     resetDirectory,
     resetDirectoryAsync,
     activeDir,
+    hasPendingWrites: () => pending.size > 0,
     hasPendingDirectoryTasks: () => directoryTasks > 0,
     flush,
     flushSync,
@@ -833,7 +893,14 @@ function installReportStore({ app, ipcMain, dialog, shell, mainWindow, product, 
     asyncIo: useAsyncIo,
   });
 
-  const onBeforeQuit = () => store.flushSync();
+  const onBeforeQuit = event => {
+    const result = store.flushSync();
+    if (!result.ok && store.hasPendingWrites()) {
+      // OS 拒绝撤销在途 rename，等待原队列收敛后再让 Electron 退出。
+      event.preventDefault();
+      void store.flush().then(() => app.quit());
+    }
+  };
   if (useAsyncIo) {
     void store.warmCacheAsync().catch(() => {});
     app?.on?.('before-quit', onBeforeQuit);
@@ -918,11 +985,12 @@ function installReportStore({ app, ipcMain, dialog, shell, mainWindow, product, 
   return {
     ...store,
     dispose() {
-      try { store.flushSync(); } catch {}
+      const result = store.flushSync();
       try { app?.removeListener?.('before-quit', onBeforeQuit); } catch {}
       for (const ch of reportStoreChannels) {
         try { ipcMain?.removeHandler?.(ch); } catch {}
       }
+      return result;
     },
   };
 }

@@ -478,6 +478,7 @@ function createHotUpdateManager({
   let watchdog;
   let rendererRetry;
   let inFlight;
+  let downloadingData = false;
   let activeData = null;
   if (state.activeData?.product === product.id && VERSION.test(state.activeData.version)) {
     try {
@@ -907,7 +908,9 @@ function createHotUpdateManager({
         } catch {}
       }
       if (validPatch(data, 'data') && (!activeData || compareVersions(data.version, activeData.version) > 0)) {
-        const payload = JSON.parse((await downloadPatch(data, 'data')).toString('utf8'));
+        downloadingData = true;
+        const bytes = await downloadPatch(data, 'data').finally(() => { downloadingData = false; });
+        const payload = JSON.parse(bytes.toString('utf8'));
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Invalid hot update data');
         writeJson(path.join(dataDir, `${data.version}.json`), payload);
         save({
@@ -1192,6 +1195,8 @@ function createHotUpdateManager({
 
   return {
     getUiRoot: () => current.uiRoot, getActiveUiDir, getPublicState, checkForUpdates, downloadAndStageUi,
+    // checking 也会下载数据包；整包安装校验期间公开状态仍可为 ready。
+    isDownloadActive: () => update.status === 'downloading' || downloadingData || mirrorChyan.isDownloadActive(),
     applyAndRestart, confirmHealthy, handleRendererGone, rollbackToPrevious, rollbackToBuiltin,
     openNativeDownload, installHotUpdateIpc,
     dispose() {
