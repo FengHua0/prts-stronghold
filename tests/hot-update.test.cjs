@@ -50,9 +50,9 @@ function workspace(t) {
   };
 }
 
-function signEntry(kind, version, bytes) {
+function signEntry(kind, version, bytes, product = productId) {
   const entry = {
-    kind, version, product: productId, minNativeVersion: nativeVersion,
+    kind, version, product, minNativeVersion: nativeVersion,
     sha256: crypto.createHash('sha256').update(bytes).digest('hex'), size: bytes.length,
     url: `${origin}/${kind}/${version}`,
   };
@@ -719,79 +719,112 @@ test('The operation was aborted retries via directFetchImpl unless manager is di
   assert.equal(directCallsAfterDispose, 0);
 });
 
-test('mirrorUrls prioritizes Aliyun OSS, falls back seamlessly on 403 or network error, and rejects invalid mirrorUrls', async (t) => {
+const patchApi = 'https://api.prts325.top/releases/test';
+const patchOss = 'https://prts-stronghold-hot.oss-cn-hangzhou.aliyuncs.com/releases/test';
+const patchLegacy = `${origin}/releases/test`;
+
+function mirroredPatch(kind, bytes, product) {
+  const url = `${patchApi}/${kind}`;
+  const mirror = `${patchOss}/${kind}`;
+  return { ...signEntry(kind, '2.1.0-p6', bytes, product), url, mirrorUrls: [url, mirror, mirror] };
+}
+
+for (const product of ['stronghold', 'telemetry']) {
   const zip = createZipBuffer([
-    { name: 'index.html', data: '<p>oss-mirror</p>' },
-    { name: 'product.json', data: JSON.stringify({ id: productId }) },
+    { name: 'index.html', data: 'verified' },
+    { name: 'product.json', data: JSON.stringify({ id: product }) },
   ]);
-  const ossUrl = 'https://prts-stronghold-hot.oss-cn-hangzhou.aliyuncs.com/releases/hot-300-p4/ui.zip';
-  const baseEntry = signEntry('ui', '2.1.0-p6', zip);
-  baseEntry.url = 'https://api.prts325.top/releases/hot-300-p4/ui.zip';
+  const ui = mirroredPatch('ui', zip, product);
+  const oss = `${patchOss}/ui`;
+  const legacy = `${patchLegacy}/ui`;
+  for (const fault of ['ok', 403, 404, 500, 'reset', 'connect-timeout', 'read-timeout', 'proxy', 'short', 'large', 'hash', 'legacy']) {
+    test(`${product}: signed UI primary -> OSS -> legacy (${fault})`, async t => {
+      const calls = [];
+      const fetch = via => async url => {
+        if (new URL(url).pathname === '/v1/manifest.json') return Response.json({ schemaVersion: 1, product, ui });
+        calls.push([via, url]);
+        if (fault === 'legacy' && url !== legacy) return new Response(null, { status: 403 });
+        if (url !== ui.url || fault === 'ok') return new Response(zip);
+        if (typeof fault === 'number') return new Response(null, { status: fault });
+        if (fault === 'proxy' && via === 'primary') throw new Error('net::ERR_PROXY_CONNECTION_FAILED');
+        if (fault === 'reset' || fault === 'proxy') throw new Error('net::ERR_CONNECTION_RESET');
+        if (fault === 'connect-timeout') return new Promise(() => {});
+        if (fault === 'read-timeout') return new Response(new ReadableStream({ start(c) { c.enqueue(zip.subarray(0, 16)); } }));
+        if (fault === 'short') return new Response(zip.subarray(0, -1));
+        if (fault === 'large') return new Response(Buffer.alloc(zip.length + 1));
+        return new Response(Buffer.alloc(zip.length));
+      };
+      const m = createHotUpdateManager({ ...workspace(t), product: { id: product }, nativeVersion, publicKeyPem,
+        fetchImpl: fetch('primary'), directFetchImpl: fetch('direct'), stallTimeoutMs: 40 });
+      t.after(() => m.dispose());
+      await m.checkForUpdates();
+      assert.equal((await m.downloadAndStageUi()).status, 'ready-to-restart');
+      const expected = [['primary', ui.url]];
+      if (fault === 'proxy') expected.push(['direct', ui.url]);
+      if (fault !== 'ok') expected.push([fault === 'proxy' ? 'direct' : 'primary', oss]);
+      if (fault === 'legacy') expected.push(['primary', legacy]);
+      assert.deepEqual(calls, expected);
+    });
+  }
 
-  // 1. Prefers OSS mirror when healthy.
-  const f1 = workspace(t);
-  const hits1 = [];
-  const m1 = createHotUpdateManager({
-    ...f1, product: { id: productId }, nativeVersion, publicKeyPem, retryDelayMs: 0,
-    fetchImpl: async (url) => {
-      if (new URL(url).pathname === '/v1/manifest.json') {
-        return Response.json({ schemaVersion: 1, product: productId, ui: { ...baseEntry, mirrorUrls: [ossUrl] } });
-      }
-      hits1.push(url);
-      if (url === ossUrl) return new Response(zip);
-      throw new Error(`Unexpected fallback to ${url}`);
-    },
+  test(`${product}: exhausted Range retries discard bytes and reset progress before OSS`, async t => {
+    const calls = [], progress = [];
+    const m = createHotUpdateManager({ ...workspace(t), product: { id: product }, nativeVersion, publicKeyPem,
+      getMainWindow: () => ({ webContents: { send: (_, state) => progress.push(state.downloadProgress) } }),
+      directFetchImpl: async url => { calls.push(['direct', url]); return new Response(zip); },
+      fetchImpl: async (url, init) => {
+        if (new URL(url).pathname === '/v1/manifest.json') return Response.json({ schemaVersion: 1, product, ui });
+        calls.push([url, init.headers?.Range, progress.at(-1)]);
+        if (url === oss) return new Response(zip);
+        if (init.headers) throw new Error('net::ERR_CONNECTION_RESET');
+        let sent = false;
+        return new Response(new ReadableStream({ pull(c) {
+          if (sent) c.error(new Error('net::ERR_CONNECTION_RESET'));
+          else { sent = true; c.enqueue(new Uint8Array(32)); }
+        } }), { headers: { 'Accept-Ranges': 'bytes' } });
+      } });
+    t.after(() => m.dispose());
+    await m.checkForUpdates();
+    assert.equal((await m.downloadAndStageUi()).status, 'ready-to-restart');
+    const partial = Math.floor(3200 / zip.length);
+    assert.deepEqual(calls, [[ui.url, undefined, 0], [ui.url, 'bytes=32-', partial],
+      [ui.url, 'bytes=32-', partial], [oss, undefined, 0]]);
+    assert.equal(progress.at(-1), 100);
   });
-  t.after(() => m1.dispose());
-  await m1.checkForUpdates();
-  assert.equal((await m1.downloadAndStageUi()).status, 'ready-to-restart');
-  assert.deepEqual(hits1, [ossUrl]);
 
-  // 2. HTTP 403 on OSS mirror (public access fuse) falls back cleanly to api.prts325.top.
-  const f2 = workspace(t);
-  const hits2 = [];
-  const m2 = createHotUpdateManager({
-    ...f2, product: { id: productId }, nativeVersion, publicKeyPem, retryDelayMs: 0,
-    fetchImpl: async (url) => {
-      if (new URL(url).pathname === '/v1/manifest.json') {
-        return Response.json({ schemaVersion: 1, product: productId, ui: { ...baseEntry, mirrorUrls: [ossUrl] } });
-      }
-      hits2.push(['primary', url]);
-      if (url === ossUrl) return new Response('AccessDenied', { status: 403 });
-      return new Response(zip);
-    },
-    directFetchImpl: async (url) => {
-      hits2.push(['direct', url]);
-      if (url === ossUrl) return new Response('AccessDenied', { status: 403 });
-      return new Response(zip);
-    },
-  });
-  t.after(() => m2.dispose());
-  await m2.checkForUpdates();
-  assert.equal((await m2.downloadAndStageUi()).status, 'ready-to-restart');
-  assert.equal(hits2[0][1], ossUrl);
-  assert.deepEqual(hits2.at(-1), ['primary', 'https://api.prts325.top/releases/hot-300-p4/ui.zip']);
+  for (const cancel of [false, true]) {
+    test(`${product}: bad data primary, delta ${cancel ? 'cancel stops all downloads' : 'exhaustion falls back to full UI'}`, async t => {
+      const data = Buffer.from('{"announcement":"verified"}');
+      const delta = mirroredPatch('ui-delta', Buffer.from('delta'), product);
+      const manifest = { schemaVersion: 1, product, data: mirroredPatch('data', data, product), ui: { ...ui, delta } };
+      const calls = [];
+      const m = createHotUpdateManager({ ...workspace(t), product: { id: product }, nativeVersion, publicKeyPem,
+        fetchImpl: async (url, { signal }) => {
+          if (new URL(url).pathname === '/v1/manifest.json') return Response.json(manifest);
+          calls.push(url);
+          if (url === manifest.data.url) return new Response(Buffer.alloc(data.length));
+          if (url === `${patchOss}/data`) return new Response(data);
+          if (url === delta.url && cancel) {
+            m.dispose();
+            signal.throwIfAborted();
+          }
+          if (url === oss) return new Response(zip);
+          return new Response(null, { status: 404 });
+        } });
+      t.after(() => m.dispose());
+      assert.equal((await m.checkForUpdates()).announcement, 'verified');
+      const state = await m.downloadAndStageUi();
+      assert.equal(state.status, cancel ? 'error' : 'ready-to-restart');
+      assert.equal(state.stagedUiVersion, cancel ? null : ui.version);
+      assert.deepEqual(calls, [manifest.data.url, `${patchOss}/data`, delta.url,
+        ...cancel ? [] : [`${patchOss}/ui-delta`, `${patchLegacy}/ui-delta`, ui.url, oss]]);
+    });
+  }
+}
 
-  // 3. Network disconnect on OSS mirror falls back cleanly to api.prts325.top.
-  const f3 = workspace(t);
-  const hits3 = [];
-  const m3 = createHotUpdateManager({
-    ...f3, product: { id: productId }, nativeVersion, publicKeyPem, retryDelayMs: 0,
-    fetchImpl: async (url) => {
-      if (new URL(url).pathname === '/v1/manifest.json') {
-        return Response.json({ schemaVersion: 1, product: productId, ui: { ...baseEntry, mirrorUrls: [ossUrl] } });
-      }
-      hits3.push(url);
-      if (url === ossUrl) throw new Error('net::ERR_CONNECTION_RESET');
-      return new Response(zip);
-    },
-  });
-  t.after(() => m3.dispose());
-  await m3.checkForUpdates();
-  assert.equal((await m3.downloadAndStageUi()).status, 'ready-to-restart');
-  assert.deepEqual(hits3, [ossUrl, 'https://api.prts325.top/releases/hot-300-p4/ui.zip']);
-
-  // 4. Reject invalid mirrorUrls (untrusted domain, non-array, empty, >4).
+test('rejects untrusted, non-array, empty or excessive mirrorUrls', async t => {
+  const ossUrl = `${patchOss}/ui`;
+  const baseEntry = signEntry('ui', '2.1.0-p6', Buffer.from('ui'));
   for (const badMirror of [
     ['https://other.oss-cn-hangzhou.aliyuncs.com/ui.zip'],
     ossUrl,

@@ -11,6 +11,8 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com',
 ]);
 const MAX_PATCH_BYTES = 30 * 1024 * 1024;
+const PATCH_SOURCE_MS = 60_000;
+const PATCH_TOTAL_MS = 150_000;
 const MAX_PATCH_FILES = 2000;
 const PENDING_STARTUP_FAILURE_LIMIT = 2;
 const ACTIVE_STARTUP_FAILURE_LIMIT = 3;
@@ -667,7 +669,6 @@ function createHotUpdateManager({
               await response.body?.cancel();
               const rangeErr = new Error(`Hot update Range request failed (HTTP ${response.status})`);
               rangeErr.status = response.status;
-              rangeErr.retryable = true;
               throw rangeErr;
             }
           } else {
@@ -751,71 +752,45 @@ function createHotUpdateManager({
     }
   }
 
-  async function getBytes(rawUrl, limit, timeoutMs, onProgress, {
-    mirrorUrls = [], manifestMirror, decode,
-    stallTimeoutMs: attemptStallTimeoutMs = stallTimeoutMs,
-    maxRangeResumes = 2,
-  } = {}) {
-    const candidateEntries = [];
-    const seenUrls = new Set();
-    const pushCandidate = (url, isMirror) => {
-      if (typeof url !== 'string' || !url || seenUrls.has(url)) return;
-      seenUrls.add(url);
-      candidateEntries.push({ url, isMirror });
-    };
-    if (Array.isArray(mirrorUrls)) {
-      for (const mirrorUrl of mirrorUrls) pushCandidate(mirrorUrl, true);
-    }
-    for (const [index, fallbackUrl] of buildCandidateUrls(rawUrl).entries()) {
-      pushCandidate(fallbackUrl, false);
-      if (index === 0 && manifestMirror) pushCandidate(manifestMirror, true);
-    }
-
-    const attempts = [];
-    for (const candidate of candidateEntries) {
-      attempts.push({ url: candidate.url, isMirror: candidate.isMirror, fetcher: fetchImpl, via: 'primary', delay: false });
-      if (directFetchImpl) {
-        attempts.push({ url: candidate.url, isMirror: candidate.isMirror, fetcher: directFetchImpl, via: 'direct', delay: false });
-      }
-    }
-    if (attempts.length === 1) {
-      attempts.push({ url: candidateEntries[0].url, isMirror: candidateEntries[0].isMirror, fetcher: fetchImpl, via: 'retry', delay: true });
-    }
-
+  async function getBytes(rawUrl, limit, { mirrorUrls, decode, onProgress, manifest = false }) {
+    const [primary, ...fallbacks] = buildCandidateUrls(rawUrl);
+    const urls = [...new Set([primary, ...mirrorUrls, ...fallbacks])];
+    const deadline = performance.now() + PATCH_TOTAL_MS;
+    const transports = [['primary', fetchImpl]];
+    if (directFetchImpl) transports.push(['direct', directFetchImpl]);
+    else if (urls.length === 1) transports.push(['retry', fetchImpl]);
     let lastError;
     let proxyRefusedSeen = false;
-    for (let i = 0; i < attempts.length; i++) {
-      const attempt = attempts[i];
-      if (i > 0) {
-        if (proxyRefusedSeen && attempt.via === 'primary' && directFetchImpl) {
-          continue;
-        }
-        onProgress?.(0);
-        if (attempt.delay) {
-          await waitAbortable(retryDelayMs, lifetime.signal);
+    for (const url of urls) {
+      // 补丁同源的代理、直连和续传共享预算；清单保留每次请求的短超时。
+      const sourceDeadline = Math.min(deadline, performance.now() + PATCH_SOURCE_MS);
+      const hasFallback = url !== urls.at(-1);
+      for (const [via, fetcher] of transports) {
+        if (proxyRefusedSeen && via === 'primary' && directFetchImpl) continue;
+        if (via === 'retry') await waitAbortable(retryDelayMs, lifetime.signal);
+        lifetime.signal.throwIfAborted();
+        const remaining = manifest ? 3500 : sourceDeadline - performance.now();
+        if (remaining <= 0) break;
+        if (lastError) onProgress?.(0);
+        try {
+          const bytes = await getBytesOnce(url, limit, remaining, onProgress, fetcher, {
+            stallTimeoutMs: manifest ? 0 : stallTimeoutMs,
+            maxRangeResumes: manifest ? 0 : 2,
+          });
+          return decode(bytes);
+        } catch (error) {
+          if (lifetime.signal.aborted || error.userAborted) throw error;
+          lastError = error;
+          const proxyFailed = isProxyOrRefusedError(error);
+          if (proxyFailed) proxyRefusedSeen = true;
+          logStartup('hot-update-fetch-retry', { url, via, message: error.message });
+          if (manifest && hasFallback) continue;
+          // 有独立镜像时不在坏源上重复下载；本地代理故障仍先走直连。
+          if (hasFallback && !proxyFailed && (mirrorUrls.length || error.status)) break;
+          if (!isRetryableNetworkError(error)) break;
         }
       }
-      try {
-        const bytes = await getBytesOnce(attempt.url, limit, timeoutMs, onProgress, attempt.fetcher, {
-          stallTimeoutMs: attemptStallTimeoutMs,
-          maxRangeResumes,
-        });
-        return decode ? decode(bytes) : bytes;
-      } catch (error) {
-        lastError = error;
-        const hasFallbackUrl = attempts.slice(i + 1).some((next) => next.url !== attempt.url);
-        const canMirrorHttpFallback = attempt.isMirror
-          && hasFallbackUrl
-          && Number.isInteger(error?.status)
-          && (error.status === 403 || error.status === 404 || error.status >= 400);
-        if (lifetime.signal.aborted || (!isRetryableNetworkError(error) && !canMirrorHttpFallback && !(decode && hasFallbackUrl))) {
-          throw error;
-        }
-        if (isProxyOrRefusedError(error)) {
-          proxyRefusedSeen = true;
-        }
-        logStartup('hot-update-fetch-retry', { url: attempt.url, via: attempt.via, message: error.message });
-      }
+      if (performance.now() >= deadline) break;
     }
     throw lastError;
   }
@@ -844,15 +819,16 @@ function createHotUpdateManager({
 
   async function downloadPatch(entry, kind, onProgress) {
     if (!validPatch(entry, kind)) throw new Error('Invalid hot update signature or metadata');
-    const bytes = await getBytes(entry.url, entry.size, 60_000, onProgress, {
-      mirrorUrls: entry.mirrorUrls,
-      stallTimeoutMs,
-      maxRangeResumes: 2,
+    return getBytes(entry.url, entry.size, {
+      mirrorUrls: entry.mirrorUrls ?? [],
+      onProgress,
+      decode(bytes) {
+        if (bytes.length !== entry.size || crypto.createHash('sha256').update(bytes).digest('hex') !== entry.sha256.toLowerCase()) {
+          throw new Error('Hot update size or SHA-256 mismatch');
+        }
+        return bytes;
+      },
     });
-    if (bytes.length !== entry.size || crypto.createHash('sha256').update(bytes).digest('hex') !== entry.sha256.toLowerCase()) {
-      throw new Error('Hot update size or SHA-256 mismatch');
-    }
-    return bytes;
   }
 
   function run(status, operation) {
@@ -884,8 +860,9 @@ function createHotUpdateManager({
       if (mirror && manual) mirror.searchParams.set('_t', url.searchParams.get('_t'));
       let manifest;
       try {
-        manifest = await getBytes(url, 1024 * 1024, 3500, undefined, {
-          manifestMirror: mirror?.href,
+        manifest = await getBytes(url, 1024 * 1024, {
+          manifest: true,
+          mirrorUrls: mirror ? [mirror.href] : [],
           decode(bytes) {
             const value = JSON.parse(bytes.toString('utf8'));
             const expectedPlatform = url.searchParams.get('platform');
@@ -894,8 +871,6 @@ function createHotUpdateManager({
             }
             return value;
           },
-          stallTimeoutMs: 0,
-          maxRangeResumes: 0,
         });
       } catch (manifestError) {
         // 热更清单不可达时仍独立检查 Mirror酱，不阻断正式包高速更新（与安卓端对齐）
@@ -985,7 +960,8 @@ function createHotUpdateManager({
             const roots = [state.activeUi, state.previousUi].map(slot => validSlot(slot, slotsDir, product.id, nativeVersion, builtinBuildId, builtinMinUiVersion));
             restoreDelta(zip, slotDir, [...roots, builtinDistDir].filter(Boolean), product.id);
             restored = true;
-          } catch {
+          } catch (error) {
+            if (lifetime.signal.aborted || error.userAborted) throw error;
             fs.rmSync(slotDir, { recursive: true, force: true });
             progressFor(entry.size)(0);
           }

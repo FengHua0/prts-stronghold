@@ -4,6 +4,7 @@ import java.io.*;
 import java.net.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.zip.*;
 import java.util.regex.Pattern;
 import java.util.regex.Matcher;
@@ -93,27 +94,33 @@ final class HotUpdateFiles {
         return candidates;
     }
 
-    static byte[] download(String raw, int limit, Progress progress) throws IOException {
-        List<String> candidates = buildCandidateUrls(raw);
-        long totalDeadline = System.nanoTime() + 90_000_000_000L;
-        IOException lastError = null;
-        for (int i = 0; i < candidates.size(); i++) {
-            String candidate = candidates.get(i);
-            if (System.nanoTime() >= totalDeadline) break;
-            try {
-                if (lastError != null && progress != null) progress.bytes(0);
-                return downloadCandidate(candidate, limit, progress, totalDeadline, false, url -> (HttpURLConnection) url.openConnection());
-            } catch (NonRetryableException e) {
-                if (i + 1 < candidates.size() && e.getMessage() != null && e.getMessage().startsWith("更新请求失败 (HTTP ")) {
-                    lastError = e;
-                    continue;
-                }
-                throw e;
-            } catch (IOException e) {
-                lastError = e;
-            }
+    static byte[] download(String raw, int limit, Progress progress, long deadline) throws IOException {
+        return download(raw, limit, progress, deadline, url -> (HttpURLConnection) url.openConnection());
+    }
+
+    // 阻塞的 read 和 disconnect 可能争用同一把锁。取消后由读取线程在 finally 中自行断开。
+    static byte[] download(String raw, int limit, Progress progress, long deadline, ConnectionFactory connections) throws IOException {
+        checkInterrupted();
+        FutureTask<byte[]> request = new FutureTask<>(() -> downloadCandidate(raw, limit, progress, deadline, false, connections));
+        new Thread(request, "hot-update-http").start();
+        try {
+            return request.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("下载已中断");
+        } catch (TimeoutException timeout) {
+            throw new SocketTimeoutException("下载超时，请重试");
+        } catch (ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof IOException) throw (IOException) cause;
+            throw new IllegalStateException(cause);
+        } finally {
+            request.cancel(true);
         }
-        throw lastError != null ? lastError : new IOException("下载超时，请重试");
+    }
+
+    static void checkInterrupted() throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("下载已中断");
     }
 
     static byte[] downloadManifest(String raw, int limit) throws IOException {
@@ -127,20 +134,22 @@ final class HotUpdateFiles {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int redirects = 0, resumes = 0;
         long expectedTotal = -1;
-        boolean retriedFromZero = false;
         while (true) {
+            checkInterrupted();
             long remainingMs = (deadline - System.nanoTime()) / 1_000_000L;
             if (remainingMs <= 0) throw new IOException("下载超时，请重试");
             if (!allowed(url.toString())) throw new NonRetryableException("更新地址不受信任");
             HttpURLConnection c = connections.open(url);
             int offset = out.size();
             try {
+                checkInterrupted();
                 c.setInstanceFollowRedirects(false);
                 c.setConnectTimeout((int)Math.min(8000L, remainingMs));
                 c.setReadTimeout((int)Math.min(15000L, remainingMs));
                 c.setRequestProperty("Accept-Encoding", manifest ? "gzip" : "identity");
                 if (!manifest && offset > 0) c.setRequestProperty("Range", "bytes=" + offset + "-");
                 int status = c.getResponseCode();
+                checkInterrupted();
                 if (status >= 300 && status < 400) {
                     String location = c.getHeaderField("Location");
                     if (location == null) throw new NonRetryableException("重定向缺少地址");
@@ -170,11 +179,7 @@ final class HotUpdateFiles {
                     if (progress != null) progress.bytes(0);
                     continue;
                 } else {
-                    String message = "更新请求失败 (HTTP " + status + ")";
-                    if (status >= 400 && status < 500 && status != 408 && status != 429) {
-                        throw new NonRetryableException(message);
-                    }
-                    throw new IOException(message);
+                    throw new NonRetryableException("更新请求失败 (HTTP " + status + ")");
                 }
                 if (!manifest && length > limit - offset) throw new NonRetryableException("下载超过大小限制");
                 String encoding = Objects.toString(c.getContentEncoding(), "").toLowerCase(Locale.ROOT);
@@ -182,10 +187,13 @@ final class HotUpdateFiles {
                 try (InputStream rawStream = c.getInputStream();
                      InputStream in = manifest && encoding.contains("gzip") ? new GZIPInputStream(rawStream) : rawStream) {
                     byte[] buffer = new byte[16384];
-                    int n;
-                    while ((n = in.read(buffer)) != -1) {
+                    while (true) {
+                        checkInterrupted();
+                        int n = in.read(buffer);
+                        checkInterrupted();
+                        if (System.nanoTime() >= deadline) throw new IOException("下载超时，请重试");
+                        if (n == -1) break;
                         if ((long) out.size() + n > limit) throw new NonRetryableException("下载超过大小限制");
-                        if (System.nanoTime() > deadline) throw new IOException("下载超时，请重试");
                         out.write(buffer, 0, n);
                         if (progress != null) progress.bytes(out.size());
                     }
@@ -196,14 +204,10 @@ final class HotUpdateFiles {
                 }
             } catch (NonRetryableException error) {
                 throw error;
-            } catch (IOException interrupted) {
-                if (manifest || System.nanoTime() >= deadline || Thread.currentThread().isInterrupted()) throw interrupted;
-                if (out.size() > 0) {
-                    if (++resumes > 2) throw interrupted;
-                } else {
-                    if (retriedFromZero || resumes > 0) throw interrupted;
-                    retriedFromZero = true;
-                }
+            } catch (IOException error) {
+                // 尚未收到字节时交给外层切源；只在本源内续传已收到的片段。
+                if (manifest || out.size() == 0 || ++resumes > 2 || System.nanoTime() >= deadline
+                    || Thread.currentThread().isInterrupted()) throw error;
             } finally { c.disconnect(); }
         }
     }

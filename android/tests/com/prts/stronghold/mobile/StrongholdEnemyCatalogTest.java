@@ -100,7 +100,7 @@ public final class StrongholdEnemyCatalogTest {
 
     private static HotUpdateManager startManager(File root, ArrayDeque<Runnable> worker) {
         HotUpdateManager manager = new HotUpdateManager(root, "stronghold", "3.3.0", "", HotUpdateManager.PUBLIC_KEY_PEM,
-                (url, limit, progress) -> { throw new AssertionError(url); }, () -> {},
+                (url, limit, progress, deadline) -> { throw new AssertionError(url); }, () -> {},
                 name -> Files.newInputStream("product.json".equals(name) ? Paths.get("products/stronghold/product.json") : asset(name)),
                 (url, limit) -> { throw new AssertionError(url); }, null);
         manager.bindCatalogReload(worker::add);

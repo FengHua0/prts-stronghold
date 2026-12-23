@@ -22,11 +22,13 @@ final class HotUpdateManager {
     static final String KEY_ID = "prts-hot-2026-v2";
     static final String PUBLIC_KEY_PEM = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAitlQijKZkVH6SkXF7dcoIluxBMcbRNVvsr+9bnH5px0=\n-----END PUBLIC KEY-----";
     private static final String MANIFEST = "https://api.prts325.top/v1/manifest.json";
+    private static final long PATCH_SOURCE_NS = TimeUnit.SECONDS.toNanos(60);
+    private static final long PATCH_TOTAL_NS = TimeUnit.SECONDS.toNanos(150);
     static final int PENDING_STARTUP_FAILURE_LIMIT = 2;
     static final int ACTIVE_STARTUP_FAILURE_LIMIT = 3;
     private static final Pattern VERSION = Pattern.compile("(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-p(0|[1-9][0-9]*))?");
     private static HotUpdateManager instance;
-    interface Fetch { byte[] get(String url, int limit, HotUpdateFiles.Progress progress) throws IOException; }
+    interface Fetch { byte[] get(String url, int limit, HotUpdateFiles.Progress progress, long deadline) throws IOException; }
     interface ManifestFetch { byte[] get(String url, int limit) throws IOException; }
     interface Assets { InputStream open(String name) throws IOException; }
     private final File slots, dataDir, stateFile;
@@ -173,7 +175,8 @@ final class HotUpdateManager {
     }
 
     HotUpdateManager(File files, String product, String nativeVersion, String manifest, String pem, Fetch fetch, Runnable reload) {
-        this(files, product, nativeVersion, manifest, pem, fetch, reload, null, (url, limit) -> fetch.get(url, limit, null), null);
+        this(files, product, nativeVersion, manifest, pem, fetch, reload, null,
+            (url, limit) -> fetch.get(url, limit, null, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(3500)), null);
     }
 
     HotUpdateManager(File files, String product, String nativeVersion, String manifest, String pem, Fetch fetch, Runnable reload,
@@ -614,43 +617,37 @@ final class HotUpdateManager {
                 && Ed25519Verify.verify(payload.getBytes(StandardCharsets.UTF_8), signature, publicKey);
         } catch (Exception invalid) { return false; }
     }
-    private static boolean shouldFallbackCandidate(IOException error) {
-        if (Thread.currentThread().isInterrupted()) return false;
-        String message = error.getMessage();
-        return message == null || (!message.contains("下载超过大小限制") && !message.contains("下载已中断"));
-    }
     private byte[] payload(JSONObject entry, HotUpdateFiles.Progress onProgress) throws Exception {
         int size = entry.getInt("size");
-        Set<String> seen = new LinkedHashSet<>();
+        String expected = entry.getString("sha256");
+        List<String> hosts = HotUpdateFiles.buildCandidateUrls(entry.getString("url"));
+        Set<String> candidates = new LinkedHashSet<>();
+        candidates.add(hosts.get(0));
         JSONArray mirrors = entry.optJSONArray("mirrorUrls");
         if (mirrors != null) {
-            for (int i = 0; i < mirrors.length(); i++) {
-                Object item = mirrors.opt(i);
-                if (item instanceof String) {
-                    String candidate = (String) item;
-                    if (!candidate.isEmpty() && HotUpdateFiles.allowed(candidate)) seen.add(candidate);
-                }
-            }
+            for (int i = 0; i < mirrors.length(); i++) candidates.add(mirrors.getString(i));
         }
-        seen.add(entry.getString("url"));
-        List<String> candidates = new ArrayList<>(seen);
-        byte[] bytes = null;
+        candidates.addAll(hosts);
+        long deadline = System.nanoTime() + PATCH_TOTAL_NS;
         IOException lastError = null;
-        for (int i = 0; i < candidates.size(); i++) {
-            if (i > 0 && onProgress != null) onProgress.bytes(0);
+        for (String url : candidates) {
+            HotUpdateFiles.checkInterrupted();
+            long now = System.nanoTime();
+            if (now >= deadline) throw new IOException("下载超时，请重试");
+            if (lastError != null && onProgress != null) onProgress.bytes(0);
             try {
-                bytes = fetch.get(candidates.get(i), size, onProgress);
-                break;
+                byte[] bytes = fetch.get(url, size, onProgress, Math.min(deadline, now + PATCH_SOURCE_NS));
+                HotUpdateFiles.checkInterrupted();
+                byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
+                String hex = String.format(Locale.ROOT, "%064x", new BigInteger(1, digest));
+                if (bytes.length != size || !hex.equalsIgnoreCase(expected)) throw new IOException("补丁大小或 SHA-256 不匹配");
+                return bytes;
             } catch (IOException e) {
+                if (Thread.currentThread().isInterrupted()) throw e;
                 lastError = e;
-                if (i + 1 >= candidates.size() || !shouldFallbackCandidate(e)) throw e;
             }
         }
-        if (bytes == null) throw lastError != null ? lastError : new IOException("下载失败");
-        byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
-        String hex = String.format(Locale.ROOT, "%064x", new BigInteger(1, digest));
-        if (bytes.length != size || !hex.equalsIgnoreCase(entry.getString("sha256"))) throw new IOException("补丁大小或 SHA-256 不匹配");
-        return bytes;
+        throw lastError;
     }
     private interface Operation { void run(int ticket) throws Exception; }
     private synchronized void start(String state, Operation operation) {
@@ -766,9 +763,11 @@ final class HotUpdateManager {
                         restoreDelta(dir);
                         restored = true;
                     } catch (Exception unusable) {
+                        if (Thread.currentThread().isInterrupted()) throw unusable;
                         HotUpdateFiles.removeSlot(dir);
                         if (dir.exists()) throw new IOException("增量补丁清理失败");
                         progress = 0;
+                        changed();
                     }
                 }
                 if (!restored) extractSafeZip(downloadUi(entry), dir);

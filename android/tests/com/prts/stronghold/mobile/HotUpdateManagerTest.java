@@ -3,11 +3,15 @@ package com.prts.stronghold.mobile;
 import java.io.*;
 import java.net.SocketTimeoutException;
 import java.net.HttpURLConnection;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URL;
 import java.security.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.*;
 import org.json.JSONArray;
@@ -62,7 +66,7 @@ public final class HotUpdateManagerTest {
         }
         HotUpdateManager start(String nativeVersion) {
             return new HotUpdateManager(root, "fixture", nativeVersion, "https://api.arknightsprts.ggff.net/v1/manifest.json", PEM,
-                (url, limit, progress) -> {
+                (url, limit, progress, deadline) -> {
                     if (url.endsWith("?product=fixture&platform=android&native=" + nativeVersion)) return utf(manifest.toString());
                     if (url.equals("https://github.com/data")) return utf("{\"announcement\":\"notice\"}");
                     if (url.equals("https://github.com/ui")) { progress.bytes(ui.length); return ui; }
@@ -90,7 +94,7 @@ public final class HotUpdateManagerTest {
     private static void bridgeCheckModes(File root) throws Exception {
         List<String> urls = new ArrayList<>();
         HotUpdateManager manager = new HotUpdateManager(root, "fixture", "3.2.5", "https://api.prts325.top/v1/manifest.json", PEM,
-            (url, limit, progress) -> { throw new AssertionError(url); }, () -> {}, null, (url, limit) -> {
+            (url, limit, progress, deadline) -> { throw new AssertionError(url); }, () -> {}, null, (url, limit) -> {
                 urls.add(url);
                 if (url.contains("/v1/manifest.json")) throw new IOException("offline");
                 return utf("{\"schemaVersion\":1,\"product\":\"fixture\",\"platform\":\"android\"}");
@@ -285,75 +289,154 @@ public final class HotUpdateManagerTest {
                 "interrupted backoff preserves interrupt flag");
         }
     }
+    private static final String API = "https://api.prts325.top/releases/test/";
+    private static final String OSS = "https://prts-stronghold-hot.oss-cn-hangzhou.aliyuncs.com/releases/test/";
+    private static final String LEGACY = "https://api.arknightsprts.ggff.net/releases/test/";
+
+    private static JSONObject mirrored(KeyPair pair, String product, String kind, byte[] bytes) throws Exception {
+        return signed(pair, bytes, kind, "2.4.0-p6", product).put("url", API + kind)
+            .put("mirrorUrls", new JSONArray(Arrays.asList(API + kind, OSS + kind, OSS + kind)));
+    }
+
+    private static void patchSources(File root, KeyPair pair, String pem, String product) throws Exception {
+        Map<String,byte[]> files = new LinkedHashMap<>();
+        files.put("index.html", utf("verified"));
+        files.put("product.json", utf(new JSONObject().put("id", product).toString()));
+        byte[] zip = archive(files);
+        JSONObject manifest = new JSONObject().put("schemaVersion", 1).put("product", product).put("platform", "android")
+            .put("ui", mirrored(pair, product, "ui", zip));
+        for (String fault : Arrays.asList("ok", "403", "404", "500", "reset", "connect", "read", "short", "large", "hash", "range", "legacy")) {
+            List<String> calls = new ArrayList<>();
+            List<Reply> replies = new ArrayList<>();
+            List<Integer> progressAtOpen = new ArrayList<>();
+            List<Long> budgets = new ArrayList<>();
+            HotUpdateManager[] owner = new HotUpdateManager[1];
+            HotUpdateManager.Fetch fetch = (raw, limit, progress, deadline) -> {
+                budgets.add(deadline - System.nanoTime());
+                return HotUpdateFiles.download(raw, limit, progress, deadline, url -> {
+                    String target = url.toString();
+                    calls.add(target);
+                    progressAtOpen.add(owner[0].snapshot(false).optInt("downloadProgress"));
+                    if ("legacy".equals(fault) && !target.equals(LEGACY + "ui")) return new Reply(url, 403, null, 0, null, null);
+                    Reply reply = new Reply(url, 200, zip, zip.length, null, null);
+                    if (target.equals(API + "ui")) {
+                        switch (fault) {
+                            case "403": case "404": case "500": return new Reply(url, Integer.parseInt(fault), null, 0, null, null);
+                            case "reset": throw new java.net.SocketException("Connection reset");
+                            case "connect": throw new SocketTimeoutException("connect timed out");
+                            case "read": return new Reply(url, 200, zip, zip.length, null, null) {
+                                @Override public InputStream getInputStream() throws IOException { throw new SocketTimeoutException("read timed out"); }
+                            };
+                            case "short": return new Reply(url, 200, new byte[8], 8, null, null);
+                            case "large": return new Reply(url, 200, null, zip.length + 1, null, null);
+                            case "hash": return new Reply(url, 200, new byte[zip.length], zip.length, null, null);
+                            case "range":
+                                int start = replies.size() * 32;
+                                reply = new Reply(url, start == 0 ? 200 : 206, new byte[32], zip.length - start,
+                                    "bytes " + start + "-" + (zip.length - 1) + "/" + zip.length, null);
+                                break;
+                        }
+                    }
+                    replies.add(reply);
+                    return reply;
+                });
+            };
+            owner[0] = new HotUpdateManager(new File(root, fault), product, "2.4.0", "https://api.prts325.top/v1/manifest.json",
+                pem, fetch, () -> {}, null, (url, limit) -> utf(manifest.toString()), null);
+            stage(owner[0]);
+            List<String> expected = new ArrayList<>(Collections.singletonList(API + "ui"));
+            if ("range".equals(fault)) {
+                expected.addAll(Arrays.asList(API + "ui", API + "ui"));
+                check("bytes=32-".equals(replies.get(1).getRequestProperty("Range"))
+                    && "bytes=64-".equals(replies.get(2).getRequestProperty("Range"))
+                    && replies.get(3).getRequestProperty("Range") == null, "no Range across hosts");
+                check(progressAtOpen.get(2) > 0 && progressAtOpen.get(3) == 0, "progress reset before OSS");
+            }
+            if (!"ok".equals(fault)) expected.add(OSS + "ui");
+            if ("legacy".equals(fault)) expected.add(LEGACY + "ui");
+            check(calls.equals(expected), product + " " + fault + " " + calls);
+            for (long budget : budgets) check(budget > 55_000_000_000L && budget <= 60_000_000_000L, "independent source budget");
+            check(owner[0].snapshot(false).getInt("downloadProgress") == 100, "correct payload fully staged");
+        }
+        byte[] data = utf("{\"announcement\":\"verified\"}");
+        manifest.put("data", mirrored(pair, product, "data", data));
+        manifest.getJSONObject("ui").put("delta", mirrored(pair, product, "ui-delta", utf("delta")));
+        for (boolean cancel : new boolean[] { false, true }) {
+            List<String> calls = new ArrayList<>();
+            HotUpdateManager.Fetch fetch = (raw, limit, progress, deadline) -> {
+                calls.add(raw);
+                if (raw.equals(API + "data")) return new byte[data.length];
+                if (raw.equals(OSS + "data")) return data;
+                if (raw.equals(API + "ui-delta") && cancel) Thread.currentThread().interrupt();
+                if (raw.equals(OSS + "ui")) return zip;
+                throw new IOException("HTTP 404");
+            };
+            HotUpdateManager m = new HotUpdateManager(new File(root, "delta-" + cancel), product, "2.4.0",
+                "https://api.prts325.top/v1/manifest.json", pem, fetch, () -> {}, null, (url, limit) -> utf(manifest.toString()), null);
+            m.checkForUpdates();
+            check("verified".equals(settled(m).optString("announcement")), "bad data primary replaced by OSS");
+            m.downloadAndStageUi();
+            JSONObject state = settled(m);
+            List<String> expected = new ArrayList<>(Arrays.asList(API + "data", OSS + "data", API + "ui-delta"));
+            if (!cancel) expected.addAll(Arrays.asList(OSS + "ui-delta", LEGACY + "ui-delta", API + "ui", OSS + "ui"));
+            check(calls.equals(expected), product + " delta sequence " + calls);
+            check((cancel ? "error" : "ready-to-restart").equals(state.getString("status"))
+                && state.isNull("stagedUiVersion") == cancel, "interrupt stops both OSS and full fallback");
+        }
+    }
+
+    private static void blockedDownload(File root) throws Exception {
+        JSONObject ui = new JSONObject(PATCH1).put("url", API + "ui").put("mirrorUrls", new JSONArray().put(OSS + "ui"));
+        JSONObject manifest = new JSONObject().put("schemaVersion", 1).put("product", "fixture").put("platform", "android").put("ui", ui);
+        for (boolean cancel : new boolean[] {true, false}) {
+            try (ServerSocket server = new ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+                server.setSoTimeout(5000);
+                List<String> calls = new ArrayList<>();
+                CountDownLatch reading = new CountDownLatch(1);
+                AtomicInteger ticks = new AtomicInteger();
+                Thread[] waiter = new Thread[1];
+                HotUpdateManager.Fetch fetch = (raw, limit, progress, deadline) -> {
+                    calls.add(raw);
+                    if (raw.equals(OSS + "ui")) return UI;
+                    waiter[0] = Thread.currentThread();
+                    return HotUpdateFiles.download(raw, limit, count -> {
+                        ticks.incrementAndGet();
+                        progress.bytes(count);
+                        if (count > 0) reading.countDown();
+                    }, cancel ? deadline : System.nanoTime() + TimeUnit.SECONDS.toNanos(1), url ->
+                        (HttpURLConnection) new URL("http://127.0.0.1:" + server.getLocalPort() + "/ui").openConnection(java.net.Proxy.NO_PROXY));
+                };
+                HotUpdateManager m = new HotUpdateManager(new File(root, "blocking-" + cancel), "fixture", "2.4.0",
+                    "https://api.prts325.top/v1/manifest.json", PEM, fetch, () -> {}, null, (url, limit) -> utf(manifest.toString()), null);
+                m.checkForUpdates();
+                check("available".equals(settled(m).getString("status")), "blocking fixture ready");
+                m.downloadAndStageUi();
+                try (Socket peer = server.accept()) {
+                    peer.setSoTimeout(3000);
+                    BufferedReader request = new BufferedReader(new InputStreamReader(peer.getInputStream(), StandardCharsets.US_ASCII));
+                    while (!request.readLine().isEmpty()) { /* consume headers */ }
+                    peer.getOutputStream().write(utf("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " + UI.length + "\r\n\r\nx"));
+                    check(reading.await(2, TimeUnit.SECONDS), "partial loopback response read");
+                    long start = System.nanoTime();
+                    if (cancel) waiter[0].interrupt();
+                    JSONObject result = settled(m);
+                    check(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(3), "stop before socket timeout");
+                    check((cancel ? "error" : "ready-to-restart").equals(result.getString("status")), "cancel or timed fallback");
+                    check(calls.equals(cancel ? Collections.singletonList(API + "ui") : Arrays.asList(API + "ui", OSS + "ui")),
+                        "cancel must not request OSS; timeout must switch immediately");
+                    // 取消已对调用者生效，再放出迟到字节，旧源不得回灌进度。
+                    if (cancel) peer.getOutputStream().write(utf("late"));
+                    check(request.read() == -1 && ticks.get() == 1, "old stream closed without publishing late bytes");
+                }
+            }
+        }
+    }
+
     private static void mirrorUrlsFallbackAndValidation(File root) throws Exception {
-        String ossMirror = "https://prts-stronghold-hot.oss-cn-hangzhou.aliyuncs.com/releases/p1/ui.zip";
-
-        // 1. HotUpdateManager 优先从 mirrorUrls 下载并通过 SHA-256 校验
-        List<String> mirrorHitUrls = new ArrayList<>();
-        JSONObject mirrorManifest = new JSONObject()
-            .put("schemaVersion", 1).put("product", "fixture").put("platform", "android")
-            .put("ui", new JSONObject(PATCH1).put("mirrorUrls", new JSONArray(Collections.singletonList(ossMirror))));
-        HotUpdateManager mirrorFirst = new HotUpdateManager(new File(root, "mirror-ok"), "fixture", "2.4.0",
-            "https://api.prts325.top/v1/manifest.json", PEM,
-            (url, limit, progress) -> {
-                if (url.contains("/v1/manifest.json")) return utf(mirrorManifest.toString());
-                mirrorHitUrls.add(url);
-                if (ossMirror.equals(url)) {
-                    if (progress != null) progress.bytes(UI.length);
-                    return UI;
-                }
-                throw new AssertionError("Should not fall back when mirror succeeds: " + url);
-            }, () -> {});
-        stage(mirrorFirst);
-        check(mirrorHitUrls.equals(Collections.singletonList(ossMirror)), "mirrorUrls used before primary url");
-
-        // 2. mirrorUrls 返回 HTTP 403（一键熔断）自动平滑回退主 url 成功
-        List<String> fuseUrls = new ArrayList<>();
-        HotUpdateManager fuseFallback = new HotUpdateManager(new File(root, "mirror-403"), "fixture", "2.4.0",
-            "https://api.prts325.top/v1/manifest.json", PEM,
-            (url, limit, progress) -> {
-                if (url.contains("/v1/manifest.json")) return utf(mirrorManifest.toString());
-                fuseUrls.add(url);
-                if (ossMirror.equals(url)) throw new HotUpdateFiles.NonRetryableException("更新请求失败 (HTTP 403)");
-                if ("https://github.com/ui".equals(url)) {
-                    if (progress != null) progress.bytes(UI.length);
-                    return UI;
-                }
-                throw new IOException("Unexpected URL: " + url);
-            }, () -> {});
-        stage(fuseFallback);
-        check(fuseUrls.equals(Arrays.asList(ossMirror, "https://github.com/ui")), "403 mirror fuse falls back to primary url");
-
-        // 3. mirrorUrls 超时失败时重置进度并回退主 url 成功
-        List<String> timeoutUrls = new ArrayList<>();
-        List<Integer> progressTicks = new ArrayList<>();
-        HotUpdateManager timeoutFallback = new HotUpdateManager(new File(root, "mirror-timeout"), "fixture", "2.4.0",
-            "https://api.prts325.top/v1/manifest.json", PEM,
-            (url, limit, progress) -> {
-                if (url.contains("/v1/manifest.json")) return utf(mirrorManifest.toString());
-                timeoutUrls.add(url);
-                if (ossMirror.equals(url)) {
-                    if (progress != null) {
-                        progress.bytes(64);
-                        progressTicks.add(64);
-                    }
-                    throw new SocketTimeoutException("read timed out");
-                }
-                if ("https://github.com/ui".equals(url)) {
-                    if (progress != null) {
-                        progress.bytes(0);
-                        progress.bytes(UI.length);
-                        progressTicks.add(UI.length);
-                    }
-                    return UI;
-                }
-                throw new IOException("Unexpected URL: " + url);
-            }, () -> {});
-        stage(timeoutFallback);
-        check(timeoutUrls.equals(Arrays.asList(ossMirror, "https://github.com/ui")), "timeout on mirror falls back to primary url");
-        check(progressTicks.equals(Arrays.asList(64, UI.length)), "fallback completes full UI payload");
-
-        // 4. 非法域名或非数组类型的 mirrorUrls 会被 valid() 拒绝
+        KeyPair pair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        String pem = "-----BEGIN PUBLIC KEY-----\n" + Base64.getEncoder().encodeToString(pair.getPublic().getEncoded()) + "\n-----END PUBLIC KEY-----";
+        for (String product : Arrays.asList("stronghold", "telemetry")) patchSources(new File(root, product), pair, pem, product);
+        String ossMirror = OSS + "ui";
         Object[] badMirrors = new Object[] {
             new JSONArray(Collections.singletonList("https://evil-bucket.oss-cn-hangzhou.aliyuncs.com/ui.zip")),
             ossMirror,
@@ -367,13 +450,13 @@ public final class HotUpdateManagerTest {
                 .put("ui", new JSONObject(PATCH1).put("mirrorUrls", badMirrors[idx]));
             HotUpdateManager invalidMgr = new HotUpdateManager(new File(root, "mirror-bad-" + idx), "fixture", "2.4.0",
                 "https://api.prts325.top/v1/manifest.json", PEM,
-                (url, limit, progress) -> utf(invalidManifest.toString()), () -> {});
+                (url, limit, progress, deadline) -> utf(invalidManifest.toString()), () -> {});
             invalidMgr.checkForUpdates();
             check(settled(invalidMgr).isNull("availableUi"), "invalid mirrorUrls rejected #" + idx);
         }
     }
 
-    private static final class Reply extends HttpURLConnection {
+    private static class Reply extends HttpURLConnection {
         final int status;
         final byte[] body;
         final int length;
@@ -385,7 +468,7 @@ public final class HotUpdateManagerTest {
         public long getContentLengthLong() { return length; }
         public String getHeaderField(String name) { return name.equalsIgnoreCase("Content-Range") ? range : null; }
         public String getContentEncoding() { return encoding; }
-        public InputStream getInputStream() { return new ByteArrayInputStream(body); }
+        public InputStream getInputStream() throws IOException { return new ByteArrayInputStream(body); }
         public void disconnect() {}
         public boolean usingProxy() { return false; }
         public void connect() {}
@@ -430,11 +513,14 @@ public final class HotUpdateManagerTest {
         }
     }
     private static JSONObject signed(KeyPair pair, byte[] bytes, String kind, String version) throws Exception {
+        return signed(pair, bytes, kind, version, "fixture");
+    }
+    private static JSONObject signed(KeyPair pair, byte[] bytes, String kind, String version, String product) throws Exception {
         String hash = String.format(Locale.ROOT, "%064x", new java.math.BigInteger(1, MessageDigest.getInstance("SHA-256").digest(bytes)));
         Signature signer = Signature.getInstance("Ed25519");
         signer.initSign(pair.getPrivate());
-        signer.update(utf(String.join("\n", "prts-hot-update-v1", kind, "fixture", version, "2.4.0", hash, String.valueOf(bytes.length))));
-        return new JSONObject().put("kind", kind).put("version", version).put("minNativeVersion", "2.4.0").put("product", "fixture")
+        signer.update(utf(String.join("\n", "prts-hot-update-v1", kind, product, version, "2.4.0", hash, String.valueOf(bytes.length))));
+        return new JSONObject().put("kind", kind).put("version", version).put("minNativeVersion", "2.4.0").put("product", product)
             .put("url", "https://github.com/" + kind).put("size", bytes.length).put("sha256", hash)
             .put("signature", Base64.getEncoder().encodeToString(signer.sign()));
     }
@@ -460,7 +546,7 @@ public final class HotUpdateManagerTest {
         f.manifest.put("ui", signed(pair, zip, "ui", "2.4.0-p1")).remove("data");
         HotUpdateManager manager = new HotUpdateManager(root, "fixture", "2.4.0",
             "https://api.prts325.top/v1/manifest.json", pem,
-            (url, limit, progress) -> url.endsWith("/ui") ? zip : utf(f.manifest.toString()), () -> {});
+            (url, limit, progress, deadline) -> url.endsWith("/ui") ? zip : utf(f.manifest.toString()), () -> {});
         stage(manager);
         HotUpdateManager boot = f.start("2.4.0");
         try (InputStream in = boot.openUiAsset("index.html", n -> { throw new AssertionError(n); })) {
@@ -544,7 +630,7 @@ public final class HotUpdateManagerTest {
                 if (url.startsWith("https://api.prts325.top") || (url.contains("/manifests/") && fault.equals("missing"))) throw new IOException("HTTP 403");
                 return utf(manifest.toString());
             };
-            HotUpdateManager.Fetch fetch = (url, limit, progress) -> {
+            HotUpdateManager.Fetch fetch = (url, limit, progress, deadline) -> {
                 stages.add(url); return url.endsWith("ui-delta") ? delta : full;
             };
             String api = "https://api.prts325.top/v1/manifest.json";
@@ -692,7 +778,7 @@ public final class HotUpdateManagerTest {
         // 8. 无签名配置（空公钥/缺失签名）和被篡改的 minNativeVersion 槽位必须严格拒绝
         try {
             new HotUpdateManager(new File(root, "bad-pem"), "fixture", "2.4.0",
-                "https://api.prts325.top/v1/manifest.json", "", (u, l, p) -> new byte[0], () -> {});
+                "https://api.prts325.top/v1/manifest.json", "", (u, l, p, deadline) -> new byte[0], () -> {});
             throw new AssertionError("empty PEM must be rejected");
         } catch (IllegalArgumentException expected) { checks++; }
 
@@ -725,7 +811,7 @@ public final class HotUpdateManagerTest {
             throw new IOException("fallback down");
         };
         HotUpdateManager wrongMgr = new HotUpdateManager(dir5, "fixture", "2.4.0",
-            "https://api.prts325.top/v1/manifest.json", PEM, (u, l, p) -> new byte[0], () -> {}, null, wrongThenFail, null);
+            "https://api.prts325.top/v1/manifest.json", PEM, (u, l, p, deadline) -> new byte[0], () -> {}, null, wrongThenFail, null);
         wrongMgr.checkForUpdates();
         JSONObject wrongState = settled(wrongMgr);
         check("error".equals(wrongState.getString("status")) && wrongState.isNull("availableUi"),
@@ -743,6 +829,7 @@ public final class HotUpdateManagerTest {
             bridgeCheckModes(new File(root, "bridge-checks"));
             explicitNullManifestFields(new File(root, "explicit-null"));
             mirrorUrlsFallbackAndValidation(new File(root, "mirrors"));
+            blockedDownload(new File(root, "blocking"));
             check(HotUpdateManager.compareVersions("2.4.0", "2.2.3") > 0 && HotUpdateManager.compareVersions("2.2.3", "2.2.0") > 0, "rollout ordering");
             check(HotUpdateManager.compareVersions("2.4.0-p10", "2.4.0-p2") > 0 && HotUpdateManager.compareVersions("2.4.0-p0", "2.4.0") > 0, "patch ordering");
             activeSelfProtection(new File(root, "active-self-protection"));

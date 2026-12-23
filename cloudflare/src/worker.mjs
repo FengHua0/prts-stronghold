@@ -158,7 +158,7 @@ async function getManifest(url, env) {
   };
   const cacheControl = url.searchParams.has('_t')
     ? 'private, no-store'
-    : 'public, max-age=300, s-maxage=300, stale-while-revalidate=600';
+    : 'public, max-age=60, s-maxage=120, stale-while-revalidate=60';
   return json(manifest, 200, { 'Cache-Control': cacheControl });
 }
 
