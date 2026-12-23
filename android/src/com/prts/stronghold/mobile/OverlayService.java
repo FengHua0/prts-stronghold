@@ -230,7 +230,10 @@ public class OverlayService extends Service {
                 lastDispatchAtMs = scheduler.nowMs();
             }
             // 不持节流锁取抓包锁；取快照期间发生离局或新一轮抢发时丢弃旧尾帧。
-            T snapshot = item.get();
+            deliver(ticket, item.get());
+        }
+
+        private void deliver(int ticket, T snapshot) {
             synchronized (lock) {
                 if (ticket != generation) return;
             }
@@ -238,10 +241,11 @@ public class OverlayService extends Service {
         }
 
         void submit(Supplier<T> item, boolean urgent) {
+            final int ticket;
             synchronized (lock) {
                 long now = scheduler.nowMs();
                 if (urgent || lastDispatchAtMs < 0L || now - lastDispatchAtMs >= windowMs) {
-                    generation++;
+                    ticket = ++generation;
                     lastDispatchAtMs = now;
                     pendingItem = null;
                     flushScheduled = false;
@@ -250,14 +254,14 @@ public class OverlayService extends Service {
                     if (!flushScheduled) {
                         flushScheduled = true;
                         long delay = Math.max(1L, windowMs - (now - lastDispatchAtMs));
-                        int ticket = generation;
+                        ticket = generation;
                         scheduler.postDelayed(() -> runTailFlush(ticket), delay);
                     }
                     return;
                 }
             }
             T immediate = item.get();
-            scheduler.postImmediate(() -> consumer.accept(immediate));
+            scheduler.postImmediate(() -> deliver(ticket, immediate));
         }
 
         void reset() {
@@ -1925,12 +1929,16 @@ public class OverlayService extends Service {
 
     static void notifyObservedRound(final int round) {
         mainHandler().post(() -> {
-            if (round >= 1 && round <= 15) {
-                if (active != null) active.stripManualStepped = false;
-                pendingRound = round;
-                if (active != null) active.refreshStripAndBallContent();
-            }
+            if (applyObservedRound(round) && active != null) active.refreshRoundChrome();
         });
+    }
+
+    static boolean applyObservedRound(int round) {
+        if (round < 1 || round > 15) return false;
+        if (active != null) active.stripManualStepped = false;
+        pendingRound = round;
+        // 协议回合先于完整快照到达。仅无局内快照时由 OCR 通知刷新顶栏和球。
+        return liveTelemetry == null || !liveTelemetry.inMatch();
     }
 
     /** 仅当展开面板与用户框选的回合归一化区域真正重叠时才暂停回合 OCR，避免右侧抽屉阻断左侧回合识别。 */
@@ -2062,7 +2070,7 @@ public class OverlayService extends Service {
         MainHolder.TELEMETRY_THROTTLE.submit(BattleCaptureState::buildTelemetrySnapshot, urgent || !frame.inMatch());
     }
 
-    private static void applyTelemetrySnapshotOnMain(final BattleCaptureState.TelemetrySnapshot incoming) {
+    static void applyTelemetrySnapshotOnMain(final BattleCaptureState.TelemetrySnapshot incoming) {
         BattleCaptureState.TelemetrySnapshot previous = liveTelemetry;
         if (incoming != null && previous != null && incoming.stateVersion < previous.stateVersion) return;
         frames.observe(incoming);
@@ -5546,11 +5554,15 @@ public class OverlayService extends Service {
         dispatchJsEvent("prts-hud-prefs-changed", getHudPrefsJson(this));
     }
 
-    private void refreshStripAndBallContent() {
+    private void refreshRoundChrome() {
         if (ball != null && !CovenantScanState.scanning()) {
             setBallScanning(false);
         }
         refreshRibbonContent();
+    }
+
+    private void refreshStripAndBallContent() {
+        refreshRoundChrome();
         refreshLeftCompanion();
         refreshShopOverlay();
     }

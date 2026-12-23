@@ -680,6 +680,119 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.resetMatch();
     }
 
+    // android.jar 没有可用的 Looper。先排队，再逐项放行到独立的单线程，保留 post 与执行之间的窗口。
+    private static final class HudQueue implements OverlayService.ThrottleScheduler, AutoCloseable {
+        final java.util.ArrayDeque<Runnable> ready = new java.util.ArrayDeque<>();
+        final java.util.ArrayDeque<Runnable> tails = new java.util.ArrayDeque<>();
+        final java.util.concurrent.ExecutorService main = java.util.concurrent.Executors.newSingleThreadExecutor();
+        @Override public long nowMs() { return 100L; }
+        @Override public void postImmediate(Runnable task) { ready.addLast(task); }
+        @Override public void postDelayed(Runnable task, long delayMs) { tails.addLast(task); }
+        void next() throws Exception { main.submit(ready.removeFirst()).get(5, java.util.concurrent.TimeUnit.SECONDS); }
+        @Override public void close() { main.shutdownNow(); }
+    }
+
+    private static void testQueuedHud() throws Exception {
+        java.lang.reflect.Field field = OverlayService.class.getDeclaredField("frames");
+        field.setAccessible(true);
+        OverlayFrameState frames = (OverlayFrameState) field.get(null);
+        OverlayService.MatchHudState hud = new OverlayService.MatchHudState();
+        List<BattleCaptureState.TelemetrySnapshot> delivered = new java.util.ArrayList<>();
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.setStatus(true, "running", "");
+        try (HudQueue queue = new HudQueue()) {
+            OverlayService.TelemetryThrottle<BattleCaptureState.TelemetrySnapshot> throttle =
+                    new OverlayService.TelemetryThrottle<>(OverlayService.TELEMETRY_THROTTLE_MS, queue, incoming -> {
+                        delivered.add(incoming);
+                        OverlayService.applyTelemetrySnapshotOnMain(incoming);
+                        hud.observe(incoming, frames.live(incoming), false, false, false);
+                    });
+            queue.postImmediate(() -> check(OverlayService.applyObservedRound(2)
+                    && OverlayService.resolveActiveMatchRound(null, OverlayService.getCurrentRound()) == 2,
+                    "without protocol, OCR updates the ribbon and ball"));
+            queue.next();
+            BattleCaptureState.accept(singleFrame(1, buildFrame300(705, new String[0], 3, 2, null, 0, 0)));
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
+            check(delivered.isEmpty(), "leading snapshot waits for the HUD queue");
+            queue.next();
+            BattleCaptureState.TelemetrySnapshot r2 = delivered.get(0);
+            check(frames.live(r2) && r2.currentRound == 2, "R02 is on screen");
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, false);
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
+            Runnable lateR2 = queue.ready.remove();
+            queue.postImmediate(() -> check(!OverlayService.applyObservedRound(3)
+                    && OverlayService.getCurrentRound() == 3, "round notice alone must not redraw R02 as NOT_READY"));
+            queue.postImmediate(lateR2);
+            BattleCaptureState.accept(singleFrame(1, buildPrep306(1, 3, new int[]{10}, new int[]{9101},
+                    new int[1][0], new int[]{65537}, new int[0], new int[0], 9101)));
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
+            check(OverlayService.decideLeft(frames.live(r2), 1f, true, false, false, false, false,
+                    "auto", r2.cumulativeLeak.seats) == OverlayService.LeftDecision.NOT_READY
+                    && frames.forDisplay(r2).currentRound == 0,
+                    "R03 observed before complete snapshot: consuming queued R02 would enter standby");
+            long fit = OverlayService.currentFitGeneration();
+            queue.next();
+            queue.next();
+            check(delivered.size() == 1 && OverlayService.currentFitGeneration() == fit
+                    && OverlayService.getCurrentRound() == 3, "queued old immediate must not clear the left HUD or cancel calibration");
+            queue.next();
+            BattleCaptureState.TelemetrySnapshot r3 = delivered.get(1);
+            check(r3.currentRound == 3 && OverlayService.shopTargetReady(true, true, frames, r3)
+                    && OverlayService.currentShopSlots() == 6
+                    && OverlayService.decideLeft(frames.live(r3), 1f, true, false, false, false, false,
+                    "auto", r3.cumulativeLeak.seats) == OverlayService.LeftDecision.SHOW, "R03 restores both HUD regions");
+            for (int[] size : new int[][]{{1080, 2400}, {2400, 1080}, {1080, 2400}, {2400, 1080}}) {
+                queue.postImmediate(() -> {
+                    boolean wide = AndroidOverlayGeometry.isWideHudCanvas(size[0], size[1], 3f);
+                    check(OverlayService.leftLiveReady(frames.live(r3), wide,
+                            hud.ballMode(wide, false, true, false), true, true) == (size[0] > size[1]),
+                            "rapid portrait collapse and landscape restoration");
+                });
+            }
+            while (!queue.ready.isEmpty()) queue.next();
+            hud.detailQuickHidden = true;
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
+            BattleCaptureState.accept(singleFrame(1, buildPrep306(1, 3, new int[]{10}, new int[]{9101},
+                    new int[1][0], new int[]{65537}, new int[0], new int[0])));
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
+            queue.next();
+            queue.next();
+            check(delivered.size() == 3 && !OverlayService.shopTargetReady(true, true, frames, delivered.get(2))
+                    && frames.live(delivered.get(2)) && hud.detailQuickHidden, "buyout removes only the shop");
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
+            BattleCaptureState.noteGameConnectionClosing();
+            BattleCaptureState.accept(singleFrame(1, buildConnection310(1, 1, 10)), false);
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
+            queue.next();
+            queue.next();
+            check(delivered.size() == 4 && delivered.get(3).presence == BattleCaptureState.OverlayPresence.SUSPECT
+                    && OverlayService.getCurrentRound() == 0 && OverlayService.currentShopSlots() == 0
+                    && !frames.live(r3) && hud.detailQuickHidden && !hud.standbyAutoMinimized,
+                    "half-close hides without reviving on a late packet or losing manual hide");
+            connection310(1, 1, 10);
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
+            queue.next();
+            check(frames.live(delivered.get(4)) && hud.detailQuickHidden, "live reconnect keeps manual hide");
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
+            connection310(1, 3, 10);
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
+            check(!frames.live(delivered.get(4)), "confirmed exit invalidates the HUD before dequeue");
+            queue.next();
+            queue.next();
+            queue.ready.add(queue.tails.remove());
+            queue.next();
+            check(delivered.size() == 6 && delivered.get(5).confirmedExit() && hud.standbyAutoMinimized
+                    && !hud.detailQuickHidden, "exit supersedes old immediate and tail, then minimizes");
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
+            throttle.reset();
+            queue.next();
+            check(delivered.size() == 6, "destroyed HUD does not receive a queued immediate");
+        } finally {
+            BattleCaptureState.setStatus(false, "idle", "");
+            BattleCaptureState.resetMatch();
+        }
+    }
+
     private static StrongholdWireDecoder.Event spawnPlan(StrongholdWireDecoder.SpawnPreview... rows) throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(bytes);
@@ -762,6 +875,7 @@ public final class VpnCodecAndWireTest {
         testFlyingWaveAlert();
         testCaptureRestart();
         testOverlayPresence();
+        testQueuedHud();
         // 1. PacketCodec IPv4 + TCP (含 MSS 选项) 与 UDP 往返校验
         int clientIp = (10 << 24) | (215 << 16) | (173 << 8) | 1;
         int serverIp = (47 << 24) | (100 << 16) | (1 << 8) | 2;

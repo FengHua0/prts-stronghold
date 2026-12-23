@@ -185,6 +185,36 @@ test('clean-workspace.ps1 supports DryRun and cleans only whitelisted temp artif
   assert.equal(secondRun.status, 0, `Second run on clean sandbox failed:\n${secondRun.stdout}\n${secondRun.stderr}`);
 });
 
+test('Android build fails before invoking tools when the original signing files are missing or empty', (t) => {
+  const sandbox = createSandbox(t, 'prts-signing-');
+  const script = path.join(REPO_ROOT, 'scripts', 'build-android.ps1');
+  const run = (product, expected) => {
+    const result = spawnSync('powershell.exe', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Product', product,
+      '-SdkRoot', path.join(sandbox, 'absent-sdk'),
+    ], { env: { ...process.env, LOCALAPPDATA: sandbox }, encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, expected);
+  };
+  for (const product of ['stronghold', 'telemetry']) {
+    const { signing } = require(`../products/${product}/product.json`).android;
+    const root = path.join(sandbox, signing.dir);
+    run(product, /keystore/);
+    assert.equal(fs.existsSync(root), false);
+    writeSandboxFile(root, signing.file, '');
+    run(product, /keystore/);
+    writeSandboxFile(root, signing.file, 'fixture');
+    run(product, /缺少签名凭据/);
+    assert.deepEqual(fs.readdirSync(root), [signing.file]);
+    writeSandboxFile(root, signing.passwordFile, '  ');
+    run(product, /签名凭据为空/);
+    writeSandboxFile(root, signing.passwordFile, 'fixture');
+    run(product, /absent-sdk/);
+    assert.equal(fs.readFileSync(path.join(root, signing.file), 'utf8'), 'fixture');
+  }
+});
+
 test('PowerShell AST parser validates modified and added ps1 scripts with zero syntax errors', () => {
   const scripts = [
     path.join(REPO_ROOT, 'scripts', 'build-android.ps1'),

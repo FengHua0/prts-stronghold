@@ -34,6 +34,7 @@ public final class OverlayVisibilityRulesTest {
         testOcclusionLimits();
         testShopStructure();
         testKnownShelfGrid();
+        testIllustratedPaidShelf();
         testClockCandidatesAndAsymmetricSelector();
         testFramePositiveAnchorsAndVetoes();
         testRepeatedScrimTransitions();
@@ -460,6 +461,88 @@ public final class OverlayVisibilityRulesTest {
             check(controller.observeVerdict(1, partial, 1300, rules).shopVisible
                     && !controller.observeVerdict(1, partial, 1400, rules).shopVisible, "single weak sample cannot blink the shop");
         }
+    }
+
+    private static void paintIllustratedButton(ByteBuffer image, int stride, int w, int h, float x, float sc) {
+        int top = h - Math.round(86 * sc), bottom = h - Math.round(24 * sc);
+        fillRect(image, stride, w, h, Math.round(x + 214 * sc), top, w, bottom, 52, 105, 180, false);
+        fillRect(image, stride, w, h, Math.round(x + 228 * sc), top, Math.round(x + 322 * sc), bottom,
+                38, 40, 44, false);
+        fillRect(image, stride, w, h, Math.round(x + 252 * sc), h - Math.round(68 * sc),
+                Math.round(x + 305 * sc), h - Math.round(46 * sc), 228, 230, 232, false);
+    }
+
+    private static void testIllustratedPaidShelf() throws Exception {
+        for (OverlayVisibilityRules rules : new OverlayVisibilityRules[]{OverlayVisibilityRules.defaults(),
+                OverlayVisibilityRules.loadFromFile(new File("public/" + OverlayVisibilityRules.ASSET_PATH))}) {
+            testCompetingShopAnchors(rules);
+            for (int w : new int[]{960, 1920}) {
+                int h = w * 9 / 16, stride = w * 4 + 32;
+                float base = w / 1920f;
+                ByteBuffer image = ByteBuffer.allocate(stride * h);
+                paintCheckerTextures(image, stride, w, h, 120, 120, 120, 32, false);
+                paintExitDoor(image, stride, w, h, 0, base, false);
+                for (int pct = 90; pct <= 100; pct++) {
+                    float sc = base * pct / 90f;
+                    float x = w - (459 + 5.5f * (pct - 90)) * base, pitch = (220 + 2.3f * (pct - 90)) * base;
+                    float y = h - (272 + 308 * (pct - 90) / 90f) * base;
+                    fillRect(image, stride, w, h, 0, Math.round(h - 320 * base), w, h, 70, 70, 70, false);
+                    paintShopShelf(image, stride, w, h, 0, base, pct, 0, 0, false);
+                    paintIllustratedButton(image, stride, w, h, x, sc);
+                    for (int i = 0; i < 4; i++) paintPairedCard(image, stride, w, h, x - pitch * i, y, sc);
+                    for (int slots : new int[]{0, 4, 5, 6}) {
+                        String sample = w + "/" + pct + "/" + slots;
+                        OverlayFrameVisibility.FrameVerdict v = OverlayFrameVisibility.evaluateRgbaFrame(image,
+                                image.limit(), w, h, stride, 4, 0, 0, 0, 0, false, false, pct, slots, rules);
+                        check(v.shopAllowed == (slots != 0) && !v.globalVeto && !v.leftAllowed
+                                && v.shopAnchor == null && !v.shopAlignedPrices, "visibility only " + sample + ": " + v.shopReason);
+                        check(OverlayFrameVisibility.occlusion(image, w, h, stride, 0, 0, 0, 0, false, false, pct, slots, rules)
+                                == (slots == 0 ? OverlayOcclusion.SHOP : OverlayOcclusion.CLEAR), "paid mask " + sample);
+                        if (slots == 5 && pct == 100) {
+                            AndroidOverlayGeometry.ShopPosition position = new AndroidOverlayGeometry.ShopPosition();
+                            AndroidOverlayGeometry.HorizontalInsets old = new AndroidOverlayGeometry.HorizontalInsets(0, 0, 90, 0);
+                            for (int i = 0; i < 3; i++) position.observe(w, h, old, i * 240);
+                            for (int i = 3; i < 10; i++) position.observe(w, h, v.shopAnchor, i * 240, v.shopAlignedPrices);
+                            check(position.fit() == old, "visibility-only samples cannot reseat a calibrated shop");
+                        }
+                    }
+                    // 第四格有双角无卡边，第五格有卡边无双角；不得跨格凑四票。
+                    fillRect(image, stride, w, h, Math.round(x - 3 * pitch - 4 * sc), Math.round(y + 75 * sc),
+                            Math.round(x - 3 * pitch + 10 * sc), h, 120, 120, 120, false);
+                    fillRect(image, stride, w, h, Math.round(x - 4 * pitch), Math.round(y + 75 * sc),
+                            Math.round(x - 4 * pitch + 40 * sc), h, 120, 120, 120, false);
+                    check(OverlayFrameVisibility.occlusion(image, w, h, stride, 0, 0, 0, 0, false, false, pct, 5, rules)
+                            == OverlayOcclusion.SHOP, "mismatched edges " + w + "/" + pct);
+                }
+                paintPairedCard(image, stride, w, h, w - 1243 * base, h - 308 * base, base * 100 / 90);
+                fillRect(image, stride, w, h, 0, 0, w, Math.round(h - 320 * base), 20, 22, 26, false);
+                OverlayFrameVisibility.FrameVerdict veto = OverlayFrameVisibility.evaluateRgbaFrame(image,
+                        image.limit(), w, h, stride, 4, 0, 0, 0, 0, false, false, 100, 5, rules);
+                check(veto.globalVeto && !veto.shopAllowed && !veto.leftAllowed, "illustration cannot bypass a dark scrim");
+            }
+        }
+    }
+
+    private static void testCompetingShopAnchors(OverlayVisibilityRules rules) {
+        // 两套控制区相隔一格。先搜索到的插画排有四张卡，常规排还会匹配右侧一格。
+        int w = 2400, h = 1080, stride = w * 4, inset = 243;
+        float x = w - inset - 514, sc = 100 / 90f;
+        ByteBuffer image = ByteBuffer.allocate(stride * h);
+        paintCheckerTextures(image, stride, w, h, 120, 120, 120, 32, false);
+        paintExitDoor(image, stride, w, h, 0, 1, false);
+        fillRect(image, stride, w, h, 0, h - 320, w, h, 70, 70, 70, false);
+        paintShopShelf(image, stride, w, h, inset, 1, 100, 0, 0, false);
+        paintIllustratedButton(image, stride, w, h, x, sc);
+        for (int i = 0; i < 4; i++) paintPairedCard(image, stride, w, h, x - inset * i, h - 306, sc);
+        OverlayFrameVisibility.FrameVerdict only = OverlayFrameVisibility.evaluateRgbaFrame(image,
+                image.limit(), w, h, stride, 4, 0, inset, 0, 0, false, false, 100, 5, rules);
+        check(only.shopAllowed && only.matchedShopSlots == 4 && only.shopAnchor == null, "illustrated row qualifies alone");
+        paintShopShelf(image, stride, w, h, 0, 1, 100, 0, 0, false);
+        OverlayFrameVisibility.FrameVerdict both = OverlayFrameVisibility.evaluateRgbaFrame(image,
+                image.limit(), w, h, stride, 4, 0, inset, 0, 0, false, false, 100, 5, rules);
+        check(both.shopAllowed && both.shopAlignedPrices && both.matchedShopSlots == 5
+                && both.shopAnchor != null && both.shopAnchor.rightInset == 0 && both.shopAnchor.uiScale == 100,
+                "illustrated row must not displace an existing five-slot anchor");
     }
 
     private static void testFullScalePairs(OverlayVisibilityRules rules) {

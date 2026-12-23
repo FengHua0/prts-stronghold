@@ -20,6 +20,30 @@ $buildRoot = "work\android\build-$Product-" + (Get-Date -Format 'yyyyMMdd-HHmmss
 if (-not $WebRoot) { $WebRoot = "work\android\web-$Product" }
 $releaseRoot = Join-Path $projectRoot 'release'
 
+$productConfig = Get-Content -LiteralPath (Join-Path $projectRoot "products\$Product\product.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+$androidConfig = $productConfig.android
+$signing = $androidConfig.signing
+$signingRoot = Join-Path $env:LOCALAPPDATA $signing.dir
+$keyStore = Join-Path $signingRoot $signing.file
+$alias = [string]$signing.alias
+$credentialFile = if ($signing.mode -eq 'pkcs12') { $signing.clixml } else { $signing.passwordFile }
+$credentialPath = Join-Path $signingRoot $credentialFile
+if (!(Test-Path -LiteralPath $keyStore -PathType Leaf) -or !(Get-Item -LiteralPath $keyStore).Length) {
+    throw "$Product 缺少有效的签名 keystore，请恢复原签名资料；不会自动生成新证书。"
+}
+if (!(Test-Path -LiteralPath $credentialPath -PathType Leaf)) {
+    throw "$Product 缺少签名凭据，请恢复原签名资料。"
+}
+$storePassword = if ($signing.mode -eq 'pkcs12') {
+    $secret = Import-Clixml -LiteralPath $credentialPath
+    ([Management.Automation.PSCredential]::new($alias, $secret)).GetNetworkCredential().Password
+} else {
+    [IO.File]::ReadAllText($credentialPath)
+}
+if ([string]::IsNullOrWhiteSpace($storePassword)) {
+    throw "$Product 签名凭据为空，请恢复原签名资料。"
+}
+
 foreach ($required in @($androidJar, "$JavaHome\bin\javac.exe", "$buildTools\aapt2.exe", "$buildTools\d8.bat", "$buildTools\apksigner.bat")) {
     if (!(Test-Path -LiteralPath $required)) { throw "缺少现有构建工具：$required" }
 }
@@ -58,8 +82,6 @@ $previousProduct = $env:PRTS_PRODUCT
 $env:JAVA_HOME = $JavaHome
 Push-Location $projectRoot
 try {
-    $productConfig = Get-Content -LiteralPath "products\$Product\product.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-    $androidConfig = $productConfig.android
     $targetVersion = if ($Version) { $Version } else { [string]$androidConfig.versionName }
     $targetVersionCode = if ($VersionCode -gt 0) { $VersionCode } else { [int]$androidConfig.versionCode }
     $targetPackage = [string]$androidConfig.package
@@ -176,43 +198,12 @@ try {
     } finally { $archive.Dispose() }
     Invoke-BuildTool "$buildTools\zipalign.exe" @('-p', '-f', '4', "$buildRoot\unsigned.apk", "$buildRoot\aligned.apk")
 
-    $signing = $androidConfig.signing
-    $signingRoot = Join-Path $env:LOCALAPPDATA $signing.dir
-    $keyStore = Join-Path $signingRoot $signing.file
-    $alias = [string]$signing.alias
-    if ($signing.mode -eq 'pkcs12') {
-        $secret = Import-Clixml -LiteralPath (Join-Path $signingRoot $signing.clixml)
-        $env:PRTS_STORE_PASSWORD = ([Management.Automation.PSCredential]::new($alias, $secret)).GetNetworkCredential().Password
-    } else {
-        # 私钥留在当前用户配置目录，绝不放入项目或 APK；以后更新沿用同一签名。
-        New-Item -ItemType Directory -Force -Path $signingRoot | Out-Null
-        $acl = [Security.AccessControl.DirectorySecurity]::new()
-        $acl.SetAccessRuleProtection($true, $false)
-        $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
-        $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
-        $propagation = [Security.AccessControl.PropagationFlags]::None
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($identity, 'FullControl', $inherit, $propagation, 'Allow'))
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-18'), 'FullControl', $inherit, $propagation, 'Allow'))
-        [IO.Directory]::SetAccessControl($signingRoot, $acl)
-        $passwordFile = Join-Path $signingRoot $signing.passwordFile
-        if (!(Test-Path -LiteralPath $passwordFile)) {
-            if (Test-Path -LiteralPath $keyStore) { throw '签名密码文件缺失，请恢复原签名资料；不会覆盖已有私钥。' }
-            $bytes = New-Object byte[] 36
-            $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-            try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-            [IO.File]::WriteAllText($passwordFile, [Convert]::ToBase64String($bytes))
-        }
-        $env:PRTS_STORE_PASSWORD = [IO.File]::ReadAllText($passwordFile)
-        if (!(Test-Path -LiteralPath $keyStore)) {
-            Invoke-BuildTool "$JavaHome\bin\keytool.exe" @('-genkeypair', '-keystore', $keyStore, '-storetype', 'JKS', '-alias', $alias, '-keyalg', 'RSA', '-keysize', '3072', '-validity', '10000', '-dname', 'CN=PRTS Stronghold, OU=Personal, O=PRTS, C=CN', '-storepass:env', 'PRTS_STORE_PASSWORD', '-keypass:env', 'PRTS_STORE_PASSWORD')
-        }
-    }
-
     $subdir = ([string]$androidConfig.releaseSubdir).Replace('${version}', $targetVersion)
     $outputDir = if ($subdir) { Join-Path $releaseRoot $subdir } else { $releaseRoot }
     New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
     $apkName = ([string]$androidConfig.apkTemplate).Replace('${version}', $targetVersion)
     $apk = Join-Path $outputDir $apkName
+    $env:PRTS_STORE_PASSWORD = $storePassword
     Invoke-BuildTool "$buildTools\apksigner.bat" @('sign', '--ks', $keyStore, '--ks-key-alias', $alias, '--ks-pass', 'env:PRTS_STORE_PASSWORD', '--key-pass', 'env:PRTS_STORE_PASSWORD', '--out', $apk, "$buildRoot\aligned.apk")
     Invoke-BuildTool "$buildTools\apksigner.bat" @('verify', '--verbose', $apk)
     Invoke-BuildTool "$buildTools\zipalign.exe" @('-c', '4', $apk)

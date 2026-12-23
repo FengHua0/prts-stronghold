@@ -1,6 +1,9 @@
 package com.prts.stronghold.mobile;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.IntSupplier;
 
 /**
  * Real-frame per-region positive-anchor visibility evaluator for Android overlays.
@@ -106,6 +109,7 @@ final class OverlayFrameVisibility {
         boolean alignedPrices;
         int matchedSlots;
         AndroidOverlayGeometry.HorizontalInsets anchor;
+        List<IntSupplier> illustratedRows;
     }
 
     private static final class PortraitResult {
@@ -377,8 +381,9 @@ final class OverlayFrameVisibility {
             maxInset, slots >= 4 && slots <= 6 ? slots : 0, cfg
         );
         boolean rawShopPositive = shop.controls && shop.matchedSlots >= cfg.shopMinSlots;
-        if (rawShopPositive && centerDark > 0.3f && shopPopup(buf, safeLimit, w, h, rowStride, pixelStride,
-                centerOriginX, centerOriginY, baseScale, cfg)) {
+        boolean popup = (rawShopPositive || shop.illustratedRows != null) && centerDark > 0.3f
+                && shopPopup(buf, safeLimit, w, h, rowStride, pixelStride, centerOriginX, centerOriginY, baseScale, cfg);
+        if (rawShopPositive && popup) {
             return veto("shop_popup", topEdge, botEdge, centerDark, lowerDark, exitCrimson, clock.skyCyan);
         }
 
@@ -472,6 +477,17 @@ final class OverlayFrameVisibility {
 
         boolean teammateOverviewLikely = !leftAllowed && rawShopPositive && (centerDark >= cfg.boardCenterDarkMax || lowerDark >= cfg.boardLowerDarkMax);
         boolean shopAllowed = rawShopPositive && (!teammateOverviewLikely || cfg.allowShopDuringTeammateOverview);
+        // 插画收起键只补显隐，不参与弹窗、左栏或坐标学习。旧网格有解时不再核对候选。
+        if (shop.anchor == null && boardOpenOk && !popup && shop.illustratedRows != null) {
+            for (IntSupplier row : shop.illustratedRows) {
+                int paid = row.getAsInt();
+                if (paid < 4) continue;
+                shopAllowed = true;
+                shop.controls = true;
+                shop.matchedSlots = paid;
+                break;
+            }
+        }
         String shopReason = shopAllowed ? "ok"
             : (!shop.controls ? "no_controls"
                 : (shop.matchedSlots < cfg.shopMinSlots ? "few_slots(" + shop.matchedSlots + ")" : "overview_disallowed"));
@@ -890,12 +906,12 @@ final class OverlayFrameVisibility {
             return false;
         }
 
-        // Wallet and price regions overlap at neighbouring 1% scales. Only refine a
-        // previously accepted grid, using repeated vertical edges across its span.
-        int gridEdges(float x, float y, float sc, float pitch, int slots) {
+        // 常规候选按全排边缘打分；插画候选只核对同槽已有付费双角的卡边。
+        int gridEdges(float x, float y, float sc, float pitch, int slotMask) {
             int edges = 0;
             int pad = Math.max(1, Math.round(sc * 2));
-            for (int slot = 0; slot < slots; slot++) {
+            for (int slot = 0; slotMask != 0; slot++, slotMask >>>= 1) {
+                if ((slotMask & 1) == 0) continue;
                 int border = Math.round(x - slot * pitch);
                 if (border < pad || border + pad * 2 >= w) continue;
                 int hits = 0;
@@ -978,7 +994,7 @@ final class OverlayFrameVisibility {
                 if (illustrated && (grey * 4 < cfg.collapseGreyMin * 3 || gold < cfg.walletGoldMin * 4)) continue;
 
                 boolean level = region.level(x, y, sc, pitch, 262 * sc + 36 * anchor, left, cfg.levelContrastMin, knownSlots);
-                int visSlots = 0, keyed = 0, prices = 0, free = 0, strongSlots = 0;
+                int visSlots = 0, keyed = 0, prices = 0, free = 0, strongSlots = 0, paidMask = 0;
                 for (int slot = 0; slot < slots; slot++) {
                     float cx = x - slot * pitch;
                     // V3.1 双角配对；免费青色 0 缺左上阶数时须另有卡头或升级按钮。
@@ -991,6 +1007,7 @@ final class OverlayFrameVisibility {
                     boolean corner = region.dark >= 10 && region.max >= 150;
                     boolean paired = (badge || zero) && corner;
                     if (paired) keyed++;
+                    if (illustrated && paired && !zero) paidMask |= 1 << slot;
                     region.sample(cx + 93 * sc, y + 7 * sc, 24 * sc, 24 * sc, 8, 8);
                     if (region.gold >= 4 && region.dark >= 32) prices++;
                     region.sample(cx + 23 * sc, y + 22.5f * sc, 36 * sc, 42 * sc, 6, 6);
@@ -1005,7 +1022,14 @@ final class OverlayFrameVisibility {
                     if ((empty && region.navy >= 32) || (live && darkHeader && region.mean - header >= 45)) strongSlots++;
                     if (paired || freeCard || empty || live) visSlots++;
                 }
-                if (illustrated && free < 3) continue;
+                if (illustrated && free < 3) {
+                    if (knownSlots >= 4 && res.anchor == null && Integer.bitCount(paidMask) >= 4) {
+                        if (res.illustratedRows == null) res.illustratedRows = new ArrayList<>();
+                        int mask = paidMask;
+                        res.illustratedRows.add(() -> region.gridEdges(x, y, sc, pitch, mask));
+                    }
+                    continue;
+                }
                 res.controls = true;
                 if (visSlots < cfg.shopMinSlots) {
                     // Partial evidence may delay a hide. It must never open or move the shelf.
@@ -1020,7 +1044,7 @@ final class OverlayFrameVisibility {
                 if (!structured && !(trusted && (aligned || level))) continue;
                 int score = (trusted ? 2000 : 0) + (aligned ? 800 : 0) + (level ? 400 : 0)
                         + visSlots * 100 + keyed * 50 + Math.min(gold, 24) + Math.min(bright, 24)
-                        + region.gridEdges(x, y, sc, pitch, slots) * 72;
+                        + region.gridEdges(x, y, sc, pitch, (1 << slots) - 1) * 72;
                 if (score > bestScore) {
                     bestScore = score;
                     res.matchedSlots = visSlots;
