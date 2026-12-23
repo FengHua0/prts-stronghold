@@ -535,12 +535,19 @@ export interface WindowControlsBridge {
   onMaximizedChange(callback: (maximized: boolean) => void): () => void;
 }
 
+export type RenderMode = 'default' | 'srgb' | 'compat';
+
 declare global {
   interface Window {
     electronAPI?: {
       setAlwaysOnTop(flag: boolean): Promise<boolean>;
       relaunchApp?(): Promise<unknown>;
       relaunchNormalGpu?(): Promise<boolean>;
+      renderCompatibility?: {
+        supported: boolean;
+        mode: RenderMode;
+        restart(mode: RenderMode): Promise<string>;
+      };
       plazaNet?: PlazaNetBridge;
       hotUpdate?: HotUpdateBridge;
       windowLayout?: WindowLayoutBridge;

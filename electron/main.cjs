@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, net, protocol, screen, session, shell, Tray, Menu } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, net, powerMonitor, protocol, screen, session, shell, Tray, Menu } = require('electron');
 const { ALLOWED_DOWNLOAD_HOSTS, createHotUpdateManager } = require('./hot-update.cjs');
 const { electronFetch } = require('./electron-manual-fetch.cjs');
 const { createDirectHotUpdateFetch, installPlazaNetIpc } = require('./plaza-net.cjs');
@@ -23,7 +23,9 @@ const {
   buildNormalGpuRelaunchArgs,
   buildSafeGpuRelaunchArgs,
   createStartupLogger,
+  installRenderModeIpc,
   isNoSandboxMode,
+  readRenderMode,
   readStartupPrefs,
   resolveRenderProcessGoneAction,
   shouldRelaunchForChildProcessGone,
@@ -149,6 +151,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   const relaunchNormalGpu = () => {
     const keepNoSandbox = Boolean(startupPrefs.preferNoSandbox);
     if (writeStartupPrefs(userDataDir, {
+      renderMode: startupPrefs.renderMode,
       preferSafeGpu: false,
       ...(keepNoSandbox ? { preferNoSandbox: true } : {}),
       reason: 'manual-normal-gpu',
@@ -167,6 +170,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   const builtinDistDir = path.join(app.getAppPath(), 'dist');
   const directHotUpdateFetch = createDirectHotUpdateFetch({ allowedHosts: ALLOWED_DOWNLOAD_HOSTS });
   let gameOverlay = null;
+  let covenantOcr = null;
   const hotUpdate = createHotUpdateManager({
     onUiRootChanged: () => gameOverlay?.reloadSceneRules(),
     app, shell,
@@ -386,6 +390,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       additionalArguments: [
         `--prts-mode=${product.mode}`,
         ...(process.platform === 'win32' ? ['--prts-merged-titlebar=1'] : []),
+        ...(process.platform === 'win32' && !safeGpuMode ? [`--prts-render-mode=${readRenderMode(startupPrefs)}`] : []),
       ],
       contextIsolation: true,
       nodeIntegration: false,
@@ -835,7 +840,10 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         userDataDir: app.getPath('userData'),
         getHudWindow: () => hudOverlay?.getWindow?.() || null,
         isHudOpen: () => Boolean(hudOverlay?.getState()?.open),
-        onGameFocusRegained: () => hudOverlay?.reassertTopmost?.({ ensureVisible: true }),
+        onGameFocusRegained: () => {
+          hudOverlay?.reassertTopmost?.({ ensureVisible: true });
+          covenantOcr?.onGameFocusRegained();
+        },
       })
     : null;
   if (hudOverlay) {
@@ -958,7 +966,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         },
       })
     : null;
-  const covenantOcr = process.platform === 'win32' && product.mode === 'full'
+  covenantOcr = process.platform === 'win32' && product.mode === 'full'
     ? installCovenantOcr({
         mainWindow,
         ipcMain,
@@ -967,6 +975,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         clipboard,
         globalShortcut,
         getGameWindowState: () => gameOverlay?.getTargetWindowInfo?.() ?? null,
+        getIdleSeconds: () => powerMonitor.getSystemIdleTime(),
         getActiveUiDir: () => hotUpdate?.getActiveUiDir?.() ?? null,
         // R0 抓包（down 802 / down 300）为主通道，OCR 仅作兜底；按需惰性拉起 WinRT PowerShell，避免开机常驻 200MB 闲置进程
         warmupMs: 0,
@@ -1002,6 +1011,13 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       try { gameOverlay?.dispose?.(); } catch {}
     },
   });
+
+  if (process.platform === 'win32' && !safeGpuMode) {
+    installRenderModeIpc({
+      app, ipcMain, dialog, mainWindow, isTrustedMainSender, userDataDir, startupPrefs,
+      reportStore, storageManager, hotUpdate, isQuitting: () => isQuitting,
+    });
+  }
 
   if (process.platform === 'win32' && desktop.useTray) {
     try {
@@ -1077,6 +1093,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       && !startupPrefs.preferSafeGpu
     ) {
       if (writeStartupPrefs(userDataDir, {
+        renderMode: startupPrefs.renderMode,
         preferSafeGpu: true,
         ...(startupPrefs.preferNoSandbox ? { preferNoSandbox: true } : {}),
         reason: 'auto-recovery',
@@ -1092,6 +1109,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       && (!startupPrefs.preferNoSandbox || startupPrefs.preferSafeGpu)
     ) {
       if (writeStartupPrefs(userDataDir, {
+        renderMode: startupPrefs.renderMode,
         preferSafeGpu: false,
         preferNoSandbox: true,
         reason: 'auto-no-sandbox',
@@ -1103,6 +1121,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       }
     } else if (process.argv.includes('--prts-normal-gpu') && startupPrefs.preferSafeGpu) {
       if (writeStartupPrefs(userDataDir, {
+        renderMode: startupPrefs.renderMode,
         preferSafeGpu: false,
         ...(startupPrefs.preferNoSandbox ? { preferNoSandbox: true } : {}),
         reason: 'manual-normal-gpu',
@@ -1175,17 +1194,17 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     }
     const reasonText = typeof details?.reason === 'string' && details.reason ? details.reason : 'unknown';
     const exitCodeText = Number.isFinite(details?.exitCode) ? `（退出码：${details.exitCode}）` : '';
-    const modeText = safeGpuMode ? '当前已处于兼容渲染模式' : '当前处于标准渲染模式';
+    const modeText = safeGpuMode ? '当前已处于安全图形模式' : '当前未启用安全图形模式';
     const actionHint = safeGpuMode
       ? '您可以尝试重新加载界面，或重置窗口布局后重启终端。'
-      : '您可以尝试重新加载界面，或以兼容模式重启终端（自动禁用硬件加速与渲染沙盒）。';
+      : '您可以尝试重新加载界面，或以安全图形模式重启终端（自动禁用硬件加速与渲染沙盒）。';
     showMainWindow();
     void dialog.showMessageBox(mainWindow, {
       type: 'warning',
       title: `${product.name} · 界面异常恢复`,
       message: '终端渲染进程意外中断（《明日方舟》运行不受影响）。',
       detail: `中断原因：${reasonText}${exitCodeText} · ${modeText}。\n\n${actionHint}\n如问题反复出现，请查看 %APPDATA% 下应用目录中的 startup.log 并反馈给开发者。`,
-      buttons: ['重新加载界面', safeGpuMode ? '重置布局并重启' : '以兼容模式重启', '关闭终端'],
+      buttons: ['重新加载界面', safeGpuMode ? '重置布局并重启' : '以安全图形模式重启', '关闭终端'],
       defaultId: 0,
       cancelId: 2,
       noLink: true,

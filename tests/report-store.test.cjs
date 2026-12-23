@@ -322,8 +322,9 @@ test('ENOSPC during the 101st temporary write preserves all 100 files and permit
     throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
   });
   const record = sampleRecord(101, 101);
-  const result = await store.saveRecord(record);
-  await store.flush();
+  const saving = store.saveRecord(record);
+  assert.equal(await store.flush(), false, 'a restart must not treat a failed pending write as saved');
+  const result = await saving;
   fail.mock.restore();
   assert.equal(result.ok, false);
   assert.match(result.error, /ENOSPC/);
@@ -465,7 +466,10 @@ test('a failed migration replay keeps the committed source history readable and 
     if (path.dirname(dst) === env.customDir) throw Object.assign(new Error('read only'), { code: 'EACCES' });
     return rename(src, dst);
   });
-  await assert.rejects(store.setCustomDirectoryAsync(env.customDir), { code: 'EACCES' });
+  const migration = store.setCustomDirectoryAsync(env.customDir);
+  assert.equal(store.hasPendingDirectoryTasks(), true);
+  await assert.rejects(migration, { code: 'EACCES' });
+  assert.equal(store.hasPendingDirectoryTasks(), false);
   deny.mock.restore();
   assert.equal(store.activeDir(), env.defaultDir);
   assert.equal((await store.loadRecordsAsync()).records[0].label, '新标题');

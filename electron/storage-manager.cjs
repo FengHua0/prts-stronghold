@@ -750,6 +750,7 @@ function installStorageManager({
   onBeforeQuitForMigration,
 }) {
   const key = bootstrap.productKey;
+  let migrating = false;
   const trial = product?.desktop?.testBuild === true;
   const isolated = { ok: false, error: '测试版使用独立数据目录，不操作正式版的迁移或残留清理。' };
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
@@ -947,9 +948,7 @@ function installStorageManager({
     };
   });
 
-  ipcMain.handle('storage-migrate-root', async (event, options) => {
-    if (!isTrustedSender(event)) return { ok: false, error: '未受信任的调用来源。' };
-    if (trial) return isolated;
+  async function migrateRoot(options) {
     const targetDir = typeof options?.targetDir === 'string' ? options.targetDir : '';
     const includeReports = options?.includeReports !== false;
     const overview = await buildOverviewAsync();
@@ -1007,6 +1006,21 @@ function installStorageManager({
     }, 180);
 
     return { ok: true, newDataRoot, restarting: true };
+  }
+
+  ipcMain.handle('storage-migrate-root', async (event, options) => {
+    if (!isTrustedSender(event)) return { ok: false, error: '未受信任的调用来源。' };
+    if (trial) return isolated;
+    if (migrating) return { ok: false, error: '正在迁移数据目录。' };
+    migrating = true;
+    let restarting = false;
+    try {
+      const result = await migrateRoot(options);
+      restarting = result.restarting === true;
+      return result;
+    } finally {
+      migrating = restarting;
+    }
   });
 
   ipcMain.handle('storage-open-dir', async (event, targetPath) => {
@@ -1115,6 +1129,7 @@ function installStorageManager({
   return {
     buildOverview,
     buildOverviewAsync,
+    isMigrating: () => migrating,
     dispose() {
       for (const ch of storageChannels) {
         try { ipcMain?.removeHandler?.(ch); } catch {}

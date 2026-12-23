@@ -299,6 +299,12 @@ test('storage-manager async overview, cache clear, and dispose clean all IPC han
   assert.equal(cleared.ok, true);
   assert.equal(cleared.freedBytes, 4096);
   assert.equal(cleared.overview.sizes.browserCacheBytes, 0);
+  const migrate = handles.get('storage-migrate-root');
+  const invalid = migrate({ trusted: true }, { targetDir: tmp });
+  assert.equal(mgr.isMigrating(), true);
+  assert.match((await migrate({ trusted: true }, { targetDir: tmp })).error, /正在迁移/);
+  assert.equal((await invalid).ok, false);
+  assert.equal(mgr.isMigrating(), false);
   mgr.dispose();
   assert.equal(handles.size, 0);
 });

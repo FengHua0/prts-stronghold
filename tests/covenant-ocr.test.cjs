@@ -3397,6 +3397,87 @@ test('shop words cannot replace a verified overview via shortcut, window or clip
   } finally { ocr.dispose(); }
 });
 
+test('strict OCR backs off idle captures, wakes on input/focus, and invalidates paused work without blocking manual scans', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const std = buildStandardScreen(new Set(['炎']));
+  const opening = downsampleBgra(std.bgra, std.width, std.height, 320, 180);
+  const other = createDarkBgra(320, 180);
+  const handlers = new Map(), requests = [], events = [];
+  const senderFrame = { url: 'prts://app/' };
+  const sender = { mainFrame: senderFrame, send: (_, state) => events.push(state) };
+  const invoke = (key, flag) => handlers.get('covenant-ocr-' + key)({ sender, senderFrame }, flag);
+  let idle = 30, target = false, cancelled = 0, pending;
+  const ocr = installCovenantOcr({
+    mainWindow: { webContents: sender, isDestroyed: () => false },
+    ipcMain: { handle: (ch, fn) => handlers.set(ch, fn), removeHandler: ch => handlers.delete(ch) },
+    getGameWindowState: () => ({ detected: true, foreground: true, minimized: false, sourceKey: '1/1/50' }),
+    getIdleSeconds: () => idle,
+    cancelGameFrame: () => { cancelled++; },
+    captureGameFrame: async req => {
+      requests.push(req);
+      const bgra = req.preview ? (target ? opening : other) : std.bgra;
+      const image = { getSize: () => req.preview ? { width: 320, height: 180 } : { width: std.width, height: std.height },
+        toBitmap: () => bgra, toPNG: () => Buffer.from('game') };
+      return { image, bgra, sourceKey: req.sourceKey, isWindow: true };
+    },
+    ocrRunner: { recognizePng: async () => pending ? pending.promise : { lines: std.lines }, stop() {} },
+    warmupMs: 0,
+  });
+  t.after(() => ocr.dispose());
+  const tick = async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const backOff = async () => {
+    target = false;
+    idle = 30;
+    for (let i = 0; i < 15; i++) await ocr.pollOnce();
+    assert.equal(ocr.getPollIntervalMs(), 15000);
+    target = true;
+  };
+  await backOff();
+  await tick(14999);
+  assert.equal(requests.length, 15, 'no WGC wakeup at 5 or 10 seconds');
+  await tick(1);
+  assert.equal(events.at(-1).status, 'ready');
+  assert.equal(ocr.getPollIntervalMs(), 900);
+  await backOff();
+  idle = 0;
+  await tick(900);
+  assert.equal(ocr.getPollIntervalMs(), 900);
+  assert.equal(requests.at(-1).preview, false);
+  await backOff();
+  ocr.onGameFocusRegained();
+  await tick(0);
+  assert.equal(ocr.getPollIntervalMs(), 900);
+  assert.equal(requests.at(-1).preview, false);
+  await backOff();
+  assert.equal((await invoke('window')).status, 'ready');
+  assert.equal(requests.at(-1).manual, true);
+  assert.equal(ocr.getPollIntervalMs(), 900);
+
+  invoke('reset');
+  pending = Promise.withResolvers();
+  const oldPoll = ocr.pollOnce();
+  await tick(0);
+  const beforePause = cancelled;
+  invoke('auto', false);
+  assert.equal(cancelled, beforePause + 1);
+  const count = requests.length;
+  ocr.onGameFocusRegained();
+  await tick(15000);
+  assert.equal(requests.length, count);
+  invoke('auto', true);
+  const late = pending;
+  pending = null;
+  const manual = await invoke('window');
+  assert.equal(manual.status, 'ready');
+  late.resolve({ lines: std.lines });
+  await oldPoll;
+  assert.equal(events.at(-1).id, manual.id);
+  assert.equal(events.at(-1).source, 'manual');
+});
+
 test('strict game provider keeps the HUD visible and rejects cross-instance frames', async () => {
   const std = buildStandardScreen(new Set(['炎', '聚合']));
   const thumb = downsampleBgra(std.bgra, std.width, std.height, 320, 180);

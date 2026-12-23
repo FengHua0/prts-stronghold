@@ -4,11 +4,19 @@ const { contextBridge, ipcRenderer } = require('electron');
 const hasMergedTitleBar = process.platform === 'win32'
   && Array.isArray(process.argv)
   && process.argv.includes('--prts-merged-titlebar=1');
+const renderMode = process.argv.find(arg => arg.startsWith('--prts-render-mode='))?.split('=')[1];
 
 contextBridge.exposeInMainWorld('electronAPI', {
   setAlwaysOnTop: (flag) => ipcRenderer.invoke('set-always-on-top', Boolean(flag)),
   relaunchApp: () => ipcRenderer.invoke('app-relaunch'),
   relaunchNormalGpu: () => ipcRenderer.invoke('relaunch-normal-gpu'),
+  ...(process.platform === 'win32' && renderMode ? {
+    renderCompatibility: {
+      supported: true,
+      mode: renderMode,
+      restart: mode => ipcRenderer.invoke('render-mode-restart', mode),
+    },
+  } : {}),
   plazaNet: {
     request: (payload) => ipcRenderer.invoke('plaza-net-request', payload),
     abort: (requestId) => ipcRenderer.invoke('plaza-net-abort', String(requestId || '')),

@@ -10,6 +10,8 @@ const {
   NO_SANDBOX_RELAUNCH_FLAGS,
   SAFE_GPU_RELAUNCH_FLAGS,
   readStartupPrefs,
+  readRenderMode,
+  installRenderModeIpc,
   writeStartupPrefs,
   isNoSandboxMode,
   isSafeGpuMode,
@@ -24,6 +26,128 @@ const {
   createStartupLogger,
 } = require('../electron/startup-guard.cjs');
 const { patchPortableNsiTemplate } = require('../scripts/package-windows.cjs');
+
+test('real Electron: Windows rendering modes, preload gating, HUD and shop passthrough', { skip: process.platform !== 'win32' }, t => {
+  const work = path.resolve(__dirname, '../work');
+  fs.mkdirSync(work, { recursive: true });
+  const dir = fs.mkdtempSync(path.join(work, 'gpu-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 }));
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.PORTABLE_EXECUTABLE_DIR;
+  require('esbuild').buildSync({
+    stdin: { resolveDir: path.resolve(__dirname, '../src'), loader: 'tsx', contents: `
+      import React from 'react';
+      import { createRoot } from 'react-dom/client';
+      import { flushSync } from 'react-dom';
+      import { RenderModeSetting } from './desktop/RenderModeSetting';
+      import GameOverlayApp from './desktop/GameOverlayApp';
+      import HudStripApp from './desktop/HudStripApp';
+      import './shared/fontScale.css';
+      const hud = location.search === '?hud=1', overlay = location.search === '?game-overlay=1';
+      document.documentElement.dataset.theme = 'protocol';
+      if (hud || overlay) document.documentElement.classList.add('prts-hud-transparent');
+      if (overlay) document.documentElement.classList.add('prts-game-overlay');
+      const root = createRoot(document.getElementById('root'));
+      flushSync(() => root.render(hud ? <HudStripApp/> : overlay ? <GameOverlayApp/> : <RenderModeSetting busy={false}/>));
+    ` },
+    bundle: true, format: 'esm', outfile: path.join(dir, 'panel.js'), loader: { '.png': 'file', '.webp': 'file' },
+    define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.DEV': 'false', '__PRODUCT_MODE__': '"full"' },
+  });
+  for (const mode of ['default', 'srgb', 'compat']) {
+    assert.equal(readRenderMode(readStartupPrefs(dir)), mode);
+    const output = execFileSync(require('electron'), [path.join(__dirname, 'electron-render-mode.cjs'), dir],
+      { env, windowsHide: true, encoding: 'utf8', timeout: 45000 });
+    console.log(output.trim());
+    assert.ok(output.includes(`${mode} passed`));
+  }
+  assert.equal(readStartupPrefs(dir).renderMode, 'default');
+});
+
+test('Windows color/composition preferences never opt into GPU or sandbox rescue', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-render-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const [mode, flags] of [
+    ['default', []], ['srgb', ['force-color-profile=srgb']],
+    ['compat', ['force-color-profile=srgb', 'disable-gpu-compositing']], ['--no-sandbox', []],
+  ]) {
+    assert.equal(writeStartupPrefs(dir, { renderMode: mode }), true);
+    const startupPrefs = readStartupPrefs(dir);
+    assert.equal(startupPrefs.renderMode, flags.length ? mode : 'default');
+    const switches = [];
+    const app = { commandLine: { hasSwitch: () => false, appendSwitch: (...args) => switches.push(args.join('=')) } };
+    const options = { app, platform: 'win32', argv: ['app.exe'], startupPrefs };
+    assert.equal(applyStartupGpuWorkarounds(options), false);
+    assert.deepEqual(switches, [...flags, 'disable-gpu-sandbox']);
+    switches.length = 0;
+    assert.equal(applyStartupGpuWorkarounds({ ...options, platform: 'linux' }), false);
+    assert.deepEqual(switches, []);
+    assert.equal(applyStartupGpuWorkarounds({ ...options, argv: ['app.exe', '--prts-safe-gpu'] }), true);
+    assert.ok(switches.includes('disable-gpu') && switches.includes('no-sandbox'));
+    assert.ok(!switches.includes('disable-gpu-compositing') && !switches.includes('force-color-profile=srgb'));
+  }
+});
+
+test('render restart confirms once, waits for reports and refuses migrations, a newly staged UI or disk failure', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-restart-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const startupPrefs = { preferSafeGpu: false, preferNoSandbox: true, reason: 'auto-no-sandbox', updatedAt: '2026-12-01' };
+  const event = {};
+  const actions = [];
+  let restart, response = 0, migrating = false, reportBusy = false, update = {}, saved = true;
+  const gate = Promise.withResolvers();
+  installRenderModeIpc({
+    app: { relaunch: ({ args }) => {
+      assert.deepEqual(args, process.argv.slice(1));
+      actions.push('relaunch');
+    }, quit: () => actions.push('quit') },
+    mainWindow: {}, isTrustedMainSender: e => e === event, userDataDir: dir, startupPrefs,
+    ipcMain: { handle: (key, fn) => { assert.equal(key, 'render-mode-restart'); restart = fn; } },
+    dialog: { showMessageBox: async (_, options) => {
+      assert.equal(options.defaultId, options.cancelId);
+      actions.push('confirm');
+      return { response };
+    } },
+    reportStore: {
+      hasPendingDirectoryTasks: () => reportBusy,
+      flush: async () => { actions.push('flush'); await gate.promise; return saved; },
+    },
+    hotUpdate: { getPublicState: () => update },
+    storageManager: { isMigrating: () => migrating }, isQuitting: () => false,
+  });
+  await assert.rejects(restart({}, 'srgb'), /Forbidden/);
+  await assert.rejects(restart(event, '--no-sandbox'), /Forbidden/);
+  await restart(event, 'default');
+  migrating = true;
+  assert.match(await restart(event, 'srgb'), /迁移/);
+  migrating = false;
+  reportBusy = true;
+  assert.match(await restart(event, 'srgb'), /战报/);
+  reportBusy = false;
+  update = { status: 'downloading' };
+  assert.match(await restart(event, 'compat'), /更新/);
+  update = {};
+  assert.deepEqual(actions, []);
+  await restart(event, 'srgb');
+  assert.deepEqual(actions, ['confirm']);
+  response = 1;
+  const pending = restart(event, 'compat');
+  await restart(event, 'srgb');
+  assert.deepEqual(actions, ['confirm', 'confirm', 'flush']);
+  update = { status: 'checking', stagedUiVersion: 'next' };
+  gate.resolve();
+  assert.match(await pending, /更新/);
+  update = {};
+  saved = false;
+  assert.match(await restart(event, 'compat'), /战报保存失败/);
+  assert.deepEqual(readStartupPrefs(dir), {});
+  assert.ok(!actions.includes('relaunch'));
+  saved = true;
+  await restart(event, 'compat');
+  assert.deepEqual(actions.slice(-4), ['confirm', 'flush', 'relaunch', 'quit']);
+  assert.deepEqual(readStartupPrefs(dir), { ...startupPrefs, renderMode: 'compat' });
+  assert.equal(readRenderMode(startupPrefs), 'default', 'the running process retains its actual mode');
+});
 
 test('isSafeGpuMode and applyStartupGpuWorkarounds configure Windows GPU sandbox and safe fallback flags', () => {
   assert.equal(isSafeGpuMode({ argv: ['app.exe'] }), false);

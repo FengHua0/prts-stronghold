@@ -77,6 +77,7 @@ import { HotUpdateControl, type HotUpdateSummary } from './desktop/HotUpdateCont
 import { useReportPersistence } from './desktop/useReportPersistence';
 import { useMetaTelemetryReporter } from './desktop/useMetaTelemetryReporter';
 import { TelemetryPrivacyToggle } from './shared/TelemetryPrivacyToggle';
+import { RenderModeSetting } from './desktop/RenderModeSetting';
 import { getLanSyncMenuPresentation, LanSyncDialog } from './desktop/LanSyncDialog';
 import { buildSlimCompSnapshot } from './mobile/webCompanionModel';
 import { ShopTargetModal } from './desktop/ShopTargetModal';
@@ -1772,6 +1773,7 @@ export default function App() {
                   </div>
                 </div>
 
+                <RenderModeSetting busy={reportStorage.busy || reportStorage.initializing} />
                 <TelemetryPrivacyToggle variant="desktop" />
 
                 <div className="d-sysmenu-list">

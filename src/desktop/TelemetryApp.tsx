@@ -59,6 +59,7 @@ import { ReportStorageButton } from './ReportStorageDialog';
 import { useReportPersistence } from './useReportPersistence';
 import { useMetaTelemetryReporter } from './useMetaTelemetryReporter';
 import { TelemetryPrivacyToggle } from '../shared/TelemetryPrivacyToggle';
+import { RenderModeSetting } from './RenderModeSetting';
 import { isSoloStageMode } from './combatTelemetry';
 import { isCombatRound, summarizeBattleReport, type ReportSummary } from './battleReportExport';
 import {
@@ -980,6 +981,7 @@ export default function TelemetryApp({
                   </div>
                 </div>
 
+                <RenderModeSetting busy={reportStorage.busy || reportStorage.initializing} />
                 <TelemetryPrivacyToggle variant="desktop" />
 
                 <div className="d-sysmenu-list">

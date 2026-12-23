@@ -29,6 +29,11 @@ const ALLOWED_DETAIL_KEYS = new Set([
 ]);
 
 const STARTUP_PREFS_FILENAME = 'startup-prefs.json';
+const RENDER_MODES = ['default', 'srgb', 'compat'];
+
+function readRenderMode(prefs = {}) {
+  return RENDER_MODES.includes(prefs.renderMode) ? prefs.renderMode : 'default';
+}
 
 function readStartupPrefs(userDataDir) {
   if (!userDataDir || typeof userDataDir !== 'string') return {};
@@ -47,6 +52,7 @@ function writeStartupPrefs(userDataDir, prefs) {
   try {
     fs.mkdirSync(userDataDir, { recursive: true });
     const payload = {
+      ...(prefs?.renderMode !== undefined ? { renderMode: readRenderMode(prefs) } : {}),
       preferSafeGpu: Boolean(prefs?.preferSafeGpu),
       ...(prefs && Object.prototype.hasOwnProperty.call(prefs, 'preferNoSandbox')
         ? { preferNoSandbox: Boolean(prefs.preferNoSandbox) }
@@ -54,7 +60,10 @@ function writeStartupPrefs(userDataDir, prefs) {
       reason: typeof prefs?.reason === 'string' ? prefs.reason : '',
       updatedAt: typeof prefs?.updatedAt === 'string' && prefs.updatedAt ? prefs.updatedAt : new Date().toISOString(),
     };
-    fs.writeFileSync(path.join(userDataDir, STARTUP_PREFS_FILENAME), JSON.stringify(payload, null, 2), 'utf8');
+    const file = path.join(userDataDir, STARTUP_PREFS_FILENAME);
+    // 切档写失败时仍须保留原有的启动救援偏好。
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(`${file}.tmp`, file);
     return true;
   } catch {
     return false;
@@ -93,6 +102,12 @@ function applyStartupGpuWorkarounds({ app, platform = process.platform, argv = p
   const safeGpuMode = isSafeGpuMode({ argv, commandLine, startupPrefs });
   const noSandboxMode = safeGpuMode || isNoSandboxMode({ argv, commandLine, startupPrefs });
   if (platform === 'win32') {
+    const renderMode = readRenderMode(startupPrefs);
+    if (!safeGpuMode && renderMode !== 'default') {
+      commandLine.appendSwitch('force-color-profile', 'srgb');
+      // Electron 45 在透明窗禁用 DirectComposition 时可触发 GPU 进程崩溃。
+      if (renderMode === 'compat') commandLine.appendSwitch('disable-gpu-compositing');
+    }
     try {
       commandLine?.appendSwitch?.('disable-gpu-sandbox');
     } catch {
@@ -122,6 +137,54 @@ function applyStartupGpuWorkarounds({ app, platform = process.platform, argv = p
     }
   }
   return safeGpuMode;
+}
+
+function installRenderModeIpc({
+  app, ipcMain, dialog, mainWindow, isTrustedMainSender, userDataDir, startupPrefs,
+  reportStore, storageManager, hotUpdate, isQuitting,
+}) {
+  let switching = false;
+  function blockedReason() {
+    if (storageManager.isMigrating() || reportStore.hasPendingDirectoryTasks()) {
+      return '正在处理战报或迁移目录，请稍后重试。';
+    }
+    const update = hotUpdate.getPublicState();
+    if (update.stagedUiVersion || update.status === 'downloading') {
+      return '请先完成界面更新，再切换渲染模式。';
+    }
+    return '';
+  }
+
+  ipcMain.handle('render-mode-restart', async (event, mode) => {
+    if (!isTrustedMainSender(event) || !RENDER_MODES.includes(mode)) throw new Error('Forbidden');
+    if (switching || isQuitting() || mode === readRenderMode(startupPrefs)) return '';
+    const blocked = blockedReason();
+    if (blocked) return blocked;
+    switching = true;
+    try {
+      const label = { default: '默认', srgb: 'sRGB', compat: '兼容（sRGB，软件合成）' }[mode];
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'question', message: `切换到「${label}」并重启终端？`,
+        detail: '重启会暂时中断对局记录和悬浮窗。请先保存未完成的编辑。',
+        buttons: ['取消', '切换并重启'], defaultId: 0, cancelId: 0, noLink: true,
+      });
+      if (response !== 1) return '';
+      const saved = await reportStore.flush();
+      if (!saved) return '战报保存失败，已取消重启。请检查磁盘空间和目录权限。';
+      // 确认弹窗或刷盘期间，迁移和热更可能已开始。
+      if (isQuitting() || !isTrustedMainSender(event)) return '';
+      const busy = blockedReason();
+      if (busy) return busy;
+      if (!writeStartupPrefs(userDataDir, { ...startupPrefs, renderMode: mode })) {
+        return '无法保存渲染模式，请检查数据目录权限。';
+      }
+      app.relaunch({ args: process.argv.slice(1) });
+      app.quit();
+      return '';
+    } finally {
+      switching = false;
+    }
+  });
 }
 
 function buildNoSandboxRelaunchArgs(argv = process.argv) {
@@ -367,6 +430,8 @@ module.exports = {
   NO_SANDBOX_RELAUNCH_FLAGS,
   SAFE_GPU_RELAUNCH_FLAGS,
   readStartupPrefs,
+  readRenderMode,
+  installRenderModeIpc,
   writeStartupPrefs,
   isNoSandboxMode,
   isSafeGpuMode,

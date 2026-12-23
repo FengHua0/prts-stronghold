@@ -184,9 +184,11 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
   let switchingTo = null;
   let activeMigrationTracker = null;
   let migrationChain = Promise.resolve();
+  let directoryTasks = 0;
 
   function runSerializedMigration(task) {
-    const next = migrationChain.catch(() => {}).then(task);
+    directoryTasks++;
+    const next = migrationChain.catch(() => {}).then(task).finally(() => { directoryTasks--; });
     migrationChain = next;
     return next;
   }
@@ -201,10 +203,14 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
 
   async function flush() {
     let tail;
+    let saved = true;
     do {
       tail = reportTail;
+      const results = await Promise.all([...pending].map(op => op.done));
+      if (results.some(result => !result.ok)) saved = false;
       await tail;
     } while (tail !== reportTail);
+    return saved;
   }
 
   function flushSync() {
@@ -810,6 +816,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     resetDirectory,
     resetDirectoryAsync,
     activeDir,
+    hasPendingDirectoryTasks: () => directoryTasks > 0,
     flush,
     flushSync,
   };

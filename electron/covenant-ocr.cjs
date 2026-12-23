@@ -46,6 +46,8 @@ const SHORTCUT = 'CommandOrControl+Shift+F8';
 const AUTO_POLL_MS = 900;
 const AUTO_POLL_BACKOFF_MS = 2200;
 const AUTO_POLL_DEEP_BACKOFF_MS = 5000;
+const AUTO_POLL_INACTIVE_MS = 15000;
+const INACTIVE_SECONDS = 5;
 const AUTO_POLL_IDLE_MS = 5000;
 const AUTO_POLL_BACKOFF_STREAK = 5;
 const AUTO_POLL_DEEP_BACKOFF_STREAK = 15;
@@ -2416,6 +2418,7 @@ function installCovenantOcr({
   getExcludedDisplayIds,
   getGameDisplayId,
   getGameWindowState,
+  getIdleSeconds,
   getActiveUiDir,
   captureSettleMs = 80,
   windowCaptureRetryMs = captureSettleMs > 0 ? 40 : 0,
@@ -2474,6 +2477,7 @@ function installCovenantOcr({
       return Math.max(autoPollMs, AUTO_POLL_IDLE_MS);
     }
     if (nonGateStreak >= AUTO_POLL_DEEP_BACKOFF_STREAK) {
+      if (getIdleSeconds && getIdleSeconds() >= INACTIVE_SECONDS) return Math.max(autoPollMs, AUTO_POLL_INACTIVE_MS);
       return Math.max(autoPollMs, AUTO_POLL_DEEP_BACKOFF_MS);
     }
     if (nonGateStreak >= AUTO_POLL_BACKOFF_STREAK) {
@@ -2492,11 +2496,28 @@ function installCovenantOcr({
   function scheduleNextPoll() {
     clearPollTimer();
     if (disposed || !autoPollEnabled) return;
-    pollTimer = setTimeout(() => {
+    const delay = computeNextPollDelayMs();
+    const deadline = Date.now() + delay;
+    const watchActivity = getIdleSeconds && !lastGameWindowIdle && delay > autoPollMs;
+    let idle = watchActivity && getIdleSeconds() >= INACTIVE_SECONDS;
+    function tick() {
       pollTimer = null;
       if (disposed || !autoPollEnabled) return;
+      // WGC 在 3 秒后关池。退避期间只看输入活动，切回游戏由窗口探针直接唤醒。
+      if (watchActivity) {
+        const nowIdle = getIdleSeconds() >= INACTIVE_SECONDS;
+        if (idle && !nowIdle) {
+          nonGateStreak = 0;
+        } else if (Date.now() < deadline) {
+          idle = nowIdle;
+          pollTimer = setTimeout(tick, Math.min(autoPollMs, deadline - Date.now()));
+          pollTimer.unref?.();
+          return;
+        }
+      }
       void pollOnce(false);
-    }, computeNextPollDelayMs());
+    }
+    pollTimer = setTimeout(tick, watchActivity ? autoPollMs : delay);
     pollTimer.unref?.();
   }
 
@@ -3323,7 +3344,7 @@ function installCovenantOcr({
         // 后台静默探测忽略瞬时失败，不影响前台体验
       } finally {
         finishedSync = true;
-        if (emittedAutoScanning && !publishedFinal && !disposed && seqAtStart === manualRequestSeq) {
+        if (emittedAutoScanning && !publishedFinal && !disposed && state.requestSeq === autoSeq) {
           publish({ ...prevStableState, requestSeq: autoSeq, restored: true });
         }
         if (pollPromise === run) pollPromise = null;
@@ -3527,6 +3548,12 @@ function installCovenantOcr({
       lastGameWindowIdle = false;
       scheduleNextPoll();
     } else {
+      if (pollPromise && !manualBusy) {
+        manualRequestSeq++;
+        cancelGameFrame?.();
+        pollPromise = null;
+        runner.stop();
+      }
       pendingManualBaseline = null;
       clearPollTimer();
       clearFastRetry();
@@ -3613,6 +3640,11 @@ function installCovenantOcr({
 
   return {
     pollOnce: () => pollOnce(false),
+    onGameFocusRegained() {
+      if (!autoPollEnabled || disposed) return;
+      nonGateStreak = 0;
+      void pollOnce(false);
+    },
     getPollIntervalMs: () => computeNextPollDelayMs(),
     dispose() {
       disposed = true;
