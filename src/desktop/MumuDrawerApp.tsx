@@ -723,6 +723,7 @@ export default function MumuDrawerApp({
   const sameOpsAsSynced = banState.bannedOperators.length === syncedOps.length
     && syncedOps.every(op => bannedOpNormSet.has(normalizeBanOperatorName(op) || op));
   const sameAsSynced = hasSyncedResult && sameCovAsSynced && sameOpsAsSynced;
+  const drawerOcrNotice = (banSync.ocrStatus === 'incomplete' || banSync.ocrStatus === 'error') && banSync.ocrMessage;
   const showDrawerProgress = busyAnyScan || (banSync.syncSource === 'ocr' && (banSync.ocrProgress > 0 || banSync.ocrSeenCount > 0));
   let drawerProgressTone: 'is-detected' | 'is-scanning' | 'is-complete' | 'is-partial';
   let drawerProgressValue: number;
@@ -1197,7 +1198,7 @@ export default function MumuDrawerApp({
                   )}
                 </div>
               )}
-              {banSync.ocrStatus === 'error' && banSync.ocrMessage && <div role="status">{banSync.ocrMessage}</div>}
+              {drawerOcrNotice && <div role="status">{drawerOcrNotice}</div>}
               {showDrawerProgress && (
                 <div
                   className={`d-ocr-progress ${drawerProgressTone}`}
@@ -1247,7 +1248,7 @@ export default function MumuDrawerApp({
                       </button>
                     ))}
                   </div>
-                ) : (
+                ) : !drawerOcrNotice && (
                   <p className="mumu-muted">
                     {banSync.ocrMessage || '进入「1/3 确认本局信息」自动检测 Ban 位，也可下方手动切换。'}
                   </p>

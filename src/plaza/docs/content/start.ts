@@ -27,7 +27,7 @@ export const figures = {
 const windows: GuideStep[] = [
   {
     title: '先开终端，再开游戏',
-    action: '把 Win64 完整版的 .exe 放到可写的固定文件夹。确认来源和版本，再按系统提示授予实时采集所需的管理员权限。启动游戏，先只留本次要玩的窗口。',
+    action: '把 Win64 完整版的 .exe 放到可写的固定文件夹。确认来源和版本后，右键 PRTS 客户端，选「以管理员身份运行」。模拟器不用设为管理员，雷电也不用开 ADB 调试。启动游戏，先只留本次要玩的窗口。',
     expected: '主窗口有「01 战术跟打」和「03 实时战报」。还在大厅时显示「待开局」是正常的。',
     issue: 'Windows 拦住了程序，能继续吗？', target: '/docs/choose#security',
   },

@@ -22,6 +22,18 @@ export const questions: Article = {
           target: '/docs/guide#round',
         },
         {
+          id: 'emulator-admin', title: '雷电模拟器要开 ADB 吗？管理员权限给谁？', scope: 'Windows · 完整版 / Lite',
+          aliases: ['雷电', 'ADB', '雷电调试', '模拟器管理员', '谁要以管理员身份运行'],
+          answer: '雷电不用开 ADB 调试。确认程序来源后，右键 PRTS 客户端，选「以管理员身份运行」。不用把模拟器设为管理员。',
+          target: '/docs/windows#install',
+        },
+        {
+          id: 'emulator-connecting', title: '雷电模拟器一直显示「连接中 · 驱动」，怎么办？', scope: 'Windows · 完整版 / Lite',
+          aliases: ['雷电连不上', 'MuMu', '连接中', '驱动', '连接中·驱动', '桥接', 'NAT', '模拟器没战报', '采集诊断'],
+          answer: '雷电和 MuMu 都先看网络用的是 NAT 还是桥接，桥接要选对网卡。进一局卫戍协议，等到备战还没数据，就在 PRTS 主窗口按 Ctrl+Shift+F9，核对「游戏客户端」「采集通道」，再看「游戏连接字节」的下行有没有增加。',
+          target: '/docs/no-report#windows',
+        },
+        {
           id: 'npcap', title: '没装 Npcap 也有结算，还用装吗？提示占用怎么办？', scope: 'Windows · 完整版 / Lite',
           aliases: ['未装 Npcap', 'Npcap 装不上', '驱动下载失败', '浏览器下 1.80', 'Npcap占用', '旧版Npcap', '卸载Npcap', 'npcap.sys', '一键安装Npcap失败', '驱动装不上', 'DLL被占用'],
           answer: '基础结算可能记得到，但禁选或首领伤害可能不全。提示驱动或 DLL 被占用，先从菜单退出 PRTS，关游戏、加速器和抓包工具。仍被占用就重启后先装官方 Npcap 1.80。旧版冲突时从 Windows 应用设置卸载旧版再重启安装，别手删系统文件。',
@@ -197,6 +209,12 @@ export const questions: Article = {
           aliases: ['Lite跟打', 'Lite没有攻略', '纯净版可以导入吗'],
           answer: 'Lite 保留实时战况、战报和自己选牌，不含战术跟打。想导入阵容逐回合看建议，先核对下载的文件名，换用同平台完整版。',
           target: '/docs/lite#scope',
+        },
+        {
+          id: 'ban-progress', title: '禁选识别停在 20/26（77%），是抓包卡住了吗？', scope: 'Windows · 完整版',
+          aliases: ['20/26', '77%', '没扫全', '补扫', '盟约没读全', '卡抓包', '禁选进度'],
+          answer: '画面识别（OCR）已读到 26 项盟约中的 20 项，不代表抓包卡住或漏了对局数据。一屏放不下，就在游戏禁选页往下滚一点补扫，也可以点「手动核对 / 修改盟约」补齐受限项。用抽屉就点「展开核对」。',
+          target: '/docs/guide#ban',
         },
         {
           id: 'ban', title: '禁选没识别出来，还能跟打吗？', scope: 'Windows / Android · 完整版',

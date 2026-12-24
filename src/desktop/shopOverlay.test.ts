@@ -2096,6 +2096,39 @@ test('P1-6 bidirectional wishlist sync: DeckPool toggle/clear syncs shopTargetSt
   });
 });
 
+test('MumuDrawerApp 在折叠区外显示一次未读全提示，读全或清空后不再提示补扫', () => {
+  const hint = '已识别 20/26，请向下滚动查看其余附加盟约后再次扫描';
+  function render(ocrStatus: 'incomplete' | 'ready' | 'idle', bannedCovenants: string[]) {
+    const idle = ocrStatus === 'idle';
+    const complete = ocrStatus === 'ready';
+    return withMockBrowser(() => renderToStaticMarkup(createElement(MumuDrawerApp, {
+      records: { history: [] }, reportStatus: 'listening', clientSource: 'mumu',
+      banState: { bannedCovenants, bannedOperators: [] }, onChangeBanState: () => {},
+      banSync: {
+        available: true, ocrAvailable: true, status: 'listening', matchKey: '', bannedCovenants,
+        syncSource: idle ? null : 'ocr', hasDownlink: false, liveRound: null, liveRoundConfirmed: false,
+        ocrStatus, ocrSource: idle ? 'none' : 'auto', ocrComplete: complete,
+        ocrMessage: idle ? '' : complete ? '已自动识别本局 1 项受限盟约（26/26 已读全）：炎。' : hint,
+        ocrStageLabel: idle ? '' : complete ? '已自动读全 26/26' : '已识别 20/26',
+        ocrSeenCount: idle ? 0 : complete ? 26 : 20, ocrProgress: idle ? 0 : complete ? 100 : 77,
+      },
+      onResyncBans: () => {}, onClearBans: async () => {}, selectedCompId: '', onSelectCompId: () => {},
+      currentRound: 1, autoFollowRound: true, onToggleAutoFollow: () => {}, onChangeRound: () => {},
+      hudState: null, guideStage: 'picker', sourceDomain: 'guide',
+    })));
+  }
+  for (const bans of [['炎'], []]) {
+    const html = render('incomplete', bans);
+    assert.equal(html.split(hint).length, 2);
+    assert.ok(html.indexOf(hint) < html.indexOf('class="mumu-ban-expand-body" hidden'));
+    assert.match(html, /aria-valuenow="77"/);
+  }
+  const ready = render('ready', ['炎']);
+  assert.match(ready, /26\/26/);
+  assert.doesNotMatch(ready, /向下滚动|已自动识别本局/);
+  assert.doesNotMatch(render('idle', []), /向下滚动|d-ocr-progress/);
+});
+
 test('MumuDrawerApp shows unlocked prompt in overview when guideStage=picker and LiteCockpitView places ShopTargetInlineBar above the fold', () => {
   const comp = makeSampleComp();
   const report = makeLiveReport({ livePhase: 'prep' });
