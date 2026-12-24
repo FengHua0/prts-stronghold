@@ -83,6 +83,38 @@ export async function sendVerificationEmail(env, { to, code, purpose }) {
   const textBody = `你好，博士：\n\n你正在「PRTS 卫戍协议战术终端 · 阵容广场」${actionLabel}，本次 6 位验证码为：${code}\n验证码 10 分钟内有效，请勿泄露给他人。如非本人操作请忽略本邮件。`;
   const htmlBody = `<div style="font-family:sans-serif;background:#0b0c0e;color:#f1f5f9;padding:24px;border:1px solid #273142"><h2 style="color:#ffe600;margin-top:0">PRTS 卫戍协议战术终端</h2><p>你正在阵容广场进行 <strong>${actionLabel}</strong>，本次验证码为：</p><div style="font-size:28px;font-weight:800;letter-spacing:6px;color:#00e5ff;padding:12px 16px;background:#131823;display:inline-block;border:1px solid #155e75">${code}</div><p style="color:#94a3b8;font-size:12px;margin-top:16px">验证码 10 分钟内有效。如非本人操作请忽略。</p></div>`;
 
+  return deliverMail(env, provider, { to, subject, textBody, htmlBody });
+}
+
+export async function sendActivityWinEmail(env, { to, activityTitle, prizeName }) {
+  const provider = resolveMailProvider(env);
+  if (!provider) return { ok: false, status: 503, error: 'mail_unavailable' };
+
+  // 与注册/重置共用北京日和累计额度。先在同一事务预扣，网络超时也不退回。
+  const day = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+  const daily = Number(env.MAX_DAILY_EMAILS || 180);
+  const total = Number(env.MAX_TOTAL_FREE_EMAILS || 1900);
+  const [reservation] = await env.DB.batch([
+    env.DB.prepare(`INSERT INTO rate_limits (actor_id, bucket, count)
+      SELECT '__global_email__', ?, 1 WHERE ? > 0 AND (? <= 0 OR
+        COALESCE((SELECT count FROM rate_limits WHERE actor_id = '__global_email_total__' AND bucket = 'all'), 0) < ?)
+      ON CONFLICT(actor_id, bucket) DO UPDATE SET count = count + 1 WHERE count < ?`)
+      .bind(day, daily, total, total, daily),
+    env.DB.prepare(`INSERT INTO rate_limits (actor_id, bucket, count)
+      SELECT '__global_email_total__', 'all', 1 WHERE changes() = 1
+      ON CONFLICT(actor_id, bucket) DO UPDATE SET count = count + 1`),
+  ]);
+  if (!reservation.meta.changes) return { ok: false, status: 429, error: 'mail_quota' };
+
+  return deliverMail(env, provider, {
+    to,
+    subject: '【PRTS 卫戍协议战术终端】活动中奖通知',
+    textBody: `你好，博士：\n\n你在「${activityTitle}」中获得了「${prizeName}」。请登录 PRTS，在「活动中心 → 我的奖品」查看并复制奖码。`,
+    signal: AbortSignal.timeout(15000),
+  });
+}
+
+async function deliverMail(env, provider, { to, subject, textBody, htmlBody, signal }) {
   if (provider === 'aliyun') {
     const req = await buildAliyunDirectMailRequest({
       accessKeyId: env.ALIYUN_DM_ACCESS_KEY_ID,
@@ -95,7 +127,7 @@ export async function sendVerificationEmail(env, { to, code, purpose }) {
     });
     let resp;
     try {
-      resp = await fetch(req.url, req.init);
+      resp = await fetch(req.url, { ...req.init, signal });
     } catch {
       return { ok: false, status: 502, error: 'mail_failed', message: '验证码邮件发送失败，请稍后重试' };
     }
@@ -118,6 +150,7 @@ export async function sendVerificationEmail(env, { to, code, purpose }) {
   try {
     resp = await fetch('https://api.resend.com/emails', {
       method: 'POST',
+      signal,
       headers: {
         Authorization: `Bearer ${env.RESEND_API_KEY}`,
         'Content-Type': 'application/json',

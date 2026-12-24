@@ -744,6 +744,325 @@ async function registerTestUser(send, db, email, nickname, sentEmails) {
   return resp.json();
 }
 
+function activityFixture(t) {
+  const { send, db, env } = sqlitePlazaFixture({ SUPER_ADMIN_EMAILS: 'host@example.com' });
+  t.after(() => db.close());
+  const authEmails = [];
+  const notices = [];
+  const mail = { fail: false };
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, 'https://dm.aliyuncs.com/');
+    const params = new URLSearchParams(init.body);
+    const text = params.get('TextBody');
+    if (params.get('Subject').includes('验证码')) authEmails.push({ text });
+    else {
+      notices.push({ to: params.get('ToAddress'), text, body: decodeURIComponent(init.body) });
+      if (mail.fail) throw new Error('test transport unavailable');
+    }
+    return Response.json({ EnvId: 'ok' });
+  });
+  const user = async name => {
+    const result = await registerTestUser(send, db, `${name}@example.com`, `博士${name}`, authEmails);
+    assert.ok(result.token);
+    return result;
+  };
+  const call = async (path, bearer, body, expected = 200) => {
+    const res = await send(`/v1/${path}`, {
+      headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
+      ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
+    });
+    const payload = await res.json();
+    assert.ok([].concat(expected).includes(res.status), `${path}: ${res.status} ${payload.error || ''}`);
+    if (bearer || body !== undefined || path === 'activities/me' || !res.ok) {
+      assert.equal(res.headers.get('Cache-Control'), 'private, no-store');
+      assert.equal(res.headers.get('Vary'), 'Authorization');
+    } else assert.equal(res.headers.get('Cache-Control'), 'no-store');
+    if (res.ok) assert.ok(Number.isFinite(Date.parse(payload.serverTime)));
+    return payload;
+  };
+  const create = async (patch = {}, expected = 201, bearer = token) => (await call('admin/activities', bearer, {
+    title: '测试活动', summary: '报名测试', rulesMd: '每人一次', prizeName: '测试奖品', prizeCount: 1,
+    startsAt: '2020-01-01T00:00:00Z', endsAt: '2099-01-01T00:00:00+08:00', status: 'published', ...patch,
+  }, expected)).id;
+  const codes = (id, values) => call(`admin/activities/${id}/codes`, token, { codes: values });
+  const enter = (id, u, expected = 201) => call(`activities/${id}/enter`, u.token, {}, expected);
+  const me = u => call('activities/me', u.token);
+  const close = id => {
+    // 保持已有报名早于截止点，不依赖测试进程恰好跨过毫秒边界。
+    db.prepare("UPDATE activity_entries SET created_at = '2021-01-01T00:00:00.000Z' WHERE activity_id = ?").run(id);
+    db.prepare("UPDATE activities SET ends_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").run(id);
+  };
+  const draw = (id, expected = 200) => call(`admin/activities/${id}/draw`, token, {}, expected);
+  const cron = () => worker.scheduled({ cron: '*/15 * * * *' }, env);
+  return { db, env, user, call, create, codes, enter, me, close, draw, cron, notices, mail };
+}
+
+test('activities: migration upgrades existing auth tables twice and matches clean schema', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const sql = name => fs.readFileSync(new URL(name, import.meta.url), 'utf8').replaceAll('\r\n', '\n').trim();
+  db.exec(sql('./migrations/0002_plaza_auth_comments.sql'));
+  const migration = sql('./migrations/0010_activity_center.sql');
+  db.exec(migration);
+  db.exec(migration);
+  assert.ok(sql('./schema.sql').endsWith(migration));
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.throws(() => db.exec(`INSERT INTO activities
+    (id,title,prize_name,prize_count,starts_at,ends_at,created_at,updated_at)
+    VALUES ('test','title','prize',0,'2021','2022','2020','2020')`), /CHECK constraint/);
+});
+
+test('activities: draft, admin gates, deduplicated inventory and public projections', async t => {
+  const { call, user, create, codes, draw } = activityFixture(t);
+  const owner = await user('host');
+  const visitor = await user('visitor');
+  assert.deepEqual((await call('activities')).activities, []);
+  await call('admin/activities', null, {}, 401);
+  await create({}, 403, visitor.token);
+  for (const invalid of [{ prizeCount: 0 }, { prizeCount: 1.2 }, { startsAt: '2100-01-01T00:00:00Z' },
+    { registerBefore: 'not-time' }, { endsAt: '2027-02-30T00:00:00Z' }]) await create(invalid, 400);
+  const id = await create({ status: 'draft', prizeCount: 2 }, 201, owner.token);
+  assert.deepEqual((await call('activities')).activities, []);
+  await call(`activities/${id}`, null, undefined, 404);
+  await call(`admin/activities/${id}/codes`, visitor.token, { codes: ['private-test-1'] }, 403);
+  await call(`admin/activities/${id}/draw`, visitor.token, {}, 403);
+  await draw(id, 409);
+  const imported = await codes(id, ['private-test-1', ' private-test-1 ']);
+  assert.equal(imported.imported, 1);
+  assert.equal(imported.available, 1);
+  assert.doesNotMatch(JSON.stringify(imported), /private-test/);
+  await call('admin/activities', token, { id, status: 'published' });
+  assert.equal((await call('activities')).activities[0].stockSufficient, false);
+  const repeated = await codes(id, ['private-test-1', 'private-test-2']);
+  assert.equal(repeated.imported, 1);
+  assert.equal(repeated.available, 2);
+  const list = await call('activities');
+  const { activity } = await call(`activities/${id}`);
+  assert.deepEqual(list.activities, [activity]);
+  assert.equal(activity.stockSufficient, true);
+  assert.equal(activity.entryCount, 0);
+  assert.equal(activity.endsAt, '2098-12-31T16:00:00.000Z');
+  assert.doesNotMatch(JSON.stringify(activity), /private-test|code|email|myStatus|userId|drawBatch|@/i);
+  assert.equal((await call(`activities/${id}`, visitor.token)).activity.myStatus, null);
+  await draw(id, 409);
+});
+
+test('activities: verified legacy sessions, optional cutoff, exact deadline and concurrent entry', async t => {
+  const { db, call, user, create, enter, me, close } = activityFixture(t);
+  const player = await user('first');
+  const other = await user('second');
+  const id = await create();
+  const created = db.prepare('SELECT created_at FROM users WHERE id = ?').get(player.user.id).created_at;
+  db.exec('DELETE FROM email_codes');
+  await call('activities/me', null, undefined, 401);
+  await call(`activities/${id}/enter`, null, { email: player.user.email }, 401);
+  await call(`activities/${id}/enter`, 'expired', { email: player.user.email }, 401);
+  const next = await create({ startsAt: '2090-01-01T00:00:00Z' });
+  assert.equal((await enter(next, player, 409)).error, 'activity_not_started');
+  const limited = await create({ registerBefore: created });
+  assert.equal((await enter(limited, player, 403)).error, 'registration_too_late');
+  db.prepare("UPDATE users SET created_at = '2019-01-01T00:00:00.000Z' WHERE id = ?").run(other.user.id);
+  await enter(limited, other);
+  const replies = await Promise.all([1, 2, 3].map(() => call(`activities/${id}/enter`, player.token,
+    { userId: other.user.id, email: other.user.email }, [200, 201])));
+  assert.equal(replies.filter(r => !r.duplicate).length, 1);
+  assert.equal((await enter(id, player, 200)).duplicate, true);
+  assert.equal((await call(`activities/${id}`)).activity.entryCount, 1);
+  assert.equal((await me(player)).activities[0].myStatus, 'entered');
+  assert.equal((await call(`activities/${id}`, other.token)).activity.myStatus, null);
+  close(id);
+  assert.equal((await enter(id, other, 409)).error, 'activity_closed');
+  assert.equal((await me(player)).activities[0].myStatus, 'awaiting_draw');
+  db.prepare("UPDATE users SET status = 'banned' WHERE id = ?").run(player.user.id);
+  await enter(limited, player, 403);
+  await call('activities/me', player.token, undefined, 403);
+  db.prepare("UPDATE users SET email = ' ' WHERE id = ?").run(other.user.id);
+  await call(`activities/${limited}/enter`, other.token, { email: player.user.email }, 403);
+  db.exec("UPDATE sessions SET expires_at = '2000-01-01T00:00:00Z'");
+  await call('activities/me', other.token, undefined, 401);
+});
+
+test('activities: cron closes empty draws, awards all eligible entrants and never exposes private codes', async t => {
+  const { db, call, create, user, codes, enter, close, draw, me, cron, notices } = activityFixture(t);
+  const empty = await create();
+  close(empty);
+  const id = await create({ prizeCount: 4 });
+  const players = [await user('alice'), await user('bob'), await user('banned')];
+  for (const player of players) await enter(id, player);
+  db.prepare("UPDATE users SET status = 'banned' WHERE id = ?").run(players[2].user.id);
+  await codes(id, ['private-test-A', 'private-test-B', 'private-test-C']);
+  close(id);
+  await cron();
+  assert.equal(db.prepare("SELECT count(*) AS n FROM activities WHERE status = 'completed'").get().n, 2);
+  assert.equal((await draw(empty)).winnerCount, 0);
+  assert.equal((await draw(id)).winnerCount, 2);
+  const [a, b] = await Promise.all(players.slice(0, 2).map(me));
+  assert.equal(a.activities.length, 1);
+  assert.equal(a.activities[0].myStatus, 'won');
+  assert.equal(a.prizes[0].rewardStatus, 'assigned');
+  assert.equal(a.prizes[0].emailStatus, 'sent');
+  assert.ok(a.prizes[0].emailSentAt);
+  assert.deepEqual(new Set([a.prizes[0].code, b.prizes[0].code]), new Set(['private-test-A', 'private-test-B']));
+  assert.ok(!JSON.stringify(a).includes(b.prizes[0].code));
+  assert.equal(notices.length, 2);
+  for (const notice of notices) {
+    assert.match(notice.text, /测试活动.*测试奖品.*活动中心 → 我的奖品/);
+    assert.doesNotMatch(notice.body, /private-test/);
+  }
+  for (const page of [await call('activities'), await call(`activities/${id}`), await call('activities', players[0].token)]) {
+    assert.doesNotMatch(JSON.stringify(page), /private-test|emailStatus|rewardStatus|codeHash|@example|drawBatch/);
+  }
+  assert.equal((await call(`activities/${empty}`, players[0].token)).activity.myStatus, null);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('activities: simultaneous manual and scheduled draws persist one random set, one code and one notice per winner', async t => {
+  const { db, user, codes, create, enter, draw, close, cron, me, notices } = activityFixture(t);
+  const id = await create({ prizeCount: 2 });
+  const players = [];
+  for (const name of ['one', 'two', 'three', 'four']) {
+    const player = await user(name);
+    players.push(player);
+    await enter(id, player);
+  }
+  await codes(id, ['private-test-A', 'private-test-B', 'private-test-C']);
+  close(id);
+  const [first, second] = await Promise.all([draw(id), draw(id), cron()]);
+  assert.equal(first.drawBatchId, second.drawBatchId);
+  assert.equal(first.winnerCount, 2);
+  assert.equal(first.status, 'completed');
+  const bindings = () => db.prepare(`SELECT w.user_id, w.draw_batch_id, c.id, w.email_attempts FROM activity_winners w
+    JOIN activity_reward_codes c ON c.winner_id = w.id AND c.id = w.reward_code_id ORDER BY w.id`).all();
+  const original = bindings();
+  assert.equal(new Set(original.map(row => row.user_id)).size, 2);
+  assert.equal(new Set(original.map(row => row.id)).size, 2);
+  assert.ok(original.every(row => row.draw_batch_id === first.drawBatchId && row.email_attempts === 1));
+  await draw(id);
+  await cron();
+  assert.deepEqual(bindings(), original);
+  assert.equal(notices.length, 2);
+  const personal = await Promise.all(players.map(me));
+  assert.deepEqual(personal.map(a => a.activities[0].myStatus).sort(), ['not_won', 'not_won', 'won', 'won']);
+  assert.ok(personal.filter(a => a.activities[0].myStatus === 'not_won').every(a => !a.prizes.length));
+});
+
+test('activities: SQL interruption rolls back lock or code assignment and resumes the exact persisted winners', async t => {
+  const { db, user, codes, create, enter, draw, close, cron, notices } = activityFixture(t);
+  const log = t.mock.method(console, 'error', () => {});
+  const id = await create({ prizeCount: 2 });
+  for (const name of ['first', 'second', 'third']) await enter(id, await user(name));
+  await codes(id, ['private-test-A', 'private-test-B']);
+  close(id);
+  db.exec(`CREATE TRIGGER interrupt_winners BEFORE INSERT ON activity_winners
+    WHEN EXISTS (SELECT 1 FROM activity_winners)
+    BEGIN SELECT RAISE(ABORT, 'private-test-A'); END`);
+  await draw(id, 500);
+  assert.equal(db.prepare('SELECT draw_batch_id FROM activities').get().draw_batch_id, null);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM activity_winners').get().n, 0);
+  db.exec(`DROP TRIGGER interrupt_winners;
+    CREATE TRIGGER interrupt_allocation BEFORE UPDATE OF reward_status ON activity_winners
+    BEGIN SELECT RAISE(ABORT, 'private-test-B'); END`);
+  await draw(id, 500);
+  assert.equal(db.prepare('SELECT status FROM activities').get().status, 'drawing');
+  const winners = () => db.prepare('SELECT id, draw_batch_id, user_id FROM activity_winners ORDER BY id').all();
+  const original = winners();
+  assert.equal(original.length, 2);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM activity_reward_codes WHERE winner_id IS NOT NULL').get().n, 0);
+  assert.equal(notices.length, 0);
+  assert.doesNotMatch(JSON.stringify(log.mock.calls.map(c => c.arguments)), /private-test/);
+  db.exec('DROP TRIGGER interrupt_allocation');
+  await cron();
+  assert.deepEqual(winners(), original);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM activity_winners WHERE reward_status = 'assigned'").get().n, 2);
+  assert.equal(notices.length, 2);
+  // 已完成分码但在通知时中断：仅续发待发送的一项。
+  db.exec(`UPDATE activity_winners SET email_status = 'pending', updated_at = '2020-01-01T00:00:00Z'
+    WHERE id = (SELECT min(id) FROM activity_winners)`);
+  await cron();
+  assert.equal(notices.length, 3);
+  assert.deepEqual(winners(), original);
+});
+
+test('activities: shortages keep the winner, no resend until assigned, replenishment never reallocates a bound code', async t => {
+  const { db, user, call, create, codes, enter, close, draw, me, notices } = activityFixture(t);
+  const id = await create({ prizeCount: 2 });
+  const players = [await user('left'), await user('right')];
+  for (const player of players) await enter(id, player);
+  await codes(id, ['private-test-A']);
+  close(id);
+  const first = await draw(id);
+  assert.equal(first.status, 'completed');
+  assert.equal(first.allocationFailed, 1);
+  assert.equal(notices.length, 1);
+  const unassigned = db.prepare("SELECT * FROM activity_winners WHERE reward_status = 'allocation_failed'").get();
+  const failed = players.find(p => p.user.id === unassigned.user_id);
+  const winner = players.find(p => p !== failed);
+  const state = await me(failed);
+  assert.equal(state.activities[0].myStatus, 'allocation_failed');
+  assert.equal(state.prizes[0].code, null);
+  assert.equal(state.prizes[0].emailStatus, 'pending');
+  assert.equal(unassigned.email_attempts, 0);
+  await call(`activities/${id}/resend-email`, failed.token, {}, 403);
+  assert.equal((await codes(id, ['private-test-A', 'private-test-B'])).imported, 1);
+  const second = await draw(id);
+  assert.equal(second.drawBatchId, first.drawBatchId);
+  assert.equal(second.allocationFailed, 0);
+  assert.equal((await me(failed)).prizes[0].code, 'private-test-B');
+  assert.equal((await me(winner)).prizes[0].code, 'private-test-A');
+  assert.equal(notices.length, 2);
+});
+
+test('activities: failed notice keeps prize private; owner retries only mail under an atomic cooldown', async t => {
+  const { db, mail, call, user, create, codes, enter, close, draw, me, notices } = activityFixture(t);
+  const player = await user('owner');
+  const other = await user('stranger');
+  const id = await create();
+  await enter(id, player);
+  await codes(id, ['private-test-A', 'private-test-B']);
+  close(id);
+  mail.fail = true;
+  await draw(id);
+  const prize = (await me(player)).prizes[0];
+  assert.equal(prize.code, 'private-test-A');
+  assert.equal(prize.emailStatus, 'failed');
+  assert.equal(prize.rewardStatus, 'assigned');
+  assert.equal(db.prepare('SELECT email_last_error FROM activity_winners').get().email_last_error, 'mail_failed');
+  assert.deepEqual((await call(`activities/me?userId=${player.user.id}`, other.token)).prizes, []);
+  assert.deepEqual((await me(other)).activities, []);
+  const path = `activities/${id}/resend-email`;
+  await call(path, other.token, { userId: player.user.id, email: player.user.email }, 403);
+  await call(path, player.token, {}, 429);
+  await draw(id);
+  assert.equal(notices.length, 1);
+  mail.fail = false;
+  db.exec("UPDATE activity_winners SET updated_at = '2020-01-01T00:00:00Z'");
+  const retries = await Promise.all([1, 2].map(() => call(path, player.token, { email: other.user.email }, [200, 429])));
+  assert.equal(retries.filter(r => r.emailStatus === 'sent').length, 1);
+  assert.equal(retries.filter(r => r.error === 'email_cooldown').length, 1);
+  assert.equal(notices.length, 2);
+  assert.equal(notices[1].to, player.user.email);
+  assert.equal((await me(player)).prizes[0].code, prize.code);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM activity_reward_codes WHERE winner_id IS NULL').get().n, 1);
+  assert.equal(db.prepare('SELECT email_attempts FROM activity_winners').get().email_attempts, 2);
+});
+
+test('activities: Beijing daily and cumulative mail fuses share auth quotas and stop before network', async t => {
+  const { db, env, user, create, codes, enter, close, draw, notices } = activityFixture(t);
+  const player = await user('quota');
+  for (const key of ['MAX_TOTAL_FREE_EMAILS', 'MAX_DAILY_EMAILS']) {
+    env[key] = '1';
+    const id = await create();
+    await enter(id, player);
+    await codes(id, [`private-test-${key}`]);
+    close(id);
+    await draw(id);
+    assert.equal(db.prepare('SELECT email_last_error FROM activity_winners WHERE activity_id = ?').get(id).email_last_error, 'mail_quota');
+    env[key] = '100';
+  }
+  assert.equal(notices.length, 0);
+  assert.deepEqual(db.prepare("SELECT count FROM rate_limits WHERE actor_id LIKE '__global_email%'").all().map(r => r.count), [1, 1]);
+});
+
 test('R2 media upload validates magic bytes, deduplicates by sha256, serves immutable cache & cleans up on delete', async (t) => {
   const { send, db, r2Map } = sqlitePlazaFixture();
   const sentEmails = [];
