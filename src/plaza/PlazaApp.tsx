@@ -15,6 +15,7 @@ import {
   ExternalLink,
   Eye,
   Gift,
+  Megaphone,
   MessageSquare,
   Monitor,
   Plus,
@@ -129,12 +130,8 @@ import {
   subscribeFontScale,
   type FontScaleId,
 } from '../shared/fontScale';
-import {
-  PlazaAnnouncementBar,
-  PlazaAnnouncementDialog,
-  readAnnouncementDismissed,
-  writeAnnouncementDismissed,
-} from './PlazaAnnouncement';
+import { PlazaAnnouncementBar } from './PlazaAnnouncement';
+import { useAnnouncementCenter } from '../shared/announcementApi';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import { useActivityCenter } from '../shared/activityApi';
 import { lazyWithRetry, PlazaChunkBoundary } from './lazyWithRetry';
@@ -197,6 +194,7 @@ const ClientDownloadDialog = lazyWithRetry(() =>
   import('./ClientDownloadDialog').then(m => ({ default: m.ClientDownloadDialog })),
 );
 const ActivityCenterModal = lazyWithRetry(() => import('../components/ActivityCenterModal'));
+const AnnouncementCenterModal = lazyWithRetry(() => import('../components/AnnouncementCenterModal'));
 const PlazaAuthModal = lazyWithRetry(() =>
   import('../components/PlazaAuthModal').then(m => ({ default: m.PlazaAuthModal })),
 );
@@ -486,8 +484,6 @@ export function PlazaApp() {
   const plazaAccountSeq = useRef(0);
   const [authModal, setAuthModal] = useState<{ open: boolean; hint?: string }>({ open: false });
   const [downloadOpen, setDownloadOpen] = useState(false);
-  const [noticeDismissed, setNoticeDismissed] = useState<boolean>(readAnnouncementDismissed);
-  const [noticeOpen, setNoticeOpen] = useState(false);
   const [plazaCache, setPlazaCache] = useState<PlazaCacheState>(EMPTY_PLAZA_CACHE);
   const plazaCacheRef = useRef<PlazaCacheState>(plazaCache);
   const [syncing, setSyncing] = useState(false);
@@ -943,6 +939,7 @@ export function PlazaApp() {
     void refreshPlaza(true, next?.token ?? null);
   }, [refreshPlaza]);
   const activityCenter = useActivityCenter(plazaSession, handlePlazaSessionChange);
+  const announcements = useAnnouncementCenter('all', activityCenter);
 
   useEffect(() => {
     let cancelled = false;
@@ -1982,6 +1979,9 @@ export function PlazaApp() {
             <span className="wp-label-full">下载 / QQ群</span>
             <span className="wp-label-short">下载</span>
           </button>
+          <button type="button" className="d-button d-small" {...announcements.button}>
+            <Megaphone size={14} />{announcements.badge}
+          </button>
           <button type="button" className="d-button d-small" {...activityCenter.button}>
             <Gift size={14} />{activityCenter.dots}
           </button>
@@ -2005,16 +2005,13 @@ export function PlazaApp() {
         </div>
       </header>
 
-      {!noticeDismissed && route.view !== 'workshop' && (
+      {announcements.state.banner && route.view !== 'workshop' && (
         <PlazaAnnouncementBar
+          item={announcements.state.banner}
           isDesktopViewport={isDesktopViewport}
-          onOpenDetail={() => setNoticeOpen(true)}
+          onOpenDetail={announcements.show}
           onOpenWorkshop={() => navigate('/workshop')}
-          onDismiss={() => {
-            writeAnnouncementDismissed();
-            setNoticeDismissed(true);
-            notify('公告已收起，可在页面底部随时重新查看');
-          }}
+          onDismiss={announcements.feed.collapse}
         />
       )}
 
@@ -3311,7 +3308,7 @@ export function PlazaApp() {
           <button type="button" className="d-text-button" onClick={() => setDownloadOpen(true)}>
             夸克网盘 / 官方 QQ 群 1042680905
           </button>
-          <button type="button" className="d-text-button" onClick={() => setNoticeOpen(true)}>
+          <button type="button" className="d-text-button" onClick={announcements.button.onClick}>
             站点公告
           </button>
           <a
@@ -3526,25 +3523,11 @@ export function PlazaApp() {
         </Suspense>
       )}
 
-      {noticeOpen && (
-        <PlazaAnnouncementDialog
-          open={noticeOpen}
-          isDesktopViewport={isDesktopViewport}
-          onClose={() => setNoticeOpen(false)}
-          onOpenWorkshop={() => {
-            setNoticeOpen(false);
-            navigate('/workshop');
-          }}
-          onOpenPlaza={() => {
-            setNoticeOpen(false);
-            navigate('/plaza');
-          }}
-          onOpenDownload={() => {
-            setNoticeOpen(false);
-            setDownloadOpen(true);
-          }}
-        />
-      )}
+      {announcements.open && <PlazaChunkBoundary label="公告中心" onError={announcements.close}>
+        <Suspense fallback={null}>
+          <AnnouncementCenterModal center={announcements} onDownload={() => setDownloadOpen(true)} />
+        </Suspense>
+      </PlazaChunkBoundary>}
 
       {lightboxImage && (
         <Suspense fallback={null}>

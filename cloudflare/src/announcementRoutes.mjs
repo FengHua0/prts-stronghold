@@ -104,22 +104,33 @@ function fieldValue(key, value) {
 
 async function create(db, body, releaseKey = null) {
   const { kind, targetProduct = 'all', targetPlatform = 'all', status = 'draft', activityId = null } = body;
-  if (!['general', 'update', 'activity', 'important'].includes(kind) || !PRODUCTS.includes(targetProduct)
+  const validKind = releaseKey ? kind === 'update' : ['general', 'activity', 'important'].includes(kind);
+  if (!validKind || !PRODUCTS.includes(targetProduct)
     || !PLATFORMS.includes(targetPlatform) || !['draft', 'published'].includes(status)
     || body.title === undefined || !validContent(body)) return error('invalid_announcement', 400);
   const id = `ann-${crypto.randomUUID()}`;
+  // 与写入原子核验。all 覆盖的每个产品、平台组合都必须已发布；按公开清单的底壳优先级选 UI。
+  const releaseGate = releaseKey ? `AND (SELECT count(*) FROM releases
+    WHERE channel = 'stable' AND (? = 'all' OR product = ?) AND (? = 'all' OR platform = ?)
+      AND json_extract(manifest_json, '$.native.version') = ?
+      AND (? IS NULL OR COALESCE(json_extract(manifest_json, ?), json_extract(manifest_json, '$.ui.version')) = ?)
+    ) = ?` : '';
+  const targets = (targetProduct === 'all' ? 2 : 1) * (targetPlatform === 'all' ? 2 : 1);
+  const releaseArgs = releaseKey ? [targetProduct, targetProduct, targetPlatform, targetPlatform, body.nativeVersion,
+    body.patchVersion ?? null, `$.uiByNative."${body.nativeVersion}".version`, body.patchVersion ?? null, targets] : [];
   // 去重重试只取回原 ID，不覆盖人工修订，也不重新发布已归档公告。
   const row = await db.prepare(`INSERT INTO announcements
       (id, kind, title, summary, body_md, pinned, non_dismissible, status, published_at, expires_at,
        target_product, target_platform, release_key, activity_id, action_url, action_label, created_at, updated_at)
     SELECT ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'published' THEN ${NOW} END, ?, ?, ?, ?, ?, ?, ?, ${NOW}, ${NOW}
-    WHERE ? IS NULL OR EXISTS (SELECT 1 FROM activities c WHERE c.id = ? AND (? != 'published' OR ${PUBLIC_ACTIVITY}))
+    WHERE (? IS NULL OR EXISTS (SELECT 1 FROM activities c WHERE c.id = ? AND (? != 'published' OR ${PUBLIC_ACTIVITY})))
+      ${releaseGate}
     ON CONFLICT(release_key) DO UPDATE SET release_key = excluded.release_key RETURNING id, status`)
     .bind(id, kind, body.title.trim(), body.summary ?? '', body.bodyMd ?? '', Number(body.pinned ?? false),
       Number(body.nonDismissible ?? false), status, status, fieldValue('expiresAt', body.expiresAt ?? null),
       targetProduct, targetPlatform, releaseKey, activityId, body.actionUrl ?? null, body.actionLabel ?? null,
-      activityId, activityId, status).first();
-  if (!row) return error('invalid_activity', 400);
+      activityId, activityId, status, ...releaseArgs).first();
+  if (!row) return error(releaseKey ? 'invalid_release' : 'invalid_activity', 400);
   if (!releaseKey) return reply({ ok: true, ...row }, 201);
   const deduplicated = row.id !== id;
   return reply({ ok: true, ...row, releaseKey, deduplicated }, deduplicated ? 200 : 201);
@@ -130,7 +141,8 @@ function release(db, body) {
   if (channel !== 'stable' || !['all', 'stronghold', 'telemetry'].includes(product)
     || !['all', 'win', 'android'].includes(platform) || typeof nativeVersion !== 'string'
     || !/^\d+\.\d+\.\d+$/.test(nativeVersion) || (patchVersion != null
-      && (typeof patchVersion !== 'string' || !/^\d+\.\d+\.\d+-p\d+$/.test(patchVersion)))) {
+      && (typeof patchVersion !== 'string' || !patchVersion.startsWith(`${nativeVersion}-p`)
+        || !/^\d+\.\d+\.\d+-p\d+$/.test(patchVersion)))) {
     return error('invalid_release', 400);
   }
   const key = `${product}:${platform}:${nativeVersion}:${patchVersion ?? 'native'}`;
@@ -151,13 +163,17 @@ async function update(db, id, body, publishDraft = false) {
   const link = linkChanged ? '?' : 'announcements.activity_id';
   const row = await db.prepare(`UPDATE announcements SET ${sets.join(', ')}, updated_at = ${NOW}
     WHERE id = ? ${publishDraft ? "AND status = 'draft'" : ''}
+      ${body.status === 'published' ? "AND (kind != 'update' OR status = 'published')" : ''}
       AND (${link} IS NULL OR EXISTS (SELECT 1 FROM activities c WHERE c.id = ${link}
         AND (COALESCE(?, announcements.status) != 'published' OR ${PUBLIC_ACTIVITY})))
     RETURNING id, status`)
     .bind(...values, id, ...(linkChanged ? [body.activityId, body.activityId] : []), body.status ?? null).first();
   if (row) return reply({ ok: true, ...row });
-  const existing = await db.prepare('SELECT status FROM announcements WHERE id = ?').bind(id).first();
+  const existing = await db.prepare('SELECT kind, status FROM announcements WHERE id = ?').bind(id).first();
   if (!existing || (publishDraft && existing.status !== 'draft')) return error('announcement_not_found', 404);
+  if (existing.kind === 'update' && body.status === 'published' && existing.status !== 'published') {
+    return error('invalid_release', 400);
+  }
   return error('invalid_activity', 400);
 }
 

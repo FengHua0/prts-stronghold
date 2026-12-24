@@ -1,0 +1,39 @@
+.ann-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--ac-line);
+}
+.ann-tools strong { flex: 1; color: var(--ac-muted); font-size: var(--prts-fs-caption); }
+.ann-dialog .ac-status { display: flex; align-items: center; gap: 6px; }
+.ann-dialog .ac-status[data-kind="important"] { color: var(--ac-reward); }
+.ann-dialog .ac-status b {
+  padding: 0 5px;
+  background: var(--ac-reward);
+  color: var(--ac-ink);
+  border-radius: 2px;
+}
+.ann-dialog .ac-status svg { color: inherit; }
+.ann-dialog .ac-meta { margin-bottom: 16px; font-size: var(--prts-fs-caption); }
+.ann-dialog .ac-body .ann-summary {
+  margin-bottom: 16px;
+  padding: 10px 12px;
+  background: var(--ac-panel);
+  border-left: 3px solid var(--ac-accent);
+}
+.ann-dialog .ann-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 16px 10px 0 0;
+  max-width: 100%;
+}
+.ann-dialog a.ann-link { color: var(--ac-accent); text-decoration: underline; }
+.ann-dialog .ac-actions .ac-primary { margin-left: auto; }
+.ann-dialog .ac-detail, .ann-dialog .ac-body { min-width: 0; min-height: 0; }
+.ann-dialog .ac-body { overscroll-behavior: contain; }
+@media (max-height: 430px) {
+  .ann-dialog .ann-tools, .ann-dialog .ac-actions, .ann-dialog .ac-message { padding-block: 3px; }
+  .ann-dialog .ac-detail .ac-back { min-height: 32px; }
+}

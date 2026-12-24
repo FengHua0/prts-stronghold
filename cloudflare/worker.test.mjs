@@ -1272,15 +1272,20 @@ test('announcements: earliest read and delete survive retries; protected notices
   const id = await create();
   const read = () => mark(player.token, `${id}/read`);
   const remove = () => mark(player.token, `${id}/delete`);
+  const stored = () => db.prepare(`SELECT read_at, deleted_at FROM announcement_user_states
+    WHERE user_id = ? AND announcement_id = ?`).get(player.user.id, id);
   const first = await read();
   assert.equal(first.id, id);
-  assert.ok(first.readAt <= first.serverTime);
+  assert.equal(new Date(first.readAt).toISOString(), first.readAt);
+  assert.equal(stored().read_at, first.readAt);
   assert.equal((await list('', player.token))[0].readAt, first.readAt);
   const deleted = await remove();
   assert.equal(deleted.id, id);
-  assert.ok(deleted.deletedAt >= first.readAt);
+  assert.equal(new Date(deleted.deletedAt).toISOString(), deleted.deletedAt);
+  assert.equal(stored().deleted_at, deleted.deletedAt);
   assert.equal((await read()).readAt, first.readAt);
   assert.equal((await remove()).deletedAt, deleted.deletedAt);
+  assert.deepEqual({ ...stored() }, { read_at: first.readAt, deleted_at: deleted.deletedAt });
   assert.deepEqual(await list('', player.token), []);
   assert.equal((await list('', other.token))[0].readAt, null);
   assert.equal((await list())[0].readAt, null);
@@ -1337,17 +1342,45 @@ test('announcements: atomic read-all counts new visible reads only, bounds ids a
   assert.ok((await list('', player.token)).find(row => row.id === fresh).readAt);
 });
 
-test('announcements: explicit stable releases deduplicate under contention, manifest puts never announce', async t => {
-  const { db, send, call, list, edit } = announcementFixture(t);
-  for (const channel of ['stable', 'beta']) {
-    assert.equal((await send('/v1/admin/manifest', put({ ...empty, channel, ui }))).status, 200);
+test('announcements: generic creation and legacy draft publication cannot bypass the release gate', async t => {
+  const { db, call, list, create, edit } = announcementFixture(t);
+  for (const status of ['published', 'draft']) {
+    await create({ kind: 'update', status, releaseKey: 'stronghold:win:3.25.0:native' }, 400);
   }
   assert.equal(db.prepare('SELECT count(*) AS n FROM announcements').get().n, 0);
+  db.exec(`INSERT INTO announcements (id, kind, title, created_at, updated_at)
+    VALUES ('legacy', 'update', '旧草稿', 't', 't')`);
+  await call('POST', 'admin/announcements', token, { id: 'legacy', status: 'published' }, 400);
+  await edit('legacy', { status: 'published' }, 400);
+  assert.equal(db.prepare('SELECT status FROM announcements').get().status, 'draft');
+  assert.deepEqual(await list(), []);
+});
+
+test('announcements: explicit stable releases deduplicate under contention, manifest puts never announce', async t => {
+  const { db, send, call, list, edit } = announcementFixture(t);
+  const version = '3.25.0';
+  const binary = { version, downloadUrl: `https://github.com/${repo}/releases/download/v${version}/app.exe` };
+  const patch = { ...ui, version: `${version}-p4`, minNativeVersion: version };
+  const publish = async fields => {
+    const response = await send('/v1/admin/manifest', put({ ...empty, native: binary, ...fields }));
+    assert.equal(response.status, 200);
+  };
   const release = (fields, expected) => call('POST', 'admin/announcements/release', token,
-    { product: 'stronghold', platform: 'win', nativeVersion: '3.25.0', ...fields }, expected);
+    { product: 'stronghold', platform: 'win', nativeVersion: version, ...fields }, expected);
+  await release({}, 400);
+  await publish({ channel: 'beta', ui: patch });
+  await release({}, 400);
+  await publish({ native: null, ui: patch });
+  await release({ patchVersion: patch.version }, 400);
+  await publish({ ui });
+  await release({ patchVersion: ui.version }, 400);
+  await release({ patchVersion: patch.version }, 400);
+  await publish({ ui: patch });
+  assert.equal(db.prepare('SELECT count(*) AS n FROM announcements').get().n, 0);
   for (const invalid of [{ channel: 'beta' }, { channel: 'gray' }, { channel: null }, { nativeVersion: '3.25' },
     { nativeVersion: '3.25.0-test' }, { nativeVersion: ['3.25.0'] }, { patchVersion: '3.25.0' },
-    { patchVersion: '3.25.0-p1-test' }, { product: 'plaza' }, { platform: 'web' }, { actionUrl: 'javascript:alert(1)' }]) {
+    { patchVersion: '3.25.0-p1-test' }, { product: 'plaza' }, { platform: 'web' }, { actionUrl: 'javascript:alert(1)' },
+    { product: 'telemetry' }, { platform: 'android' }, { nativeVersion: '3.26.0' }, { product: 'all' }, { platform: 'all' }]) {
     await release(invalid, 400);
   }
   assert.deepEqual(await list(), []);
@@ -1363,12 +1396,28 @@ test('announcements: explicit stable releases deduplicate under contention, mani
   assert.equal(new Set(concurrent.map(row => row.id)).size, 1);
   assert.equal(concurrent.filter(row => !row.deduplicated).length, 1);
   assert.equal(concurrent[0].releaseKey, 'stronghold:win:3.25.0:3.25.0-p4');
-  for (const change of [{ product: 'telemetry' }, { platform: 'android' }, { nativeVersion: '3.26.0' },
-    { patchVersion: '3.25.0-p5' }, { product: 'all', platform: 'all' }]) await release(change, 201);
+  const next = { ...patch, version: `${version}-p5` };
+  await publish({ ui: patch, uiByNative: { [version]: next } });
+  await release({ patchVersion: patch.version }, 400);
+  await release({ patchVersion: next.version }, 201);
+  for (const change of [{ product: 'telemetry' }, { platform: 'android' }]) {
+    await publish(change);
+    await release(change, 201);
+  }
+  const all = { product: 'all', platform: 'all' };
+  await release(all, 400);
+  await publish({ product: 'telemetry', platform: 'android' });
+  await release(all, 201);
+  await release({ ...all, patchVersion: next.version }, 400);
+  await publish({ native: { ...binary, version: '3.26.0' } });
+  await release({ nativeVersion: '3.26.0' }, 201);
+  await release(all, 400);
+  await publish({});
   const rows = await list();
   assert.equal(rows.length, 7);
   assert.ok(rows.every(row => row.kind === 'update' && row.publishedAt));
   await call('DELETE', `admin/announcements/${native.id}`, token);
+  await edit(native.id, { status: 'published' }, 400);
   assert.equal((await release({}, 200)).status, 'archived');
   assert.equal((await list()).length, 6);
 });

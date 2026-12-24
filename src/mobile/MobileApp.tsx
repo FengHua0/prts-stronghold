@@ -15,6 +15,7 @@ import {
   Download,
   Gift,
   Import,
+  Megaphone,
   MessageSquarePlus,
   MessageSquareWarning,
   Palette,
@@ -106,7 +107,9 @@ const MobileGuide = lazy(() =>
 );
 const MatchReport = lazy(() => import('./MatchReport'));
 const ActivityCenterModal = lazy(() => import('../components/ActivityCenterModal'));
+const AnnouncementCenterModal = lazy(() => import('../components/AnnouncementCenterModal'));
 import { useActivityCenter } from '../shared/activityApi';
+import { useAnnouncementCenter } from '../shared/announcementApi';
 import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
 import { consumeHomeAction } from './homeAction';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
@@ -549,6 +552,7 @@ export default function MobileApp(props: MobileAppProps) {
     void refreshPlaza(true, next?.token ?? null);
   }, [refreshPlaza]);
   const activityCenter = useActivityCenter(plazaSession, handlePlazaSessionChange, !overlay);
+  const announcements = useAnnouncementCenter('android', activityCenter);
 
   useEffect(() => {
     let alive = true;
@@ -1687,6 +1691,9 @@ export default function MobileApp(props: MobileAppProps) {
       >
         <Crosshair size={16} />
       </button>
+      <button type="button" className="m-icon-button" {...announcements.button}>
+        <Megaphone size={16} />{announcements.badge}
+      </button>
       <button type="button" className="m-icon-button" {...activityCenter.button}>
         <Gift size={16} />{activityCenter.dots}
       </button>
@@ -2539,6 +2546,9 @@ export default function MobileApp(props: MobileAppProps) {
       </div>
     )}
     {image && <section className="m-image-modal" role="dialog" aria-modal="true" aria-label={image.title}><header><button className="m-icon-button" aria-label="关闭原图" onClick={() => setImage(null)}><X /></button><strong>{image.title}</strong><button className="m-secondary" onClick={() => setZoom(zoom >= 250 ? 100 : zoom + 50)}>{zoom}%</button></header><div className="m-image-scroll"><img src={image.url} alt={image.title} style={{ width: `${zoom}%`, maxWidth: 'none' }} /></div><p>拖动查看长图 · 点击比例放大 · 支持双指缩放</p></section>}
+    {announcements.open && <Suspense fallback={null}>
+      <AnnouncementCenterModal center={announcements} />
+    </Suspense>}
     {activityCenter.open && <Suspense fallback={null}>
       <ActivityCenterModal center={activityCenter} onRequireAuth={handleRequireAuth} />
     </Suspense>}

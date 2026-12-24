@@ -1,4 +1,4 @@
-import { createElement, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createElement, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { loadStoredPlazaSession, PlazaApiError, requestJson, saveStoredPlazaSession, type PlazaSession } from './plazaApi';
 
 export interface ActivitySummary {
@@ -133,7 +133,7 @@ function errorText(error: unknown) {
   return error instanceof PlazaApiError ? errors[error.code] ?? error.message : '活动加载失败，请稍后重试';
 }
 
-function sessionRejected(error: unknown): error is PlazaApiError {
+export function sessionRejected(error: unknown): error is PlazaApiError {
   return error instanceof PlazaApiError && (error.status === 401 ||
     (error.status === 403 && (error.code === 'user_banned' || error.code === 'email_required')));
 }
@@ -291,14 +291,16 @@ export class ActivityFeed {
 
 export function useActivityCenter(session: PlazaSession | null, onSessionChange: (value: PlazaSession | null) => void, enabled = true) {
   const [open, setOpen] = useState(false);
+  const [activityId, setActivityId] = useState<string>();
   const [tab, setTab] = useState<'all' | 'mine' | 'prizes'>('all');
   const userId = enabled ? session?.user.id : undefined;
   const token = enabled ? session?.token : undefined;
-  const feed = useMemo(() => new ActivityFeed(userId, token, () => {
+  const expireSession = useCallback(() => {
     const stored = loadStoredPlazaSession();
     if (stored?.token === token) saveStoredPlazaSession(null);
     onSessionChange(stored?.token === token ? null : stored);
-  }), [userId, token, onSessionChange, enabled]);
+  }, [token, onSessionChange]);
+  const feed = useMemo(() => new ActivityFeed(userId, token, expireSession), [userId, token, expireSession, enabled]);
   const state = useSyncExternalStore(feed.subscribe, feed.snapshot, feed.snapshot);
   const prizes = open && tab === 'prizes' && !!userId;
   const wasEnabled = useRef(enabled);
@@ -351,11 +353,12 @@ export function useActivityCenter(session: PlazaSession | null, onSessionChange:
       background: type === 'prize' ? 'var(--wp-yellow, var(--accent-endfield))' : 'var(--wp-cyan, var(--accent-prts))',
     },
   });
+  const openActivity = (id?: string) => { setActivityId(id); setTab('all'); setOpen(true); };
   return {
-    button: { title: label, 'aria-label': label, style: { position: 'relative' as const }, onClick: () => { setTab('all'); setOpen(true); } },
+    button: { title: label, 'aria-label': label, style: { position: 'relative' as const }, onClick: () => openActivity() },
     dots: [state.unread && dot('activity'), state.newPrize && dot('prize')],
     open: open && enabled, close: () => setOpen(false),
-    tab, setTab, session, state, feed,
+    tab, setTab, session, state, feed, activityId, openActivity, enabled, expireSession,
   };
 }
 

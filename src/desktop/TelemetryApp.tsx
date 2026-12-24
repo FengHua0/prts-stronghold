@@ -16,6 +16,7 @@ import {
   Layers,
   ListTree,
   Maximize2,
+  Megaphone,
   MessageSquarePlus,
   Minimize2,
   PanelTopClose,
@@ -33,6 +34,7 @@ import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
 import { ImageLightboxModal } from '../components/ImageLightboxModal';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
 import { useActivityCenter } from '../shared/activityApi';
+import { useAnnouncementCenter } from '../shared/announcementApi';
 import {
   fetchFeedbackTickets,
   fetchMe,
@@ -108,6 +110,7 @@ import './terminalThemes.css';
 
 const desktopAPI = window.electronAPI;
 const ActivityCenterModal = React.lazy(() => import('../components/ActivityCenterModal'));
+const AnnouncementCenterModal = React.lazy(() => import('../components/AnnouncementCenterModal'));
 const BattleReportExportDialog = React.lazy(() =>
   import('./BattleReportExportDialog').then(module => ({ default: module.BattleReportExportDialog })),
 );
@@ -194,6 +197,7 @@ export default function TelemetryApp({
   }, []);
   const [plazaSession, setPlazaSession] = useState<PlazaSession | null>(() => loadStoredPlazaSession());
   const activityCenter = useActivityCenter(plazaSession, setPlazaSession);
+  const announcements = useAnnouncementCenter('win', activityCenter);
   const [authModalState, setAuthModalState] = useState<{ open: boolean; hint?: string }>({ open: false });
   const [ticketModalOpen, setTicketModalOpen] = useState(false);
   const [adminOpenTickets, setAdminOpenTickets] = useState(0);
@@ -875,6 +879,9 @@ export default function TelemetryApp({
             </button>
           )}
 
+          <button type="button" className="lite-tool-btn lite-secondary-tool d-ticket-top-btn" {...announcements.button}>
+            <Megaphone size={12} /><span>公告</span>{announcements.badge}
+          </button>
           <button type="button" className="lite-tool-btn lite-secondary-tool d-ticket-top-btn" {...activityCenter.button}>
             <Gift size={12} /><span>活动</span>{activityCenter.dots}
           </button>
@@ -1300,6 +1307,9 @@ export default function TelemetryApp({
           onClose={() => setLightboxImage(null)}
         />
       )}
+      {announcements.open && <React.Suspense fallback={null}>
+        <AnnouncementCenterModal center={announcements} />
+      </React.Suspense>}
       {activityCenter.open && <React.Suspense fallback={null}>
         <ActivityCenterModal center={activityCenter} onRequireAuth={hint => setAuthModalState({ open: true, hint })} />
       </React.Suspense>}

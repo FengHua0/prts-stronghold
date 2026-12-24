@@ -128,8 +128,8 @@ export default function ActivityCenterModal({ center, onRequireAuth }: {
 }) {
   const { feed, state, session, tab, setTab, close } = center;
   const { activities, prizes, offset, loading, error, busy } = state;
-  const [selectedId, setSelectedId] = useState<string>();
-  const [detail, setDetail] = useState(false);
+  const [selectedId, setSelectedId] = useState(center.activityId);
+  const [detail, setDetail] = useState(!!center.activityId);
   const [confirmation, setConfirmation] = useState<{ feed: typeof feed; id: string }>();
   const [clock, setClock] = useState(Date.now);
   const narrow = useNarrowLayout();
@@ -142,13 +142,17 @@ export default function ActivityCenterModal({ center, onRequireAuth }: {
   })) : activities.filter(a => tab === 'all' || a.myStatus).map(activity => ({
     activity, id: activity.id, title: activity.title, prizeName: activity.prizeName, label: activityLabel(activity, now),
   }));
-  const selected = rows.find(row => row.id === selectedId) ?? rows[0];
+  const linked = !!center.activityId && selectedId === center.activityId && tab === 'all';
+  const selected = rows.find(row => row.id === selectedId) ?? (linked ? undefined : rows[0]);
   const activity = selected && 'activity' in selected ? selected.activity : null;
   const showDetail = detail && !!selected && !needsLogin;
   const processing = loading || busy;
   const goBack = () => setDetail(false);
   useEscapeLayer(narrow && showDetail, 165, goBack, { allowMouseBack: true });
   useLayoutEffect(() => setConfirmation(undefined), [feed]);
+  useLayoutEffect(() => {
+    if (linked && selected && !narrow) document.querySelector('.ac-list [aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [linked, selected?.id, narrow]);
 
   useEffect(() => {
     setClock(Date.now());
@@ -168,11 +172,10 @@ export default function ActivityCenterModal({ center, onRequireAuth }: {
     };
   }, [activities, isPrize, offset]);
 
+  const hasUnreadList = tab === 'all' && !!selected && state.unread;
   useEffect(() => {
-    if (!loading && !error && ((tab === 'all' && state.unread) || (isPrize && prizes.length && state.newPrize))) {
-      feed.markRead(isPrize);
-    }
-  }, [feed, tab, isPrize, prizes, loading, error, state.unread, state.newPrize]);
+    if (!loading && !error && (hasUnreadList || (isPrize && prizes.length && state.newPrize))) feed.markRead(isPrize);
+  }, [feed, hasUnreadList, isPrize, prizes, loading, error, state.newPrize]);
 
   const enter = (activity: ActivitySummary) => {
     setSelectedId(activity.id);
@@ -210,7 +213,8 @@ export default function ActivityCenterModal({ center, onRequireAuth }: {
         <Gift size={32} />登录后查看{isPrize ? '我的奖品' : '我的活动'}
         <button type="button" className="ac-primary" onClick={() => onRequireAuth('登录后查看本账号的报名记录和奖品。')}>登录 / 注册</button>
       </div> : !selected ? <div className="ac-empty" role="status">
-        <Gift size={32} />{loading ? '正在加载…' : error ? '暂时无法获取活动' : { all: '暂无活动', mine: '还没有报名活动', prizes: '暂无奖品' }[tab]}
+        <Gift size={32} />{loading ? '正在加载…' : error ? '暂时无法获取活动' : linked ? '该活动已下架' : { all: '暂无活动', mine: '还没有报名活动', prizes: '暂无奖品' }[tab]}
+        {linked && !loading && <button type="button" onClick={() => { setSelectedId(undefined); setDetail(false); }}>查看全部活动</button>}
       </div> : <div className="ac-columns" data-detail={showDetail}>
         <div className="ac-list">
           {rows.map(row => <button type="button" key={row.id} aria-current={selected.id === row.id}
