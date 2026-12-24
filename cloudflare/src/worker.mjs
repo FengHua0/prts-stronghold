@@ -1,5 +1,6 @@
 import { cleanupMetaDedupe, submitMeta, summaryMeta } from './metaRoutes.mjs';
 import { handleActivityRequest, processDueActivityDraws } from './activityRoutes.mjs';
+import { handleAnnouncementRequest } from './announcementRoutes.mjs';
 import {
   handleGetAiTraceObject,
   handleListAiTraces,
@@ -373,6 +374,10 @@ export default {
       if (method === 'POST' && pathname === '/v1/media') return await handleUploadMedia(request, env);
       if (method === 'POST' && pathname === '/v1/tickets/media') return await handleUploadTicketMedia(request, env);
       if (method === 'GET' && pathname.startsWith('/media/')) return await handleGetMedia(url, env, ctx, request);
+
+      if (/^\/v1\/(?:admin\/)?announcements(?:\/|$)/.test(pathname)) {
+        return await handleAnnouncementRequest(request, env, url, authorized);
+      }
 
       if (/^\/v1\/(?:admin\/)?activities(?:\/|$)/.test(pathname)) {
         try {

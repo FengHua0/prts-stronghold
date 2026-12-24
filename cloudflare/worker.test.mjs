@@ -794,7 +794,7 @@ function activityFixture(t) {
   };
   const draw = (id, expected = 200) => call(`admin/activities/${id}/draw`, token, {}, expected);
   const cron = () => worker.scheduled({ cron: '*/15 * * * *' }, env);
-  return { db, env, user, call, create, codes, enter, me, close, draw, cron, notices, mail };
+  return { db, env, send, user, call, create, codes, enter, me, close, draw, cron, notices, mail };
 }
 
 test('activities: migration upgrades existing auth tables twice and matches clean schema', t => {
@@ -805,7 +805,7 @@ test('activities: migration upgrades existing auth tables twice and matches clea
   const migration = sql('./migrations/0010_activity_center.sql');
   db.exec(migration);
   db.exec(migration);
-  assert.ok(sql('./schema.sql').endsWith(migration));
+  assert.ok(sql('./schema.sql').includes(migration));
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   assert.throws(() => db.exec(`INSERT INTO activities
     (id,title,prize_name,prize_count,starts_at,ends_at,created_at,updated_at)
@@ -1158,6 +1158,259 @@ test('activities: Beijing daily and cumulative mail fuses share auth quotas and 
   }
   assert.equal(notices.length, 0);
   assert.deepEqual(db.prepare("SELECT count FROM rate_limits WHERE actor_id LIKE '__global_email%'").all().map(r => r.count), [1, 1]);
+});
+
+test('announcements: 0011 upgrades the activity schema twice and matches the clean schema suffix', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const sql = name => fs.readFileSync(new URL(name, import.meta.url), 'utf8');
+  db.exec('PRAGMA foreign_keys = ON');
+  db.exec(sql('./migrations/0002_plaza_auth_comments.sql'));
+  db.exec(sql('./migrations/0010_activity_center.sql'));
+  const migration = sql('./migrations/0011_announcements.sql');
+  db.exec(migration);
+  db.exec(`INSERT INTO announcements (id, kind, title, created_at, updated_at) VALUES ('a','general','title','t','t')`);
+  db.exec(migration);
+  assert.ok(sql('./schema.sql').endsWith(migration));
+  assert.equal(db.prepare('SELECT status FROM announcements').get().status, 'draft');
+  assert.throws(() => db.exec('UPDATE announcements SET non_dismissible = 2'), /CHECK constraint/);
+  assert.throws(() => db.exec("UPDATE announcements SET activity_id = 'missing'"), /FOREIGN KEY/);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+function announcementFixture(t) {
+  const { db, send, user, create: activity } = activityFixture(t);
+  const call = async (method, path, bearer, body, expected = 200) => {
+    const response = await send(`/v1/${path}`, {
+      method, headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+    const payload = await response.json();
+    assert.ok([].concat(expected).includes(response.status), `${method} ${path}: ${response.status} ${payload.error || ''}`);
+    assert.equal(response.headers.get('Vary'), 'Authorization');
+    assert.equal(response.headers.get('Cache-Control'), method === 'GET' && !bearer ? 'no-store' : 'private, no-store');
+    assert.equal(new Date(payload.serverTime).toISOString(), payload.serverTime);
+    return payload;
+  };
+  const list = async (query = '', bearer) => (await call('GET', `announcements${query}`, bearer)).announcements;
+  const create = async (patch = {}, expected = 201, bearer = token) => (await call('POST', 'admin/announcements', bearer,
+    { kind: 'general', title: '公告', status: 'published', ...patch }, expected)).id;
+  const edit = (id, body, expected) => call('PATCH', `admin/announcements/${id}`, token, body, expected);
+  const mark = (bearer, path, body, expected) => call('POST', `announcements/${path}`, bearer, body, expected);
+  return { db, send, user, activity, call, list, create, edit, mark };
+}
+
+test('announcements: public list filters both targets and expiry, orders pins and masks hidden activities', async t => {
+  const { db, activity, list, call, create, edit } = announcementFixture(t);
+  assert.deepEqual(await list(), []);
+  for (const query of ['?product=', '?product=invalid', '?platform=linux']) {
+    await call('GET', `announcements${query}`, null, undefined, 400);
+  }
+  const activityId = await activity({ status: 'draft' });
+  await create({ kind: 'activity', activityId }, 400);
+  await create({ activityId: 'missing', status: 'draft' }, 400);
+  const draft = await create({ kind: 'activity', status: 'draft', activityId, pinned: true });
+  const publish = () => ({ id: draft, status: 'published' });
+  await call('POST', 'admin/announcements', token, publish(), 400);
+  await edit(draft, { status: 'published' }, 400);
+  await create({ expiresAt: '2020-01-01T00:00:00Z' });
+  const win = await create({ targetProduct: 'stronghold', targetPlatform: 'win' });
+  const mobile = await create({ targetProduct: 'telemetry', targetPlatform: 'android' });
+  const web = await create({ targetProduct: 'plaza', targetPlatform: 'web' });
+  db.prepare("UPDATE announcements SET published_at = '2024-01-01T00:00:00.000Z' WHERE id IN (?, ?)").run(win, mobile);
+  assert.deepEqual((await list()).map(a => a.id), [web, ...[win, mobile].sort().reverse()]);
+  db.prepare("UPDATE activities SET status = 'published' WHERE id = ?").run(activityId);
+  await call('POST', 'admin/announcements', token, publish());
+  await call('POST', 'admin/announcements', token, publish(), 404);
+  db.prepare("UPDATE announcements SET published_at = '2021-01-01T00:00:00.000Z' WHERE id = ?").run(draft);
+  const all = await list();
+  assert.deepEqual(await list('?product=all&platform=all'), all);
+  assert.deepEqual(all.map(a => a.id), [draft, web, ...[win, mobile].sort().reverse()]);
+  assert.equal(all[0].pinned, true);
+  assert.equal(all[0].readAt, null);
+  assert.equal(all[0].activityId, activityId);
+  assert.deepEqual((await list('?product=telemetry')).map(a => a.id), [draft, mobile]);
+  assert.deepEqual((await list('?platform=win')).map(a => a.id), [draft, win]);
+  assert.deepEqual((await list('?product=stronghold&platform=android')).map(a => a.id), [draft]);
+  assert.deepEqual((await list('?product=plaza&platform=web')).map(a => a.id), [draft, web]);
+  for (const status of ['drawing', 'completed', 'draft', 'cancelled']) {
+    db.prepare('UPDATE activities SET status = ? WHERE id = ?').run(status, activityId);
+    assert.equal((await list())[0].activityId, ['draft', 'cancelled'].includes(status) ? null : activityId);
+  }
+  await edit(web, { activityId }, 400);
+  await edit(draft, { activityId: null });
+});
+
+test('announcements: invalid or expired Bearer never degrades to guest; banned users and non-admins cannot write', async t => {
+  const { db, call, create, user, mark } = announcementFixture(t);
+  const owner = await user('host');
+  const visitor = await user('visitor');
+  const id = await create({}, 201, owner.token);
+  await call('POST', 'admin/announcements', null, {}, 401);
+  await create({}, 403, visitor.token);
+  await call('PATCH', `admin/announcements/${id}`, visitor.token, { pinned: true }, 403);
+  await call('DELETE', `admin/announcements/${id}`, visitor.token, undefined, 403);
+  await call('POST', 'admin/announcements/release', visitor.token, {}, 403);
+  for (const path of [`${id}/read`, `${id}/delete`, 'read-all']) {
+    await mark(null, path, undefined, 401);
+    await mark('invalid', path, undefined, 401);
+  }
+  assert.equal((await call('GET', 'announcements', 'invalid', undefined, 401)).error, 'unauthorized');
+  db.prepare("UPDATE users SET status = 'banned' WHERE id = ?").run(owner.user.id);
+  assert.equal((await call('GET', 'announcements', owner.token, undefined, 403)).error, 'user_banned');
+  await create({}, 403, owner.token);
+  await mark(owner.token, `${id}/read`, undefined, 403);
+  db.exec("UPDATE sessions SET expires_at = '2020-01-01T00:00:00Z'");
+  assert.equal((await call('GET', 'announcements', visitor.token, undefined, 401)).error, 'unauthorized');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM announcement_user_states').get().n, 0);
+});
+
+test('announcements: earliest read and delete survive retries; protected notices return even after personal deletion', async t => {
+  const { db, user, create, edit, mark, list } = announcementFixture(t);
+  const player = await user('reader');
+  const other = await user('second');
+  const id = await create();
+  const read = () => mark(player.token, `${id}/read`);
+  const remove = () => mark(player.token, `${id}/delete`);
+  const first = await read();
+  assert.equal(first.id, id);
+  assert.ok(first.readAt <= first.serverTime);
+  assert.equal((await list('', player.token))[0].readAt, first.readAt);
+  const deleted = await remove();
+  assert.equal(deleted.id, id);
+  assert.ok(deleted.deletedAt >= first.readAt);
+  assert.equal((await read()).readAt, first.readAt);
+  assert.equal((await remove()).deletedAt, deleted.deletedAt);
+  assert.deepEqual(await list('', player.token), []);
+  assert.equal((await list('', other.token))[0].readAt, null);
+  assert.equal((await list())[0].readAt, null);
+  await edit(id, { nonDismissible: true });
+  const [restored] = await list('', player.token);
+  assert.equal(restored.nonDismissible, true);
+  assert.equal(restored.readAt, first.readAt);
+  assert.equal((await mark(other.token, `${id}/delete`, undefined, 403)).error, 'non_dismissible');
+  await mark(player.token, `${id}/delete`, undefined, 403);
+  await mark(other.token, `${id}/read`);
+  const unread = await create();
+  const removed = await mark(player.token, `${unread}/delete`);
+  assert.equal(db.prepare('SELECT read_at FROM announcement_user_states WHERE announcement_id = ?').get(unread).read_at,
+    removed.deletedAt);
+  for (const hidden of ['missing', await create({ status: 'draft' }), await create({ expiresAt: '2020-01-01T00:00:00Z' })]) {
+    for (const action of ['read', 'delete']) await mark(player.token, `${hidden}/${action}`, undefined, 404);
+  }
+});
+
+test('announcements: atomic read-all counts new visible reads only, bounds ids and rejects malformed bodies', async t => {
+  const { db, user, create, mark, list } = announcementFixture(t);
+  const player = await user('batch');
+  const batch = (body, expected) => mark(player.token, 'read-all', body, expected);
+  const a = await create();
+  const b = await create({ nonDismissible: true });
+  const c = await create();
+  const deleted = await create();
+  await mark(player.token, `${deleted}/delete`);
+  db.prepare('UPDATE announcement_user_states SET read_at = NULL WHERE announcement_id = ?').run(deleted);
+  const draft = await create({ status: 'draft' });
+  const expired = await create({ expiresAt: '2020-01-01T00:00:00Z' });
+  for (const bad of ['{', null, [], { id: a }, { ids: null }, { ids: [42] }, { ids: Array(101).fill(a) }]) {
+    await batch(bad, 400);
+  }
+  assert.equal((await batch({ ids: [] })).count, 0);
+  assert.equal((await batch({ ids: [a, a, 'missing', draft, expired, deleted] })).count, 1);
+  const before = (await list('', player.token)).find(row => row.id === a).readAt;
+  assert.ok(before);
+  assert.equal((await batch({ ids: Array(100).fill(b) })).count, 1);
+  assert.equal((await batch()).count, 1);
+  assert.equal((await batch({})).count, 0);
+  const rows = await list('', player.token);
+  assert.ok(rows.find(row => row.id === c).readAt);
+  assert.equal(rows.find(row => row.id === a).readAt, before);
+  assert.equal(db.prepare('SELECT read_at FROM announcement_user_states WHERE announcement_id = ?').get(deleted).read_at, null);
+  const fresh = await create();
+  await create();
+  db.exec(`CREATE TRIGGER abort_bulk BEFORE INSERT ON announcement_user_states
+    WHEN (SELECT count(*) FROM announcement_user_states) > 4 BEGIN SELECT RAISE(ABORT, 'stop'); END`);
+  await batch({}, 500);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM announcement_user_states').get().n, 4);
+  db.exec('DROP TRIGGER abort_bulk');
+  assert.equal((await batch({})).count, 2);
+  assert.ok((await list('', player.token)).find(row => row.id === fresh).readAt);
+});
+
+test('announcements: explicit stable releases deduplicate under contention, manifest puts never announce', async t => {
+  const { db, send, call, list, edit } = announcementFixture(t);
+  for (const channel of ['stable', 'beta']) {
+    assert.equal((await send('/v1/admin/manifest', put({ ...empty, channel, ui }))).status, 200);
+  }
+  assert.equal(db.prepare('SELECT count(*) AS n FROM announcements').get().n, 0);
+  const release = (fields, expected) => call('POST', 'admin/announcements/release', token,
+    { product: 'stronghold', platform: 'win', nativeVersion: '3.25.0', ...fields }, expected);
+  for (const invalid of [{ channel: 'beta' }, { channel: 'gray' }, { channel: null }, { nativeVersion: '3.25' },
+    { nativeVersion: '3.25.0-test' }, { nativeVersion: ['3.25.0'] }, { patchVersion: '3.25.0' },
+    { patchVersion: '3.25.0-p1-test' }, { product: 'plaza' }, { platform: 'web' }, { actionUrl: 'javascript:alert(1)' }]) {
+    await release(invalid, 400);
+  }
+  assert.deepEqual(await list(), []);
+  const native = await release({}, 201);
+  assert.equal(native.deduplicated, false);
+  assert.equal(native.releaseKey, 'stronghold:win:3.25.0:native');
+  await edit(native.id, { title: '正式更新' });
+  const retry = await release({ channel: 'stable', title: '重试' }, 200);
+  assert.equal(retry.deduplicated, true);
+  assert.equal(retry.id, native.id);
+  assert.equal((await list())[0].title, '正式更新');
+  const concurrent = await Promise.all([1, 2, 3].map(() => release({ patchVersion: '3.25.0-p4' }, [200, 201])));
+  assert.equal(new Set(concurrent.map(row => row.id)).size, 1);
+  assert.equal(concurrent.filter(row => !row.deduplicated).length, 1);
+  assert.equal(concurrent[0].releaseKey, 'stronghold:win:3.25.0:3.25.0-p4');
+  for (const change of [{ product: 'telemetry' }, { platform: 'android' }, { nativeVersion: '3.26.0' },
+    { patchVersion: '3.25.0-p5' }, { product: 'all', platform: 'all' }]) await release(change, 201);
+  const rows = await list();
+  assert.equal(rows.length, 7);
+  assert.ok(rows.every(row => row.kind === 'update' && row.publishedAt));
+  await call('DELETE', `admin/announcements/${native.id}`, token);
+  assert.equal((await release({}, 200)).status, 'archived');
+  assert.equal((await list()).length, 6);
+});
+
+test('announcements: content boundaries, HTTPS links, patch publication, draft deletion and retained history', async t => {
+  const { db, call, create, edit, list, mark, user } = announcementFixture(t);
+  const player = await user('history');
+  const draft = await create({ status: 'draft' });
+  const remove = (id, expected) => call('DELETE', `admin/announcements/${id}`, token, undefined, expected);
+  const invalid = [{ title: ' ' }, { title: 'a'.repeat(121) }, { summary: 's'.repeat(501) },
+    { bodyMd: 'b'.repeat(16001) }, { pinned: 2 }, { nonDismissible: 'false' }, { status: 'hidden' },
+    { expiresAt: '2027-02-30T12:00:00Z' }, { expiresAt: '2027-01-01' }, { actionLabel: 'a'.repeat(41) },
+    { actionUrl: 'javascript:alert(1)' }, { actionUrl: 'http://example.org' }, { actionUrl: 'https://' },
+    { actionUrl: `https://example.org/${'x'.repeat(500)}` }];
+  for (const fields of invalid) {
+    await create(fields, 400);
+    await edit(draft, fields, 400);
+  }
+  for (const fields of [{ kind: 'test' }, { targetProduct: 'invalid' }, { targetPlatform: 'test' }]) await create(fields, 400);
+  await edit(draft, { releaseKey: 'not-a-release' }, 400);
+  await edit('missing', { pinned: true }, 404);
+  assert.equal((await remove(draft)).status, 'deleted');
+  await remove(draft, 404);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM announcements').get().n, 0);
+  const id = await create({ kind: 'important', status: 'draft' });
+  const fields = { title: '维护通知', summary: '摘要', bodyMd: '**正文**', actionUrl: 'https://example.org/notice',
+    actionLabel: '查看', pinned: true, nonDismissible: false };
+  await edit(id, { ...fields, status: 'published', expiresAt: '2099-01-01T00:00:00+08:00' });
+  const [item] = await list();
+  assert.deepEqual(item, { ...fields, id, kind: 'important', targetProduct: 'all', targetPlatform: 'all',
+    activityId: null, readAt: null, expiresAt: '2098-12-31T16:00:00.000Z',
+    publishedAt: item.publishedAt, createdAt: item.createdAt, updatedAt: item.updatedAt });
+  assert.ok(item.publishedAt && item.createdAt && item.updatedAt);
+  await edit(id, { expiresAt: null, actionUrl: null, actionLabel: null });
+  assert.equal((await list())[0].actionUrl, null);
+  await mark(player.token, `${id}/read`);
+  assert.equal((await remove(id)).status, 'archived');
+  assert.deepEqual(await list(), []);
+  await mark(player.token, `${id}/read`, undefined, 404);
+  await mark(player.token, `${id}/delete`, undefined, 404);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM announcement_user_states').get().n, 1);
+  assert.equal(db.prepare('SELECT status FROM announcements').get().status, 'archived');
 });
 
 test('R2 media upload validates magic bytes, deduplicates by sha256, serves immutable cache & cleans up on delete', async (t) => {
