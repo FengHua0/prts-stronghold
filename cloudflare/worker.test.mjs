@@ -128,6 +128,50 @@ test('authenticated publish upserts and returns a manifest scoped to product, pl
   assert.equal(rows.size, 1);
 });
 
+test('native release metadata round-trips unchanged with or without a platform-specific relay URL', async () => {
+  const { send } = fixture();
+  for (const [product, platform, version, filename, size, host] of [
+    ['stronghold', 'win', '3.25.1', 'PRTS-Stronghold-Full-3.25.1-Win64.exe', 144030962, 'api.prts325.top'],
+    ['telemetry', 'android', '3.25.0', 'PRTS-Stronghold-Lite-3.25.0-Android.apk', 42382901, 'cdn.prts325.top'],
+  ]) {
+    const path = `v${version}/${filename}`;
+    const current = {
+      product, version, size, sha256: 'aB'.repeat(32), notes: 'release notes',
+      downloadUrl: `https://github.com/${repo}/releases/download/${path}`,
+    };
+    for (const native of [current, { ...current, size: 512 * 1024 * 1024, relayUrl: `https://${host}/releases/${path}` }]) {
+      const published = await send('/v1/admin/manifest', put({ ...empty, product, platform, native }));
+      assert.equal(published.status, 200);
+      const response = await send(`/v1/manifest.json?product=${product}&platform=${platform}`);
+      assert.deepEqual((await response.json()).native, native);
+    }
+  }
+});
+
+test('admin rejects invalid native size, digest and relay targets before persisting', async () => {
+  const { send, rows } = fixture();
+  const base = { version: '2.1.1', downloadUrl: `https://github.com/${repo}/releases/download/v2.1.1/app.exe` };
+  const relay = 'https://api.prts325.top/releases/v2.1.1/app.exe';
+  for (const fields of [
+    ...[0, -1, 1.5, 512 * 1024 * 1024 + 1, Number.MAX_SAFE_INTEGER + 1, '42', null].map(size => ({ size })),
+    ...['a'.repeat(63), 'f'.repeat(65), 'g'.repeat(64), 'a'.repeat(64) + '\n', 123, null].map(sha256 => ({ sha256 })),
+    ...[
+      null, 123, 'invalid', 'https://evil.example/releases/v2.1.1/app.exe', relay.replace('https:', 'http:'),
+      relay.replace('api.', 'name@api.'), relay.replace('.top/', '.top:8080/'), relay.replace('.top/', '.top.evil.example/'),
+      relay.replace('api.prts325.top', 'github.com'), relay.replace('releases', 'other'), relay.replace('v2.1.1', 'a/../b'),
+      relay.replace('app.exe', 'a%2Fb.exe'), `${relay}?token=test`, `${relay}#fragment`, `${relay}.zip`, `${relay}.apk`,
+    ].map(relayUrl => ({ relayUrl })),
+    { product: 'telemetry' }, { downloadUrl: 'https://evil.example/app.exe' },
+  ]) {
+    const response = await send('/v1/admin/manifest', put({ ...empty, native: { ...base, ...fields } }));
+    assert.equal(response.status, 400, JSON.stringify(fields));
+    assert.deepEqual(await response.json(), { error: 'invalid_manifest' });
+  }
+  const android = { ...base, downloadUrl: base.downloadUrl.replace('.exe', '.apk'), relayUrl: relay };
+  assert.equal((await send('/v1/admin/manifest', put({ ...empty, platform: 'android', native: android }))).status, 400);
+  assert.equal(rows.size, 0);
+});
+
 test('native-specific UI selection publishes only the public manifest and falls back to the default UI', async () => {
   const { send, rows } = fixture();
   const versions = ['2.2.0', '2.2.3', '2.4.0'];
@@ -182,7 +226,7 @@ test('release proxy follows a GitHub asset redirect and caches only successful f
   const asset = 'https://release-assets.githubusercontent.com/asset?sig=test';
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     requests.push(url);
-    assert.deepEqual(options, { redirect: 'manual' });
+    assert.deepEqual(options, { method: 'GET', redirect: 'manual' });
     if (url.endsWith('/missing.zip')) return new Response('missing', { status: 404 });
     if (url === asset) return new Response(new Uint8Array([80, 75, 3, 4]), { headers: { 'Content-Type': 'application/zip' } });
     assert.equal(url, `https://github.com/${repo}/releases/download/${release.slice('/releases/'.length)}`);
@@ -206,15 +250,118 @@ test('release proxy follows a GitHub asset redirect and caches only successful f
   assert.equal(store.size, 1);
 });
 
+test('installer GET and HEAD stream only from GitHub without forwarding credentials, Range or cloning', async t => {
+  const { env, send, pending } = fixture();
+  env.PATCHES = { getWithMetadata: t.mock.fn() };
+  const cache = { match: t.mock.fn(), put: t.mock.fn() };
+  Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: cache } });
+  t.after(() => { delete globalThis.caches; });
+  const clone = t.mock.method(Response.prototype, 'clone');
+  const asset = 'https://release-assets.githubusercontent.com/asset?sig=test';
+  const requests = [];
+  let body;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push([url, options]);
+    if (url !== asset) return Response.redirect(asset, 302);
+    body = new Response('package').body;
+    return new Response(body, { headers: {
+      'Content-Type': 'application/octet-stream', 'Content-Length': '7', ETag: '"release"',
+      'Set-Cookie': 'test=value', 'Accept-Ranges': 'bytes', 'Location': asset,
+    } });
+  });
+  for (const filename of ['app.exe', 'app.apk']) {
+    for (const method of ['GET', 'HEAD']) {
+      const response = await send(`/releases/v1/${filename}?ignored=1`, {
+        method, headers: { Range: 'bytes=1-', Authorization: 'Bearer test', Cookie: 'test=value' },
+      });
+      assert.deepEqual(requests.splice(0), [
+        [`https://github.com/${repo}/releases/download/v1/${filename}`, { method, redirect: 'manual' }],
+        [asset, { method, redirect: 'manual' }],
+      ]);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('X-PRTS-Asset-Origin'), 'github-relay');
+      assert.equal(response.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
+      assert.equal(response.headers.get('Access-Control-Allow-Origin'), '*');
+      assert.equal(response.headers.get('Content-Type'), 'application/octet-stream');
+      assert.equal(response.headers.get('Content-Length'), '7');
+      assert.equal(response.headers.get('ETag'), '"release"');
+      for (const header of ['Set-Cookie', 'Accept-Ranges', 'Location']) assert.equal(response.headers.get(header), null);
+      if (method === 'HEAD') assert.equal(response.body, null);
+      else {
+        assert.equal(response.body, body);
+        assert.equal(await response.text(), 'package');
+      }
+    }
+  }
+  assert.equal(env.PATCHES.getWithMetadata.mock.callCount(), 0);
+  assert.equal(cache.match.mock.callCount(), 0);
+  assert.equal(cache.put.mock.callCount(), 0);
+  assert.equal(clone.mock.callCount(), 0);
+  assert.equal(pending.length, 0);
+});
+
+test('oversized upstream assets bypass Cache API and non-200 replies are never immutable', async t => {
+  const { send, pending } = fixture();
+  const cache = { match: t.mock.fn(), put: t.mock.fn() };
+  Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: cache } });
+  t.after(() => { delete globalThis.caches; });
+  const clone = t.mock.method(Response.prototype, 'clone');
+  t.mock.method(globalThis, 'fetch', async url => new Response('data', {
+    status: Number(new URL(url).pathname.split('/').at(-2)),
+    headers: { 'Content-Length': url.endsWith('.zip') ? String(24 * 1024 * 1024 + 1) : '4', 'Set-Cookie': 'test=value' },
+  }));
+  const large = await send('/releases/200/app.zip');
+  assert.equal(large.status, 200);
+  assert.equal(await large.text(), 'data');
+  for (const [status, filename] of [[404, 'app.exe'], [500, 'app.apk'], [500, 'checksums.json'], [404, 'app.exe.sha256']]) {
+    for (const method of ['GET', 'HEAD']) {
+      const response = await send(`/releases/${status}/${filename}`, { method });
+      assert.equal(response.status, status);
+      assert.equal(response.headers.get('Cache-Control'), 'no-store');
+      assert.equal(response.headers.get('X-PRTS-Asset-Origin'), 'github-relay');
+      assert.equal(response.headers.get('Set-Cookie'), null);
+      if (method === 'HEAD') assert.equal(response.body, null);
+    }
+  }
+  assert.equal(cache.put.mock.callCount(), 0);
+  assert.equal(clone.mock.callCount(), 0);
+  assert.equal(pending.length, 0);
+});
+
+test('release proxy follows at most five trusted redirects and rejects an untrusted hop', async t => {
+  const { send } = fixture();
+  let redirects;
+  const upstream = t.mock.method(globalThis, 'fetch', async () => {
+    const next = redirects.shift();
+    return next ? Response.redirect(next, 302) : new Response(null);
+  });
+  const hops = Array.from({ length: 6 }, (_, i) => `https://objects.githubusercontent.com/file-${i}`);
+  for (const [chain, status, count] of [
+    [hops.slice(0, 5), 200, 6], [hops, 502, 6], [[hops[0], 'https://evil.example/app.exe'], 502, 2],
+    [['http://github.com/file'], 502, 1],
+  ]) {
+    redirects = [...chain];
+    upstream.mock.resetCalls();
+    const response = await send('/releases/v1/app.exe', { method: 'HEAD' });
+    assert.equal(response.status, status);
+    assert.equal(response.body, null);
+    if (status === 502) assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.equal(upstream.mock.callCount(), count);
+  }
+});
+
 test('release proxy rejects traversal, encoded separators, illegal names and off-host redirects', async (t) => {
   const { send } = fixture();
   const fetchMock = t.mock.method(globalThis, 'fetch', async () => Response.redirect('https://example.com/file', 302));
+  // Request URL normalization removes a standalone ".." segment before routing.
+  assert.equal((await send('/releases/%2e%2e/app.zip')).status, 404);
   for (const path of [
-    '/releases/v1/app..zip', '/releases/v..1/app.zip', '/releases/%2e%2e/app.zip',
+    '/releases/v1/app..zip', '/releases/v..1/app.zip', '/releases/v1/..%2Fapp.exe',
     '/releases/v1/sub%2Ffile.zip', '/releases/v1/app%20copy.zip', '/releases/v1/app$.zip',
     '/releases/v1/app.zip/extra', `/releases/${'x'.repeat(65)}/app.zip`,
+    '/releases/v1/app', '/releases/v1/app.exe.html', '/releases/v1/app.js', '/releases/v1/.apk',
   ]) {
-    assert.ok([400, 404].includes((await send(path)).status), path);
+    assert.equal((await send(path)).status, 400, path);
   }
   assert.equal(fetchMock.mock.callCount(), 0);
   assert.equal((await send('/releases/v1/app.zip')).status, 502);
@@ -222,7 +369,7 @@ test('release proxy rejects traversal, encoded separators, illegal names and off
 });
 
 test('admin KV release asset upload serves private patches without hitting GitHub', async (t) => {
-  const { env, send } = fixture();
+  const { env, send, pending } = fixture();
   const kvStore = new Map();
   env.PATCHES = {
     async put(key, value, opts) {
@@ -242,6 +389,13 @@ test('admin KV release asset upload serves private patches without hitting GitHu
   });
   const payload = new Uint8Array([80, 75, 3, 4, 9, 8, 7]);
   assert.equal((await send('/v1/admin/releases/hot-p2/app.zip', { method: 'PUT', body: payload })).status, 401);
+  for (const file of ['app.exe', 'app.apk']) {
+    const rejected = await send(`/v1/admin/releases/hot-p2/${file}`, {
+      method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: payload,
+    });
+    assert.equal(rejected.status, 400);
+  }
+  assert.equal(kvStore.size, 0);
   const up = await send('/v1/admin/releases/hot-p2/app.zip', {
     method: 'PUT',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/zip' },
@@ -250,11 +404,25 @@ test('admin KV release asset upload serves private patches without hitting GitHu
   assert.equal(up.status, 200);
   assert.deepEqual(await up.json(), { ok: true, key: 'hot-p2/app.zip', size: payload.byteLength });
 
+  const cache = { match: t.mock.fn(), put: t.mock.fn(async () => {}) };
+  Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: cache } });
+  t.after(() => { delete globalThis.caches; });
+  const head = await send('/releases/hot-p2/app.zip', { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(head.body, null);
+  assert.equal(head.headers.get('Content-Length'), String(payload.byteLength));
+  assert.equal(head.headers.get('X-PRTS-Asset-Origin'), 'kv');
+  assert.equal(cache.put.mock.callCount(), 0);
   const down = await send('/releases/hot-p2/app.zip');
   assert.equal(down.status, 200);
   assert.equal(down.headers.get('X-PRTS-Asset-Origin'), 'kv');
   assert.equal(down.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
   assert.deepEqual(new Uint8Array(await down.arrayBuffer()), payload);
+  await Promise.all(pending);
+  assert.equal(cache.put.mock.callCount(), 1);
+  const [key, cached] = cache.put.mock.calls[0].arguments;
+  assert.equal(key.url, `${origin}/releases/hot-p2/app.zip`);
+  assert.deepEqual(new Uint8Array(await cached.arrayBuffer()), payload);
   assert.equal(fetchMock.mock.callCount(), 0);
 
   const del = await send('/v1/admin/releases/hot-p2/app.zip', {

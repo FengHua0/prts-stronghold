@@ -67,9 +67,10 @@ const PRODUCTS = new Set(['stronghold', 'telemetry']);
 const PLATFORMS = new Set(['win', 'android']);
 const CHANNELS = new Set(['stable', 'beta']);
 const GITHUB_HOSTS = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
+const RELAY_HOSTS = new Set(['cdn.prts325.top', 'api.prts325.top']);
 const DOWNLOAD_HOSTS = new Set([
   'cdn.arknightsprts.ggff.net', 'api.arknightsprts.ggff.net',
-  'cdn.prts325.top', 'api.prts325.top',
+  ...RELAY_HOSTS,
   'prts-stronghold-hot.oss-cn-hangzhou.aliyuncs.com',
   ...GITHUB_HOSTS,
 ]);
@@ -86,13 +87,13 @@ function validTarget({ product, platform, channel }) {
   return PRODUCTS.has(product) && PLATFORMS.has(platform) && CHANNELS.has(channel);
 }
 
-function validUrl(value, hosts = DOWNLOAD_HOSTS) {
-  if (typeof value !== 'string') return false;
+function trustedUrl(value, hosts = DOWNLOAD_HOSTS) {
+  if (typeof value !== 'string') return null;
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && hosts.has(url.hostname) && !url.username && !url.password;
+    return url.protocol === 'https:' && hosts.has(url.hostname) && !url.username && !url.password ? url : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -100,12 +101,26 @@ function matches(value, pattern) {
   return typeof value === 'string' && pattern.exec(value)?.[0] === value;
 }
 
+function validNative(entry, product, platform) {
+  if (entry === null) return true;
+  const { version, downloadUrl, size, sha256, relayUrl } = entry;
+  if (!matches(version, VERSION) || !trustedUrl(downloadUrl)
+    || (entry.product !== undefined && entry.product !== product)
+    || (size !== undefined && (!Number.isSafeInteger(size) || size <= 0 || size > 512 * 1024 * 1024))
+    || (sha256 !== undefined && !matches(sha256, /^[a-f0-9]{64}$/i))) return false;
+  if (relayUrl === undefined) return true;
+  const url = trustedUrl(relayUrl, RELAY_HOSTS);
+  if (!url || url.port || relayUrl !== url.origin + url.pathname) return false;
+  const asset = parseReleasePath(url.pathname);
+  return asset !== null && asset.filename.toLowerCase().endsWith(platform === 'win' ? '.exe' : '.apk');
+}
+
 function validMirrorUrls(mirrorUrls) {
   if (mirrorUrls === undefined || mirrorUrls === null) return true;
   return Array.isArray(mirrorUrls)
     && mirrorUrls.length >= 1
     && mirrorUrls.length <= 4
-    && mirrorUrls.every((u) => validUrl(u));
+    && mirrorUrls.every((u) => trustedUrl(u));
 }
 
 function validPatch(entry, kind, product) {
@@ -114,7 +129,7 @@ function validPatch(entry, kind, product) {
     && (entry.maxNativeVersion == null || matches(entry.maxNativeVersion, VERSION))
     && Number.isSafeInteger(entry.size) && entry.size > 0 && entry.size <= 30 * 1024 * 1024
     && matches(entry.sha256, /^[a-f0-9]{64}$/i) && matches(entry.signature, /^[A-Za-z0-9+/]{86}==$/)
-    && validUrl(entry.url)
+    && trustedUrl(entry.url)
     && validMirrorUrls(entry.mirrorUrls)
     && (kind !== 'ui-delta' || entry.delta === undefined)
     && (kind !== 'ui' || entry.delta == null || (validPatch(entry.delta, 'ui-delta', product)
@@ -173,8 +188,7 @@ async function putManifest(request, env) {
   }
   if (!manifest || manifest.schemaVersion !== 1 || !validTarget(manifest)) return json({ error: 'invalid_manifest' }, 400);
   const { product, platform, channel, native = null, ui = null, data = null, uiByNative } = manifest;
-  if ((native !== null && (!matches(native.version, VERSION) || !validUrl(native.downloadUrl)
-    || (native.product !== undefined && native.product !== product)))
+  if (!validNative(native, product, platform)
     || !validPatch(ui, 'ui', product) || !validPatch(data, 'data', product) || !validUiByNative(uiByNative, product)) {
     return json({ error: 'invalid_manifest' }, 400);
   }
@@ -197,8 +211,9 @@ function parseReleasePath(pathname, prefix = '/releases/') {
   if (parts.length !== 2) return null;
   const [tag, filename] = parts;
   if (!matches(tag, /^[A-Za-z0-9._-]{1,64}$/) || !matches(filename, /^[A-Za-z0-9._-]{1,128}$/)
+    || !/^.+\.(zip|json|exe|apk|sha256)$/i.test(filename)
     || tag.includes('..') || filename.includes('..')) return null;
-  return { tag, filename, key: `${tag}/${filename}` };
+  return { tag, filename, key: `${tag}/${filename}`, installer: /\.(exe|apk)$/i.test(filename) };
 }
 
 async function putReleaseAsset(request, url, env) {
@@ -206,7 +221,7 @@ async function putReleaseAsset(request, url, env) {
   if (!await authorized(request.headers.get('Authorization'), env.ADMIN_TOKEN)) return json({ error: 'unauthorized' }, 401);
   if (!env.PATCHES) return json({ error: 'patch_storage_unavailable' }, 503);
   const parsed = parseReleasePath(url.pathname, '/v1/admin/releases/');
-  if (!parsed) return json({ error: 'invalid_release_path' }, 400);
+  if (!parsed || parsed.installer) return json({ error: 'invalid_release_path' }, 400);
   const declaredLen = Number(request.headers.get('Content-Length') || 0);
   if (declaredLen > MAX_PATCH_ASSET_BYTES) return json({ error: 'asset_too_large' }, 413);
   const bytes = await request.arrayBuffer();
@@ -231,18 +246,19 @@ async function deleteReleaseAsset(request, url, env) {
   return json({ ok: true, key: parsed.key });
 }
 
-async function getRelease(url, env, ctx) {
-  const parsed = parseReleasePath(url.pathname, '/releases/');
-  if (!parsed) return json({ error: 'invalid_release_path' }, 400);
-  const { tag, filename, key } = parsed;
+async function getRelease(url, method, env, ctx) {
+  const parsed = parseReleasePath(url.pathname);
+  if (!parsed) return json({ error: 'invalid_release_path' }, 400, { 'Cache-Control': 'no-store' });
+  const { tag, filename, key, installer } = parsed;
 
-  const cache = globalThis.caches?.default;
-  const cacheKey = new Request(`${url.origin}${url.pathname}`);
+  // 整包只走上游流，避免命中旧包或 clone 后慢速分支缓冲整个附件。
+  const cache = installer ? undefined : globalThis.caches?.default;
+  const cacheKey = cache && new Request(`${url.origin}${url.pathname}`);
   const cached = await cache?.match(cacheKey);
   if (cached) return cached;
 
   // Serve private hot-update patches directly from Cloudflare KV (hidden from public GitHub Releases)
-  if (env.PATCHES) {
+  if (!installer && env.PATCHES) {
     try {
       const stored = await env.PATCHES.getWithMetadata(key, 'stream');
       if (stored && stored.value) {
@@ -256,7 +272,7 @@ async function getRelease(url, env, ctx) {
           headers.set('Content-Length', String(stored.metadata.size));
         }
         const response = new Response(stored.value, { status: 200, headers });
-        if (cache) {
+        if (cache && method === 'GET') {
           const write = cache.put(cacheKey, response.clone()).catch(() => {});
           if (ctx?.waitUntil) ctx.waitUntil(write);
           else await write;
@@ -267,19 +283,18 @@ async function getRelease(url, env, ctx) {
   }
 
   if (!matches(env.GITHUB_REPO, /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/) || env.GITHUB_REPO.includes('..')) {
-    return json({ error: 'release_proxy_unavailable' }, 503);
+    return json({ error: 'release_proxy_unavailable' }, 503, { 'Cache-Control': 'no-store' });
   }
 
   let upstreamUrl = `https://github.com/${env.GITHUB_REPO}/releases/download/${tag}/${filename}`;
   try {
     for (let redirects = 0; redirects <= 5; redirects++) {
-      if (!validUrl(upstreamUrl, GITHUB_HOSTS)) break;
-      const upstream = await fetch(upstreamUrl, { redirect: 'manual' });
+      const upstream = await fetch(upstreamUrl, { method, redirect: 'manual' });
       const location = upstream.headers.get('Location');
-      if ([301, 302, 303, 307, 308].includes(upstream.status) && location) {
+      if ([301, 302, 303, 307, 308].includes(upstream.status)) {
         await upstream.body?.cancel();
-        const next = new URL(location, upstreamUrl).href;
-        if (redirects < 5 && validUrl(next, GITHUB_HOSTS)) {
+        const next = location && new URL(location, upstreamUrl).href;
+        if (redirects < 5 && trustedUrl(next, GITHUB_HOSTS)) {
           upstreamUrl = next;
           continue;
         }
@@ -288,9 +303,13 @@ async function getRelease(url, env, ctx) {
       const headers = new Headers(upstream.headers);
       headers.set('Access-Control-Allow-Origin', '*');
       headers.set('Cache-Control', upstream.status === 200 ? IMMUTABLE : 'no-store');
+      headers.set('X-PRTS-Asset-Origin', 'github-relay');
       headers.delete('Set-Cookie');
+      headers.delete('Accept-Ranges');
+      headers.delete('Location');
       const response = new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
-      if (upstream.status === 200 && cache) {
+      if (cache && method === 'GET' && upstream.status === 200
+        && Number(headers.get('Content-Length')) <= MAX_PATCH_ASSET_BYTES) {
         const write = cache.put(cacheKey, response.clone()).catch(() => {});
         if (ctx?.waitUntil) ctx.waitUntil(write);
         else await write;
@@ -337,7 +356,12 @@ export default {
       if (method === 'PUT' && pathname === '/v1/admin/manifest') return await putManifest(request, env);
       if (method === 'PUT' && pathname.startsWith('/v1/admin/releases/')) return await putReleaseAsset(request, url, env);
       if (method === 'DELETE' && pathname.startsWith('/v1/admin/releases/')) return await deleteReleaseAsset(request, url, env);
-      if (method === 'GET' && pathname.startsWith('/releases/')) return await getRelease(url, env, ctx);
+      if ((method === 'GET' || method === 'HEAD') && pathname.startsWith('/releases/')) {
+        const response = await getRelease(url, method, env, ctx);
+        if (method === 'GET') return response;
+        await response.body?.cancel();
+        return new Response(null, response);
+      }
 
       if (method === 'POST' && pathname === '/v1/share-codes') return await handleCreateShareCode(request, env);
       const shareCodeMatch = /^\/v1\/share-codes\/([A-Za-z0-9]{6,16})$/.exec(pathname);
