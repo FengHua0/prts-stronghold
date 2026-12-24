@@ -332,6 +332,7 @@ function installBattleReports({
   let details;
   let bossDetails, unknownDetails, bondDetails, lastBossSummary;
   let traffic;
+  let connectionSample;
   let installingNpcap = false;
   let disposed = false;
 
@@ -477,6 +478,7 @@ function installBattleReports({
     cancelLeave();
     const previous = worker;
     worker = undefined;
+    connectionSample = undefined;
     clearTimeout(startupTimer);
     clearTimeout(restartTimer);
     clearTimeout(recoveryTimer);
@@ -666,11 +668,22 @@ function installBattleReports({
       else if (BOSS_DETAILS.test(line)) bossDetails = line.split(' ').slice(1).map(Number);
       else if (UNKNOWN_DETAILS.test(line)) unknownDetails = parseUnknownDetails(line);
       else if (BOND_DETAILS.test(line)) bondDetails = parseBondDetails(line);
-      else if (/^PRTS_REPORT_BYTES(?: [0-9]{1,16}){2}$/.test(line)) traffic = line.split(' ').slice(1).map(Number);
-      else if (/^PRTS_CAPTURE_SOURCE (winsock|npcap|mixed|none)$/.test(line)) {
+      else if (/^PRTS_CAPTURE_CONNECTIONS (none|pc|mumu|ldplayer) [0-9]{1,6}$/.test(line)) {
+        const [, client, count] = line.split(' ');
+        connectionSample = client === 'none' ? undefined : { client, count: Number(count), emptySamples: 0 };
+      } else if (/^PRTS_REPORT_BYTES(?: [0-9]{1,16}){2}$/.test(line)) {
+        traffic = line.split(' ').slice(1).map(Number);
+        // 复用 Worker 每两秒的字节快照，启动或短暂切网不提示。
+        if (connectionSample) {
+          const empty = connectionSample.client === state.clientSource && connectionSample.count === 0
+            && state.captureTransport && state.status === 'connecting' && !traffic[0] && !traffic[1];
+          connectionSample.emptySamples = empty ? connectionSample.emptySamples + 1 : 0;
+        }
+      } else if (/^PRTS_CAPTURE_SOURCE (winsock|npcap|mixed|none)$/.test(line)) {
         // 驱动文件只说明装过。仅在当前采集进程报告实际通道变更时通知界面。
         const value = line.split(' ')[1];
         const captureTransport = value === 'none' ? undefined : value;
+        if (!captureTransport && connectionSample) connectionSample.emptySamples = 0;
         if (state.captureTransport !== captureTransport) publish({ captureTransport });
       }
       else if (line && line.trim() && !line.startsWith('PRTS_')) {
@@ -829,6 +842,13 @@ function installBattleReports({
     detail += `\n游戏客户端：${CLIENT_SOURCE_LABELS[state.clientSource] || CLIENT_SOURCE_LABELS.none}`;
     const backend = state.captureTransport;
     if (backend) detail += `\n采集通道：${{ winsock: 'Windows 内置', npcap: 'Npcap', mixed: 'Npcap / Windows 内置' }[backend]}`;
+    if (connectionSample?.client === state.clientSource) {
+      detail += `\n当前匹配的 TCP 连接：${connectionSample.count} 条`;
+      if (backend && state.status === 'connecting' && connectionSample.emptySamples >= 2
+          && (state.clientSource === 'ldplayer' || state.clientSource === 'mumu')) {
+        detail += '\n已识别模拟器，但尚未匹配到模拟器网络连接。请确认游戏已进入对局，检查模拟器的 NAT / 桥接设置，并确认已安装最新版采集器。';
+      }
+    }
     if (traffic) detail += `\n游戏连接字节：下行 ${traffic[0]} / 上行 ${traffic[1]}`;
     if (details && !details[0] && !details[1] && (details[3] || details[4])) {
       detail += '\n目前只取得客户端上行结算，尚未收到服务端下行场景。';

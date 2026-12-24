@@ -1815,7 +1815,7 @@ class LiveCaptureTests(unittest.TestCase):
 
     def test_focus_gap_does_not_retire_match_but_long_absence_does(self):
         stopped = Event()
-        with patch('electron.prts_battle_core.windows_capture.game_pids', return_value={1}), \
+        with patch('electron.prts_battle_core.windows_capture.list_process_map', return_value={1: ('arknights.exe', 0)}), \
              patch('electron.prts_battle_core.windows_capture.game_connections', side_effect=[{OLD}, set(), {OLD}, set(), set()]), \
              patch('electron.prts_battle_core.windows_capture.monotonic', side_effect=[0, 0.3, 2, 3, 12]), \
              patch('electron.prts_battle_core.windows_capture.open_receiver'), \
@@ -1829,7 +1829,7 @@ class LiveCaptureTests(unittest.TestCase):
 
     def test_capture_emits_retirement_without_fin_or_reset(self):
         stopped = Event()
-        with patch('electron.prts_battle_core.windows_capture.game_pids', return_value={1}), \
+        with patch('electron.prts_battle_core.windows_capture.list_process_map', return_value={1: ('arknights.exe', 0)}), \
              patch('electron.prts_battle_core.windows_capture.game_connections', side_effect=[{OLD}, {NEW}]), \
              patch('electron.prts_battle_core.windows_capture.monotonic', side_effect=[0.0, 0.3]), \
              patch('electron.prts_battle_core.windows_capture.open_receiver'), \
@@ -2248,24 +2248,141 @@ class CombatMeterAndInspectorTests(unittest.TestCase):
         self.assertEqual(tele['team_total_damage'], 18_500_000.0)
 
 
+def process_map(names):
+    return {pid: (exe, 0) for pid, exe in names.items()}
+
+
 class MumuCaptureDetectionTests(unittest.TestCase):
+    def test_ldplayer_14_nat_owns_tcp_but_parallel_virtualbox_does_not(self):
+        import ctypes as ct
+        import socket
+        from electron.prts_battle_core import windows_capture as capture
+
+        processes = {
+            301: ('dnplayer.exe', 1), 302: ('Ld9BoxSVC.exe', 1), 303: ('Ld9BoxHeadless.exe', 302),
+            304: ('VBoxNetNAT.exe', 302), 401: ('VBoxSVC.exe', 1), 402: ('VBoxNetNAT.exe', 401),
+        }
+        # TCP_TABLE_OWNER_PID_CONNECTIONS: same remote server, different local ports / owners.
+        def row(local_port, pid):
+            return (struct.pack('<I4s', 5, socket.inet_aton(OLD[0][0])) + struct.pack('!H2x', local_port)
+                    + socket.inet_aton(OLD[1][0]) + struct.pack('!H2x', OLD[1][1]) + struct.pack('<I', pid))
+
+        table = struct.pack('<I', 3) + row(40001, 304) + row(40002, 402) + row(5555, 304)
+
+        def read_table(buf, size, *_):
+            if buf is None:
+                size._obj.value = len(table)
+                return 122
+            ct.memmove(buf, table, len(table))
+            return 0
+
+        with patch.object(ct, 'windll', create=True) as dll, patch.object(capture, '_process_image_path') as path:
+            dll.iphlpapi.GetExtendedTcpTable.side_effect = read_table
+            client, pids, _ = capture.resolve_capture_target(processes, None)
+            self.assertEqual(('ldplayer', {301, 302, 303, 304}), (client, pids))
+            self.assertEqual({OLD}, capture.game_connections(pids, exclude_mumu_control=True))
+            path.assert_not_called()
+
+    def test_ld14_and_mumu_nat_require_the_selected_family_and_an_active_instance(self):
+        from electron.prts_battle_core import windows_capture as capture
+
+        ld = {
+            1: ('Ld14BoxHeadless.exe', 2), 2: ('Ld14BoxSVC.exe', 0), 3: ('Ld14BoxNetDHCP.exe', 2),
+            4: ('helper.exe', 2), 5: ('VBoxNetNAT.exe', 4), 6: ('Ld14BoxNetNAT.exe', 2),
+        }
+        mumu = {
+            11: ('MuMuNxDevice.exe', 12), 12: ('MuMuNxService.exe', 0), 13: ('NemuSvc.exe', 0),
+            14: ('MuMuVMMNetNAT.exe', 12), 15: ('VBoxNetNAT.exe', 13), 16: ('NemuNetNAT.exe', 13),
+        }
+        noise = {pid: (exe, 2) for pid, exe in enumerate((
+            'dnmultiplayer.exe', 'ldnews.exe', 'ld14boxsvc.exe.bak', 'ld14boxupdater.exe', 'ldconsole.exe',
+            'MuMuManager.exe', 'MuMuNxMainUpdater.exe', 'MuMuCLI.exe', 'adb.exe', 'vmcompute.exe',
+            'VBoxNetNATUpdater.exe', 'MuMuNetNATNews.exe',
+        ), 100)}
+        with patch.object(capture, '_process_image_path') as path:
+            self.assertEqual(('ldplayer', {1, 2, 3, 5, 6}, None), capture.resolve_capture_target(ld | noise, None))
+            self.assertEqual(('mumu', set(mumu), None), capture.resolve_capture_target(ld | mumu | noise, None))
+            self.assertEqual(('pc', {20}, None), capture.resolve_capture_target(ld | mumu | {20: ('arknights.exe', 0)}, None))
+            services = {pid: mumu[pid] for pid in (12, 13, 14, 15)}
+            self.assertEqual(('none', set(), None), capture.resolve_capture_target(services, None))
+            path.assert_not_called()
+
+    def test_orphan_nat_path_requires_exact_family_directory_and_image(self):
+        from electron.prts_battle_core import windows_capture as capture
+
+        paths = {
+            2: r'C:\Program Files\ldplayer9box\VBoxNetNAT.exe',
+            3: r'D:\LDPlayer\LDPlayer14\bin\VBoxNetNAT.exe',
+            4: r'C:\Program Files\Netease\MuMuPlayer-12.0\vmm\VBoxNetNAT.exe',
+            5: r'C:\Program Files\Oracle\VirtualBox\VBoxNetNAT.exe',
+            6: r'D:\notldplayer9box\VBoxNetNAT.exe',
+            7: r'D:\ldplayer9box-backup\VBoxNetNAT.exe',
+            8: r'D:\ldplayer9box\unrelated.exe',
+            9: '',
+            10: r'ldplayer9box\VBoxNetNAT.exe',
+        }
+        orphans = {pid: ('vboxnetnat.exe', 999) for pid in paths}
+        orphans[9] = ('vboxnetnat.exe', 9)  # PID reuse can form a cycle.
+        with patch.object(capture, '_process_image_path', side_effect=paths.__getitem__):
+            for player, expected in [('dnplayer.exe', {1, 2, 3}), ('mumuplayer.exe', {1, 4})]:
+                _, pids, _ = capture.resolve_capture_target({1: (player, 0)} | orphans, None)
+                self.assertEqual(expected, pids)
+
+    def test_nat_image_access_denied_does_not_admit_pid_or_leak_handle(self):
+        import ctypes as ct
+        from electron.prts_battle_core import windows_capture as capture
+
+        processes = {1: ('dnplayer.exe', 0), 2: ('vboxnetnat.exe', 42)}
+        with patch.object(ct, 'windll', create=True) as dll:
+            kernel = dll.kernel32
+            kernel.OpenProcess.side_effect = [0, 123]
+            kernel.QueryFullProcessImageNameW.return_value = 0
+            for _ in range(2):
+                self.assertEqual(('ldplayer', {1}, None), capture.resolve_capture_target(processes, None))
+            kernel.CloseHandle.assert_called_once_with(123)
+
+    def test_capture_diagnostic_tracks_filtered_connections_without_window_or_process_details(self):
+        from electron.prts_battle_core import windows_capture as capture
+
+        processes = {1: ('dnplayer.exe', 0), 2: ('vboxnetnat.exe', 1)}
+        win = {'title': 'Private window', 'x': 10, 'y': 20, 'width': 800, 'height': 600}
+        diagnostics = io.StringIO()
+        with patch.object(capture, 'list_process_map', return_value=processes), \
+             patch.object(capture, 'find_ldplayer_arknights_window', return_value=win), \
+             patch.object(capture, 'game_connections', side_effect=[set(), set(), {OLD}, OSError(), set()]) as lookup, \
+             patch.object(capture, 'local_ipv4', return_value={OLD[0][0]}), \
+             patch.object(capture, 'monotonic', side_effect=[0, 0.3, 0.6, 0.9, 1.2]), \
+             patch.object(capture, 'open_receiver'), patch.object(capture, 'select', return_value=([], [], [])), \
+             redirect_stderr(diagnostics):
+            stream = segments(Event(), lambda _: None)
+            try:
+                self.assertEqual([None] * 5, [next(stream) for _ in range(5)])
+            finally:
+                stream.close()
+            lookup.assert_called_with({1, 2}, exclude_mumu_control=True)
+        self.assertEqual([
+            'PRTS_CAPTURE_CONNECTIONS ldplayer 0', 'PRTS_CAPTURE_SOURCE winsock',
+            'PRTS_CAPTURE_CONNECTIONS ldplayer 1', 'PRTS_CAPTURE_CONNECTIONS none 0',
+            'PRTS_CAPTURE_CONNECTIONS ldplayer 0',
+        ], diagnostics.getvalue().splitlines())
+
     def test_resolve_capture_target_prioritizes_pc_and_detects_mumu_instance_launch(self):
         from electron.prts_battle_core.windows_capture import resolve_capture_target
 
         win = {'title': 'MuMu安卓设备-1', 'x': 100, 'y': 60, 'width': 1280, 'height': 720}
         # 1. PC Arknights.exe + MuMu running simultaneously -> must pick PC
-        both_map = {101: 'arknights.exe', 202: 'mumunxdevice.exe', 203: 'mumuvmmheadless.exe'}
+        both_map = process_map({101: 'arknights.exe', 202: 'mumunxdevice.exe', 203: 'mumuvmmheadless.exe'})
         self.assertEqual(resolve_capture_target(both_map, win), ('pc', {101}, None))
 
         # 2. MuMu 12 v5 device running with instance-name title -> picks MuMu PIDs + window bounds
-        mumu_running = {202: 'MuMuNxDevice.exe', 203: 'MuMuNxMain.exe', 205: 'MuMuNxSVC.exe', 204: 'explorer.exe'}
+        mumu_running = process_map({202: 'MuMuNxDevice.exe', 203: 'MuMuNxMain.exe', 205: 'MuMuNxSVC.exe', 204: 'explorer.exe'})
         self.assertEqual(resolve_capture_target(mumu_running, win), ('mumu', {202, 203, 205}, win))
 
         # 3. MuMu emulator instance minimized (window=None) -> keeps MuMu capture alive without dropping
         self.assertEqual(resolve_capture_target(mumu_running, None), ('mumu', {202, 203, 205}, None))
 
         # 4. Only MuMu launcher / background services running without any emulator instance -> does NOT misdetect
-        launcher_only = {203: 'MuMuNxMain.exe', 205: 'MuMuNxSVC.exe', 204: 'explorer.exe'}
+        launcher_only = process_map({203: 'MuMuNxMain.exe', 205: 'MuMuNxSVC.exe', 204: 'explorer.exe'})
         self.assertEqual(resolve_capture_target(launcher_only, None), ('none', set(), None))
 
         # 5. Legacy launcher process with active Stronghold traffic -> keeps MuMu capture alive
@@ -2370,7 +2487,7 @@ class MumuCaptureDetectionTests(unittest.TestCase):
         stopped = Event()
         sources = []
         win = {'title': 'MuMu安卓设备-1', 'x': 80, 'y': 40, 'width': 1280, 'height': 720}
-        with patch('electron.prts_battle_core.windows_capture.list_process_map', return_value={202: 'mumunxdevice.exe'}), \
+        with patch('electron.prts_battle_core.windows_capture.list_process_map', return_value={202: ('mumunxdevice.exe', 0)}), \
              patch('electron.prts_battle_core.windows_capture.find_mumu_arknights_window', return_value=win), \
              patch('electron.prts_battle_core.windows_capture.game_connections', return_value={OLD}), \
              patch('electron.prts_battle_core.windows_capture.monotonic', return_value=0.0), \
@@ -2397,27 +2514,27 @@ class MumuCaptureDetectionTests(unittest.TestCase):
         mumu_win = {'title': 'MuMu安卓设备-1', 'x': 40, 'y': 40, 'width': 1280, 'height': 720}
 
         # 1. LDPlayer 9 / 5 / 4 process recognition (strictly excludes dnmultiplayer(ex).exe and ldnews.exe)
-        ld9_map = {301: 'dnplayer.exe', 302: 'Ld9BoxHeadless.exe', 303: 'Ld9BoxSVC.exe', 304: 'Ld9BoxNetDHCP.exe', 305: 'dnmultiplayerex.exe', 306: 'ldnews.exe'}
+        ld9_map = process_map({301: 'dnplayer.exe', 302: 'Ld9BoxHeadless.exe', 303: 'Ld9BoxSVC.exe', 304: 'Ld9BoxNetDHCP.exe', 305: 'dnmultiplayerex.exe', 306: 'ldnews.exe'})
         self.assertEqual(resolve_capture_target(ld9_map, None, ldplayer_window=ld_win), ('ldplayer', {301, 302, 303, 304}, ld_win))
 
-        ld5_map = {311: 'dnplayer.exe', 312: 'LdVBoxHeadless.exe', 313: 'LdVBoxSVC.exe', 314: 'dnmultiplayer.exe'}
+        ld5_map = process_map({311: 'dnplayer.exe', 312: 'LdVBoxHeadless.exe', 313: 'LdVBoxSVC.exe', 314: 'dnmultiplayer.exe'})
         self.assertEqual(resolve_capture_target(ld5_map, None, ldplayer_window=None), ('ldplayer', {311, 312, 313}, None))
 
-        ld4_map = {321: 'dnplayer.exe', 322: 'LdBoxHeadless.exe', 323: 'LdBoxSVC.exe'}
+        ld4_map = process_map({321: 'dnplayer.exe', 322: 'LdBoxHeadless.exe', 323: 'LdBoxSVC.exe'})
         self.assertEqual(resolve_capture_target(ld4_map, None, ldplayer_window=ld_win), ('ldplayer', {321, 322, 323}, ld_win))
 
         # 2. Multi-instance launcher / news / service-only without active instance must NOT misdetect
-        launcher_only = {305: 'dnmultiplayerex.exe', 306: 'ldnews.exe', 303: 'Ld9BoxSVC.exe'}
+        launcher_only = process_map({305: 'dnmultiplayerex.exe', 306: 'ldnews.exe', 303: 'Ld9BoxSVC.exe'})
         self.assertEqual(resolve_capture_target(launcher_only, None, ldplayer_window=None), ('none', set(), None))
         self.assertEqual(
-            resolve_capture_target({303: 'Ld9BoxSVC.exe'}, None, has_ldplayer_traffic=True),
+            resolve_capture_target({303: ('Ld9BoxSVC.exe', 0)}, None, has_ldplayer_traffic=True),
             ('ldplayer', {303}, None),
         )
 
         # 3. Priority strictly PC > MuMu > LDPlayer > none
-        all_map = {101: 'Arknights.exe', 202: 'MuMuNxDevice.exe', 301: 'dnplayer.exe', 302: 'Ld9BoxHeadless.exe'}
+        all_map = process_map({101: 'Arknights.exe', 202: 'MuMuNxDevice.exe', 301: 'dnplayer.exe', 302: 'Ld9BoxHeadless.exe'})
         self.assertEqual(resolve_capture_target(all_map, mumu_win, ldplayer_window=ld_win), ('pc', {101}, None))
-        mumu_and_ld = {202: 'MuMuNxDevice.exe', 301: 'dnplayer.exe', 302: 'Ld9BoxHeadless.exe'}
+        mumu_and_ld = process_map({202: 'MuMuNxDevice.exe', 301: 'dnplayer.exe', 302: 'Ld9BoxHeadless.exe'})
         self.assertEqual(resolve_capture_target(mumu_and_ld, mumu_win, ldplayer_window=ld_win), ('mumu', {202}, mumu_win))
 
         # 4. _select_best_ldplayer_window excludes hubs & non-dnplayer processes, prefers Arknights title
@@ -2475,7 +2592,7 @@ class MumuCaptureDetectionTests(unittest.TestCase):
         # 6. segments emits ldplayer source callback with mumuWindow key
         stopped = Event()
         sources = []
-        with patch('electron.prts_battle_core.windows_capture.list_process_map', return_value={301: 'dnplayer.exe'}), \
+        with patch('electron.prts_battle_core.windows_capture.list_process_map', return_value={301: ('dnplayer.exe', 0)}), \
              patch('electron.prts_battle_core.windows_capture.find_ldplayer_arknights_window', return_value=ld_win), \
              patch('electron.prts_battle_core.windows_capture.game_connections', return_value={OLD}) as mock_conns, \
              patch('electron.prts_battle_core.windows_capture.monotonic', return_value=0.0), \
@@ -3486,7 +3603,7 @@ class MumuCaptureDetectionTests(unittest.TestCase):
         external.recv.return_value = None
         adapters = {uu[0][0]: loopback, OLD[0][0]: external}
         statuses = []
-        with patch('electron.prts_battle_core.windows_capture.list_process_map', return_value={101: 'arknights.exe'}), \
+        with patch('electron.prts_battle_core.windows_capture.list_process_map', return_value={101: ('arknights.exe', 0)}), \
              patch('electron.prts_battle_core.windows_capture.game_connections', return_value={uu, OLD}), \
              patch('electron.prts_battle_core.windows_capture.open_receiver', side_effect=adapters.__getitem__) as opened, \
              redirect_stderr(io.StringIO()):
@@ -3538,7 +3655,7 @@ class MumuCaptureDetectionTests(unittest.TestCase):
 
         stopped = Event()
         statuses = []
-        with patch('electron.prts_battle_core.windows_capture.list_process_map', return_value={101: 'arknights.exe'}), \
+        with patch('electron.prts_battle_core.windows_capture.list_process_map', return_value={101: ('arknights.exe', 0)}), \
              patch('electron.prts_battle_core.windows_capture.game_connections', return_value=pc_conns), \
              patch('electron.prts_battle_core.windows_capture.monotonic', side_effect=lambda: now), \
              patch('electron.prts_battle_core.windows_capture.open_receiver', side_effect=fake_open), \

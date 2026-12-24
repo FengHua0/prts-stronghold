@@ -5,6 +5,8 @@ from collections import deque
 import ctypes as ct
 from ctypes import wintypes as wt
 from dataclasses import dataclass
+from pathlib import PureWindowsPath
+import re
 from select import select
 import socket
 import struct
@@ -17,6 +19,7 @@ from .npcap_input import NpcapReceiver
 Endpoint = tuple[str, int]
 Direction = Literal["up", "down"]
 Connection = tuple[Endpoint, Endpoint]
+ProcessMap = dict[int, tuple[str, int]]  # PID -> (image name, parent PID)
 WindowCandidate = tuple[str, str, int, int, int, int] | tuple[str, str, int, int, int, int, int, int]
 _CONNECTION_INTERVAL = 0.08
 _MAX_DEFERRED = 64
@@ -52,27 +55,35 @@ MUMU_INSTANCE_PROCESS_NAMES = MUMU_WINDOW_PROCESS_NAMES | frozenset({
     "mumuvmmheadless.exe",
     "nemuheadless.exe",
 })
-# All MuMu emulator / hypervisor processes that may own guest NAT TCP sockets.
-MUMU_PROCESS_NAMES = MUMU_INSTANCE_PROCESS_NAMES | frozenset({
-    "mumunxmain.exe",
+MUMU_CORE_PROCESS_NAMES = MUMU_INSTANCE_PROCESS_NAMES | frozenset({
     "mumuvmmservice.exe",
     "mumuvmmsvc.exe",
     "mumunxsvc.exe",
+    "mumunxservice.exe",
+    "nemusvc.exe",
 })
+MUMU_PROCESS_NAMES = MUMU_CORE_PROCESS_NAMES | {"mumunxmain.exe"}
 
-# LDPlayer (9 / 5 / 4) processes; strictly excludes dnmultiplayer(ex).exe and ldnews.exe.
+# LDPlayer 14 can use either the 9 or 14 hypervisor, independently of the player version.
 LDPLAYER_WINDOW_PROCESS_NAMES = frozenset({"dnplayer.exe"})
 LDPLAYER_INSTANCE_PROCESS_NAMES = LDPLAYER_WINDOW_PROCESS_NAMES | frozenset({
+    "ld14boxheadless.exe",
     "ld9boxheadless.exe",
     "ldvboxheadless.exe",
     "ldboxheadless.exe",
 })
-LDPLAYER_PROCESS_NAMES = LDPLAYER_INSTANCE_PROCESS_NAMES | frozenset({
+LDPLAYER_CORE_PROCESS_NAMES = LDPLAYER_INSTANCE_PROCESS_NAMES | frozenset({
+    "ld14boxsvc.exe",
     "ld9boxsvc.exe",
     "ldvboxsvc.exe",
     "ldboxsvc.exe",
-    "ld9boxnetdhcp.exe",
 })
+LDPLAYER_PROCESS_NAMES = LDPLAYER_CORE_PROCESS_NAMES | {"ld9boxnetdhcp.exe", "ld14boxnetdhcp.exe"}
+
+# NAT names are candidates only. Neither an instance nor its window can be inferred from them.
+_NAT_IMAGE = re.compile(r"(?:(?:vbox|ld(?:9|14|v)?box|(?:mumu|nemu)(?:nx|vmm)?)(?:net)?|net)nat(?:32|64)?\.exe")
+_LDPLAYER_DIR = re.compile(r"(?:ldplayer[0-9]*(?:box)?|ld(?:[0-9]+|v)?box)")
+_MUMU_DIR = re.compile(r"(?:mumu(?:player(?:global)?|nx|vmm)?|nemu(?:player)?)(?:[- ]?[0-9]+(?:\.[0-9]+)*)?")
 
 
 @dataclass(frozen=True)
@@ -103,7 +114,7 @@ class ProcessEntry(ct.Structure):
     ]
 
 
-def list_process_map() -> dict[int, str]:
+def list_process_map() -> ProcessMap:
     if not hasattr(ct, "windll"):
         return {}
     kernel = ct.windll.kernel32
@@ -115,20 +126,67 @@ def list_process_map() -> dict[int, str]:
     if snapshot == ct.c_void_p(-1).value:
         raise OSError("Process snapshot unavailable")
     try:
-        result: dict[int, str] = {}
+        result: ProcessMap = {}
         entry = ProcessEntry(size=ct.sizeof(ProcessEntry))
         found = kernel.Process32FirstW(snapshot, ct.byref(entry))
         while found:
             if entry.exe:
-                result[int(entry.pid)] = entry.exe.casefold()
+                result[int(entry.pid)] = (entry.exe.casefold(), int(entry.parent))
             found = kernel.Process32NextW(snapshot, ct.byref(entry))
         return result
     finally:
         kernel.CloseHandle(snapshot)
 
 
-def game_pids() -> set[int]:
-    return {pid for pid, exe in list_process_map().items() if exe in PC_PROCESS_NAMES}
+def _process_image_path(pid: int) -> str:
+    kernel = ct.windll.kernel32
+    kernel.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    kernel.OpenProcess.restype = wt.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ct.POINTER(wt.DWORD)]
+    kernel.QueryFullProcessImageNameW.restype = wt.BOOL
+    kernel.CloseHandle.argtypes = [wt.HANDLE]
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        buf = ct.create_unicode_buffer(32768)
+        size = wt.DWORD(len(buf))
+        return buf.value if kernel.QueryFullProcessImageNameW(handle, 0, buf, ct.byref(size)) else ""
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _nat_owner(pid: int, processes: ProcessMap) -> str | None:
+    exe, parent = processes[pid]
+    seen = {pid}
+    while parent in processes and parent not in seen:
+        seen.add(parent)
+        name, parent = processes[parent]
+        name = name.casefold()
+        if name in LDPLAYER_CORE_PROCESS_NAMES:
+            return "ldplayer"
+        if name in MUMU_CORE_PROCESS_NAMES:
+            return "mumu"
+        if name == "vboxsvc.exe":
+            return None
+
+    # 父进程可能已退出。只认安装目录或其已知子目录，不按路径子串猜测归属。
+    path = PureWindowsPath(_process_image_path(pid).casefold())
+    if not path.is_absolute() or path.name != exe.casefold():
+        return None
+    directory = path.parent
+    if directory.name in {"bin", "vbox", "vmm", "shell"}:
+        directory = directory.parent
+    if _LDPLAYER_DIR.fullmatch(directory.name):
+        return "ldplayer"
+    if _MUMU_DIR.fullmatch(directory.name):
+        return "mumu"
+    return None
+
+
+def _nat_pids(processes: ProcessMap, client: str) -> set[int]:
+    return {pid for pid, (exe, _) in processes.items()
+            if _NAT_IMAGE.fullmatch(exe.casefold()) and _nat_owner(pid, processes) == client}
 
 
 def _is_arknights_title(title: str) -> bool:
@@ -203,12 +261,12 @@ def _select_best_ldplayer_window(candidates: list[WindowCandidate], previous_hwn
 
 
 def _find_emulator_window(
-    process_map: dict[int, str],
+    process_map: ProcessMap,
     process_names: frozenset[str],
     selector: Callable[[list[WindowCandidate], int], dict | None],
     previous_hwnd: int,
 ) -> dict | None:
-    target_pids = {pid: exe.casefold() for pid, exe in process_map.items() if exe.casefold() in process_names}
+    target_pids = {pid: exe.casefold() for pid, (exe, _) in process_map.items() if exe.casefold() in process_names}
     if not target_pids or not hasattr(ct, "windll"):
         return None
     user32 = ct.windll.user32
@@ -272,42 +330,35 @@ def _find_emulator_window(
     return selector(candidates, previous_hwnd)
 
 
-def find_mumu_arknights_window(process_map: dict[int, str], previous_hwnd: int = 0) -> dict | None:
+def find_mumu_arknights_window(process_map: ProcessMap, previous_hwnd: int = 0) -> dict | None:
     return _find_emulator_window(process_map, MUMU_PROCESS_NAMES, _select_best_mumu_window, previous_hwnd)
 
 
 find_mumu_window = find_mumu_arknights_window
 
 
-def find_ldplayer_arknights_window(process_map: dict[int, str], previous_hwnd: int = 0) -> dict | None:
+def find_ldplayer_arknights_window(process_map: ProcessMap, previous_hwnd: int = 0) -> dict | None:
     return _find_emulator_window(process_map, LDPLAYER_PROCESS_NAMES, _select_best_ldplayer_window, previous_hwnd)
 
 
 def resolve_capture_target(
-    process_map: dict[int, str],
+    process_map: ProcessMap,
     mumu_window: dict | None,
     *,
     ldplayer_window: dict | None = None,
     has_mumu_traffic: bool = False,
     has_ldplayer_traffic: bool = False,
 ) -> tuple[str, set[int], dict | None]:
-    pc_pids = {pid for pid, exe in process_map.items() if exe.casefold() in PC_PROCESS_NAMES}
+    pc_pids = {pid for pid, (exe, _) in process_map.items() if exe.casefold() in PC_PROCESS_NAMES}
     if pc_pids:
         return ("pc", pc_pids, None)
-    mumu_instance_pids = {
-        pid for pid, exe in process_map.items()
-        if exe.casefold() in MUMU_INSTANCE_PROCESS_NAMES
-    }
-    mumu_pids = {pid for pid, exe in process_map.items() if exe.casefold() in MUMU_PROCESS_NAMES}
-    if mumu_pids and (mumu_instance_pids or mumu_window is not None or has_mumu_traffic):
-        return ("mumu", mumu_pids, mumu_window)
-    ldplayer_instance_pids = {
-        pid for pid, exe in process_map.items()
-        if exe.casefold() in LDPLAYER_INSTANCE_PROCESS_NAMES
-    }
-    ldplayer_pids = {pid for pid, exe in process_map.items() if exe.casefold() in LDPLAYER_PROCESS_NAMES}
-    if ldplayer_pids and (ldplayer_instance_pids or ldplayer_window is not None or has_ldplayer_traffic):
-        return ("ldplayer", ldplayer_pids, ldplayer_window)
+    for client, names, instances, window, traffic in (
+        ("mumu", MUMU_PROCESS_NAMES, MUMU_INSTANCE_PROCESS_NAMES, mumu_window, has_mumu_traffic),
+        ("ldplayer", LDPLAYER_PROCESS_NAMES, LDPLAYER_INSTANCE_PROCESS_NAMES, ldplayer_window, has_ldplayer_traffic),
+    ):
+        pids = {pid for pid, (exe, _) in process_map.items() if exe.casefold() in names}
+        if pids and (window is not None or traffic or any(process_map[pid][0].casefold() in instances for pid in pids)):
+            return (client, pids | _nat_pids(process_map, client), window)
     return ("none", set(), None)
 
 
@@ -458,10 +509,6 @@ def open_receiver(address: str):
     return driver if driver is not None else open_raw_receiver(address)
 
 
-_ORIGINAL_LIST_PROCESS_MAP = list_process_map
-_ORIGINAL_GAME_PIDS = game_pids
-
-
 def _window_shifted(a: dict | None, b: dict | None) -> bool:
     if (a is None) != (b is None):
         return True
@@ -484,6 +531,7 @@ def segments(
     next_refresh = 0.0
     next_connection_check = 0.0
     last_backend = ''
+    last_connection_sample = None
     last_client: str | None = None
     last_window: dict | None = None
     last_target: dict | None = None
@@ -519,11 +567,8 @@ def segments(
             now = monotonic()
             refresh_receivers = now >= next_refresh
             if refresh_receivers:
-                if list_process_map is _ORIGINAL_LIST_PROCESS_MAP and game_pids is not _ORIGINAL_GAME_PIDS:
-                    process_map = {pid: "arknights.exe" for pid in game_pids()}
-                else:
-                    process_map = list_process_map()
-                has_pc_pid = any(exe.casefold() in PC_PROCESS_NAMES for exe in process_map.values())
+                process_map = list_process_map()
+                has_pc_pid = any(exe in PC_PROCESS_NAMES for exe, _ in process_map.values())
                 previous_hwnd = (last_target or {}).get("hwnd", 0)
                 detected_mumu_window = None if has_pc_pid else find_mumu_arknights_window(process_map, previous_hwnd)
                 detected_ldplayer_window = None if has_pc_pid else find_ldplayer_arknights_window(process_map, previous_hwnd)
@@ -555,6 +600,11 @@ def segments(
                     if table_error_streak > 5:
                         raise
                     connections = previous
+                # 诊断只传客户端类别和当前过滤后的数量；读表失败不把旧连接算到新客户端。
+                sample = ("none", 0) if table_error_streak else (client, len(connections))
+                if sample != last_connection_sample:
+                    print("PRTS_CAPTURE_CONNECTIONS", *sample, file=sys.stderr, flush=True)
+                    last_connection_sample = sample
                 game_servers = {server for _, server in connections}
                 next_connection_check = now + _CONNECTION_INTERVAL
                 # An empty table while switching windows is not a confirmed disconnect.

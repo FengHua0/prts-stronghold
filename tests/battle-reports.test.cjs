@@ -237,6 +237,72 @@ test('diagnostic parses message IDs and counts without packet contents', () => {
   assert.equal(parseUnknownDetails('PRTS_REPORT_UNKNOWN names are not diagnostic data'), undefined);
 });
 
+test('diagnostic separates client detection from current TCP matches and only advises sustained emulator misses', async t => {
+  const Module = require('node:module');
+  const load = Module._load;
+  let detail, copied, child;
+  t.mock.method(Module, '_load', function (name, ...args) {
+    if (name !== 'electron') return load.call(this, name, ...args);
+    return {
+      dialog: { showMessageBox: async (_, options) => { detail = options.detail; return { response: 0 }; } },
+      clipboard: { writeText: text => { copied = text; } },
+    };
+  });
+  const handlers = new Map();
+  const webContents = Object.assign(new EventEmitter(), { mainFrame: { url: 'prts://app/' }, send() {} });
+  const manager = installBattleReports({
+    app: { isPackaged: false, getAppPath: () => process.cwd() },
+    mainWindow: Object.assign(new EventEmitter(), { webContents, isDestroyed: () => false }),
+    ipcMain: { handle: (k, fn) => handlers.set(k, fn), removeHandler: k => handlers.delete(k) },
+    product: loadProduct('stronghold'), screenApi: null, hasNpcapFn: () => true,
+    spawnFn: () => child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {},
+    }),
+  });
+  t.after(() => manager.dispose());
+  const show = () => {
+    handlers.get('battle-reports-diagnostics')({ sender: webContents, senderFrame: webContents.mainFrame });
+    return detail;
+  };
+  const source = client => child.stdout.write(JSON.stringify({
+    kind: 'source', client, windowTarget: { pid: 87654, hwnd: 98765 },
+    mumuWindow: { title: 'PrivateTitle', x: 50, y: 20, width: 800, height: 600 },
+  }) + '\n');
+  const sample = 'PRTS_REPORT_DIAG 0 0 0 0 0 0 0 0\nPRTS_REPORT_BYTES 0 0\n';
+  const hint = /尚未匹配到模拟器网络连接/;
+  manager.start();
+  source('ldplayer');
+  child.stdout.write('{"kind":"status","status":"connecting"}\n');
+  child.stderr.write('PRTS_CAPTURE_SOURCE npcap\nPRTS_CAPTURE_CONNECTIONS ldplayer 0 C:\\Users\\PrivateUser\\VBoxNetNAT.exe\n');
+  child.stderr.write(sample.repeat(2));
+  assert.doesNotMatch(show(), /当前匹配|桥接|Private|VBoxNetNAT/);
+  child.stderr.write('PRTS_CAPTURE_CONNECTIONS ldplayer 0\n' + sample);
+  assert.match(show(), /当前匹配的 TCP 连接：0 条/);
+  assert.doesNotMatch(detail, hint);
+  child.stderr.write(sample);
+  assert.match(show(), /游戏客户端：雷电模拟器[\s\S]*采集通道：Npcap[\s\S]*尚未匹配到模拟器网络连接.*桥接/);
+  await Promise.resolve();
+  assert.equal(copied, detail);
+  assert.doesNotMatch(copied, /Private|VBoxNetNAT|87654|98765|Users/);
+  child.stderr.write('PRTS_CAPTURE_CONNECTIONS ldplayer 11\n' + sample.repeat(2));
+  assert.match(show(), /当前匹配的 TCP 连接：11 条/);
+  assert.doesNotMatch(detail, hint);
+  source('pc');
+  assert.doesNotMatch(show(), /当前匹配/);
+  child.stderr.write('PRTS_CAPTURE_CONNECTIONS pc 0\n' + sample.repeat(2));
+  assert.doesNotMatch(show(), hint);
+  source('mumu');
+  child.stderr.write('PRTS_CAPTURE_CONNECTIONS mumu 0\nPRTS_CAPTURE_SOURCE none\n' + sample.repeat(2));
+  assert.doesNotMatch(show(), hint);
+  child.stderr.write('PRTS_CAPTURE_SOURCE mixed\n' + sample.repeat(2));
+  assert.match(show(), hint);
+  child.stderr.write('PRTS_REPORT_BYTES 0 823\n');
+  assert.doesNotMatch(show(), hint);
+  manager.restart();
+  source('mumu');
+  assert.doesNotMatch(show(), /当前匹配|桥接/);
+});
+
 test('diagnostic parses PRTS_REPORT_BONDS 7B hex samples and renders them in diagnostics dialog', async () => {
   assert.deepEqual(
     parseBondDetails('PRTS_REPORT_BONDS 1:00000000001100,01020304050607 3:AABBCCDDEEFF00'),
