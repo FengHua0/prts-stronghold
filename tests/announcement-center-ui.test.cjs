@@ -231,6 +231,13 @@ app.whenReady().then(async () => {
   })()`), [link, '_blank', 'noopener noreferrer', '活动说明', false]);
   await click('.ann-dialog .ac-actions button');
   await until(`!!document.querySelector('.ac-confirm[open]')`);
+  const confirmFit = await js(`(() => {
+    const d = document.querySelector('.ac-confirm[open]').getBoundingClientRect();
+    const f = document.querySelector('.ac-confirm[open] .ac-actions').getBoundingClientRect();
+    return { ok: d.height < innerHeight - 40 && d.top > 10 && Math.abs(d.bottom - f.bottom) <= 4,
+      h: Math.round(d.height), ih: innerHeight, top: Math.round(d.top), gap: Math.round(d.bottom - f.bottom) };
+  })()`);
+  assert.equal(confirmFit.ok, true, `announcement delete confirm fit: ${JSON.stringify(confirmFit)}`);
   await escape();
   await until(`!document.querySelector('.ac-confirm') && !!document.querySelector('.ann-dialog .ac-detail')`);
   assert.equal(await js(`document.querySelector('.ann-dialog .ac-body').textContent.includes('本活动仅限在 PRTS 客户端内参与')`), true);

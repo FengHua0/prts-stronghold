@@ -209,7 +209,7 @@ dialog.ac-dialog .ac-content {
   font: 650 1em var(--font-mono);
   user-select: text;
 }
-dialog.ac-dialog.ac-confirm { width: min(440px, 94vw); height: auto; }
+dialog.desktop-dialog.ac-dialog.ac-confirm { width: min(440px, 94vw); height: fit-content; }
 .ac-confirm .ac-content, .ac-confirm .ac-body { flex: 0 1 auto; }
 .ac-confirm .ac-actions { justify-content: flex-end; }
 

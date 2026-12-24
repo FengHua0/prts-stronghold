@@ -246,6 +246,17 @@ app.whenReady().then(async () => {
   await until(`!!document.querySelector('.ac-confirm[open]')`);
   assert.equal(await js(`document.querySelector('.ac-confirm img').src === document.querySelector('.ac-detail img').src`), true);
   assert.equal(await js(`document.querySelector('.ac-confirm').textContent.includes('test@example.invalid')`), true);
+  for (const [w, h] of [[360, 640], [1280, 800], [360, 640]]) {
+    win.setContentSize(w, h);
+    await js(`new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`);
+    const fit = await js(`(() => {
+      const d = document.querySelector('.ac-confirm[open]').getBoundingClientRect();
+      const f = document.querySelector('.ac-confirm[open] .ac-actions').getBoundingClientRect();
+      return { ok: d.height < innerHeight - 40 && d.top > 10 && Math.abs(d.bottom - f.bottom) <= 4,
+        h: Math.round(d.height), ih: innerHeight, top: Math.round(d.top), gap: Math.round(d.bottom - f.bottom) };
+    })()`);
+    assert.equal(fit.ok, true, `confirm fit ${w}x${h}: ${JSON.stringify(fit)}`);
+  }
   await escape();
   await until(`!document.querySelector('.ac-confirm') && !!document.querySelector('.ac-detail .ac-primary')`);
   assert.equal(await js('window.entries'), 0);
