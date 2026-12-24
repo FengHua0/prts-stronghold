@@ -43,6 +43,7 @@ import {
   type CompSourceFilterState,
   type CompSourceTag,
 } from '../desktop/compFavorites';
+import { migrateSingleLineup } from '../desktop/lineupImageStore';
 import { parseImportedWorkshopLineupJson } from '../desktop/lineupWorkshopStorage';
 import { importLineupFromShareInput, isShareCodeInput } from '../shared/lineupShareCode';
 
@@ -401,7 +402,7 @@ export const MetaCompsView = React.memo(function MetaCompsView(props: MetaCompsV
       }
       const parsed = looksLikeShareCode
         ? await importLineupFromShareInput(raw, catalog.maps.map(m => m.id))
-        : parseImportedWorkshopLineupJson(raw);
+        : (await migrateSingleLineup(parseImportedWorkshopLineupJson(raw))).lineup;
       const result = props.onImportShareLineup?.(parsed);
       const ok = result === undefined ? true : typeof result === 'boolean' ? result : result.ok;
       if (!ok) {

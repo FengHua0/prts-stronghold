@@ -94,17 +94,12 @@ function openImageDb(): Promise<IDBDatabase | null> {
 
 async function idbPut(record: StoredImageRecord): Promise<void> {
   const db = await openImageDb();
-  if (!db) return;
-  await new Promise<void>(resolve => {
-    try {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
-    } catch {
-      resolve();
-    }
+  if (!db) throw new Error('无法打开参考图存储，请检查本地存储权限');
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).put(record);
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(new Error('参考图写入失败，请检查本地存储空间'));
   });
 }
 
@@ -129,19 +124,18 @@ async function idbGet(key: string): Promise<string> {
 export async function storeLineupImage(dataUrl: string): Promise<string> {
   if (!dataUrl) return '';
   if (isIdbImageRef(dataUrl)) return dataUrl;
-  if (!dataUrl.startsWith('data:image/')) {
+  if (!/^data:image\//i.test(dataUrl)) {
+    if (/^data:/i.test(dataUrl)) throw new Error('参考图格式无效');
     return sanitizeLegacyReferenceImageUrl(dataUrl);
   }
   const hash = await hashDataUrl(dataUrl);
   const key = `${IDB_PREFIX}${hash}`;
+  // 非浏览器环境仅供离线处理；编辑器必须等事务提交后才可保存引用。
+  if (typeof window !== 'undefined' || typeof indexedDB !== 'undefined') {
+    await idbPut({ key, dataUrl, bytes: dataUrl.length, updatedAt: new Date().toISOString() });
+  }
   memoryImageMap.set(key, dataUrl);
   notifyListeners();
-  await idbPut({
-    key,
-    dataUrl,
-    bytes: dataUrl.length,
-    updatedAt: new Date().toISOString(),
-  });
   return key;
 }
 
@@ -203,11 +197,15 @@ export function useResolvedLineupImage(url: string | null | undefined): string {
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
-async function migrateSingleLineup(lineup: WorkshopLineup): Promise<{ lineup: WorkshopLineup; changed: boolean }> {
+export function hasInlineLineupImage(lineup: WorkshopLineup): boolean {
+  return /^data:/i.test(lineup.summary.referenceImageUrl.trim());
+}
+
+export async function migrateSingleLineup(lineup: WorkshopLineup): Promise<{ lineup: WorkshopLineup; changed: boolean }> {
   const sanitized = sanitizeWorkshopLineupLegacyImages(lineup);
   let next = sanitized.lineup;
   let changed = sanitized.changed;
-  if (next.summary.referenceImageUrl.startsWith('data:image/')) {
+  if (hasInlineLineupImage(next)) {
     const key = await storeLineupImage(next.summary.referenceImageUrl);
     if (key && key !== next.summary.referenceImageUrl) {
       next = {
@@ -233,22 +231,21 @@ export async function migrateInlineLineupImages(storage?: StorageLike): Promise<
     if (rawSaved) {
       const parsed: unknown = JSON.parse(rawSaved);
       if (Array.isArray(parsed)) {
-        let anySavedChanged = false;
+        let savedChanges = 0;
         const nextList: unknown[] = [];
         for (const item of parsed) {
           if (validLineup(item)) {
             const res = await migrateSingleLineup(item);
-            if (res.changed) {
-              anySavedChanged = true;
-              migratedCount++;
-            }
+            if (res.changed) savedChanges++;
             nextList.push(res.lineup);
           } else {
             nextList.push(item);
           }
         }
-        if (anySavedChanged) {
+        // 存图期间可能发生保存、删除或切稿，不能用旧快照覆盖新内容。
+        if (savedChanges && store.getItem(SAVED_KEY) === rawSaved) {
           store.setItem(SAVED_KEY, JSON.stringify(nextList));
+          migratedCount += savedChanges;
         }
       }
     }
@@ -262,9 +259,9 @@ export async function migrateInlineLineupImages(storage?: StorageLike): Promise<
       const parsed = JSON.parse(rawDraft) as { savedAt?: unknown; lineup?: unknown } | null;
       if (parsed && typeof parsed === 'object' && typeof parsed.savedAt === 'string' && validLineup(parsed.lineup)) {
         const res = await migrateSingleLineup(parsed.lineup);
-        if (res.changed) {
-          migratedCount++;
+        if (res.changed && store.getItem(DRAFT_KEY) === rawDraft) {
           store.setItem(DRAFT_KEY, JSON.stringify({ savedAt: parsed.savedAt, lineup: res.lineup }));
+          migratedCount++;
         }
       }
     }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { META_COMPS } from '../data/strongholdData';
 import { getActiveSeasonCatalog } from '../data/seasonCatalog';
+import { createWorkshopLineupCopy, suggestedCopyTitle } from './lineupCopy';
 import { containsBlockedWord, normalizeForModeration, sanitizeUserText, validateCleanText } from './blockedWords.mjs';
 import {
   sanitizeLegacyReferenceImageUrl,
@@ -19,16 +20,22 @@ import {
 } from './lineupShareCode';
 import { createCloudShareCode, getCachedCompComments, listCompComments, prefetchCompComments, setCachedCompComments } from './plazaApi';
 import {
+  addMapFormation,
   addUnitToStage,
   createDefaultWorkshopLineup,
   metaCompGuideToWorkshopLineup,
   placeUnitOnMap,
+  setUnitDirectionOnMap,
+  toggleEquipOnUnit,
   updateStageUnit,
   updateWorkshopRound,
   workshopLineupToMetaCompGuide,
 } from '../desktop/lineupWorkshopModel';
 import { extractPrepWarning } from '../desktop/lineupInfographic';
-import { importSavedWorkshopLineup, loadSavedWorkshopLineups } from '../desktop/lineupWorkshopStorage';
+import {
+  deleteSavedWorkshopLineup, importSavedWorkshopLineup, loadSavedWorkshopLineups, loadWorkshopDraft,
+  saveWorkshopDraft, upsertSavedWorkshopLineup,
+} from '../desktop/lineupWorkshopStorage';
 import {
   isIdbImageRef,
   migrateInlineLineupImages,
@@ -142,6 +149,8 @@ test('lineupImageStore stores data URLs behind idb:// refs and migrates inline i
     summary: { ...base.summary, referenceImageUrl: '/assets/community/old.png', referenceImageSource: 'custom' },
   };
   const storage = createMemoryStorage();
+  assert.equal(saveWorkshopDraft(withInline, storage), false);
+  assert.equal(upsertSavedWorkshopLineup(withInline, storage), false);
   storage.setItem('stronghold.workshop.lineups.v1', JSON.stringify([withInline, withLegacy]));
   storage.setItem('stronghold.workshop.draft.v1', JSON.stringify({ savedAt: '2026-12-01T00:00:00.000Z', lineup: withInline }));
 
@@ -153,6 +162,91 @@ test('lineupImageStore stores data URLs behind idb:// refs and migrates inline i
   assert.equal(savedAfter[1].summary.referenceImageSource, undefined);
   const draftAfter = JSON.parse(storage.getItem('stronghold.workshop.draft.v1')!);
   assert.equal(isIdbImageRef(draftAfter.lineup.summary.referenceImageUrl), true);
+
+  storage.setItem('stronghold.workshop.lineups.v1', JSON.stringify([withInline]));
+  const migration = migrateInlineLineupImages(storage);
+  const replacement = createWorkshopLineupCopy(base);
+  storage.setItem('stronghold.workshop.lineups.v1', JSON.stringify([replacement]));
+  await migration;
+  assert.deepEqual(loadSavedWorkshopLineups(storage), [replacement]);
+  storage.setItem('stronghold.workshop.draft.v1', JSON.stringify({ savedAt: base.updatedAt, lineup: withInline }));
+  storage.removeItem('stronghold.workshop.lineups.v1');
+  const draftMigration = migrateInlineLineupImages(storage);
+  assert.ok(saveWorkshopDraft(replacement, storage));
+  await draftMigration;
+  assert.deepEqual(loadWorkshopDraft(storage)?.lineup, replacement);
+});
+
+test('复制保留原序列和全部创作字段，移除线上身份；显式同内容副本与导入判重互不干扰', async () => {
+  const storage = createMemoryStorage();
+  const catalog = getActiveSeasonCatalog();
+  const oldImage = 'data:image/png;base64,' + 'A'.repeat(300_000);
+  const originalImage = await storeLineupImage(oldImage);
+  let base = createDefaultWorkshopLineup(catalog);
+  const stage = base.stages[2].id;
+  for (const name of ['砾', '灰喉', '折桠']) base = addUnitToStage(base, stage, name, catalog).lineup;
+  base = updateStageUnit(base, stage, '砾', { equips: ['维式重锤'], isCore: true, note: '前排' });
+  for (let round = 1; round <= 15; round++) base = updateWorkshopRound(base, round, { instruction: `手填 ${round}` });
+  for (const map of catalog.maps.slice(0, 2)) {
+    base = addMapFormation(base, map.id, '备用');
+    for (const form of base.mapPositions[map.id]) {
+      base = placeUnitOnMap(base, map.id, form.formationId, '砾', 2, 0, catalog, 'left');
+    }
+  }
+  const input = {
+    ...base, title: '投稿阵容', seasonId: 'act3autochess-v3_1', strategist: '阿米娅', strategistNote: '保留',
+    source: 'community', origin: 'plaza', cloudCompId: 'post', author: { nickname: '作者', deviceId: 'author-id' },
+    likeCount: 5, favoriteCount: 7, commentCount: 9, prepZone: ['逻各斯'], coverOps: ['砾'],
+    allianceRequirements: { 不屈: true, 调和: false },
+    banPolicy: { strictCoreOnly: true, criticalOperators: ['砾'], coreCovenants: ['不屈'] },
+    summary: { build: '构筑', tempo: '节奏', gear: '出装', referenceImageUrl: originalImage, referenceImageSource: 'auto' },
+  } satisfies typeof base;
+  assert.ok(upsertSavedWorkshopLineup(input, storage));
+  const [original] = loadSavedWorkshopLineups(storage);
+  const snapshot = structuredClone(original);
+  let copy = createWorkshopLineupCopy(original);
+  assert.notEqual(copy.id, original.id);
+  assert.match(copy.id, /^workshop-/);
+  assert.equal(copy.title, '投稿阵容 副本');
+  assert.equal(createWorkshopLineupCopy(original, '  ').title, copy.title);
+  assert.equal(suggestedCopyTitle('  '), '未命名阵容 副本');
+  assert.equal(suggestedCopyTitle('名'.repeat(28)), '名'.repeat(25) + ' 副本');
+  const { cloudCompId, author, likeCount, favoriteCount, commentCount, ...local } = snapshot;
+  assert.deepEqual(copy, { ...local, id: copy.id, title: copy.title, updatedAt: copy.updatedAt, source: 'local', origin: 'local' });
+  assert.notEqual(copy.stages[2].units[0].equips, original.stages[2].units[0].equips);
+  assert.notEqual(copy.rounds[14], original.rounds[14]);
+  assert.notEqual(copy.mapPositions['bf-01'][1].placements[0], original.mapPositions['bf-01'][1].placements[0]);
+  assert.notEqual(copy.banPolicy?.criticalOperators, original.banPolicy?.criticalOperators);
+  assert.equal(workshopLineupToMetaCompGuide(copy).sourceKind, 'custom');
+  assert.equal(workshopLineupToMetaCompGuide(copy).cloudCompId, undefined);
+  assert.equal(workshopLineupToMetaCompGuide(original).cloudCompId, 'post');
+  assert.ok(saveWorkshopDraft(copy, storage));
+  assert.equal(loadSavedWorkshopLineups(storage).length, 1);
+  copy = loadWorkshopDraft(storage)!.lineup;
+  copy = updateWorkshopRound(copy, 15, { level: 6, instruction: '末轮替换' });
+  copy = toggleEquipOnUnit(copy, stage, '砾', '盟约之币');
+  copy = setUnitDirectionOnMap(copy, 'bf-01', 'formation-2', '砾', 'up');
+  copy.summary.referenceImageUrl = await storeLineupImage('data:image/png;base64,BBBB');
+  copy.summary.referenceImageSource = 'custom';
+  assert.ok(upsertSavedWorkshopLineup(copy, storage));
+  const [reopened, untouched] = loadSavedWorkshopLineups(storage);
+  assert.deepEqual(untouched, snapshot);
+  assert.deepEqual(original, snapshot);
+  assert.deepEqual(reopened, { ...copy, updatedAt: reopened.updatedAt });
+  assert.equal(reopened.mapPositions['bf-01'][1].placements[0].dir, 'up');
+  assert.equal(reopened.stages[2].units[0].equips.length, 2);
+  assert.equal(reopened.rounds[14].instruction, '末轮替换');
+  assert.ok(upsertSavedWorkshopLineup({ ...copy, title: '原位改名' }, storage));
+  const identical = createWorkshopLineupCopy(original, original.title);
+  assert.ok(upsertSavedWorkshopLineup(identical, storage));
+  assert.equal(importSavedWorkshopLineup(createWorkshopLineupCopy(original, original.title), storage).duplicate, true);
+  assert.equal(loadSavedWorkshopLineups(storage).length, 3);
+  assert.ok(deleteSavedWorkshopLineup(identical.id, storage));
+  assert.ok(deleteSavedWorkshopLineup(copy.id, storage));
+  assert.deepEqual(loadSavedWorkshopLineups(storage), [snapshot]);
+  assert.equal(await resolveLineupImageUrl(snapshot.summary.referenceImageUrl), oldImage);
+  assert.doesNotMatch(storage.getItem('stronghold.workshop.lineups.v1')!, /data:image/);
+  assert.doesNotMatch(storage.getItem('stronghold.workshop.draft.v1')!, /data:image/);
 });
 
 test('PRTS1 share code round-trips cleanly from chat text and rejects tampered tokens', async () => {

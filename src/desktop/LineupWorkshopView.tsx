@@ -1,4 +1,5 @@
 import { clonePlainData } from '../shared/clonePlainData';
+import { createWorkshopLineupCopy } from '../shared/lineupCopy';
 // 青逝痕 Tenkinoko 制作
 import React, { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -23,6 +24,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  SaveAll,
   Search,
   Share2,
   Sparkles,
@@ -48,6 +50,7 @@ import { OperatorAvatar } from '../components/OperatorAvatar';
 import { PlanACovenantPills, PlanAPortrait } from '../components/PlanACardParts';
 import { summarizeBlockedReasons } from '../components/guidePresentation';
 import { DesktopDialog } from './DesktopDialog';
+import { useWorkshopEditor, WorkshopLibrarySequence, WorkshopSaveAsDialog } from './lineupWorkshopEditor';
 import { EquipIcon } from './EquipIcon';
 import { useDragScroll, useNestedDragScroll, type NestedDragScrollRule } from './useDragScroll';
 import { TacticalBoard25D } from './TacticalBoard25D';
@@ -120,7 +123,6 @@ import {
   loadSavedWorkshopLineups,
   loadWorkshopDraft,
   parseImportedWorkshopLineupJson,
-  saveWorkshopDraft,
   upsertSavedWorkshopLineup,
 } from './lineupWorkshopStorage';
 import {
@@ -201,6 +203,7 @@ export type DrawerTab = 'operators' | 'equips';
 export type DialogKind =
   | null
   | 'savedLibrary'
+  | 'saveAs'
   | 'officialTemplates'
   | 'importJson'
   | 'copyShare'
@@ -331,7 +334,7 @@ function sanitizeWorkshopDerivedRounds(input: WorkshopLineup): WorkshopLineup {
   const derivedFallback = recomputeDerivedRounds({ ...cloned, stages });
   const rounds = derivedFallback.rounds.map(r => {
     const orig = cloned.rounds.find(item => item.round === r.round);
-    if (orig && WORKSHOP_DERIVED_PREFIX_RE.test(orig.instruction)) {
+    if (orig && !orig.isManual && WORKSHOP_DERIVED_PREFIX_RE.test(orig.instruction)) {
       const stripped = orig.instruction.replace(WORKSHOP_DERIVED_PREFIX_RE, '').trim();
       return {
         ...r,
@@ -500,39 +503,25 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
     onSavedLineupsChange?.(next);
   }, [onSavedLineupsChange]);
 
-  const initialState = useMemo(() => {
-    if (defaultLineup) {
-      return {
-        lineup: sanitizeWorkshopDerivedRounds(defaultLineup),
-        draftStatus: 'idle' as const,
-        draftTime: '',
-      };
-    }
-    const draft = loadWorkshopDraft();
-    if (draft) {
-      return {
-        lineup: sanitizeWorkshopDerivedRounds(draft.lineup),
-        draftStatus: 'saved' as const,
-        draftTime: formatHHMM(draft.savedAt),
-      };
-    }
+  const [initialState] = useState(() => {
+    const draft = defaultLineup ? null : loadWorkshopDraft();
     return {
-      lineup: createDefaultWorkshopLineup(getActiveSeasonCatalog()),
-      draftStatus: 'idle' as const,
-      draftTime: '',
+      lineup: sanitizeWorkshopDerivedRounds(defaultLineup ?? draft?.lineup ?? createDefaultWorkshopLineup(catalog)),
+      savedAt: draft?.savedAt ?? '',
     };
-  }, [defaultLineup]);
+  });
 
   const shellRef = useRef<HTMLElement>(null);
 
-  const [lineup, setLineup] = useState<WorkshopLineup>(initialState.lineup);
-  const [draftStatus, setDraftStatus] = useState<'idle' | 'dirty' | 'saved' | 'error'>(initialState.draftStatus);
-  const [draftTime, setDraftTime] = useState<string>(initialState.draftTime);
-  const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
+  const {
+    lineup, applyEdit, replaceLineup, hasUnsavedEdits, saveLocal, draftStatus, draftTime,
+    runImageTask, imageBusy: infographicBusy, inline, session, library, librarySequence, setLibrarySequence, currentCount,
+  } = useWorkshopEditor(initialState.lineup, initialState.savedAt, savedLineups, 400);
   const [pendingEditSwitch, setPendingEditSwitch] = useState<{
     nextLineup: WorkshopLineup;
     toastMessage: string;
     targetLabel: string;
+    copy?: boolean;
   } | null>(null);
   const [opPoolLimit, setOpPoolLimit] = useState(48);
   const [modalOpPoolLimit, setModalOpPoolLimit] = useState(48);
@@ -584,7 +573,6 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
   const [lastSavedId, setLastSavedId] = useState<string>('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [plazaBusy, setPlazaBusy] = useState(false);
-  const [infographicBusy, setInfographicBusy] = useState(false);
   const [infographicError, setInfographicError] = useState('');
   const [infographicAuto, setInfographicAuto] = useState<RenderedInfographicResult | null>(null);
   const [infographicCustomUrl, setInfographicCustomUrl] = useState<string | null>(null);
@@ -615,9 +603,6 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
   const [toast, setToast] = useState<ToastState | null>(null);
   const [highlightTarget, setHighlightTarget] = useState<'title' | 'stages' | 'units' | 'r1' | null>(null);
 
-  const dirtyRef = useRef(false);
-  const latestLineupRef = useRef<WorkshopLineup>(lineup);
-  latestLineupRef.current = lineup;
   const lastEditNonceRef = useRef<number | null>(null);
   const stratBoxRef = useRef<HTMLDivElement>(null);
   const jsonMenuRef = useRef<HTMLDivElement>(null);
@@ -798,49 +783,15 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
     };
   }, [contextMenu, jsonMenuOpen, stratMenuOpen]);
 
-  // Debounced draft auto-save (400ms) + synchronous flush on beforeunload & unmount
-  useEffect(() => {
-    if (!dirtyRef.current) return;
-    const timer = window.setTimeout(() => {
-      const ok = saveWorkshopDraft(lineup);
-      if (ok) {
-        setDraftStatus('saved');
-        setDraftTime(formatHHMM(new Date().toISOString()));
-      } else {
-        setDraftStatus('error');
-      }
-      dirtyRef.current = false;
-    }, 400);
-    return () => window.clearTimeout(timer);
-  }, [lineup]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const flushPendingDraft = () => {
-      if (!dirtyRef.current) return;
-      saveWorkshopDraft(latestLineupRef.current);
-      dirtyRef.current = false;
-    };
-    window.addEventListener('beforeunload', flushPendingDraft);
-    return () => {
-      window.removeEventListener('beforeunload', flushPendingDraft);
-      flushPendingDraft();
-    };
-  }, []);
-
-  const applyEdit = useCallback((updater: (prev: WorkshopLineup) => WorkshopLineup) => {
-    dirtyRef.current = true;
-    setDraftStatus('dirty');
-    setHasUnsavedEdits(true);
-    setLineup(prev => updater(prev));
-  }, []);
-
-  const loadLineupIntoEditor = useCallback((next: WorkshopLineup, toastMessage?: string) => {
-    const normalized = sanitizeWorkshopDerivedRounds(next);
-    dirtyRef.current = true;
-    setDraftStatus('dirty');
-    setHasUnsavedEdits(false);
-    setLineup(normalized);
+  const loadLineupIntoEditor = useCallback((next: WorkshopLineup, toastMessage?: string, copy = false) => {
+    const normalized = copy ? next : sanitizeWorkshopDerivedRounds(next);
+    if (!replaceLineup(normalized, copy ? 'copy' : 'load')) {
+      showToast('复制失败：请检查本地存储空间', 'error');
+      return;
+    }
+    setInfographicAuto(null);
+    setInfographicCustomUrl(null);
+    setDialog(null);
     setSubView('stages');
     setActiveStageId(normalized.stages.at(-1)?.id ?? normalized.stages[0]?.id ?? '');
     setSelectedUnitOpId(null);
@@ -850,19 +801,21 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
     setMapDragState(null);
     setHoverMapTile(null);
     if (toastMessage) showToast(toastMessage);
-  }, [showToast]);
+  }, [replaceLineup, showToast]);
+
+  const requestSwitch = useCallback((nextLineup: WorkshopLineup, toastMessage: string, targetLabel: string, copy = false) => {
+    setDialog(null);
+    if (hasUnsavedEdits || infographicBusy) {
+      setPendingEditSwitch({ nextLineup, toastMessage, targetLabel, copy });
+      return;
+    }
+    loadLineupIntoEditor(nextLineup, toastMessage, copy);
+  }, [hasUnsavedEdits, infographicBusy, loadLineupIntoEditor]);
 
   // Handle jump-to-edit requests from 01 战术跟打 (confirm before overwriting unsaved edits)
   useEffect(() => {
     if (!editRequest || lastEditNonceRef.current === editRequest.nonce) return;
     lastEditNonceRef.current = editRequest.nonce;
-    const requestSwitch = (nextLineup: WorkshopLineup, toastMessage: string, targetLabel: string) => {
-      if (hasUnsavedEdits && nextLineup.id !== lineup.id) {
-        setPendingEditSwitch({ nextLineup, toastMessage, targetLabel });
-        return;
-      }
-      loadLineupIntoEditor(nextLineup, toastMessage);
-    };
     if (editRequest.useDefaultTemplate) {
       const tpl = META_COMPS.find(c => c.id === DEFAULT_WORKSHOP_TEMPLATE_ID) ?? META_COMPS[0];
       if (tpl) {
@@ -895,7 +848,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
     if (!hasUnsavedEdits && savedLineups.some(item => item.id === lineup.id)) {
       loadLineupIntoEditor(createDefaultWorkshopLineup(catalog), '已创建空白阵容草稿');
     }
-  }, [catalog, editRequest, hasUnsavedEdits, lineup.id, lineup.updatedAt, loadLineupIntoEditor, savedLineups, showToast]);
+  }, [catalog, editRequest, hasUnsavedEdits, lineup.id, lineup.updatedAt, loadLineupIntoEditor, requestSwitch, savedLineups, showToast]);
 
   const deferredLineup = useDeferredValue(lineup);
   const deferredOpQuery = useDeferredValue(opQuery);
@@ -1294,24 +1247,23 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
     setSelectedUnitOpId(null);
   }, [applyEdit, catalog, lineup.stages]);
 
-  const handleValidateAndSave = useCallback(() => {
-    const normalized = normalizeLineupAlliancesForGuide(lineup, activeStage?.id ?? '', catalog);
-    const result = validateWorkshopLineup(normalized);
-    if (!result.valid) {
-      setValidationIssues(result.issues);
-      setDialog('validationErrors');
-      return;
-    }
-    const savedOk = upsertSavedWorkshopLineup(normalized);
-    if (!savedOk) {
-      showToast('保存失败：本地存储空间受限或数据异常', 'error');
-      return;
+  const handleValidateAndSave = useCallback((copyTitle?: string) => {
+    const result = saveLocal(buildCurrentNormalizedLineup(), copyTitle);
+    if (!result.ok) {
+      if (result.issues) {
+        setValidationIssues(result.issues);
+        setDialog('validationErrors');
+      } else {
+        setDialog(null);
+        showToast('保存失败：本地存储空间受限或数据异常', 'error');
+      }
+      return false;
     }
     syncSavedLibrary(loadSavedWorkshopLineups());
-    setHasUnsavedEdits(false);
-    setLastSavedId(toCompId(normalized.id));
+    setLastSavedId(toCompId(result.lineup.id));
     setDialog('saveSuccess');
-  }, [activeStage?.id, catalog, lineup, showToast, syncSavedLibrary]);
+    return true;
+  }, [buildCurrentNormalizedLineup, saveLocal, showToast, syncSavedLibrary]);
 
   const handlePublishToPlaza = useCallback(async () => {
     if (plazaBusy) return;
@@ -1364,6 +1316,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
       }
     }
     setPlazaBusy(true);
+    const publishing = session.current;
     try {
       let cloudImageUrl = '';
       const rawRef = normalized.summary.referenceImageUrl.trim();
@@ -1405,9 +1358,8 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
         updatedAt: res.item.updatedAt,
       };
       upsertSavedWorkshopLineup(linkedLocal);
-      setLineup(linkedLocal);
+      if (publishing === session.current) replaceLineup(linkedLocal);
       syncSavedLibrary(loadSavedWorkshopLineups());
-      setHasUnsavedEdits(false);
       onPlazaCompPublished?.(res.item);
       showToast(isUpdate ? '已原位更新线上版本（保留原有赞与评论）' : '已发布到 PRTS 社区广场！');
     } catch (err) {
@@ -1415,7 +1367,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
     } finally {
       setPlazaBusy(false);
     }
-  }, [activeStage?.id, catalog, lineup, onPlazaCompPublished, onRequireAuth, plazaBusy, plazaSession?.token, showToast, syncSavedLibrary]);
+  }, [activeStage?.id, catalog, lineup, onPlazaCompPublished, onRequireAuth, plazaBusy, plazaSession?.token, replaceLineup, session, showToast, syncSavedLibrary]);
 
   const handleDeleteFromPlaza = useCallback(async () => {
     if (plazaBusy || !lineup.cloudCompId) return;
@@ -1424,13 +1376,14 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
       return;
     }
     const targetId = lineup.cloudCompId;
+    const deleting = session.current;
     setPlazaBusy(true);
     try {
       await deletePlazaComp(plazaSession.token, targetId);
       const unlinked: WorkshopLineup = { ...lineup };
       delete unlinked.cloudCompId;
       upsertSavedWorkshopLineup(unlinked);
-      setLineup(unlinked);
+      if (deleting === session.current) replaceLineup(unlinked);
       syncSavedLibrary(loadSavedWorkshopLineups());
       onPlazaCompDeleted?.(targetId);
       showToast('已从社区广场撤回（本地自建备份已保留）');
@@ -1439,7 +1392,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
     } finally {
       setPlazaBusy(false);
     }
-  }, [lineup, onPlazaCompDeleted, onRequireAuth, plazaBusy, plazaSession?.token, showToast, syncSavedLibrary]);
+  }, [lineup, onPlazaCompDeleted, onRequireAuth, plazaBusy, plazaSession?.token, replaceLineup, session, showToast, syncSavedLibrary]);
 
   const handleFixIssue = useCallback((issue: WorkshopValidationIssue) => {
     setDialog(null);
@@ -1558,48 +1511,42 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
     }
   }, [copyShareText, showToast]);
 
-  const persistReferenceImageToLineup = useCallback(async (url: string, source: 'auto' | 'custom') => {
+  const persistReferenceImageToLineup = useCallback(async (url: string, source: 'auto' | 'custom', isCurrent: () => boolean) => {
     const storedUrl = await storeLineupImage(url);
-    const nextRaw: WorkshopLineup = {
-      ...lineup,
-      summary: { ...lineup.summary, referenceImageUrl: storedUrl, referenceImageSource: source },
-      updatedAt: new Date().toISOString(),
-    };
+    if (!isCurrent()) return;
     applyEdit(prev => ({
       ...prev,
       summary: { ...prev.summary, referenceImageUrl: storedUrl, referenceImageSource: source },
     }));
-    if (savedLineups.some(item => item.id === lineup.id)) {
-      const normalized = normalizeLineupAlliancesForGuide(nextRaw, activeStage?.id ?? '', catalog);
-      if (upsertSavedWorkshopLineup(normalized)) {
-        syncSavedLibrary(loadSavedWorkshopLineups());
-      }
-    }
-  }, [activeStage?.id, applyEdit, catalog, lineup, savedLineups, syncSavedLibrary]);
+  }, [applyEdit]);
+
+  const reportImageError = useCallback((error: unknown) => {
+    const message = error instanceof Error ? error.message : '参考图处理失败，请重试';
+    setInfographicError(message);
+    showToast(message, 'error');
+  }, [showToast]);
+
+  const bindInfographic = useCallback((url: string, source: 'auto' | 'custom') =>
+    runImageTask(isCurrent => persistReferenceImageToLineup(url, source, isCurrent), reportImageError),
+  [persistReferenceImageToLineup, reportImageError, runImageTask]);
 
   const configuredMapEntries = useMemo(
     () => getConfiguredWorkshopMaps(lineup.mapPositions, catalog),
     [catalog, lineup.mapPositions],
   );
 
-  const renderWithOptions = useCallback(async (
+  const renderWithOptions = useCallback((
     opts: InfographicRenderOptions,
     customUrlOverride: string | null = infographicCustomUrl
-  ) => {
+  ) => runImageTask(async isCurrent => {
     setInfographicError('');
-    setInfographicBusy(true);
-    try {
-      const result = await renderLineupInfographic(buildCurrentNormalizedLineup(), opts);
-      setInfographicAuto(result);
-      if (infographicAutoBind && !customUrlOverride) {
-        await persistReferenceImageToLineup(result.storageDataUrl, 'auto');
-      }
-    } catch (err) {
-      setInfographicError(err instanceof Error ? err.message : '一图流生成失败，可点击重新生成或上传图片替换');
-    } finally {
-      setInfographicBusy(false);
+    const result = await renderLineupInfographic(buildCurrentNormalizedLineup(), opts);
+    if (!isCurrent()) return;
+    setInfographicAuto(result);
+    if (infographicAutoBind && !customUrlOverride) {
+      await persistReferenceImageToLineup(result.storageDataUrl, 'auto', isCurrent);
     }
-  }, [buildCurrentNormalizedLineup, infographicAutoBind, infographicCustomUrl, persistReferenceImageToLineup]);
+  }, reportImageError), [buildCurrentNormalizedLineup, infographicAutoBind, infographicCustomUrl, persistReferenceImageToLineup, reportImageError, runImageTask]);
 
   const currentInfographicOpts = useCallback((overrides?: Partial<InfographicRenderOptions>): InfographicRenderOptions => ({
     paceMode: overrides?.paceMode ?? infographicPaceMode,
@@ -1610,14 +1557,17 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
   }), [configuredMapEntries, infographicIncludeMap, infographicMapId, infographicPaceMode, infographicShowWarning, infographicWarningText]);
 
   const openInfographicModal = useCallback(async () => {
+    const opening = session.current;
     const existingCustom =
       lineup.summary.referenceImageSource === 'custom' && lineup.summary.referenceImageUrl
         ? (await resolveLineupImageUrl(lineup.summary.referenceImageUrl)) || null
         : null;
+    if (opening !== session.current) return;
     const autoWarn = extractPrepWarning(buildCurrentNormalizedLineup());
     const nextShowWarn = Boolean(autoWarn);
     const nextMapId = configuredMapEntries[0]?.map.id ?? '';
     setCopiedInfographic(false);
+    setInfographicAuto(null);
     setInfographicCustomUrl(existingCustom);
     setInfographicWarningText(autoWarn);
     setInfographicShowWarning(nextShowWarn);
@@ -1630,26 +1580,19 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
       showWarningBar: nextShowWarn,
       customWarningText: autoWarn,
     }, existingCustom);
-  }, [buildCurrentNormalizedLineup, configuredMapEntries, infographicIncludeMap, infographicPaceMode, lineup.summary.referenceImageSource, lineup.summary.referenceImageUrl, renderWithOptions]);
+  }, [buildCurrentNormalizedLineup, configuredMapEntries, infographicIncludeMap, infographicPaceMode, lineup.summary.referenceImageSource, lineup.summary.referenceImageUrl, renderWithOptions, session]);
 
-  const applyCustomInfographicBlob = useCallback(async (file: Blob) => {
-    setInfographicBusy(true);
+  const applyCustomInfographicBlob = useCallback((file: Blob) => runImageTask(async isCurrent => {
     setInfographicError('');
-    try {
-      const compressed = await compressImageFileForStorage(file);
-      setInfographicCustomUrl(compressed);
-      if (infographicAutoBind) {
-        await persistReferenceImageToLineup(compressed, 'custom');
-      }
-      showToast('已替换为自定义一图流攻略图');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '读取图片失败';
-      setInfographicError(msg);
-      showToast(msg, 'error');
-    } finally {
-      setInfographicBusy(false);
+    const compressed = await compressImageFileForStorage(file);
+    if (!isCurrent()) return;
+    if (infographicAutoBind) {
+      await persistReferenceImageToLineup(compressed, 'custom', isCurrent);
+      if (!isCurrent()) return;
     }
-  }, [infographicAutoBind, persistReferenceImageToLineup, showToast]);
+    setInfographicCustomUrl(compressed);
+    showToast('已替换为自定义一图流攻略图');
+  }, reportImageError), [infographicAutoBind, persistReferenceImageToLineup, reportImageError, runImageTask, showToast]);
 
   const handleDownloadInfographic = useCallback(async () => {
     try {
@@ -1691,10 +1634,10 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
   const handleRestoreAutoInfographic = useCallback(() => {
     setInfographicCustomUrl(null);
     if (infographicAutoBind && infographicAuto?.storageDataUrl) {
-      void persistReferenceImageToLineup(infographicAuto.storageDataUrl, 'auto');
+      void bindInfographic(infographicAuto.storageDataUrl, 'auto');
     }
     showToast('已恢复为自动生成一图流');
-  }, [infographicAuto, infographicAutoBind, persistReferenceImageToLineup, showToast]);
+  }, [bindInfographic, infographicAuto, infographicAutoBind, showToast]);
 
   useEffect(() => {
     if (dialog !== 'infographic') return;
@@ -1717,6 +1660,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
   }, [applyCustomInfographicBlob, dialog]);
 
   const handleImportSubmit = useCallback(async () => {
+    const importing = session.current;
     try {
       const raw = importText.trim();
       const looksLikeShareCode = isShareCodeInput(raw) || /(?:^|[\s：:])PRTS(?:1-|#)/i.test(raw);
@@ -1726,6 +1670,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
       const parsed = looksLikeShareCode
         ? await importLineupFromShareInput(raw, catalog.maps.map(m => m.id))
         : parseImportedWorkshopLineupJson(raw);
+      if (importing !== session.current) return;
       const existing = findDuplicateSavedWorkshopLineup(parsed);
       if (existing) {
         loadLineupIntoEditor(existing, '该分享码阵容已在本地库中，已直接载入（未重复导入）');
@@ -1738,7 +1683,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
     } catch (err) {
       setImportError(err instanceof Error ? err.message : '导入失败');
     }
-  }, [catalog.maps, importText, loadLineupIntoEditor]);
+  }, [catalog.maps, importText, loadLineupIntoEditor, session]);
 
   const handleImportFile = useCallback((file: File | undefined | null) => {
     if (!file) return;
@@ -1994,7 +1939,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
 
   const draftLabel =
     draftStatus === 'saved'
-      ? `草稿已保存 ${draftTime}`
+      ? `草稿已保存 ${formatHHMM(draftTime)}`
       : draftStatus === 'dirty'
         ? '草稿保存中…'
         : draftStatus === 'error'
@@ -2078,7 +2023,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
   ) : null;
 
   return (
-    <section ref={shellRef} className="w-shell" aria-label="阵容工坊" hidden={!visible} data-testid="lineup-workshop">
+    <section key={lineup.id} ref={shellRef} className="w-shell" aria-label="阵容工坊" hidden={!visible} data-testid="lineup-workshop">
       {/* 1. Top Global Toolbar */}
       <header className="w-topbar">
         <div className="w-topbar-primary">
@@ -2212,15 +2157,21 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
             <button
               type="button"
               className="w-btn w-btn-primary"
-              onClick={handleValidateAndSave}
+              disabled={infographicBusy || inline || plazaBusy}
+              onClick={() => handleValidateAndSave()}
             >
               <Save size={13} />
               <span>校验并保存</span>
             </button>
+            <button type="button" className="w-btn" disabled={infographicBusy || inline || plazaBusy}
+              onClick={() => setDialog('saveAs')}>
+              <SaveAll size={13} />
+              <span>另存为</span>
+            </button>
             <button
               type="button"
               className={`w-btn w-btn-plaza${lineup.cloudCompId ? ' is-published' : ''}`}
-              disabled={plazaBusy}
+              disabled={plazaBusy || infographicBusy || inline}
               title={lineup.cloudCompId ? '原位更新已发布的社区广场版本（保留点赞与评论）' : '一键发布当前阵容到全站社区广场'}
               onClick={() => void handlePublishToPlaza()}
             >
@@ -2251,11 +2202,12 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
               onClick={() => {
                 setJsonMenuOpen(false);
                 setConfirmDeleteId(null);
+                setLibrarySequence(lineupSequence);
                 setDialog('savedLibrary');
               }}
             >
               <FolderOpen size={13} />
-              <span>载入本地 ({savedLineups.length})</span>
+              <span>载入本地 ({currentCount})</span>
             </button>
             <button
               type="button"
@@ -4061,20 +4013,25 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
       {toastHost === 'outer' && floatingToastNode}
 
       {/* Modals */}
+      {dialog === 'saveAs' && (
+        <WorkshopSaveAsDialog title={lineup.title} inputClass="w-input" onSave={handleValidateAndSave}
+          onClose={() => setDialog(null)} />
+      )}
       {dialog === 'savedLibrary' && (
         <DesktopDialog
           key="savedLibrary"
-          title={`本地已保存自建阵容 (${savedLineups.length})`}
+          title={`本地已保存自建阵容 (${library.length})`}
           onClose={() => setDialog(null)}
           contentRef={dialogContentDragRef}
           contentClassName="w-scroll w-drag-scroll"
         >
           <div className="w-modal-stack">
-            {savedLineups.length === 0 ? (
-              <p className="d-muted">暂无本地保存的阵容。完成创作后点击右上角「校验并保存」即可存入此处。</p>
+            <WorkshopLibrarySequence value={librarySequence} onChange={setLibrarySequence} />
+            {library.length === 0 ? (
+              <p className="d-muted">当前序列暂无本地保存的阵容。</p>
             ) : (
               <div ref={savedListDragRef} className="w-template-list w-scroll w-drag-scroll">
-                {savedLineups.map(item => (
+                {library.map(item => (
                   <div key={item.id} className="w-template-card">
                     <div className="w-template-card-head">
                       <strong>{stripStraightQuotes(item.title || '未命名阵容')}</strong>
@@ -4087,12 +4044,16 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
                       <button
                         type="button"
                         className="w-btn w-btn-primary w-btn-xs"
-                        onClick={() => {
-                          loadLineupIntoEditor(item, `已载入「${item.title}」`);
-                          setDialog(null);
-                        }}
+                        onClick={() => requestSwitch(item, `已载入「${item.title}」`, item.title)}
                       >
                         载入编辑
+                      </button>
+                      <button type="button" className="w-btn w-btn-xs" disabled={plazaBusy}
+                        onClick={() => {
+                          const copy = createWorkshopLineupCopy(item);
+                          requestSwitch(copy, `正在编辑「${copy.title}」`, copy.title, true);
+                        }}>
+                        <Copy size={12} />复制并编辑
                       </button>
                       <button
                         type="button"
@@ -4656,19 +4617,20 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
                 <input
                   type="checkbox"
                   checked={infographicAutoBind}
+                  disabled={infographicBusy}
                   onChange={e => {
                     const next = e.target.checked;
                     setInfographicAutoBind(next);
                     if (next) {
                       if (infographicCustomUrl) {
-                        void persistReferenceImageToLineup(infographicCustomUrl, 'custom');
+                        void bindInfographic(infographicCustomUrl, 'custom');
                       } else if (infographicAuto?.storageDataUrl) {
-                        void persistReferenceImageToLineup(infographicAuto.storageDataUrl, 'auto');
+                        void bindInfographic(infographicAuto.storageDataUrl, 'auto');
                       }
                     }
                   }}
                 />
-                <span>自动绑定到「01 战术跟打」参考图</span>
+                <span>用作当前阵容参考图</span>
               </label>
             </div>
 
@@ -5258,14 +5220,13 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
             <button
               type="button"
               className="d-button"
+              disabled={infographicBusy || inline || plazaBusy}
               onClick={() => {
                 const pending = pendingEditSwitch;
                 setPendingEditSwitch(null);
-                const normalized = normalizeLineupAlliancesForGuide(recomputeDerivedRounds(lineup), activeStageId, catalog);
-                if (upsertSavedWorkshopLineup(normalized)) {
-                  syncSavedLibrary(loadSavedWorkshopLineups());
-                }
-                loadLineupIntoEditor(pending.nextLineup, `已保存原草稿，并载入「${pending.targetLabel}」`);
+                if (!handleValidateAndSave()) return;
+                if (pending.nextLineup.id === lineup.id) return;
+                loadLineupIntoEditor(pending.nextLineup, `已保存原草稿，并载入「${pending.targetLabel}」`, pending.copy);
               }}
             >
               先保存到本地再切换
@@ -5276,7 +5237,7 @@ export const LineupWorkshopView = React.memo(function LineupWorkshopView({
               onClick={() => {
                 const pending = pendingEditSwitch;
                 setPendingEditSwitch(null);
-                loadLineupIntoEditor(pending.nextLineup, pending.toastMessage);
+                loadLineupIntoEditor(pending.nextLineup, pending.toastMessage, pending.copy);
               }}
             >
               放弃改动并切换

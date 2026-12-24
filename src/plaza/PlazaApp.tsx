@@ -69,6 +69,7 @@ import {
   type CompSourceTag,
 } from '../desktop/compFavorites';
 import type { WorkshopFormation, WorkshopLineup } from '../desktop/lineupWorkshopModel';
+import { migrateInlineLineupImages, migrateSingleLineup } from '../desktop/lineupImageStore';
 import {
   deleteSavedWorkshopLineup,
   importSavedWorkshopLineup,
@@ -489,6 +490,11 @@ export function PlazaApp() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncAlertDismissed, setSyncAlertDismissed] = useState(false);
   const [savedLocalLineups, setSavedLocalLineups] = useState<WorkshopLineup[]>(() => loadSavedWorkshopLineups());
+  useEffect(() => {
+    void migrateInlineLineupImages().then(changed => {
+      if (changed) setSavedLocalLineups(loadSavedWorkshopLineups());
+    });
+  }, []);
   const [localFavorites, setLocalFavorites] = useState<string[]>(() => loadFavoriteCompIds());
   const localFavoritesRef = useRef<string[]>(localFavorites);
   const favoriteSeqRef = useRef(0);
@@ -1604,7 +1610,7 @@ export function PlazaApp() {
         }
         parsed = parseImportedWorkshopLineupJson(rawInput);
       }
-      const res = importSavedWorkshopLineup(parsed);
+      const res = importSavedWorkshopLineup((await migrateSingleLineup(parsed)).lineup);
       if (!res.ok) {
         throw new Error('保存到浏览器本地失败');
       }
@@ -1733,6 +1739,15 @@ export function PlazaApp() {
     () => workshopEditReq ?? (routeEditLineupId ? { lineupId: routeEditLineupId, nonce: 0 } : null),
     [workshopEditReq, routeEditLineupId],
   );
+  const consumeWorkshopEditRequest = useCallback(() => {
+    setWorkshopEditReq(null);
+    // 编辑链接只用于首次定位，刷新应恢复最近一次切换后的草稿。
+    if (routeRef.current.view !== 'workshop' || !routeRef.current.editLineupId) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('edit');
+    window.history.replaceState(window.history.state, '', url);
+    setRoute(parsePlazaRoute(url));
+  }, []);
 
   return (
     <div className="wp-shell">
@@ -3179,6 +3194,7 @@ export function PlazaApp() {
                     onGoToComp={handleSelectComp}
                     onOpenImage={handleOpenLightboxImage}
                     editRequest={effectiveWorkshopEditReq}
+                    onEditRequestHandled={consumeWorkshopEditRequest}
                     plazaComps={plazaGuides}
                     plazaSession={plazaSession}
                     onRequireAuth={handleRequireAuth}

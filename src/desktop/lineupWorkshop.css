@@ -262,6 +262,7 @@
 
 .w-topbar-primary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 7px 12px;
@@ -373,6 +374,8 @@
 
 .w-topbar-commit {
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: 6px;
   flex: none;
@@ -4133,6 +4136,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+}
+
+.w-template-card-head strong {
+  overflow-wrap: anywhere;
 }
 
 .w-template-card small {

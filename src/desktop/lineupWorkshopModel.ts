@@ -1,4 +1,5 @@
 import { clonePlainData } from '../shared/clonePlainData';
+import { newWorkshopLineupId } from '../shared/lineupCopy';
 import { matchesOperatorQuery } from '../data/operatorSearchAlias';
 import { getActiveSeasonCatalog, romanTiers, type SeasonCatalog, type SeasonOperatorEntry } from '../data/seasonCatalog';
 import type { MetaCompGuide, TileKind } from '../data/strongholdData';
@@ -54,9 +55,8 @@ function createFormation(formations: WorkshopFormation[]): WorkshopFormation {
   return { formationId: nextId('formation', formations.map(f => f.formationId)), name: `阵型 ${formations.length + 1}`, condition: '', placements: [] };
 }
 export function createDefaultWorkshopLineup(catalog = getActiveSeasonCatalog()): WorkshopLineup {
-  const id = crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8,'0')).join('');
   return recomputeDerivedRounds({
-    id: `workshop-${id}`, schemaVersion: 1, seasonId: catalog.seasonId, title: '', category: '进阶公式',
+    id: newWorkshopLineupId(), schemaVersion: 1, seasonId: catalog.seasonId, title: '', category: '进阶公式',
     strategist: '', strategistNote: '', summary: {build: '', tempo: '', gear: '', referenceImageUrl: ''},
     alliances: [], stages: [newStage(0, 1, 2, 1), newStage(1, 3, 8, 3), newStage(2, 9, 15, 5)],
     prepZone: [], rounds: [], mapPositions: Object.fromEntries(catalog.maps.map(m => [m.id, [createFormation([])]])),

@@ -4,7 +4,7 @@ import {
   type WorkshopLineup,
 } from '../shared/lineupSchema';
 import { computeLineupContentKey } from '../shared/lineupShareCode';
-import { isIdbImageRef, resolveLineupImageUrl } from './lineupImageStore';
+import { hasInlineLineupImage, isIdbImageRef, resolveLineupImageUrl } from './lineupImageStore';
 
 const DRAFT_KEY = 'stronghold.workshop.draft.v1';
 const SAVED_KEY = 'stronghold.workshop.lineups.v1';
@@ -64,7 +64,7 @@ export function loadWorkshopDraft(storage?: Store): WorkshopDraft | null {
 }
 export function saveWorkshopDraft(lineup: WorkshopLineup, storage?: Store): boolean {
   try {
-    if (!validLineup(lineup)) return false;
+    if (!validLineup(lineup) || hasInlineLineupImage(lineup)) return false;
     (storage ?? localStorage).setItem(DRAFT_KEY, JSON.stringify({
       lineup: sanitizeWorkshopLineupLegacyImages(lineup).lineup,
       savedAt: new Date().toISOString(),
@@ -86,12 +86,24 @@ export function loadSavedWorkshopLineups(storage?: Store): WorkshopLineup[] {
 }
 export function upsertSavedWorkshopLineup(lineup: WorkshopLineup, storage?: Store): boolean {
   try {
-    if (!validLineup(lineup)) return false;
+    if (!validLineup(lineup) || hasInlineLineupImage(lineup)) return false;
     const store = storage ?? localStorage;
     const cleaned = sanitizeWorkshopLineupLegacyImages(lineup).lineup;
     const rest = readSaved(store).filter(item => item.id !== cleaned.id);
     store.setItem(SAVED_KEY, JSON.stringify([{ ...cleaned, updatedAt: new Date().toISOString() }, ...rest]));
     return true;
+  } catch { return false; }
+}
+export function saveWorkshopEditorLineup(lineup: WorkshopLineup, storage?: Store): boolean {
+  // 先写恢复点，库写入失败时恢复原串，避免重启后误入未保存的副本。
+  try {
+    const store = storage ?? localStorage;
+    const previous = store.getItem(DRAFT_KEY);
+    if (!saveWorkshopDraft(lineup, store)) return false;
+    if (upsertSavedWorkshopLineup(lineup, store)) return true;
+    if (previous === null) store.removeItem(DRAFT_KEY);
+    else store.setItem(DRAFT_KEY, previous);
+    return false;
   } catch { return false; }
 }
 export function findDuplicateSavedWorkshopLineup(
