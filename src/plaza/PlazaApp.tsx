@@ -14,6 +14,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  Gift,
   MessageSquare,
   Monitor,
   Plus,
@@ -135,6 +136,7 @@ import {
   writeAnnouncementDismissed,
 } from './PlazaAnnouncement';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
+import { useActivityCenter } from '../shared/activityApi';
 import { lazyWithRetry, PlazaChunkBoundary } from './lazyWithRetry';
 import { parsePlazaRoute, type PlazaRoute } from './plazaRoute';
 import { parsePlazaFilterQuery, type MetaPlazaJumpTarget } from './metaApi';
@@ -194,6 +196,7 @@ const WebCompDetailView = lazyWithRetry(() =>
 const ClientDownloadDialog = lazyWithRetry(() =>
   import('./ClientDownloadDialog').then(m => ({ default: m.ClientDownloadDialog })),
 );
+const ActivityCenterModal = lazyWithRetry(() => import('../components/ActivityCenterModal'));
 const PlazaAuthModal = lazyWithRetry(() =>
   import('../components/PlazaAuthModal').then(m => ({ default: m.PlazaAuthModal })),
 );
@@ -480,6 +483,7 @@ export function PlazaApp() {
   }, []);
 
   const [plazaSession, setPlazaSession] = useState<PlazaSession | null>(() => loadStoredPlazaSession());
+  const plazaAccountSeq = useRef(0);
   const [authModal, setAuthModal] = useState<{ open: boolean; hint?: string }>({ open: false });
   const [downloadOpen, setDownloadOpen] = useState(false);
   const [noticeDismissed, setNoticeDismissed] = useState<boolean>(readAnnouncementDismissed);
@@ -906,23 +910,39 @@ export function PlazaApp() {
   }, []);
 
   const refreshPlaza = useCallback(async (forceFull = false, tokenOverride?: string | null) => {
+    const account = plazaAccountSeq.current;
     const token = tokenOverride !== undefined ? tokenOverride : plazaSession?.token;
     setSyncing(true);
     try {
-      const syncMod = plazaSyncMod ?? await loadPlazaSyncStoreModule();
+      const syncMod = plazaSyncModRef.current ?? await loadPlazaSyncStoreModule();
+      if (account !== plazaAccountSeq.current) return;
       setPlazaSyncMod(prev => prev ?? syncMod);
       const syncStartedAt = Date.now();
       const next = await syncMod.syncPlazaCacheIncremental({ token, forceFull });
+      if (account !== plazaAccountSeq.current) return;
       applySyncedPlazaCache(next, syncMod, syncStartedAt);
       setSyncError(null);
       setSyncAlertDismissed(false);
     } catch (err) {
+      if (account !== plazaAccountSeq.current) return;
       setSyncError(err instanceof Error && err.message ? err.message : '无法连接社区服务器，请检查网络或稍后重试');
       setSyncAlertDismissed(false);
     } finally {
-      setSyncing(false);
+      if (account === plazaAccountSeq.current) setSyncing(false);
     }
-  }, [applySyncedPlazaCache, plazaSession?.token, plazaSyncMod]);
+  }, [applySyncedPlazaCache, plazaSession?.token]);
+
+  const handlePlazaSessionChange = useCallback((next: PlazaSession | null) => {
+    plazaAccountSeq.current++;
+    favoriteGuardRef.current.clear();
+    favoriteChainRef.current.clear();
+    const cache = { ...plazaCacheRef.current, likedIds: [], favoritedIds: [] };
+    plazaCacheRef.current = cache;
+    setPlazaCache(cache);
+    setPlazaSession(next);
+    void refreshPlaza(true, next?.token ?? null);
+  }, [refreshPlaza]);
+  const activityCenter = useActivityCenter(plazaSession, handlePlazaSessionChange);
 
   useEffect(() => {
     let cancelled = false;
@@ -931,36 +951,22 @@ export function PlazaApp() {
       setPlazaSyncMod(() => syncMod);
       const cacheLoadStartedAt = Date.now();
       void syncMod.loadCachedPlazaState().then(cached => {
-        if (!cancelled) applySyncedPlazaCache(cached, syncMod, cacheLoadStartedAt);
-        if (!cancelled) setSyncing(true);
-        const syncStartedAt = Date.now();
-        void syncMod.syncPlazaCacheIncremental({ token: loadStoredPlazaSession()?.token }).then(synced => {
-          if (!cancelled) {
-            applySyncedPlazaCache(synced, syncMod, syncStartedAt);
-            setSyncError(null);
-            setSyncAlertDismissed(false);
-          }
-        }).catch(err => {
-          if (!cancelled) {
-            setSyncError(err instanceof Error && err.message ? err.message : '无法连接社区服务器，请检查网络或稍后重试');
-            setSyncAlertDismissed(false);
-          }
-        }).finally(() => {
-          if (!cancelled) setSyncing(false);
-        });
+        if (cancelled || plazaAccountSeq.current !== 0) return;
+        applySyncedPlazaCache(cached, syncMod, cacheLoadStartedAt);
+        void refreshPlaza(false, loadStoredPlazaSession()?.token ?? null);
       });
     }).catch(() => {});
     const stored = loadStoredPlazaSession();
     if (stored?.token) {
       void fetchMe(stored.token).then(user => {
-        if (cancelled) return;
+        if (cancelled || loadStoredPlazaSession()?.token !== stored.token) return;
         const next: PlazaSession = { ...stored, user };
         saveStoredPlazaSession(next);
         setPlazaSession(next);
       }).catch(err => {
-        if (!cancelled && err instanceof PlazaApiError && err.status === 401) {
+        if (!cancelled && loadStoredPlazaSession()?.token === stored.token && err instanceof PlazaApiError && err.status === 401) {
           saveStoredPlazaSession(null);
-          setPlazaSession(null);
+          handlePlazaSessionChange(null);
         }
       });
     }
@@ -1316,6 +1322,7 @@ export function PlazaApp() {
   );
 
   const handleToggleFavorite = useCallback((compId: string) => {
+    const account = plazaAccountSeq.current;
     const prevLocal = localFavoritesRef.current;
     const prevCache = plazaCacheRef.current;
     const prevLocalHas = prevLocal.includes(compId);
@@ -1409,6 +1416,7 @@ export function PlazaApp() {
         setLocalFavorites(rolledBackLocal);
 
         const syncMod = plazaSyncMod ?? await loadPlazaSyncStoreModule().catch(() => null);
+        if (account !== plazaAccountSeq.current) return;
         if (syncMod) {
           setPlazaSyncMod(prev => prev ?? syncMod);
         }
@@ -1423,7 +1431,7 @@ export function PlazaApp() {
 
         if (err instanceof PlazaApiError && err.status === 401) {
           saveStoredPlazaSession(null);
-          setPlazaSession(null);
+          handlePlazaSessionChange(null);
           notify('登录状态已过期，请重新登录后同步收藏');
         } else {
           notify(err instanceof Error && err.message ? `收藏同步失败：${err.message}` : '收藏操作失败，请检查网络后重试');
@@ -1435,7 +1443,7 @@ export function PlazaApp() {
       }
     });
     favoriteChainRef.current.set(compId, nextChain);
-  }, [notify, plazaSession?.token, plazaSyncMod]);
+  }, [handlePlazaSessionChange, notify, plazaSession?.token, plazaSyncMod]);
 
   const handleToggleLike = useCallback((compId: string) => {
     if (!plazaSession?.token) {
@@ -1443,9 +1451,11 @@ export function PlazaApp() {
       return;
     }
     if (compId.startsWith('workshop-')) return;
+    const account = plazaAccountSeq.current;
     const desiredActive = !plazaCacheRef.current.likedIds.includes(compId);
     void callVotePlazaComp(plazaSession.token, compId, 'upvote', desiredActive).then(async res => {
       const syncMod = plazaSyncMod ?? await loadPlazaSyncStoreModule();
+      if (account !== plazaAccountSeq.current) return;
       setPlazaSyncMod(prev => prev ?? syncMod);
       setPlazaCache(prev => {
         const next = syncMod.applyLocalPlazaVotePatch(prev, compId, {
@@ -1464,15 +1474,16 @@ export function PlazaApp() {
           : prev,
       );
     }).catch(err => {
+      if (account !== plazaAccountSeq.current) return;
       if (err instanceof PlazaApiError && err.status === 401) {
         saveStoredPlazaSession(null);
-        setPlazaSession(null);
+        handlePlazaSessionChange(null);
         notify('登录状态已过期，请重新登录后再点赞');
       } else {
         notify(err instanceof Error && err.message ? `点赞失败：${err.message}` : '点赞操作失败，请检查网络后重试');
       }
     });
-  }, [notify, plazaSession?.token, plazaSyncMod]);
+  }, [handlePlazaSessionChange, notify, plazaSession?.token, plazaSyncMod]);
 
   const closeShareExportModal = useCallback(() => {
     setShareExportModal(null);
@@ -1970,6 +1981,9 @@ export function PlazaApp() {
             <Download size={13} />
             <span className="wp-label-full">下载 / QQ群</span>
             <span className="wp-label-short">下载</span>
+          </button>
+          <button type="button" className="d-button d-small" {...activityCenter.button}>
+            <Gift size={14} />{activityCenter.dots}
           </button>
           <button
             type="button"
@@ -3542,18 +3556,18 @@ export function PlazaApp() {
         </Suspense>
       )}
 
+      {activityCenter.open && <PlazaChunkBoundary label="活动中心" onError={activityCenter.close}>
+        <Suspense fallback={null}>
+          <ActivityCenterModal center={activityCenter} onRequireAuth={handleRequireAuth} />
+        </Suspense>
+      </PlazaChunkBoundary>}
       {authModal.open && (
         <Suspense fallback={null}>
           <PlazaAuthModal
             open={authModal.open}
             session={plazaSession}
             hint={authModal.hint}
-            onSessionChange={next => {
-              favoriteGuardRef.current.clear();
-              favoriteChainRef.current.clear();
-              setPlazaSession(next);
-              void refreshPlaza(true, next?.token ?? null);
-            }}
+            onSessionChange={handlePlazaSessionChange}
             onClose={() => setAuthModal({ open: false })}
           />
         </Suspense>

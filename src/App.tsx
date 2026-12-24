@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import React, { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppWindow, ChevronDown, Crosshair, Download, MessageSquareWarning, PanelRight, Pin, Settings2, Smartphone, Unlock, User } from 'lucide-react';
+import { AppWindow, ChevronDown, Crosshair, Download, Gift, MessageSquareWarning, PanelRight, Pin, Settings2, Smartphone, Unlock, User } from 'lucide-react';
+import { useActivityCenter } from './shared/activityApi';
 import { HUD_CMD_STORAGE_KEY, isHudNewMatchAction } from './desktop/hudCommandBridge';
 import type { SharedReportTab, SharedReportViewState } from './desktop/BattleReportsView';
 import type { PreviewRoundFilter, ReportSeat } from './desktop/battleReportData';
@@ -120,6 +121,7 @@ const FunToolsView = lazy(() => import('./desktop/FunToolsView').then(m => ({ de
 const MumuDrawerApp = lazy(() => import('./desktop/MumuDrawerApp'));
 const ImageLightboxModal = lazy(() => import('./components/ImageLightboxModal').then(m => ({ default: m.ImageLightboxModal })));
 const PlazaAuthModal = lazy(() => import('./components/PlazaAuthModal').then(m => ({ default: m.PlazaAuthModal })));
+const ActivityCenterModal = lazy(() => import('./components/ActivityCenterModal'));
 const FeedbackTicketModal = lazy(() => import('./components/FeedbackTicketModal').then(m => ({ default: m.FeedbackTicketModal })));
 
 const prewarmedDomainChunks = new Set<PrimaryDomain>();
@@ -287,16 +289,22 @@ export default function App() {
     }
   }, [plazaSession?.token]);
 
+  const voteReqSeqRef = useRef<Map<string, number>>(new Map());
+  const handlePlazaSessionChange = useCallback((next: PlazaSession | null) => {
+    voteReqSeqRef.current.clear();
+    setPlazaCache(prev => ({ ...prev, likedIds: [], favoritedIds: [] }));
+    setPlazaSession(next);
+    void refreshPlaza(true, next?.token ?? null);
+  }, [refreshPlaza]);
+
   useEffect(() => {
     void migrateInlineLineupImages().then(changed => {
       if (changed > 0) setSavedWorkshopLineups(loadSavedWorkshopLineups());
     });
     let cancelled = false;
     void loadCachedPlazaState().then(cached => {
-      if (cancelled) return;
-      if (plazaSyncSeqRef.current === 0) {
-        setPlazaCache(cached);
-      }
+      if (cancelled || plazaSyncSeqRef.current !== 0) return;
+      setPlazaCache(cached);
       const seq = ++plazaSyncSeqRef.current;
       setPlazaSyncing(true);
       void syncPlazaCacheIncremental({ token: loadStoredPlazaSession()?.token }).then(synced => {
@@ -317,15 +325,15 @@ export default function App() {
     const stored = loadStoredPlazaSession();
     if (stored?.token) {
       void fetchMe(stored.token).then(user => {
-        if (cancelled || !user?.id) return;
+        if (cancelled || loadStoredPlazaSession()?.token !== stored.token || !user?.id) return;
         const next: PlazaSession = { ...stored, user };
         saveStoredPlazaSession(next);
         setPlazaSession(next);
       }).catch(err => {
-        if (cancelled) return;
+        if (cancelled || loadStoredPlazaSession()?.token !== stored.token) return;
         if (err instanceof PlazaApiError && err.status === 401) {
           saveStoredPlazaSession(null);
-          setPlazaSession(null);
+          handlePlazaSessionChange(null);
         }
       });
     }
@@ -337,8 +345,6 @@ export default function App() {
     return Array.from(new Set([...favoriteCompIds, ...plazaCache.favoritedIds]));
   }, [favoriteCompIds, plazaCache.favoritedIds, plazaSession]);
 
-  const voteReqSeqRef = useRef<Map<string, number>>(new Map());
-
   const handleToggleFavoriteComp = useCallback((compId: string) => {
     const prevLocalHas = favoriteCompIds.includes(compId);
     const prevCloudHas = Boolean(plazaSession && plazaCache.favoritedIds.includes(compId));
@@ -349,9 +355,8 @@ export default function App() {
     if (!plazaSession?.token || compId.startsWith('workshop-')) return;
 
     const reqKey = `fav:${compId}`;
-    const reqSeq = (voteReqSeqRef.current.get(reqKey) ?? 0) + 1;
-    voteReqSeqRef.current.set(reqKey, reqSeq);
     const mutSeq = recordPlazaVoteMutation(compId, 'favorite', desiredActive);
+    voteReqSeqRef.current.set(reqKey, mutSeq);
     const prevFavCount = plazaCache.itemsById[compId]?.favoriteCount;
 
     setPlazaCache(prev => {
@@ -373,7 +378,7 @@ export default function App() {
     }
 
     void votePlazaComp(plazaSession.token, compId, 'favorite', desiredActive).then(res => {
-      if (voteReqSeqRef.current.get(reqKey) !== reqSeq) return;
+      if (voteReqSeqRef.current.get(reqKey) !== mutSeq) return;
       if (res.active !== desiredActive) {
         recordPlazaVoteMutation(compId, 'favorite', res.active);
       }
@@ -389,7 +394,7 @@ export default function App() {
         return next;
       });
     }).catch(err => {
-      if (voteReqSeqRef.current.get(reqKey) !== reqSeq) return;
+      if (voteReqSeqRef.current.get(reqKey) !== mutSeq) return;
       clearPlazaVoteMutationIfCurrent(compId, 'favorite', mutSeq);
       setFavoriteCompIds(setFavoriteCompId(compId, prevLocalHas));
       setPlazaCache(prev => {
@@ -403,11 +408,11 @@ export default function App() {
       });
       if (err instanceof PlazaApiError && err.status === 401) {
         saveStoredPlazaSession(null);
-        setPlazaSession(null);
+        handlePlazaSessionChange(null);
         openAuthModal('登录已过期，请重新登录后同步收藏');
       }
     });
-  }, [favoriteCompIds, openAuthModal, plazaCache.favoritedIds, plazaCache.itemsById, plazaCache.lastSyncAt, plazaSession]);
+  }, [favoriteCompIds, handlePlazaSessionChange, openAuthModal, plazaCache.favoritedIds, plazaCache.itemsById, plazaCache.lastSyncAt, plazaSession]);
 
   const handleToggleLikeComp = useCallback((compId: string) => {
     if (!plazaSession?.token) {
@@ -417,12 +422,11 @@ export default function App() {
     if (compId.startsWith('workshop-')) return;
     const desiredLike = !plazaCache.likedIds.includes(compId);
     const reqKey = `like:${compId}`;
-    const reqSeq = (voteReqSeqRef.current.get(reqKey) ?? 0) + 1;
-    voteReqSeqRef.current.set(reqKey, reqSeq);
     const mutSeq = recordPlazaVoteMutation(compId, 'upvote', desiredLike);
+    voteReqSeqRef.current.set(reqKey, mutSeq);
 
     void votePlazaComp(plazaSession.token, compId, 'upvote', desiredLike).then(res => {
-      if (voteReqSeqRef.current.get(reqKey) !== reqSeq) return;
+      if (voteReqSeqRef.current.get(reqKey) !== mutSeq) return;
       if (res.active !== desiredLike) {
         recordPlazaVoteMutation(compId, 'upvote', res.active);
       }
@@ -437,15 +441,15 @@ export default function App() {
         return next;
       });
     }).catch(err => {
-      if (voteReqSeqRef.current.get(reqKey) !== reqSeq) return;
+      if (voteReqSeqRef.current.get(reqKey) !== mutSeq) return;
       clearPlazaVoteMutationIfCurrent(compId, 'upvote', mutSeq);
       if (err instanceof PlazaApiError && err.status === 401) {
         saveStoredPlazaSession(null);
-        setPlazaSession(null);
+        handlePlazaSessionChange(null);
         openAuthModal('登录已过期，请重新登录后点赞');
       }
     });
-  }, [openAuthModal, plazaCache.likedIds, plazaSession?.token]);
+  }, [handlePlazaSessionChange, openAuthModal, plazaCache.likedIds, plazaSession?.token]);
 
   const handleCommentCountChange = useCallback((compId: string, count: number) => {
     setPlazaCache(prev => {
@@ -630,6 +634,7 @@ export default function App() {
   }, [matchSyncId, matchSyncSource, banState, currentRound, guideStage]);
 
   const [windowMode, setWindowMode] = useState<WindowLayoutMode>(isMumuDemo ? 'mumu-drawer' : 'wide');
+  const activityCenter = useActivityCenter(plazaSession, handlePlazaSessionChange, windowMode !== 'mumu-drawer');
   const [sharedReportOpenedKey, setSharedReportOpenedKey] = useState<string | null>(null);
   const [sharedReportTab, setSharedReportTab] = useState<SharedReportTab>('rounds');
   const [sharedReportPerspective, setSharedReportPerspective] = useState<{ key: string; seat: ReportSeat } | null>(null);
@@ -1671,6 +1676,9 @@ export default function App() {
               <Pin size={13} />
             </button>
           )}
+          <button type="button" className="d-button d-small d-ticket-top-btn" {...activityCenter.button}>
+            <Gift size={13} /><span>活动</span>{activityCenter.dots}
+          </button>
           <button
             type="button"
             className={`d-button d-small d-ticket-top-btn${adminOpenTickets > 0 ? ' has-alert' : ''}`}
@@ -2000,16 +2008,16 @@ export default function App() {
           />
         </Suspense>
       )}
+      {activityCenter.open && <Suspense fallback={null}>
+        <ActivityCenterModal center={activityCenter} onRequireAuth={openAuthModal} />
+      </Suspense>}
       {authModalState.open && (
         <Suspense fallback={null}>
           <PlazaAuthModal
             open={authModalState.open}
             session={plazaSession}
             hint={authModalState.hint}
-            onSessionChange={next => {
-              setPlazaSession(next);
-              void refreshPlaza(true, next?.token ?? null);
-            }}
+            onSessionChange={handlePlazaSessionChange}
             onClose={() => setAuthModalState({ open: false })}
           />
         </Suspense>

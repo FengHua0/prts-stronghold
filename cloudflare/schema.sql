@@ -314,6 +314,6 @@ CREATE TABLE IF NOT EXISTS activity_reward_codes (
   winner_id INTEGER UNIQUE REFERENCES activity_winners (id),
   assigned_at TEXT,
   created_at TEXT NOT NULL,
-  UNIQUE (activity_id, code_hash)
+  UNIQUE (code_hash)
 );
 CREATE INDEX IF NOT EXISTS activity_codes_free ON activity_reward_codes (activity_id, id) WHERE winner_id IS NULL;

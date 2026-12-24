@@ -10,6 +10,7 @@ import {
   ChevronDown,
   Crosshair,
   Download,
+  Gift,
   FileDown,
   LayoutDashboard,
   Layers,
@@ -31,10 +32,12 @@ import { HUD_CMD_STORAGE_KEY, isHudNewMatchAction } from './hudCommandBridge';
 import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
 import { ImageLightboxModal } from '../components/ImageLightboxModal';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
+import { useActivityCenter } from '../shared/activityApi';
 import {
   fetchFeedbackTickets,
   fetchMe,
   loadStoredPlazaSession,
+  PlazaApiError,
   saveStoredPlazaSession,
   type PlazaSession,
 } from '../shared/plazaApi';
@@ -104,6 +107,7 @@ import './closureTheme.css';
 import './terminalThemes.css';
 
 const desktopAPI = window.electronAPI;
+const ActivityCenterModal = React.lazy(() => import('../components/ActivityCenterModal'));
 const BattleReportExportDialog = React.lazy(() =>
   import('./BattleReportExportDialog').then(module => ({ default: module.BattleReportExportDialog })),
 );
@@ -189,6 +193,7 @@ export default function TelemetryApp({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
   const [plazaSession, setPlazaSession] = useState<PlazaSession | null>(() => loadStoredPlazaSession());
+  const activityCenter = useActivityCenter(plazaSession, setPlazaSession);
   const [authModalState, setAuthModalState] = useState<{ open: boolean; hint?: string }>({ open: false });
   const [ticketModalOpen, setTicketModalOpen] = useState(false);
   const [adminOpenTickets, setAdminOpenTickets] = useState(0);
@@ -203,16 +208,16 @@ export default function TelemetryApp({
     if (!existing) return;
     let alive = true;
     void fetchMe(existing.token).then(user => {
-      if (!alive) return;
-      if (user) {
-        const refreshed: PlazaSession = { ...existing, user };
-        saveStoredPlazaSession(refreshed);
-        setPlazaSession(refreshed);
-      } else {
+      if (!alive || loadStoredPlazaSession()?.token !== existing.token) return;
+      const refreshed: PlazaSession = { ...existing, user };
+      saveStoredPlazaSession(refreshed);
+      setPlazaSession(refreshed);
+    }).catch(error => {
+      if (alive && error instanceof PlazaApiError && error.status === 401 && loadStoredPlazaSession()?.token === existing.token) {
         saveStoredPlazaSession(null);
         setPlazaSession(null);
       }
-    }).catch(() => {});
+    });
     return () => { alive = false; };
   }, []);
 
@@ -870,6 +875,9 @@ export default function TelemetryApp({
             </button>
           )}
 
+          <button type="button" className="lite-tool-btn lite-secondary-tool d-ticket-top-btn" {...activityCenter.button}>
+            <Gift size={12} /><span>活动</span>{activityCenter.dots}
+          </button>
           <button
             type="button"
             className={`lite-tool-btn lite-secondary-tool d-ticket-top-btn${adminOpenTickets > 0 ? ' has-alert' : ''}`}
@@ -1292,6 +1300,9 @@ export default function TelemetryApp({
           onClose={() => setLightboxImage(null)}
         />
       )}
+      {activityCenter.open && <React.Suspense fallback={null}>
+        <ActivityCenterModal center={activityCenter} onRequireAuth={hint => setAuthModalState({ open: true, hint })} />
+      </React.Suspense>}
       <PlazaAuthModal
         open={authModalState.open}
         session={plazaSession}

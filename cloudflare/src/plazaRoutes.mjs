@@ -12,7 +12,7 @@ import {
   timingSafeEqualBytes,
   verifyPassword,
 } from './cryptoAuth.mjs';
-import { sendVerificationEmail, verifyTurnstileToken } from './mailer.mjs';
+import { reserveGlobalEmailQuota, sendVerificationEmail, verifyTurnstileToken } from './mailer.mjs';
 
 const CDN_MEDIA_ORIGIN = 'https://cdn.prts325.top/media/';
 const ALLOWED_MEDIA_ORIGINS = [
@@ -92,10 +92,6 @@ function nowIso(ms = Date.now()) {
 
 function utcDay(ms = Date.now()) {
   return new Date(ms).toISOString().slice(0, 10);
-}
-
-function beijingDay(ms = Date.now()) {
-  return new Date(ms + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
 function utcMonth(ms = Date.now()) {
@@ -287,13 +283,11 @@ export async function handleSendEmailCode(request, env) {
     return json({ error: 'ip_hourly_limit', message: '当前网络请求验证码过多，请稍后再试' }, 429);
   }
 
-  const maxDaily = Number(env.MAX_DAILY_EMAILS || 180);
-  const maxTotalFree = Number(env.MAX_TOTAL_FREE_EMAILS || 1900);
-  const day = beijingDay(nowMs);
-  if (await getRateCount(env, '__global_email__', day) >= maxDaily) {
+  const quota = await reserveGlobalEmailQuota(env);
+  if (quota === 'daily') {
     return json({ error: 'mail_quota', message: '今日免费验证码名额已用完（零扣费保护），请明天再试' }, 429);
   }
-  if (maxTotalFree > 0 && await getRateCount(env, '__global_email_total__', 'all') >= maxTotalFree) {
+  if (quota === 'total') {
     return json({ error: 'mail_quota', message: '免费验证邮件配额已触发零扣费熔断保护，请联系管理员调整发信通道' }, 429);
   }
 
@@ -303,10 +297,6 @@ export async function handleSendEmailCode(request, env) {
   await env.DB.prepare(
     'INSERT INTO email_codes (email, purpose, code_hash, ip_hash, attempts, used, created_at, expires_at) VALUES (?, ?, ?, ?, 0, 0, ?, ?)',
   ).bind(email, purpose, codeHash, ipHash, nowIso(nowMs), nowIso(nowMs + 10 * 60 * 1000)).run();
-
-  // Count BEFORE calling external mail API so even timeout/retry cannot exceed free quota
-  await incrementRateCount(env, '__global_email__', day, 1);
-  await incrementRateCount(env, '__global_email_total__', 'all', 1);
 
   const sendResult = await sendVerificationEmail(env, { to: email, code, purpose });
   if (!sendResult.ok) {

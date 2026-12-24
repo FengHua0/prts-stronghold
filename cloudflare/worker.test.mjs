@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import zlib from 'node:zlib';
 import worker, { CompanionRelayRoom } from './src/worker.mjs';
 import { getClientIp, hashClientIp } from './src/cryptoAuth.mjs';
-import { buildAliyunDirectMailRequest } from './src/mailer.mjs';
+import { buildAliyunDirectMailRequest, sendActivityWinEmail } from './src/mailer.mjs';
 import { canonicalizeStrategyId } from './src/metaRoutes.mjs';
 import plazaPagesWorker from './src/plazaPagesWorker.mjs';
 import {
@@ -800,7 +800,7 @@ function activityFixture(t) {
 test('activities: migration upgrades existing auth tables twice and matches clean schema', t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  const sql = name => fs.readFileSync(new URL(name, import.meta.url), 'utf8').replaceAll('\r\n', '\n').trim();
+  const sql = name => fs.readFileSync(new URL(name, import.meta.url), 'utf8');
   db.exec(sql('./migrations/0002_plaza_auth_comments.sql'));
   const migration = sql('./migrations/0010_activity_center.sql');
   db.exec(migration);
@@ -845,6 +845,37 @@ test('activities: draft, admin gates, deduplicated inventory and public projecti
   assert.doesNotMatch(JSON.stringify(activity), /private-test|code|email|myStatus|userId|drawBatch|@/i);
   assert.equal((await call(`activities/${id}`, visitor.token)).activity.myStatus, null);
   await draw(id, 409);
+});
+
+test('activities: the same code cannot be imported or assigned in two activities', async t => {
+  const { db, create, codes, user, enter, close, draw } = activityFixture(t);
+  const player = await user('unique');
+  const first = await create();
+  const second = await create();
+  assert.equal((await codes(first, ['private-test-shared'])).imported, 1);
+  const duplicate = await codes(second, [' private-test-shared ']);
+  assert.equal(duplicate.imported, 0);
+  assert.equal(duplicate.available, 0);
+  for (const id of [first, second]) {
+    await enter(id, player);
+    close(id);
+    assert.equal((await draw(id)).allocationFailed, id === first ? 0 : 1);
+  }
+  const bindings = db.prepare(`SELECT c.activity_id, w.activity_id AS winner_activity
+    FROM activity_reward_codes c LEFT JOIN activity_winners w ON w.id = c.winner_id`).all();
+  assert.deepEqual(bindings.map(r => [r.activity_id, r.winner_activity]), [[first, first]]);
+});
+
+test('activities: only guests without a bearer can use anonymous list and detail', async t => {
+  const { db, create, call, user } = activityFixture(t);
+  const id = await create();
+  const player = await user('expired');
+  db.exec("UPDATE sessions SET expires_at = '2020-01-01T00:00:00Z'");
+  for (const path of ['activities', `activities/${id}`]) {
+    await call(path);
+    assert.equal((await call(path, player.token, undefined, 401)).error, 'unauthorized');
+    assert.equal((await call(path, 'invalid', undefined, 401)).error, 'unauthorized');
+  }
 });
 
 test('activities: verified legacy sessions, optional cutoff, exact deadline and concurrent entry', async t => {
@@ -983,6 +1014,34 @@ test('activities: SQL interruption rolls back lock or code assignment and resume
   assert.deepEqual(winners(), original);
 });
 
+test('activities: cron isolates a failed first draw and delivers both old and new pending notices', async t => {
+  const { db, create, user, enter, codes, draw, close, cron, notices, call } = activityFixture(t);
+  const player = await user('isolation');
+  const previous = await create({ title: '之前' });
+  const broken = await create({ title: '中止' });
+  const next = await create({ title: '之后' });
+  for (const id of [previous, broken, next]) {
+    await enter(id, player);
+    await codes(id, [`private-test-${id}`]);
+    close(id);
+  }
+  await draw(previous);
+  notices.length = 0;
+  db.exec(`UPDATE activity_winners SET email_status = 'pending', updated_at = '2020-01-01T00:00:00Z';
+    UPDATE activities SET ends_at = '2022-01-01T00:00:00Z' WHERE title = '中止';
+    CREATE TRIGGER abort_first BEFORE UPDATE OF draw_batch_id ON activities WHEN OLD.title = '中止'
+    BEGIN SELECT RAISE(ABORT, 'private-test-do-not-log'); END`);
+  const log = t.mock.method(console, 'error', () => {});
+  await cron();
+  assert.deepEqual(log.mock.calls.map(c => c.arguments), [['[cron] activity draw failed:', broken]]);
+  assert.equal((await call(`activities/${broken}`)).activity.status, 'published');
+  assert.equal((await call(`activities/${next}`)).activity.status, 'completed');
+  assert.equal(notices.length, 2);
+  assert.match(notices[0].text, /之前/);
+  assert.match(notices[1].text, /之后/);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM activity_winners WHERE email_status = 'sent'").get().n, 2);
+});
+
 test('activities: shortages keep the winner, no resend until assigned, replenishment never reallocates a bound code', async t => {
   const { db, user, call, create, codes, enter, close, draw, me, notices } = activityFixture(t);
   const id = await create({ prizeCount: 2 });
@@ -1044,7 +1103,45 @@ test('activities: failed notice keeps prize private; owner retries only mail und
   assert.equal((await me(player)).prizes[0].code, prize.code);
   assert.equal(db.prepare('SELECT count(*) AS n FROM activity_reward_codes WHERE winner_id IS NULL').get().n, 1);
   assert.equal(db.prepare('SELECT email_attempts FROM activity_winners').get().email_attempts, 2);
+
+  // 另一页面还显示失败，超过冷却期后再次提交，不得重新发信或覆盖 sent。
+  mail.fail = true;
+  db.exec("UPDATE activity_winners SET updated_at = '2020-01-01T00:00:00Z'");
+  const sent = await call(path, player.token, {});
+  assert.equal(sent.ok, true);
+  assert.equal(sent.emailStatus, 'sent');
+  assert.equal(notices.length, 2);
+  assert.equal(db.prepare('SELECT email_status FROM activity_winners').get().email_status, 'sent');
+  assert.equal(db.prepare('SELECT email_attempts FROM activity_winners').get().email_attempts, 2);
+  db.exec("UPDATE activity_winners SET email_status = 'pending'");
+  await call(path, player.token, {}, 429);
+  assert.equal(notices.length, 2);
 });
+
+for (const [daily, total] of [[1, 1], [1, 5], [5, 1]]) {
+  test(`activities: interleaved verification and prize notification share one slot (${daily}/${total})`, async t => {
+    const { db, env, send } = sqlitePlazaFixture({ MAX_DAILY_EMAILS: String(daily), MAX_TOTAL_FREE_EMAILS: String(total) });
+    t.after(() => db.close());
+    const transport = t.mock.method(globalThis, 'fetch', async () => Response.json({ EnvId: 'ok' }));
+    // 刻意在原先验证码「读额度」和「计数」之间发起通知，仍使用真实 SQL 和发信入口。
+    const prepare = env.DB.prepare.bind(env.DB);
+    let notice;
+    t.mock.method(env.DB, 'prepare', sql => {
+      if (sql.startsWith('INSERT INTO email_codes')) {
+        notice = sendActivityWinEmail(env, { to: 'winner@example.com', activityTitle: '活动', prizeName: '奖品' });
+      }
+      return prepare(sql);
+    });
+    const response = await send('/v1/auth/email/send-code', {
+      method: 'POST', body: JSON.stringify({ email: 'verify@example.com', purpose: 'register' }),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await notice, { ok: false, status: 429, error: 'mail_quota' });
+    assert.equal(transport.mock.callCount(), 1);
+    assert.deepEqual(db.prepare('SELECT actor_id, count FROM rate_limits ORDER BY actor_id').all().map(r => [r.actor_id, r.count]),
+      [['__global_email__', 1], ['__global_email_total__', 1]]);
+  });
+}
 
 test('activities: Beijing daily and cumulative mail fuses share auth quotas and stop before network', async t => {
   const { db, env, user, create, codes, enter, close, draw, notices } = activityFixture(t);

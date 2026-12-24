@@ -13,6 +13,7 @@ import {
   CircleHelp,
   Crosshair,
   Download,
+  Gift,
   Import,
   MessageSquarePlus,
   MessageSquareWarning,
@@ -104,6 +105,8 @@ const MobileGuide = lazy(() =>
   import('./MobileGuide').then(m => ({ default: m.MobileGuide })),
 );
 const MatchReport = lazy(() => import('./MatchReport'));
+const ActivityCenterModal = lazy(() => import('../components/ActivityCenterModal'));
+import { useActivityCenter } from '../shared/activityApi';
 import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
 import { consumeHomeAction } from './homeAction';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
@@ -111,6 +114,7 @@ import {
   fetchFeedbackTickets,
   fetchMe,
   loadStoredPlazaSession,
+  PlazaApiError,
   saveStoredPlazaSession,
   type PlazaSession,
 } from '../shared/plazaApi';
@@ -520,53 +524,52 @@ export default function MobileApp(props: MobileAppProps) {
   const bootRoundCaughtUpRef = useRef(false);
   const roundSyncProgress = useRef<RoundSyncProgress>({ id: '', handled: '', synchronized: false, pending: null });
 
+  const plazaSyncSeqRef = useRef(0);
   const refreshPlaza = useCallback(async (forceFull = false, tokenOverride?: string | null) => {
+    const seq = ++plazaSyncSeqRef.current;
     const token = tokenOverride !== undefined ? tokenOverride : plazaSession?.token;
     setPlazaSyncing(true);
     setPlazaSyncError(null);
     try {
       const synced = await syncPlazaCacheIncremental({ token, forceFull });
+      if (seq !== plazaSyncSeqRef.current) return;
       setPlazaCache(synced);
       setPlazaSyncError(null);
     } catch (err) {
+      if (seq !== plazaSyncSeqRef.current) return;
       setPlazaSyncError(err instanceof Error && err.message ? err.message : '无法连接社区服务器，请检查网络或稍后重试');
     } finally {
-      setPlazaSyncing(false);
+      if (seq === plazaSyncSeqRef.current) setPlazaSyncing(false);
     }
   }, [plazaSession?.token]);
+
+  const handlePlazaSessionChange = useCallback((next: PlazaSession | null) => {
+    setPlazaCache(prev => ({ ...prev, likedIds: [], favoritedIds: [] }));
+    setPlazaSession(next);
+    void refreshPlaza(true, next?.token ?? null);
+  }, [refreshPlaza]);
+  const activityCenter = useActivityCenter(plazaSession, handlePlazaSessionChange, !overlay);
 
   useEffect(() => {
     let alive = true;
     const existing = loadStoredPlazaSession();
     if (existing) {
       void fetchMe(existing.token).then(user => {
-        if (!alive) return;
-        if (user) {
-          const next: PlazaSession = { ...existing, user };
-          saveStoredPlazaSession(next);
-          setPlazaSession(next);
-        } else {
+        if (!alive || loadStoredPlazaSession()?.token !== existing.token) return;
+        const next: PlazaSession = { ...existing, user };
+        saveStoredPlazaSession(next);
+        setPlazaSession(next);
+      }).catch(error => {
+        if (alive && error instanceof PlazaApiError && error.status === 401 && loadStoredPlazaSession()?.token === existing.token) {
           saveStoredPlazaSession(null);
-          setPlazaSession(null);
+          handlePlazaSessionChange(null);
         }
-      }).catch(() => {});
+      });
     }
     void loadCachedPlazaState().then(cached => {
-      if (!alive) return;
+      if (!alive || plazaSyncSeqRef.current !== 0) return;
       setPlazaCache(cached);
-      setPlazaSyncing(true);
-      void syncPlazaCacheIncremental({ token: existing?.token ?? null }).then(synced => {
-        if (alive) {
-          setPlazaCache(synced);
-          setPlazaSyncError(null);
-        }
-      }).catch(err => {
-        if (alive) {
-          setPlazaSyncError(err instanceof Error && err.message ? err.message : '无法连接社区服务器，请检查网络或稍后重试');
-        }
-      }).finally(() => {
-        if (alive) setPlazaSyncing(false);
-      });
+      void refreshPlaza(false, existing?.token ?? null);
     }).catch(() => {});
     return () => { alive = false; };
   }, []);
@@ -1684,6 +1687,9 @@ export default function MobileApp(props: MobileAppProps) {
       >
         <Crosshair size={16} />
       </button>
+      <button type="button" className="m-icon-button" {...activityCenter.button}>
+        <Gift size={16} />{activityCenter.dots}
+      </button>
       <button
         type="button"
         className={`m-workbar-ticket-btn${adminOpenTickets > 0 ? ' has-alert' : ''}`}
@@ -2533,14 +2539,14 @@ export default function MobileApp(props: MobileAppProps) {
       </div>
     )}
     {image && <section className="m-image-modal" role="dialog" aria-modal="true" aria-label={image.title}><header><button className="m-icon-button" aria-label="关闭原图" onClick={() => setImage(null)}><X /></button><strong>{image.title}</strong><button className="m-secondary" onClick={() => setZoom(zoom >= 250 ? 100 : zoom + 50)}>{zoom}%</button></header><div className="m-image-scroll"><img src={image.url} alt={image.title} style={{ width: `${zoom}%`, maxWidth: 'none' }} /></div><p>拖动查看长图 · 点击比例放大 · 支持双指缩放</p></section>}
+    {activityCenter.open && <Suspense fallback={null}>
+      <ActivityCenterModal center={activityCenter} onRequireAuth={handleRequireAuth} />
+    </Suspense>}
     <PlazaAuthModal
       open={authModalState.open}
       session={plazaSession}
       hint={authModalState.hint}
-      onSessionChange={next => {
-        setPlazaSession(next);
-        void refreshPlaza(true, next?.token ?? null);
-      }}
+      onSessionChange={handlePlazaSessionChange}
       onClose={() => setAuthModalState({ open: false })}
     />
     <FeedbackTicketModal

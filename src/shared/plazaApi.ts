@@ -374,7 +374,7 @@ function extractThrownDetail(err: unknown): string {
   return message || code || (typeof anyErr.name === 'string' ? anyErr.name : '');
 }
 
-async function requestJson<T>(
+export async function requestJson<T>(
   path: string,
   options: {
     method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -384,6 +384,7 @@ async function requestJson<T>(
     signal?: AbortSignal;
     timeoutMs?: number;
     credentials?: RequestCredentials;
+    singleAttempt?: boolean;
   } = {},
 ): Promise<T> {
   const method = options.method ?? 'GET';
@@ -403,6 +404,7 @@ async function requestJson<T>(
   const electronNet = getElectronPlazaNet();
   const allowRetryAfterTimeout = isIdempotentForTimeoutRetry(method, path);
   const plan = buildTransportPlan(bases, Boolean(electronNet));
+  if (options.singleAttempt) plan.length = 1;
   const skippedGatewayBases = new Set<string>();
   let lastNetworkDetail = '';
 

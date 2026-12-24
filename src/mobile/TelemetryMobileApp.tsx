@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Crosshair,
   Download,
+  Gift,
   ListTree,
   MessageSquarePlus,
   MessageSquareWarning,
@@ -23,10 +24,12 @@ import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
 import { consumeHomeAction } from './homeAction';
 import { ImageLightboxModal } from '../components/ImageLightboxModal';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
+import { useActivityCenter } from '../shared/activityApi';
 import {
   fetchFeedbackTickets,
   fetchMe,
   loadStoredPlazaSession,
+  PlazaApiError,
   saveStoredPlazaSession,
   type PlazaSession,
 } from '../shared/plazaApi';
@@ -80,6 +83,7 @@ import {
 import { isOverlayRuntime } from './RoundSync';
 
 const MatchReport = lazy(() => import('./MatchReport'));
+const ActivityCenterModal = lazy(() => import('../components/ActivityCenterModal'));
 
 type LiteMobileTab = 'live' | 'waves' | 'report';
 export const MOBILE_LITE_UI_STATE_KEY = 'prts:mobile-lite-ui-state:v1';
@@ -203,6 +207,7 @@ export default function TelemetryMobileApp() {
   useEffect(() => subscribeFontScale(setFontScale), []);
   useEffect(() => { getLiteOverlayBridge()?.setHudFontScale?.(fontScale); }, [fontScale]);
   const [plazaSession, setPlazaSession] = useState<PlazaSession | null>(() => loadStoredPlazaSession());
+  const activityCenter = useActivityCenter(plazaSession, setPlazaSession, !overlay);
   const [sysMenuOpen, setSysMenuOpen] = useState(false);
   const [lanModal, setLanModal] = useState(false);
   const [authModalState, setAuthModalState] = useState<{ open: boolean; hint?: string }>({ open: false });
@@ -291,16 +296,16 @@ export default function TelemetryMobileApp() {
     if (!existing) return;
     let alive = true;
     void fetchMe(existing.token).then(user => {
-      if (!alive) return;
-      if (user) {
-        const next: PlazaSession = { ...existing, user };
-        saveStoredPlazaSession(next);
-        setPlazaSession(next);
-      } else {
+      if (!alive || loadStoredPlazaSession()?.token !== existing.token) return;
+      const next: PlazaSession = { ...existing, user };
+      saveStoredPlazaSession(next);
+      setPlazaSession(next);
+    }).catch(error => {
+      if (alive && error instanceof PlazaApiError && error.status === 401 && loadStoredPlazaSession()?.token === existing.token) {
         saveStoredPlazaSession(null);
         setPlazaSession(null);
       }
-    }).catch(() => {});
+    });
     return () => { alive = false; };
   }, []);
 
@@ -427,6 +432,9 @@ export default function TelemetryMobileApp() {
               <span className="m-menu-dot" aria-hidden="true" />
             </button>
           )}
+          {!overlay && <button type="button" className="mlite-top-btn" {...activityCenter.button}>
+            <Gift size={14} />{activityCenter.dots}
+          </button>}
           <button
             type="button"
             className={`mlite-top-btn d-ticket-top-btn${adminOpenTickets > 0 ? ' has-alert' : ''}`}
@@ -914,6 +922,9 @@ export default function TelemetryMobileApp() {
           onClose={() => setLightboxImage(null)}
         />
       )}
+      {activityCenter.open && <Suspense fallback={null}>
+        <ActivityCenterModal center={activityCenter} onRequireAuth={hint => setAuthModalState({ open: true, hint })} />
+      </Suspense>}
       <PlazaAuthModal
         open={authModalState.open}
         session={plazaSession}

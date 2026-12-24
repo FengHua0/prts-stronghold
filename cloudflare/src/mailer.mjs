@@ -86,11 +86,8 @@ export async function sendVerificationEmail(env, { to, code, purpose }) {
   return deliverMail(env, provider, { to, subject, textBody, htmlBody });
 }
 
-export async function sendActivityWinEmail(env, { to, activityTitle, prizeName }) {
-  const provider = resolveMailProvider(env);
-  if (!provider) return { ok: false, status: 503, error: 'mail_unavailable' };
-
-  // 与注册/重置共用北京日和累计额度。先在同一事务预扣，网络超时也不退回。
+// 两类邮件共用北京日和累计额度。同一事务预扣，网络超时也不退回。
+export async function reserveGlobalEmailQuota(env) {
   const day = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
   const daily = Number(env.MAX_DAILY_EMAILS || 180);
   const total = Number(env.MAX_TOTAL_FREE_EMAILS || 1900);
@@ -104,7 +101,17 @@ export async function sendActivityWinEmail(env, { to, activityTitle, prizeName }
       SELECT '__global_email_total__', 'all', 1 WHERE changes() = 1
       ON CONFLICT(actor_id, bucket) DO UPDATE SET count = count + 1`),
   ]);
-  if (!reservation.meta.changes) return { ok: false, status: 429, error: 'mail_quota' };
+  if (reservation.meta.changes) return null;
+  // 仅在拒绝后区分提示，查询结果不参与放行。
+  const row = await env.DB.prepare(`SELECT count FROM rate_limits WHERE actor_id = '__global_email__' AND bucket = ?`)
+    .bind(day).first();
+  return (row?.count ?? 0) >= daily ? 'daily' : 'total';
+}
+
+export async function sendActivityWinEmail(env, { to, activityTitle, prizeName }) {
+  const provider = resolveMailProvider(env);
+  if (!provider) return { ok: false, status: 503, error: 'mail_unavailable' };
+  if (await reserveGlobalEmailQuota(env)) return { ok: false, status: 429, error: 'mail_quota' };
 
   return deliverMail(env, provider, {
     to,

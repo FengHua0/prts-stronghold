@@ -129,7 +129,7 @@ async function importCodes(env, id, codes) {
   const pairs = await Promise.all(unique.map(async code => [code, await sha256Hex(code)]));
   const insert = await env.DB.prepare(`INSERT INTO activity_reward_codes (activity_id, code, code_hash, created_at)
     SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]'), ${NOW} FROM json_each(?) WHERE true
-    ON CONFLICT(activity_id, code_hash) DO NOTHING`).bind(id, JSON.stringify(pairs)).run();
+    ON CONFLICT(code_hash) DO NOTHING`).bind(id, JSON.stringify(pairs)).run();
   const { available } = await env.DB.prepare(`SELECT count(*) AS available FROM activity_reward_codes
     WHERE activity_id = ? AND winner_id IS NULL`).bind(id).first();
   return json({ ok: true, imported: insert.meta?.changes ?? insert.changes, available });
@@ -227,7 +227,7 @@ async function manualDraw(env, id) {
   return json({ ok: true, ...result });
 }
 
-const NOTICE_QUERY = `SELECT w.id, w.email_attempts, u.email, a.title, a.prize_name
+const NOTICE_QUERY = `SELECT w.id, w.email_status, w.email_attempts, u.email, a.title, a.prize_name
   FROM activity_winners w JOIN activities a ON a.id = w.activity_id JOIN users u ON u.id = w.user_id
   WHERE w.reward_status = 'assigned' AND u.status = 'active' AND trim(u.email) != ''`;
 
@@ -236,8 +236,8 @@ async function sendNotice(env, row, retry = false) {
   const claim = await env.DB.prepare(`UPDATE activity_winners SET email_attempts = email_attempts + 1,
       email_status = 'pending', email_last_error = NULL, updated_at = ${NOW}
     WHERE id = ? AND reward_status = 'assigned' AND email_attempts = ?
-      ${retry ? '' : "AND email_status = 'pending'"} AND (email_attempts = 0 OR updated_at <= ?)
-    RETURNING email_attempts`).bind(row.id, row.email_attempts, iso(Date.now() - EMAIL_COOLDOWN_MS)).first();
+      AND email_status = ? AND (email_attempts = 0 OR updated_at <= ?)
+    RETURNING email_attempts`).bind(row.id, row.email_attempts, retry ? 'failed' : 'pending', iso(Date.now() - EMAIL_COOLDOWN_MS)).first();
   if (!claim) return { ok: false, error: 'email_cooldown', status: 429 };
   const result = await sendActivityWinEmail(env, { to: row.email, activityTitle: row.title, prizeName: row.prize_name });
   const emailStatus = result.ok ? 'sent' : 'failed';
@@ -259,6 +259,7 @@ async function sendPending(env, id = null) {
 async function resendEmail(env, user, id) {
   const row = await env.DB.prepare(`${NOTICE_QUERY} AND w.activity_id = ? AND w.user_id = ?`).bind(id, user.id).first();
   if (!row) return json({ error: 'no_assigned_prize' }, 403);
+  if (row.email_status === 'sent') return json({ ok: true, emailStatus: 'sent' });
   const { status, ...result } = await sendNotice(env, row, true);
   return json(result, status);
 }
@@ -266,7 +267,13 @@ async function resendEmail(env, user, id) {
 export async function processDueActivityDraws(env) {
   const { results } = await env.DB.prepare(`SELECT id, status, draw_batch_id, prize_count FROM activities
     WHERE status IN ('published', 'drawing') AND ends_at <= ${NOW} ORDER BY ends_at`).all();
-  for (const activity of results) await drawActivity(env.DB, activity);
+  for (const activity of results) {
+    try {
+      await drawActivity(env.DB, activity);
+    } catch {
+      console.error('[cron] activity draw failed:', activity.id);
+    }
+  }
   // 分码已完成的活动也可能在通知前中断。
   await sendPending(env);
 }
@@ -275,8 +282,10 @@ export async function handleActivityRequest(request, env, path, authorized) {
   const match = /^\/v1\/(admin\/)?activities(?:\/([A-Za-z0-9_-]{1,80})(?:\/(enter|resend-email|codes|draw))?)?$/.exec(path);
   if (!match) return json({ error: 'not_found' }, 404);
   const [, admin, id, action] = match;
-  const adminToken = admin && env.ADMIN_TOKEN && await authorized(request.headers.get('Authorization'), env.ADMIN_TOKEN);
+  const authorization = request.headers.get('Authorization');
+  const adminToken = admin && env.ADMIN_TOKEN && await authorized(authorization, env.ADMIN_TOKEN);
   const user = adminToken ? null : await resolveSessionUser(request, env);
+  if (!adminToken && !user && /^Bearer\s+\S/i.test(authorization)) return json({ error: 'unauthorized' }, 401);
   if (user && user.status !== 'active') return json({ error: 'user_banned' }, 403);
   if (user && !user.email.trim()) return json({ error: 'email_required' }, 403);
   if (!admin && request.method === 'GET' && !action && id !== 'me') {
