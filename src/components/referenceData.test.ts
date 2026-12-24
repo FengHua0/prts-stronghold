@@ -130,7 +130,17 @@ test('Boss encounter references omit unconfigured hidden variants', () => {
   assert.equal(BOSS_ENCOUNTERS.length, 10);
   assert.equal(BOSS_ENCOUNTERS.filter(item => item.rounds[15]).length, 6);
   assert.equal(BOSS_ENCOUNTERS.find(item => item.name === '矩兽')?.rounds[15], undefined);
-  assert.equal(BOSS_ENCOUNTERS.find(item => item.name === '假想敌：铳')?.rounds[15]?.stats[0], 5980000);
+  assert.equal(BOSS_ENCOUNTERS.find(item => item.name === '假想敌：铳')?.rounds[15]?.stats[0], 8073000);
+  const rounds = (id: string) => BOSS_ENCOUNTERS.find(item => item.id === id)!.rounds;
+  assert.deepEqual(rounds('enemy_9032_aclionk')[14].stats, [5827500, 820, 1030, 20, 8.2, 0]);
+  assert.deepEqual(rounds('enemy_1521_dslily')[14].stats.slice(1, 4), [480, 500, 40]);
+  assert.deepEqual(rounds('enemy_9033_acdeer')[14].stats.slice(1, 4), [650, 500, 35]);
+  assert.equal(rounds('enemy_2124_dyjsfg')[14].stats[1], 655);
+  for (const wave of Object.values(rounds('enemy_9029_acfnc'))) {
+    assert.deepEqual(wave.attendants[0].slice(0, 4), ['乌萨斯突击者队长', '固定随行', 3, 6]);
+  }
+  const parts = rounds('enemy_9021_acduml')[15]!.attendants.filter(row => row[5] === '次');
+  assert.deepEqual(parts.map(row => [row[1], row[2], row[3], row[4][0]]), [['固定随行', 2, 0, 10], ['领袖部件', 0, 4, 10]]);
 });
 
 test('Aegir strategies have separate operating plans and manual terminal phases', () => {

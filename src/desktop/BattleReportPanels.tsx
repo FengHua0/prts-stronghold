@@ -1,15 +1,17 @@
 // 青逝痕 Tenkinoko 制作
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, ChevronUp, Flame, Skull, Trophy } from 'lucide-react';
-import type { BossEncounter } from '../data/bossEncounterData';
+import { bossModeHp } from '../data/bossEncounterData';
 import { formatModuleBadgeLabel, resolveUniequipModule } from '../data/uniequipModuleMap';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import {
   REPORT_SEATS,
+  detectReportSeason,
   hasOpeningSquadRoster,
   isHiddenBossRound,
   isUnresolvedDiyOperatorName,
   reportBossRounds,
+  reportLeader,
   type BattleReport,
   type BattleRound,
 } from './battleReportData';
@@ -163,16 +165,17 @@ export function seatName(seat: number, report?: BattleReport, selfOverride = rep
   </span>;
 }
 
-export function LeaderInlineBar({ encounter, round, hidden = round === 15, liveHp }: {
-  encounter: BossEncounter;
-  round: number;
-  hidden?: boolean;
-  liveHp?: number | null;
-}) {
-  const wave = (hidden ? encounter.rounds[15] : undefined) ?? encounter.rounds[14];
-  const [hp, atk, def, res, interval, speed] = wave.stats;
-  const portraitId = hidden && encounter.rounds[15] ? `${encounter.id}_2` : encounter.id;
-  const displayHp = liveHp && liveHp > 0 ? liveHp : hp;
+export function LeaderInlineBar({ report, round }: { report: BattleReport; round: number }) {
+  const encounter = reportLeader(report, round);
+  if (!encounter) return null;
+  const hidden = isHiddenBossRound(report, round);
+  const wave = hidden ? encounter.rounds[15]! : encounter.rounds[14];
+  const [, atk, def, res, interval, speed] = wave.stats;
+  const portraitId = hidden ? `${encounter.id}_2` : encounter.id;
+  const liveHp = report.rounds.find(r => r.number === round)?.bossHp;
+  const hasLiveHp = liveHp != null && liveHp > 0;
+  const displayHp = hasLiveHp ? liveHp : detectReportSeason(report) === 'V3_1_1'
+    ? bossModeHp(portraitId, report.mode) : undefined;
   return (
     <div
       className="d-report-leader"
@@ -181,12 +184,12 @@ export function LeaderInlineBar({ encounter, round, hidden = round === 15, liveH
       <EnemyAvatar id={portraitId} size={30} />
       <strong className="d-leader-name">{encounter.name}</strong>
       <span className="d-leader-stats">
-        <span><small>{liveHp && liveHp > 0 ? '实局血量' : '参考生命'}</small><b>{leaderDigits.format(displayHp)}</b></span>
-        <span><small>攻击</small><b>{leaderDigits.format(Math.round(atk))}</b></span>
+        <span><small>{hasLiveHp ? '实局血量' : '参考生命'}</small><b>{formatReportNumber(displayHp)}</b></span>
+        <span><small>基础攻击</small><b>{leaderDigits.format(Math.round(atk))}</b></span>
         <span><small>防御</small><b>{leaderDigits.format(def)}</b></span>
         <span><small>法抗</small><b>{leaderDigits.format(res)}</b></span>
-        <span><small>间隔</small><b>{leaderDigits.format(interval)}s</b></span>
-        <span><small>移速</small><b>{leaderDigits.format(speed)}</b></span>
+        <span><small>基础间隔</small><b>{leaderDigits.format(interval)}s</b></span>
+        <span><small>基础移速</small><b>{leaderDigits.format(speed)}</b></span>
       </span>
     </div>
   );

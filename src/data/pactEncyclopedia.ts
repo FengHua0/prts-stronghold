@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import rawData from './pactEncyclopediaData.json';
 import { ASSIST_OPERATORS } from './assistOperators';
+import { BOSS_ENCOUNTERS, type BossEncounter } from './bossEncounterData';
 import { buildOperatorSearchIndex, matchesOperatorQuery } from './operatorSearchAlias';
 
 export interface PactOperator {
@@ -153,6 +154,25 @@ export const PACT_COVENANTS: readonly PactCovenant[] = PACT_ENCYCLOPEDIA.covenan
 export const PACT_WEAPONS: readonly PactWeapon[] = PACT_ENCYCLOPEDIA.weapons;
 export const PACT_STRATEGIES: readonly PactStrategy[] = PACT_ENCYCLOPEDIA.strategies;
 export const PACT_BOSSES: readonly PactBoss[] = PACT_ENCYCLOPEDIA.bosses;
+export const BOSS_DIFF_LABELS: readonly (readonly [keyof PactBoss['hpByMode'], string])[] = [
+  ['abyss', '终极模拟'],
+  ['hard', '绝境模拟'],
+  ['normal', '险境模拟'],
+  ['single20', '规程等级20'],
+  ['single15', '规程等级15'],
+];
+const encountersById = new Map(BOSS_ENCOUNTERS.map(enc => [enc.id, enc]));
+const bossesById = new Map(PACT_BOSSES.map(boss => [boss.enemyId, boss]));
+
+export function getBossEncounter(boss: PactBoss) {
+  return encountersById.get(boss.enemyId.replace(/_2$/, ''));
+}
+
+export function getBossWaveHp(encounter: BossEncounter, round: 14 | 15, difficulty: keyof PactBoss['hpByMode']) {
+  const id = round === 15 ? `${encounter.id}_2` : encounter.id;
+  return bossesById.get(id)!.hpByMode[difficulty];
+}
+
 export const PACT_BOSS_ATTENDANT_ABILITIES: Readonly<Record<string, readonly PactBossSimpleAbility[]>> =
   PACT_ENCYCLOPEDIA.bossAttendantAbilities ?? {};
 export const PACT_ENEMIES: readonly PactEnemy[] = PACT_ENCYCLOPEDIA.enemies;

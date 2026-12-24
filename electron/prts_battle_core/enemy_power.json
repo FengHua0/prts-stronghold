@@ -1,7 +1,7 @@
 {
   "build": "PC-CN V3_1_1",
-  "activity_sha256": "354058e773ef2b88fea593b521bc3cbc0f03d2d19867a0545c128a015d7cc457",
-  "enemy_database_sha256": "0636e2c7b50826227868a6824cfef29947aba08cf7cb7d4ade1b646744aec3ce",
+  "activity_sha256": "3135d26713dd2de94b9c4c9babc2d163ebfc0678daf3c46e7ef9c90080ebdc25",
+  "enemy_database_sha256": "ece6fca47ebc76e534cabb7a705f154bed0dfcda12956a9156628143f0ff4af3",
   "enemies": {
     "enemy_10001_trslim": [
       "简饲源石虫",

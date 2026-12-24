@@ -3,9 +3,10 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
+import { ASSIST_OPERATORS } from '../src/data/assistOperators.ts';
 import { parseAbility } from './sync-assist-abilities.mjs';
 
-const revision = '9a71210244df6a1db918b9637a43418c4727a5fd';
+const revision = '947d8064edd40d0b0174d6cb87525d5153944d84';
 const source = 'https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData/' + revision + '/zh_CN/gamedata/';
 const build = 'PC-CN V3_1_1';
 const values = Object.values;
@@ -23,17 +24,19 @@ function clean(text = '') {
   return text.replace(/<[@$][^>]*>|<\/>/g, '').replaceAll('\\n', '\n').trim();
 }
 
-const [activityBytes, databaseBytes, characterBytes, skillBytes] = await Promise.all(
-  ['excel/activity_table', 'levels/enemydata/enemy_database', 'excel/character_table', 'excel/skill_table']
+const [activityBytes, databaseBytes, characterBytes, skillBytes, handbookBytes] = await Promise.all(
+  ['excel/activity_table', 'levels/enemydata/enemy_database', 'excel/character_table', 'excel/skill_table', 'excel/enemy_handbook_table']
     .map(path => download(source + path + '.json')));
 const activity = JSON.parse(activityBytes);
 const season = activity.activity.AUTOCHESS.act3autochess.V3_1_1;
 const general = activity.autoChessData;
 const characters = JSON.parse(characterBytes);
 const skillTable = JSON.parse(skillBytes);
+const handbook = JSON.parse(handbookBytes).enemyData;
 const paths = ['src/data/pactEncyclopediaData.json', 'src/data/operatorReference.json',
   'electron/prts_battle_core/stronghold_catalog.json', 'electron/prts_battle_core/enemy_power.json',
-  'src/data/strongholdChessCatalog.json'];
+  'src/data/strongholdChessCatalog.json', 'src/shared/flyingEnemies.json', 'src/desktop/reportEnemyRanks.json',
+  'src/data/bossEncounters.json'];
 const originals = await Promise.all(paths.map(path => readFile(local(path), 'utf8')));
 const [pact, reference, catalog, , chessCatalog] = originals.map(s => JSON.parse(s));
 const bondNames = ids => (ids ?? []).map(id => season.bondInfoDict[id].name);
@@ -124,6 +127,7 @@ catalog.modes = pairs(values(season.modeDataDict).map(mode => {
 
 const database = new Map(JSON.parse(databaseBytes).enemies.map(x => [x.Key, x.Value]));
 const enemies = {}, bosses = {}, tokens = {};
+const flying = { source: source + 'levels/enemydata/enemy_database.json', flying: [] };
 for (const [id, config] of entries(general.randomEnemyAttributeDict).sort(([x], [y]) => x < y ? -1 : x > y ? 1 : 0)) {
   assert.equal(config.level, 0, id);
   const data = database.get(id).find(x => x.level === config.level).enemyData;
@@ -132,33 +136,110 @@ for (const [id, config] of entries(general.randomEnemyAttributeDict).sort(([x], 
     return attribute.m_defined ? attribute.m_value : 0;
   });
   enemies[id] = [data.name.m_value, ...stats, Math.fround(config.enemyBattleEffectivenessFactor), config.level];
+  if (data.motion.m_value === 'FLY') flying.flying.push(id);
   if (config.extraEnemyIdentifier) tokens[config.extraEnemyIdentifier] = id;
 }
 for (const [id, boss] of entries(general.bossInfoDict)) bosses[id] = boss.enemyId;
 const power = { build, activity_sha256: sha256(activityBytes), enemy_database_sha256: sha256(databaseBytes), enemies, bosses, tokens };
+const enemyIds = Object.keys(enemies);
+const ranked = level => enemyIds.filter(id => handbook[id].enemyLevel === level).sort((a, b) => a.localeCompare(b, 'en'));
+const ranks = { source: source + 'excel/enemy_handbook_table.json', elite: ranked('ELITE'), boss: ranked('BOSS') };
 const special = { SPECIAL: '特殊机制', ELEMENT: '元素损伤', REBORN: '复活重生', FLY: '飞行', CRITIC: '高额暴击',
   REFLECTION: '伤害反弹', DOT: '持续掉血', INVISIBLE: '隐匿', TIMES: '次数护盾' };
 pact.enemies = pact.enemies.map(({ id, hasPortrait, isBoss }) => {
   const [name, hp, atk, def, res] = enemies[id];
   return { id, name, hp, atk, def, res, isBoss, specialType: special[season.specialEnemyInfoDict[id]?.type] ?? '', hasPortrait };
 }).sort((x, y) => Number(y.isBoss) - Number(x.isBoss) || y.hp - x.hp);
-pact.bosses = pact.bosses.map(({ bossId }) => {
+pact.bosses = pact.bosses.map(boss => {
+  const { bossId } = boss;
   const enemyId = bosses[bossId], [name, hp, atk, def, res] = enemies[enemyId];
   const data = season.bossInfoDict[bossId], blood = data?.bloodDataDict ?? {};
-  return { bossId, enemyId, name, isHidden: data?.isHidingBoss ?? true, baseStats: { hp, atk, def, res },
+  // 技能、召唤物和战斗档案由图鉴维护，不能在刷新血量时丢失或套到别的敌人上。
+  assert.equal(enemyId, boss.enemyId, bossId);
+  return { ...boss, enemyId, name, isHidden: data?.isHidingBoss ?? true, baseStats: { hp, atk, def, res },
     hpByMode: { abyss: blood.mode_multi_abyss ?? 0, hard: blood.mode_multi_hard ?? 0, normal: blood.mode_multi_normal ?? 0,
       single20: blood.mode_single_20 ?? 0, single15: blood.mode_single_15 ?? 0 } };
 });
+
+// 关卡只给出基础面板和覆盖值。敌方增益表没有逐轮派发顺序，不能按 ID 顺序叠乘。
+function stageStats(level, id) {
+  const ref = level.enemyDbRefs.find(row => row.id === id);
+  const base = database.get(id).find(row => row.level === ref.level).enemyData.attributes;
+  return ['maxHp', 'atk', 'def', 'magicResistance', 'baseAttackTime', 'moveSpeed'].map(key => {
+    const override = ref.overwrittenData?.attributes[key];
+    const attribute = override?.m_defined ? override : base[key];
+    assert(attribute.m_defined && Number.isFinite(attribute.m_value), `${id}.${key}`);
+    return attribute.m_value;
+  });
+}
+
+const templates = new Set(entries(general.constData).filter(([k]) => k.startsWith('templateEnemy')).map(([, id]) => id));
+const attendantAbilities = {};
+function addAttendants(level, bossEnemyId, attendants, countIndex) {
+  for (const wave of level.waves) for (const fragment of wave.fragments) for (const action of fragment.actions) {
+    const id = action.key;
+    if (action.actionType !== 'SPAWN' || id === bossEnemyId || templates.has(id)) continue;
+    const name = enemies[id][0], category = action.randomSpawnGroupKey === 'local' ? '领袖部件' : '固定随行';
+    const stats = stageStats(level, id);
+    // 同名部件可由多个敌人 ID 组成；单人场和双人场的类别也可能不同。
+    const key = name + category;
+    if (!attendants.has(key)) {
+      const row = [name, category, 0, 0, stats];
+      if (id === 'enemy_9023_acdums') row.push('次');
+      attendants.set(key, row);
+    }
+    const row = attendants.get(key);
+    assert.deepEqual(stats, row[4], id);
+    row[countIndex] += action.count;
+    const abilities = handbook[id].abilityList;
+    if (abilities.length && !attendantAbilities[name]) {
+      attendantAbilities[name] = abilities.map(({ text, textFormat }) => {
+        const body = clean(text), title = /^【([^】]+)】[：:]?(?!形态)/.exec(body);
+        return { title: title?.[1] ?? '', text: body.slice(title?.[0].length ?? 0),
+          ...(textFormat === 'SILENCE' ? { silenceable: true } : {}) };
+      });
+    }
+  }
+}
+
+const encounters = new Map(), bloodByEnemy = {};
+const loadLevel = async row => JSON.parse(await download(source + 'levels/' + row.levelId.toLowerCase() + '.json'));
+for (const round of [14, 15]) {
+  const stages = season.battleDataDict.mode_multi_abyss[round];
+  for (let i = 0; i < stages.length; i += 3) {
+    const batch = await Promise.all(stages.slice(i, i + 3).map(async stage => {
+      const solo = season.battleDataDict.mode_single_20[round].find(row => row.bossId === stage.bossId);
+      return [stage.bossId, await Promise.all([loadLevel(solo), loadLevel(stage)])];
+    }));
+    for (const [bossId, [solo, pair]] of batch) {
+      const id = bosses[bossId], name = enemies[id][0], baseId = id.replace(/_2$/, '');
+      const stats = stageStats(pair, id);
+      // 首领实体 maxHp 可因场地而异（如 boss_6），共享血池只认模式配置。
+      assert.deepEqual(stageStats(solo, id).slice(1), stats.slice(1), bossId);
+      const blood = season.bossInfoDict[bossId].bloodDataDict;
+      bloodByEnemy[id] = blood;
+      stats[0] = blood.mode_multi_abyss;
+      const attendants = new Map();
+      addAttendants(solo, id, attendants, 2);
+      addAttendants(pair, id, attendants, 3);
+      if (round === 14) encounters.set(baseId, { id, name, rounds: {} });
+      encounters.get(baseId).rounds[round] = { stats, attendants: [...attendants.values()] };
+    }
+  }
+}
+assert.equal(Object.keys(bloodByEnemy).length, Object.keys(season.bossInfoDict).length);
+pact.bossAttendantAbilities = attendantAbilities;
 
 reference.date = new Date(general.versionInfoDict.V3_1_1.startTime * 1000).toISOString().slice(0, 10);
 reference.mode = pairs(pact.operators.map(op => [op.name.replace(/[“”]/g, ''), {
   tier: 'ⅠⅡⅢⅣⅤⅥ'[op.tier - 1], covenants: op.bonds, normal: op.triggerKind + '\n' + op.normalDesc, elite: op.triggerKind + '\n' + op.eliteDesc }]));
 reference.covenants = pairs(pact.covenants.map(b => [b.name, { count: String(b.activeCount), effect: b.formula }]));
-const unlocks = new Map(reference.strategies.map(s => [s.name, s.effect.match(/ (\S+解锁)$/)?.[1]]));
 reference.strategies = pact.strategies.map(s => {
   const name = s.name.replace(/[“”]/g, '');
-  assert(unlocks.get(name), name);
-  return { effect: '初始生命值 ' + s.hp + s.effect.replaceAll('\n', '') + ' ' + unlocks.get(name), image: s.image, name, title: s.title };
+  const band = general.bandDataDict[s.id];
+  const unlock = band.conditionType === null ? '初始解锁' : band.unlockDesc;
+  assert(unlock.endsWith('解锁'), s.id);
+  return { effect: '初始生命值 ' + s.hp + s.effect.replaceAll('\n', '') + ' ' + unlock, image: s.image, name, title: s.title };
 });
 
 function renderDescription(row) {
@@ -215,18 +296,14 @@ chessCatalog.upgradeNumByCharId = pairs(Object.values(catalog.chess_by_id)
   .map(v => [v.char_id, v.upgrade_num]));
 chessCatalog.traps = pairs(entries(catalog.trap_by_id).map(([id, v]) => [id, [v.trap_id, v.name]]));
 chessCatalog.trapMeta = pairs(entries(catalog.trap_by_id).map(([id, v]) => [id, [v.chess_id, v.tier, v.is_golden, v.item_type, v.give_bond_id ?? '']]));
-const knownPactOrAssist = new Set([...pact.operators.map(op => op.charId), ...chessCatalog.v311OnlyCharIds ?? []]);
-for (const cid of Object.keys(chessCatalog.extraOperators ?? {})) {
-  if (characters[cid]?.name && !pact.operators.some(op => op.charId === cid)) chessCatalog.extraOperators[cid] = characters[cid].name.trim();
-}
-for (const [id, data] of entries(characters)) {
-  if (id.startsWith('char_') && data?.name?.trim() && !pact.operators.some(op => op.charId === id) && !(id in (chessCatalog.extraOperators ?? {}))) {
-    chessCatalog.extraOperators[id] = data.name.trim();
-  }
-}
-for (const [i, data] of [pact, reference, catalog, power, chessCatalog].entries()) {
-  const pretty = i === 1 || i === 3;
-  const json = JSON.stringify(data, null, pretty ? 2 : undefined) + (pretty ? '\n' : '');
+const knownPactOrAssist = new Set([...pact.operators.map(op => op.charId), ...ASSIST_OPERATORS.map(([, id]) => id)]);
+chessCatalog.extraOperators = pairs(Object.keys(characters).sort()
+  .filter(id => id.startsWith('char_') && characters[id].name.trim() && !knownPactOrAssist.has(id))
+  .map(id => [id, characters[id].name.trim()]));
+const encounterData = { encounters: [...encounters.values()], bloodByEnemy };
+for (const [i, data] of [pact, reference, catalog, power, chessCatalog, flying, ranks, encounterData].entries()) {
+  const pretty = i === 1 || i === 3 || i === 5 || i === 6;
+  const json = JSON.stringify(data, null, pretty ? 2 : undefined) + (pretty || data === encounterData ? '\n' : '');
   const result = originals[i].includes('\r\n') ? json.replaceAll('\n', '\r\n') : json;
   if (result !== originals[i]) await writeFile(local(paths[i]), result);
 }

@@ -36,11 +36,9 @@ import { summarizeBlockedReasons } from '../components/guidePresentation';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import {
   defaultBossRound,
-  isHiddenBossRound,
   isNormalSpawn,
   readBattleReport,
   REPORT_SEATS,
-  reportLeader,
   roundMetrics,
   type BattleReport,
 } from '../desktop/battleReportData';
@@ -675,8 +673,6 @@ export function MobileSecondScreen({
   );
 
   const bossRound = bossRoundPick ?? defaultBossRound(report ?? undefined);
-  const leader = report ? reportLeader(report, bossRound) : undefined;
-  const hiddenLeader = report ? isHiddenBossRound(report, bossRound) : false;
 
   const topOps = useMemo(
     () => (report?.telemetry?.operators ?? []).filter(o => o.totalDamage > 0).slice(0, 5),
@@ -1608,13 +1604,8 @@ export function MobileSecondScreen({
                 number={bossRound}
                 onRound={setBossRoundPick}
                 onPreview={() => selectTab('overview')}
-                reference={leader && (
-                  <LeaderInlineBar
-                    encounter={leader}
-                    round={bossRound}
-                    hidden={hiddenLeader}
-                    liveHp={report?.rounds.find(r => r.number === bossRound)?.bossHp}
-                  />
+                reference={report && (
+                  <LeaderInlineBar report={report} round={bossRound} />
                 )}
               />
             )}

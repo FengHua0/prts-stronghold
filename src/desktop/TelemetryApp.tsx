@@ -40,9 +40,7 @@ import {
 } from '../shared/plazaApi';
 import {
   defaultBossRound,
-  isHiddenBossRound,
   readBattleReport,
-  reportLeader,
   reportProgress,
   type PreviewRoundFilter,
 } from './battleReportData';
@@ -541,15 +539,8 @@ export default function TelemetryApp({
   const seat = perspective?.key === key ? perspective.seat : report?.self ?? null;
   const previewRound = previewFilter?.key === key ? previewFilter.round : replay ? 'all' : 'follow';
   const bossNumber = bossFilter?.key === key ? bossFilter.round : defaultBossRound(report);
-  const bossLeader = activeTab === 'boss' && report ? reportLeader(report, bossNumber) : null;
-  const hiddenBossLeader = isHiddenBossRound(report, bossNumber);
-  const bossEncounterReference = bossLeader ? (
-    <LeaderInlineBar
-      encounter={bossLeader}
-      round={bossNumber}
-      hidden={hiddenBossLeader}
-      liveHp={report?.rounds.find(r => r.number === bossNumber)?.bossHp}
-    />
+  const bossEncounterReference = activeTab === 'boss' && report ? (
+    <LeaderInlineBar report={report} round={bossNumber} />
   ) : null;
   const liveRound = report?.current || report?.rounds.at(-1)?.number || null;
 

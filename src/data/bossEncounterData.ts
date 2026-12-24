@@ -1,7 +1,9 @@
 // 青逝痕 Tenkinoko 制作
-// WakingSeasons「卫戍协议·规程 · 盟约与阵容研究」，act3autochess-v3_1。
-// 数值是终极模拟的开场参考；人数指模板的单人场、双人场，不是全队人数。
-export const BOSS_RESEARCH_SOURCE = 'WakingSeasons · 卫戍协议·规程 / 盟约与阵容研究';
+import data from './bossEncounters.json';
+
+// 首领血量默认取终极模拟共享血池，其余面板为未叠加回合增益的关卡基础值。
+// 随行数量指单人场、双人场的固定编排，不是全队人数。
+export const BOSS_RESEARCH_SOURCE = 'ArknightsGameData · act3autochess V3_1_1';
 
 export type BossStats = readonly [hp: number, attack: number, defense: number, resistance: number, interval: number, speed: number];
 type Attendant = readonly [name: string, category: '固定随行' | '领袖部件', solo: number, pair: number, stats: BossStats, healthUnit?: '次'];
@@ -15,81 +17,10 @@ export interface BossEncounter {
   rounds: { 14: BossWave; 15?: BossWave };
 }
 
-export const BOSS_ENCOUNTERS: readonly BossEncounter[] = [
-  { id: 'enemy_9013_acstmk', name: '假想敌：胄', rounds: {
-    14: { stats: [3940000, 1497.9497, 1000, 25, 4, 0.13], attendants: [
-      ['重装防御组长', '固定随行', 9, 14, [78480.26, 1382.7228, 1000, 0, 2.6, 0.975]],
-    ] },
-    15: { stats: [6840000, 1728.4035, 1200, 30, 4, 0.13], attendants: [
-      ['“帝国的甲胄”', '固定随行', 3, 6, [235440.78, 2350.62876, 1800, 5, 5, 0.65]],
-      ['“斩胄之剑”', '领袖部件', 1, 1, [1883526.24, 691.3614, 400, 80, 6, 0.65]],
-      ['“破胄之锤”', '领袖部件', 1, 1, [1962006.5, 806.5883, 3500, 10, 8, 0.65]],
-    ] },
-  } },
-  { id: 'enemy_9017_achunt', name: '假想敌：铳', rounds: {
-    14: { stats: [2250000, 1728.4035, 1100, 60, 4.5, 0.52], attendants: [
-      ['愧悔魂灵圣杯', '固定随行', 2, 2, [470881.56, 0, 0, 30, 4, 0.65]],
-    ] },
-    15: { stats: [5980000, 1728.4035, 1100, 60, 4.5, 0.52], attendants: [
-      ['“碎铳之簧”', '领袖部件', 3, 3, [19620065, 1382.7228, 1100, 60, 4.5, 0.39]],
-      ['假想敌：淤困', '固定随行', 2, 2, [282528.936, 1382.7228, 200, 40, 1, 0.65]],
-    ] },
-  } },
-  { id: 'enemy_9021_acduml', name: '假想敌：管', rounds: {
-    14: { stats: [4200000, 691.3614, 700, 50, 3, 1.3], attendants: [
-      ['堂皇', '固定随行', 2, 2, [141264.468, 1613.1766, 1050, 20, 3, 0.91]],
-      ['“裂管之音”/“断弦之音”', '固定随行', 2, 2, [43, 460.9076, 0, 0, 4, 1.04], '次'],
-    ] },
-    15: { stats: [7220000, 691.3614, 700, 50, 3, 1.3], attendants: [
-      ['假想敌：弦', '领袖部件', 1, 1, [667082.21, 276.54456, 700, 50, 5, 1.3]],
-      ['“裂管之音”/“断弦之音”', '固定随行', 2, 0, [43, 460.9076, 0, 0, 4, 1.04], '次'],
-      ['假想敌：再生', '固定随行', 2, 2, [94176.312, 2534.9918, 300, 40, 5, 0.65]],
-      ['“裂管之音”/“断弦之音”', '领袖部件', 0, 4, [43, 460.9076, 0, 0, 4, 1.04], '次'],
-    ] },
-  } },
-  { id: 'enemy_1521_dslily', name: '盐风主教昆图斯', rounds: {
-    14: { stats: [4370000, 1106.17824, 500, 40, 3.5, 0.13], attendants: [
-      ['复核洋流使者', '固定随行', 5, 10, [103593.9432, 2419.7649, 660, 45, 3, 1.3]],
-    ] },
-  } },
-  { id: 'enemy_9032_aclionk', name: '阿利斯泰尔，帝国余晖', rounds: {
-    14: { stats: [3700000, 1889.72116, 1030, 20, 8.2, 0], attendants: [
-      ['“萨科塔昂首”', '固定随行', 2, 2, [627842.08, 0, 50, 30, 1, 0.52]],
-    ] },
-  } },
-  { id: 'enemy_9033_acdeer', name: '“萨米的意志”', rounds: {
-    14: { stats: [4040000, 1497.9497, 500, 35, 6, 1.3], attendants: [
-      ['冰爆源石虫', '固定随行', 5, 8, [25506.0845, 691.3614, 0, 0, 1.7, 1.3]],
-      ['游击队盾卫', '固定随行', 4, 4, [117720.39, 1613.1766, 1300, 60, 3.8, 0.91]],
-    ] },
-  } },
-  { id: 'enemy_9029_acfnc', name: '假想敌：械', rounds: {
-    14: { stats: [3325000, 1497.9497, 600, 30, 10, 1.3], attendants: [
-      ['搏命享受者', '固定随行', 3, 6, [196200.65, 1728.4035, 1100, 15, 3, 0.65]],
-    ] },
-    15: { stats: [5225000, 1728.4035, 600, 30, 10, 1.3], attendants: [
-      ['搏命享受者', '固定随行', 3, 6, [196200.65, 1728.4035, 1100, 15, 3, 0.65]],
-    ] },
-  } },
-  { id: 'enemy_9035_acspider', name: '假想敌：茧', rounds: {
-    14: { stats: [4150000, 1152.269, 800, 30, 2.5, 1.3], attendants: [
-      ['恶尘源石虫', '固定随行', 4, 4, [47088.156, 691.3614, 100, 10, 4, 1.3]],
-    ] },
-    15: { stats: [7885000, 1152.269, 800, 30, 2.5, 1.3], attendants: [
-      ['假想敌：丛生', '固定随行', 3, 6, [86328.286, 2765.4456, 400, 20, 4.5, 0.91]],
-    ] },
-  } },
-  { id: 'enemy_9037_aceel', name: '假想敌：鳍', rounds: {
-    14: { stats: [2100000, 1728.4035, 600, 30, 5, 1.04], attendants: [
-      ['纤核漂游者', '固定随行', 3, 6, [40024.9326, 691.3614, 80, 30, 3.5, 0.91]],
-    ] },
-    15: { stats: [6175000, 1728.4035, 600, 30, 5, 1.04], attendants: [
-      ['假想敌：淤困', '固定随行', 2, 2, [282528.936, 1382.7228, 200, 40, 1, 0.65]],
-    ] },
-  } },
-  { id: 'enemy_2124_dyjsfg', name: '矩兽', rounds: {
-    14: { stats: [1950000, 1509.47239, 1000, 10, 6, 0.39], attendants: [
-      ['山海众秘使', '固定随行', 2, 4, [86328.286, 2304.538, 300, 20, 2.5, 1.43]],
-    ] },
-  } },
-];
+export const BOSS_ENCOUNTERS = data.encounters as unknown as readonly BossEncounter[];
+const bloodByEnemy: Record<string, Record<string, number>> = data.bloodByEnemy;
+
+export function bossModeHp(enemyId: string, mode: string): number | undefined {
+  const blood = bloodByEnemy[enemyId];
+  return blood && Object.hasOwn(blood, mode) ? blood[mode] : undefined;
+}

@@ -1,7 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, BarChart3, Crosshair, FileDown, Layers, ListTree, Radio, RotateCcw, ShieldCheck, Sparkles, Swords } from 'lucide-react';
-import { defaultBossRound, isHiddenBossRound, readBattleReport, reportLeader, reportProgress, type PreviewRoundFilter } from './battleReportData';
+import { defaultBossRound, readBattleReport, reportProgress, type PreviewRoundFilter } from './battleReportData';
 import { BossDamage, DarkSelectMenu, LeaderInlineBar, MidgameGrowthAndAssistPanel } from './BattleReportPanels';
 import { RoundMatrix } from './BattleReportRounds';
 import { SpawnPreview } from './BattleReportSpawns';
@@ -244,8 +244,6 @@ function BattleReportsViewInner({
   const seat = perspective?.key === key ? perspective.seat : report?.self ?? null;
   const previewRound = previewFilter?.key === key ? previewFilter.round : replay ? 'all' : 'follow';
   const bossNumber = bossFilter?.key === key ? bossFilter.round : defaultBossRound(report);
-  const leader = activeTab === 'boss' && report && reportLeader(report, bossNumber);
-  const hiddenLeader = isHiddenBossRound(report, bossNumber);
   const selectBossRound = (round: number) => { if (round >= 1 && round <= 15) setBossFilter({ key, round }); };
   const showPreview = (round: PreviewRoundFilter) => { setPreviewFilter({ key, round }); setTab('preview'); };
   const openTab = (name: Tab) => {
@@ -503,9 +501,8 @@ function BattleReportsViewInner({
         )}
         {(activeTab === 'boss' || visitedTabs.has('boss')) && (
           <ReportTabPanel active={activeTab === 'boss'}>
-            <BossDamage report={report} seat={seat} number={bossNumber} onRound={selectBossRound} reference={leader &&
-              <LeaderInlineBar encounter={leader} round={bossNumber} hidden={hiddenLeader}
-                liveHp={report?.rounds.find(r => r.number === bossNumber)?.bossHp} />} onPreview={showPreview} />
+            <BossDamage report={report} seat={seat} number={bossNumber} onRound={selectBossRound} reference={activeTab === 'boss' && report &&
+              <LeaderInlineBar report={report} round={bossNumber} />} onPreview={showPreview} />
           </ReportTabPanel>
         )}
         {(activeTab === 'preview' || visitedTabs.has('preview')) && (

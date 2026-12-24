@@ -1,7 +1,11 @@
 // 青逝痕 Tenkinoko 制作
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { bossModeHp } from '../data/bossEncounterData';
 import {
+  BOSS_DIFF_LABELS,
+  getBossEncounter,
+  getBossWaveHp,
   PACT_ALL_OPERATORS,
   PACT_ASSIST_OPERATORS,
   coerceBondsForMatchMode,
@@ -157,6 +161,33 @@ test('pactEncyclopedia dataset contains complete official V3_1_1 operators, cove
   for (const s of PACT_STRATEGIES) {
     assert.ok(s.title.length > 0 && s.effect.length > 0 && s.image.length > 0, `${s.id} incomplete strategy`);
   }
+});
+
+test('boss cards, wave details, DPS and report modes use the same V3_1_1 blood pools', () => {
+  const modes = { abyss: 'mode_multi_abyss', hard: 'mode_multi_hard', normal: 'mode_multi_normal',
+    single20: 'mode_single_20', single15: 'mode_single_15' };
+  for (const boss of PACT_BOSSES) {
+    const encounter = getBossEncounter(boss);
+    if (boss.bossId === 'boss_5') {
+      assert.equal(encounter, undefined);
+      assert.ok(Object.values(boss.hpByMode).every(hp => hp === 0));
+      assert.equal(bossModeHp(boss.enemyId, modes.abyss), undefined);
+      continue;
+    }
+    assert.ok(encounter, boss.bossId);
+    const round = boss.isHidden ? 15 : 14;
+    assert.equal(encounter.rounds[round]?.stats[0], boss.hpByMode.abyss);
+    for (const [key] of BOSS_DIFF_LABELS) {
+      assert.equal(getBossWaveHp(encounter, round, key), boss.hpByMode[key]);
+      assert.equal(bossModeHp(boss.enemyId, modes[key]), boss.hpByMode[key]);
+    }
+  }
+  const gun = getBossEncounter(PACT_BOSSES.find(b => b.bossId === 'boss_9')!)!;
+  assert.equal(getBossWaveHp(gun, 14, 'hard'), 1215000);
+  assert.equal(getBossWaveHp(gun, 15, 'hard'), 3229200);
+  assert.equal(getBossWaveHp(gun, 15, 'abyss'), 8073000);
+  assert.match(PACT_BOSS_ATTENDANT_ABILITIES['乌萨斯突击者队长'][0].text, /阻挡数/);
+  assert.equal(PACT_BOSS_ATTENDANT_ABILITIES['搏命享受者'], undefined);
 });
 
 test('filterPactOperators supports AND/OR bond matching, live ban exclusion, trigger filtering, and search', () => {

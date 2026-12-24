@@ -50,6 +50,9 @@ import {
   formatBossMetric,
   formatBossRange,
   getAllOperatorsByCovenant,
+  BOSS_DIFF_LABELS,
+  getBossEncounter,
+  getBossWaveHp,
   parseStrategyMeta,
   toggleBondSelection,
   tokenizeBossMechanicText,
@@ -71,7 +74,6 @@ import {
   type OperatorPlacement,
   type TransferItemRecipe,
 } from '../data/strongholdData';
-import { BOSS_ENCOUNTERS } from '../data/bossEncounterData';
 import enemyPortraitsJson from '../desktop/enemyPortraits.json';
 import enemyPortraitsUrl from '../desktop/enemyPortraits.webp';
 import { EquipIcon } from '../desktop/EquipIcon';
@@ -168,10 +170,6 @@ const RECIPE_BY_WEAPON_NAME = new Map<string, TransferItemRecipe>(
   TRANSFER_ITEM_RECIPES.map((r) => [r.baseEquipmentName, r]),
 );
 const RECIPE_NAME_SET = new Set<string>(RECIPE_BY_WEAPON_NAME.keys());
-
-const ENCOUNTER_BY_ENEMY_ID = new Map<string, (typeof BOSS_ENCOUNTERS)[number]>(
-  BOSS_ENCOUNTERS.map((enc) => [enc.id, enc]),
-);
 
 const BOSS_BY_ENEMY_ID = new Map<string, PactBoss>(
   PACT_BOSSES.map((b) => [b.enemyId, b]),
@@ -914,12 +912,9 @@ const BossCard = React.memo(function BossCard({
   bossDiff: keyof PactBoss['hpByMode'];
   onSelectBoss: (boss: PactBoss) => void;
 }) {
-  const enc =
-    ENCOUNTER_BY_ENEMY_ID.get(b.enemyId) ||
-    ENCOUNTER_BY_ENEMY_ID.get(b.enemyId.replace(/_2$/, ''));
-  const wave = b.isHidden ? (enc?.rounds[15] || enc?.rounds[14]) : enc?.rounds[14];
+  const wave = getBossEncounter(b)?.rounds[b.isHidden ? 15 : 14];
   const hasModeHp = b.hpByMode[bossDiff] > 0;
-  const modeHp = b.hpByMode[bossDiff] || wave?.stats[0] || b.baseStats?.hp || 0;
+  const modeHp = b.hpByMode[bossDiff] || b.baseStats?.hp || 0;
   const atk = wave ? Math.round(wave.stats[1]) : b.baseStats?.atk ?? null;
   const def = wave ? Math.round(wave.stats[2]) : b.baseStats?.def ?? null;
   const res = wave ? Math.round(wave.stats[3]) : b.baseStats?.res ?? null;
@@ -1011,7 +1006,7 @@ const BossCard = React.memo(function BossCard({
           </div>
         </div>
         <div className="pe-boss-stat">
-          <div className="pe-boss-stat-label">攻击</div>
+          <div className="pe-boss-stat-label">基础攻击</div>
           <div className="pe-boss-stat-val">{atk ?? '—'}</div>
         </div>
         <div className="pe-boss-stat">
@@ -1051,14 +1046,6 @@ const TOOL_TABS: {
   Icon: React.ComponentType<{ size?: number }>;
 }[] = [
   { id: 'tactical', label: '2D 站位', Icon: Grid },
-];
-
-const BOSS_DIFF_LABELS: readonly (readonly [keyof PactBoss['hpByMode'], string])[] = [
-  ['abyss', '终极模拟'],
-  ['hard', '绝境模拟'],
-  ['normal', '险境模拟'],
-  ['single20', '规程等级20'],
-  ['single15', '规程等级15'],
 ];
 
 export const PactEncyclopediaHub: React.FC<PactEncyclopediaHubProps> = React.memo(({
@@ -1730,10 +1717,7 @@ export const PactEncyclopediaHub: React.FC<PactEncyclopediaHubProps> = React.mem
       abilities[detailOperator.name.replace(/[“”"']/g, '')]
     : null;
 
-  const detailBossEnc = detailBoss
-    ? ENCOUNTER_BY_ENEMY_ID.get(detailBoss.enemyId) ||
-      ENCOUNTER_BY_ENEMY_ID.get(detailBoss.enemyId.replace(/_2$/, ''))
-    : null;
+  const detailBossEnc = detailBoss && getBossEncounter(detailBoss);
 
   const activeDrawerBond = bondDrawerTarget === 'weapons' ? weaponBond : stratBond;
   const activeDrawerCounts = bondDrawerTarget === 'weapons' ? WEAPON_COUNT_BY_BOND : STRAT_COUNT_BY_BOND;
@@ -3350,19 +3334,17 @@ export const PactEncyclopediaHub: React.FC<PactEncyclopediaHubProps> = React.mem
                           <div key={rd} className={`pe-drawer-block${isActiveWave ? ' is-active-wave' : ''}`}>
                             <div className="pe-boss-block-head">
                               <h4>{rd === 14 ? 'R14 常规首领面板与随行' : 'R15 隐秘首领面板与部件'}</h4>
-                              {Number.isFinite(wave.stats[4]) && Number.isFinite(wave.stats[5]) && (
-                                <span className="pe-boss-block-meta pe-num">
-                                  攻速 {wave.stats[4]}s · 移速 {wave.stats[5]}
-                                </span>
-                              )}
+                              <span className="pe-boss-block-meta pe-num">
+                                基础间隔 {wave.stats[4]}s · 基础移速 {wave.stats[5]}
+                              </span>
                             </div>
                             <div className="pe-boss-stats" style={{ marginBottom: 10 }}>
                               <div className="pe-boss-stat">
                                 <div className="pe-boss-stat-label">配置血量</div>
-                                <div className="pe-boss-stat-val" style={{ color: '#ff6b63' }}>{formatWan(wave.stats[0])}</div>
+                                <div className="pe-boss-stat-val" style={{ color: '#ff6b63' }}>{formatWan(getBossWaveHp(detailBossEnc, rd, bossDiff))}</div>
                               </div>
                               <div className="pe-boss-stat">
-                                <div className="pe-boss-stat-label">开场攻击</div>
+                                <div className="pe-boss-stat-label">基础攻击</div>
                                 <div className="pe-boss-stat-val">{Math.round(wave.stats[1])}</div>
                               </div>
                               <div className="pe-boss-stat">
@@ -3377,7 +3359,7 @@ export const PactEncyclopediaHub: React.FC<PactEncyclopediaHubProps> = React.mem
 
                             {wave.attendants.length > 0 && (
                               <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                                {wave.attendants.map(([aName, cat, solo, pair, stats]) => {
+                                {wave.attendants.map(([aName, cat, solo, pair, stats, healthUnit]) => {
                                   const attEnemyId = resolveAttendantEnemyId(aName);
                                   const attAbilities = PACT_BOSS_ATTENDANT_ABILITIES[aName] ?? [];
                                   return (
@@ -3394,7 +3376,7 @@ export const PactEncyclopediaHub: React.FC<PactEncyclopediaHubProps> = React.mem
                                               <span className="pe-skill-chip">{cat}</span>
                                             </div>
                                             <div className="pe-num" style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>
-                                              血 {formatWan(stats[0])} · 攻 {Math.round(stats[1])} · 防 {Math.round(stats[2])} · 法抗 {Math.round(stats[3])}
+                                              基础：{healthUnit ? `${stats[0]}次` : `血 ${formatWan(stats[0])}`} · 攻 {Math.round(stats[1])} · 防 {Math.round(stats[2])} · 法抗 {Math.round(stats[3])}
                                             </div>
                                           </div>
                                         </div>

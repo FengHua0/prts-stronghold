@@ -40,6 +40,9 @@ import {
   filterPactStrategies,
   filterPactWeapons,
   getAllOperatorsByCovenant,
+  BOSS_DIFF_LABELS,
+  getBossEncounter,
+  getBossWaveHp,
   parseStrategyMeta,
   toggleBondSelection,
   tokenizeRichEffect,
@@ -57,7 +60,6 @@ import {
   TRANSFER_ITEM_RECIPES,
   type TransferItemRecipe,
 } from '../data/strongholdData';
-import { BOSS_ENCOUNTERS } from '../data/bossEncounterData';
 import enemyPortraitsJson from '../desktop/enemyPortraits.json';
 import enemyPortraitsUrl from '../desktop/enemyPortraits.webp';
 import { EquipIcon } from '../desktop/EquipIcon';
@@ -120,14 +122,6 @@ const PRIMARY_TABS: readonly {
   { id: 'tools', label: '敌方/工具', Icon: Skull },
 ];
 
-const BOSS_DIFF_LABELS: readonly (readonly [keyof PactBoss['hpByMode'], string])[] = [
-  ['abyss', '终极模拟'],
-  ['hard', '绝境模拟'],
-  ['normal', '险境模拟'],
-  ['single20', '规程等级20'],
-  ['single15', '规程等级15'],
-];
-
 const CORE_COVENANTS = PACT_COVENANTS.filter((c) => c.kind === 'core');
 const SUB_COVENANTS = PACT_COVENANTS.filter((c) => c.kind === 'sub');
 const COVENANT_BY_NAME = new Map<string, PactCovenant>(PACT_COVENANTS.map((c) => [c.name, c]));
@@ -141,9 +135,6 @@ const RECIPE_BY_WEAPON_NAME = new Map<string, TransferItemRecipe>(
   TRANSFER_ITEM_RECIPES.map((r) => [r.baseEquipmentName, r]),
 );
 const RECIPE_NAME_SET = new Set<string>(RECIPE_BY_WEAPON_NAME.keys());
-const ENCOUNTER_BY_ENEMY_ID = new Map<string, (typeof BOSS_ENCOUNTERS)[number]>(
-  BOSS_ENCOUNTERS.map((enc) => [enc.id, enc]),
-);
 
 const WEAPON_COUNT_BY_BOND = (() => {
   const map = new Map<string, number>();
@@ -696,11 +687,8 @@ const MobileBossCard = React.memo(function MobileBossCard({
   bossDiff: keyof PactBoss['hpByMode'];
   onSelectBoss: (boss: PactBoss) => void;
 }) {
-  const enc =
-    ENCOUNTER_BY_ENEMY_ID.get(b.enemyId) ||
-    ENCOUNTER_BY_ENEMY_ID.get(b.enemyId.replace(/_2$/, ''));
-  const wave = b.isHidden ? (enc?.rounds[15] || enc?.rounds[14]) : enc?.rounds[14];
-  const modeHp = b.hpByMode[bossDiff] || wave?.stats[0] || b.baseStats?.hp || 0;
+  const wave = getBossEncounter(b)?.rounds[b.isHidden ? 15 : 14];
+  const modeHp = b.hpByMode[bossDiff] || b.baseStats?.hp || 0;
   const atk = wave ? Math.round(wave.stats[1]) : b.baseStats?.atk ?? null;
   const def = wave ? Math.round(wave.stats[2]) : b.baseStats?.def ?? null;
   const res = wave ? Math.round(wave.stats[3]) : b.baseStats?.res ?? null;
@@ -737,8 +725,8 @@ const MobileBossCard = React.memo(function MobileBossCard({
       </div>
 
       <div className="m-ref-stat-4">
-        <div><span>血量</span><b style={{ color: '#ff7a72' }}>{formatWan(modeHp)}</b></div>
-        <div><span>攻击</span><b>{atk ?? '—'}</b></div>
+        <div><span>{b.hpByMode[bossDiff] ? '当前血量' : '基础血量'}</span><b style={{ color: '#ff7a72' }}>{formatWan(modeHp)}</b></div>
+        <div><span>基础攻击</span><b>{atk ?? '—'}</b></div>
         <div><span>防御</span><b style={{ color: '#fbbf24' }}>{def ?? '—'}</b></div>
         <div><span>法抗</span><b style={{ color: '#7cf3ff' }}>{res ?? '—'}</b></div>
       </div>
@@ -1140,10 +1128,7 @@ export const MobileReference = React.memo(function MobileReference({
   const detailSkills = detailAbility?.skills ?? [];
   const activeSkill = detailSkills[Math.min(detailSkillIdx, Math.max(0, detailSkills.length - 1))] ?? null;
 
-  const detailBossEnc = detailBoss
-    ? ENCOUNTER_BY_ENEMY_ID.get(detailBoss.enemyId) ||
-      ENCOUNTER_BY_ENEMY_ID.get(detailBoss.enemyId.replace(/_2$/, ''))
-    : null;
+  const detailBossEnc = detailBoss && getBossEncounter(detailBoss);
 
   const tacticalMap = TACTICAL_MAPS.find((m) => m.id === mapId) ?? TACTICAL_MAPS[0];
   const tacticalLayout = isBossStage ? tacticalMap.bossStage : tacticalMap.midStage;
@@ -2591,7 +2576,7 @@ export const MobileReference = React.memo(function MobileReference({
                   {BOSS_DIFF_LABELS.map(([key, label]) => (
                     <div key={key} className={`m-ref-boss-mode-cell ${bossDiff === key ? 'is-active' : ''}`}>
                       <span>{label}</span>
-                      <b>{formatWan(detailBoss.hpByMode[key])}</b>
+                      <b>{detailBoss.hpByMode[key] > 0 ? formatWan(detailBoss.hpByMode[key]) : '待收录'}</b>
                     </div>
                   ))}
                 </div>
@@ -2605,14 +2590,14 @@ export const MobileReference = React.memo(function MobileReference({
                     <div key={rd} className="m-ref-detail-sec">
                       <h4>{rd === 14 ? 'R14 常规首领面板与随行' : 'R15 隐秘首领面板与部件'}</h4>
                       <div className="m-ref-stat-4" style={{ marginBottom: 8 }}>
-                        <div><span>血量</span><b style={{ color: '#ff7a72' }}>{formatWan(wave.stats[0])}</b></div>
-                        <div><span>攻击</span><b>{Math.round(wave.stats[1])}</b></div>
+                        <div><span>配置血量</span><b style={{ color: '#ff7a72' }}>{formatWan(getBossWaveHp(detailBossEnc, rd, bossDiff))}</b></div>
+                        <div><span>基础攻击</span><b>{Math.round(wave.stats[1])}</b></div>
                         <div><span>防御</span><b style={{ color: '#fbbf24' }}>{Math.round(wave.stats[2])}</b></div>
                         <div><span>法抗</span><b style={{ color: '#7cf3ff' }}>{Math.round(wave.stats[3])}</b></div>
                       </div>
                       {wave.attendants.length > 0 && (
                         <div className="m-ref-list-gap">
-                          {wave.attendants.map(([aName, cat, solo, pair, stats]) => (
+                          {wave.attendants.map(([aName, cat, solo, pair, stats, healthUnit]) => (
                             <div key={`${rd}-${aName}-${cat}`} className="m-ref-attendant-row">
                               <div className="m-ref-attendant-head">
                                 <strong>{aName}</strong>
@@ -2622,7 +2607,7 @@ export const MobileReference = React.memo(function MobileReference({
                                 </span>
                               </div>
                               <div className="m-ref-attendant-stats">
-                                血 {formatWan(stats[0])} · 攻 {Math.round(stats[1])} · 防 {Math.round(stats[2])} · 法抗 {Math.round(stats[3])}
+                                基础：{healthUnit ? `${stats[0]}次` : `血 ${formatWan(stats[0])}`} · 攻 {Math.round(stats[1])} · 防 {Math.round(stats[2])} · 法抗 {Math.round(stats[3])}
                               </div>
                             </div>
                           ))}

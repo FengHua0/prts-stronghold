@@ -74,6 +74,27 @@ test('Boss view prefers a recorded fight over an empty R15 and still lets R15 ta
   assert.equal(defaultBossRound(report(1, 15, { 14: r14, 15: { boss_official: [{ player: 2, identifier: 123, damage: 999 }] } })), 15);
 });
 
+test('leader reference prefers recorded HP and never borrows abyss HP for another mode or season', () => {
+  const render = (mode: string, round = 14, hp?: number, season = 'V3_1_1') => {
+    const report = readBattleReport({
+      capture: { match: 1, round, self: 1 },
+      players: {},
+      battle_config: { mode_id: mode, catalog_version: season, boss_id: 'boss_6', hidden_boss_id: 'boss_9' },
+      rounds: { [round]: { phase: 'boss', boss_hp: hp } },
+    });
+    return renderToStaticMarkup(createElement(LeaderInlineBar, { report, round }));
+  };
+  const abyss = render('mode_multi_abyss');
+  assert.match(abyss, /d-report-portrait/);
+  assert.match(abyss, /阿利斯泰尔，帝国余晖.*5,827,500.*基础攻击.*820.*1,030.*20.*8\.2s.*0/);
+  assert.match(render('mode_multi_hard'), /参考生命.*2,331,000/);
+  assert.match(render('mode_multi_hard', 15), /假想敌：铳.*3,229,200/);
+  assert.match(render('mode_single_12', 15), /参考生命.*2,583,360/);
+  assert.match(render('mode_multi_hard', 14, 16000000), /实局血量.*16,000,000/);
+  assert.match(render('mode_multi_abyss', 14, undefined, 'V3_1'), /参考生命.*—/);
+  assert.match(render('mode_unknown'), /参考生命.*—/);
+});
+
 test('Boss finished without an amount is not shown as zero or as an unseen battle', () => {
   const ended = report(1, 14, { 14: { phase: 'end', boss_ended: true, boss_status: 'unknown' } });
   const markup = renderToStaticMarkup(createElement(BossDamage, { report: ended, number: 14, onRound: () => {},
@@ -858,15 +879,6 @@ test('full player IDs omit seat number prefix unless missing, zero estimate beco
   // 跳过协防且 0 扣血应判为“无漏”而非“≈0 只”，且全局累计不出现星号“*”，怪种明细排在底部
   assert.doesNotMatch(allHtml, /≈0|\*/);
   assert.match(allHtml, /队友互兜.*4号.*二号队员.*7.*d-bottom-enemies.*青瓷茶器/);
-
-  const leader = { id: 'enemy_9032_aclionk', name: '阿利斯泰尔，帝国余晖', rounds: {
-    14: { stats: [3700000, 1889.72116, 1030, 20, 8.2, 0] as const, attendants: [] },
-  } };
-  const leaderHtml = renderToStaticMarkup(createElement(LeaderInlineBar, {
-    encounter: leader, round: 14,
-  }));
-  assert.match(leaderHtml, /d-report-portrait/);
-  assert.match(leaderHtml, /阿利斯泰尔，帝国余晖.*3,700,000.*1,890.*1,030.*20.*8\.2s.*0/);
 
   // 验证图形化双栏条形图（我给谁兜 / 谁给我兜）排在上方，四席漏/兜微缩条形图居中，怪种折叠块沉底且无冗余句式
   const visualMatch = readBattleReport({
