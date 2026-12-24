@@ -31,7 +31,7 @@ if (!process.versions.electron) {
   }
   module.exports = runElectron;
   if (require.main === module) {
-    require('node:test').test('活动中心：主窗、手机、广场四主题三字号与悬浮模式隔离', { timeout: 90000 }, t => runElectron(t));
+    require('node:test').test('活动中心：主窗、手机四主题三字号与广场、悬浮模式隔离', { timeout: 90000 }, t => runElectron(t));
   }
   return;
 }
@@ -44,8 +44,8 @@ app.setPath('userData', dir);
 app.setPath('sessionData', dir);
 protocol.registerSchemesAsPrivileged([{ scheme: 'prts', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 function finish(error) {
-  const report = probeOnly ? 'Activity hook: background switch and disabled state passed'
-    : `${require('../dist/product.json').id} + plaza: 48 layouts, offline retry, auth return, overlay exclusion; isolated signup, prize and vote fixtures passed`;
+  const report = probeOnly ? 'Center hook probe passed'
+    : `${require('../dist/product.json').id}: 24 offline layouts, 24 artwork layouts, signup, prize, overlay exclusion; plaza exclusion and vote fixtures passed`;
   fs.writeFileSync(path.join(dir, 'result.txt'), error ? String(error.stack) : report);
   app.exit(error ? 1 : 0);
 }
@@ -82,14 +82,21 @@ app.whenReady().then(async () => {
     throw new Error(`${win.webContents.getURL()} timeout: ${code}; ${await js('document.body.innerText.slice(0, 160)')}`);
   }
   const entry = 'button[aria-label^="活动中心"]';
+  const announcement = 'button[aria-label^="公告中心"]';
   const dialog = '.ac-dialog[open]';
+  const click = selector => js(`document.querySelector('${selector}').click()`);
   const escape = () => js(`window.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',cancelable:true}))`);
   for (const [target, width, height] of [['app/', 1280, 800], ['app/?mobile=1', 360, 640], ['plaza/', 1280, 800], ['plaza/', 360, 640]]) {
     win.setContentSize(width, height);
     await win.loadURL(`prts://${target}`);
-    await until(`!!document.querySelector('${entry}')`);
-    assert.equal(await js(`performance.getEntriesByType('resource').some(r=>r.name.includes('ActivityCenterModal'))`), false);
-    const neighbor = target.startsWith('plaza') ? '.p-account-btn' : '.d-ticket-top-btn, .m-workbar-ticket-btn';
+    await until(`!!document.querySelector('${announcement}')`);
+    assert.equal(await js(`performance.getEntriesByType('resource').some(r=>/ActivityCenterModal|closure-(std|christmas|newyear|anniversary)/.test(r.name))`), false);
+    if (target.startsWith('plaza')) {
+      assert.equal(await js(`!!document.querySelector('${entry}, .ac-dialog')`), false);
+      assert.equal(await js(`document.querySelector('${announcement}').nextElementSibling.matches('.p-account-btn')`), true);
+      continue;
+    }
+    const neighbor = '.d-ticket-top-btn, .m-workbar-ticket-btn';
     assert.equal(await js(`document.querySelector('${entry}').nextElementSibling.matches('${neighbor}')`), true, target);
     await js(`document.querySelector('${entry}').click()`);
     await until(`!!document.querySelector('${dialog} .ac-message button')`);
@@ -131,6 +138,61 @@ app.whenReady().then(async () => {
   await until(`!!document.querySelector('.mlite-root[data-overlay="1"], .mobile-app.is-overlay')`);
   assert.equal(await js(`!!document.querySelector('${entry}')`), false);
 
+  // 独立素材夹具：校验真实打包图片、遮罩下的最差文字对比度，以及长标题换行。
+  for (const [target, width, height] of [['app/', 1280, 800], ['app/?mobile=1', 360, 640]]) {
+    win.setContentSize(width, height);
+    await win.loadURL(`prts://${target}`);
+    await until(`!!document.querySelector('${entry}')`);
+    await js(`(() => {
+      const activities = ['元旦迎新特别活动 · 第一期', '冬日礼物', '周年感谢祭', '每日福利', '每周抽奖'].map((title, i) => ({
+        id:'art-'+i,title,summary:'活动摘要',rulesMd:'每人一次',prizeName:'兑换券',prizeCount:2,entryCount:0,
+        startsAt:'2026-12-21T00:00:00Z',endsAt:'2026-12-31T00:00:00Z',status:'published'
+      }));
+      window.fetch = async url => new URL(url,location.href).pathname === '/v1/activities'
+        ? Response.json({serverTime:'2026-12-24T00:00:00Z',activities}) : Response.json({}, {status:404});
+    })()`);
+    await click(entry);
+    await until(`document.querySelectorAll('.ac-list .ac-art img').length === 5`);
+    const images = await js(`Promise.all([...document.querySelectorAll('.ac-list img')].map(async img => {
+      await img.decode();
+      return [img.src.match(/closure-(std-[12]|christmas|newyear|anniversary)-/)[1], img.naturalWidth, img.naturalHeight];
+    }))`);
+    assert.deepEqual(images.sort(), ['anniversary','christmas','newyear','std-1','std-2'].map(name => [name,960,540]));
+    const checkArt = async selector => {
+      const issues = await js(`(() => {
+        const issues = [];
+        const rgb = color => color.match(/[0-9.]+/g).map(Number);
+        const lum = channels => channels.map(n => n/255).map(v => v <= .04045 ? v/12.92 : ((v+.055)/1.055)**2.4)
+          .reduce((sum,v,i) => sum + v*[.2126,.7152,.0722][i],0);
+        for (const theme of ['protocol','ursus','closure','endfield']) for (const fontScale of ['std','lg','xl']) {
+          Object.assign(document.documentElement.dataset, {theme,fontScale});
+          for (const art of document.querySelectorAll('${selector}')) {
+            const box = art.getBoundingClientRect();
+            const img = art.querySelector('img');
+            if (!box.width || art.scrollWidth > art.clientWidth + 1 || getComputedStyle(img).maskImage === 'none' ||
+                img.clientHeight < 100 || img.clientWidth < box.width - 4) issues.push([theme,fontScale,'image',box.width]);
+            const bg = rgb(getComputedStyle(art).backgroundColor);
+            for (const text of art.querySelectorAll('h3,.ac-status,strong,small')) {
+              const rect = text.getBoundingClientRect();
+              const x = (rect.right - box.left)/box.width;
+              const alpha = .08 + Math.max(0, x - .55) * (.96-.08)/.15;
+              const contrast = (lum(rgb(getComputedStyle(text).color))+.05)/(lum(bg.map(v=>v*(1-alpha)+255*alpha))+.05);
+              if (contrast < 4.5 || !Number.isFinite(contrast) || rect.bottom > box.bottom + 1 || text.scrollWidth > text.clientWidth + 1)
+                issues.push([theme,fontScale,text.tagName,x,contrast]);
+            }
+          }
+        }
+        return issues;
+      })()`);
+      assert.deepEqual(issues, [], `${target} ${selector}: ${JSON.stringify(issues.slice(0, 4))}`);
+    };
+    await checkArt('.ac-list .ac-art');
+    await click('.ac-list button');
+    await until(`document.querySelector('.ac-heading img')?.naturalWidth === 960`);
+    assert.equal(await js(`document.querySelector('.ac-heading img').src === document.querySelector('.ac-list img').src`), true);
+    await checkArt('.ac-heading');
+  }
+
   // 另起页面跑隔离交互，外网仍全部封锁；不将模拟结果计入上面的无预设布局验收。
   await win.loadURL('prts://app/?mobile=1');
   await until(`!!document.querySelector('${entry}')`);
@@ -163,7 +225,6 @@ app.whenReady().then(async () => {
     };
     Object.defineProperty(navigator,'clipboard',{ value:{writeText:async()=>{throw new DOMException('denied','NotAllowedError')}} });
   })()`);
-  const click = selector => js(`document.querySelector('${selector}').click()`);
   await click(entry);
   await until(`document.querySelectorAll('.ac-list button').length===2`);
   await click('.ac-list button:nth-child(2)');
@@ -183,6 +244,7 @@ app.whenReady().then(async () => {
   assert.equal(await js(`document.querySelector('.ac-detail h3').textContent`), '第二期');
   await click('.ac-detail .ac-primary');
   await until(`!!document.querySelector('.ac-confirm[open]')`);
+  assert.equal(await js(`document.querySelector('.ac-confirm img').src === document.querySelector('.ac-detail img').src`), true);
   assert.equal(await js(`document.querySelector('.ac-confirm').textContent.includes('test@example.invalid')`), true);
   await escape();
   await until(`!document.querySelector('.ac-confirm') && !!document.querySelector('.ac-detail .ac-primary')`);
@@ -213,7 +275,7 @@ app.whenReady().then(async () => {
   // 用内置阵容产生真实投票请求，延迟旧账号的成功与 401，验证不会覆盖新账号。
   win.setContentSize(1280, 800);
   await win.loadURL('prts://plaza/');
-  await until(`!!document.querySelector('${entry}')`);
+  await until(`!!document.querySelector('${announcement}')`);
   await js(`(() => {
     const id = 'ursus-gravel-machine';
     window.votes = [];
@@ -236,7 +298,6 @@ app.whenReady().then(async () => {
       if (target.pathname === '/v1/comps/'+id+'/vote' && auth === 'Bearer old') {
         return new Promise(resolve => votes.push(resolve));
       }
-      if (target.pathname === '/v1/activities') return Response.json({serverTime:new Date().toISOString(), activities:[]});
       return original(url, init);
     };
     history.pushState({}, '', '/comp/'+id);

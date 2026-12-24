@@ -14,7 +14,6 @@ import {
   Download,
   ExternalLink,
   Eye,
-  Gift,
   Megaphone,
   MessageSquare,
   Monitor,
@@ -131,9 +130,8 @@ import {
   type FontScaleId,
 } from '../shared/fontScale';
 import { PlazaAnnouncementBar } from './PlazaAnnouncement';
-import { useAnnouncementCenter } from '../shared/announcementApi';
+import { usePlazaAnnouncements } from '../shared/announcementApi';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
-import { useActivityCenter } from '../shared/activityApi';
 import { lazyWithRetry, PlazaChunkBoundary } from './lazyWithRetry';
 import { parsePlazaRoute, type PlazaRoute } from './plazaRoute';
 import { parsePlazaFilterQuery, type MetaPlazaJumpTarget } from './metaApi';
@@ -193,7 +191,6 @@ const WebCompDetailView = lazyWithRetry(() =>
 const ClientDownloadDialog = lazyWithRetry(() =>
   import('./ClientDownloadDialog').then(m => ({ default: m.ClientDownloadDialog })),
 );
-const ActivityCenterModal = lazyWithRetry(() => import('../components/ActivityCenterModal'));
 const AnnouncementCenterModal = lazyWithRetry(() => import('../components/AnnouncementCenterModal'));
 const PlazaAuthModal = lazyWithRetry(() =>
   import('../components/PlazaAuthModal').then(m => ({ default: m.PlazaAuthModal })),
@@ -938,8 +935,7 @@ export function PlazaApp() {
     setPlazaSession(next);
     void refreshPlaza(true, next?.token ?? null);
   }, [refreshPlaza]);
-  const activityCenter = useActivityCenter(plazaSession, handlePlazaSessionChange);
-  const announcements = useAnnouncementCenter('all', activityCenter);
+  const announcements = usePlazaAnnouncements(plazaSession, handlePlazaSessionChange);
 
   useEffect(() => {
     let cancelled = false;
@@ -1981,9 +1977,6 @@ export function PlazaApp() {
           </button>
           <button type="button" className="d-button d-small" {...announcements.button}>
             <Megaphone size={14} />{announcements.badge}
-          </button>
-          <button type="button" className="d-button d-small" {...activityCenter.button}>
-            <Gift size={14} />{activityCenter.dots}
           </button>
           <button
             type="button"
@@ -3539,11 +3532,6 @@ export function PlazaApp() {
         </Suspense>
       )}
 
-      {activityCenter.open && <PlazaChunkBoundary label="活动中心" onError={activityCenter.close}>
-        <Suspense fallback={null}>
-          <ActivityCenterModal center={activityCenter} onRequireAuth={handleRequireAuth} />
-        </Suspense>
-      </PlazaChunkBoundary>}
       {authModal.open && (
         <Suspense fallback={null}>
           <PlazaAuthModal

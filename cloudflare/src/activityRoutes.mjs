@@ -25,7 +25,8 @@ function myStatus(row, now) {
   return row.endsAt <= now ? 'awaiting_draw' : 'entered';
 }
 
-async function listActivities(env, user, id, mine) {
+async function listActivities(env, user, id, mine, ctx) {
+  await drawDueActivities(env, id, ctx);
   const { results } = await env.DB.prepare(`SELECT a.id, a.title, a.summary, a.rules_md AS rulesMd,
       a.prize_name AS prizeName, a.prize_count AS prizeCount, a.starts_at AS startsAt, a.ends_at AS endsAt,
       a.register_before AS registerBefore, a.status, a.drawn_at AS drawnAt, a.created_at AS createdAt,
@@ -179,7 +180,7 @@ async function recordDraw(db, activity) {
 
 async function allocateCodes(db, id) {
   // 同一事务按中奖次序一对一占码并回填。已有绑定不再占新码，补库只处理未分配者。
-  await db.batch([
+  const results = await db.batch([
     db.prepare(`WITH free AS MATERIALIZED (
         SELECT id, row_number() OVER (ORDER BY id) AS n FROM activity_reward_codes
         WHERE activity_id = ? AND winner_id IS NULL
@@ -200,6 +201,8 @@ async function allocateCodes(db, id) {
       WHERE id = ? AND status IN ('published', 'drawing') AND draw_batch_id IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM activity_winners WHERE activity_id = ? AND reward_status = 'pending_code')`).bind(id, id),
   ]);
+  // 并发读者都要等分码提交，只有完成状态迁移的事务负责触发通知。
+  return results.at(-1).meta.changes > 0;
 }
 
 async function drawActivity(db, activity) {
@@ -207,7 +210,7 @@ async function drawActivity(db, activity) {
     if (activity.status !== 'published') throw new Error('activity_draw_batch_missing');
     await recordDraw(db, activity);
   }
-  await allocateCodes(db, activity.id);
+  return allocateCodes(db, activity.id);
 }
 
 async function manualDraw(env, id) {
@@ -264,21 +267,27 @@ async function resendEmail(env, user, id) {
   return json(result, status);
 }
 
-export async function processDueActivityDraws(env) {
-  const { results } = await env.DB.prepare(`SELECT id, status, draw_batch_id, prize_count FROM activities
-    WHERE status IN ('published', 'drawing') AND ends_at <= ${NOW} ORDER BY ends_at`).all();
+async function drawDueActivities(env, id, ctx) {
+  const query = env.DB.prepare(`SELECT id, status, draw_batch_id, prize_count FROM activities
+    WHERE status IN ('published', 'drawing') AND ends_at <= ${NOW} ${id ? 'AND id = ?' : ''} ORDER BY ends_at`);
+  const { results } = await (id ? query.bind(id) : query).all();
   for (const activity of results) {
     try {
-      await drawActivity(env.DB, activity);
+      const completed = await drawActivity(env.DB, activity);
+      if (completed) ctx?.waitUntil?.(sendPending(env, activity.id));
     } catch {
-      console.error('[cron] activity draw failed:', activity.id);
+      console.error(ctx ? '[activity] draw failed:' : '[cron] activity draw failed:', activity.id);
     }
   }
+}
+
+export async function processDueActivityDraws(env) {
+  await drawDueActivities(env);
   // 分码已完成的活动也可能在通知前中断。
   await sendPending(env);
 }
 
-export async function handleActivityRequest(request, env, path, authorized) {
+export async function handleActivityRequest(request, env, path, authorized, ctx) {
   const match = /^\/v1\/(admin\/)?activities(?:\/([A-Za-z0-9_-]{1,80})(?:\/(enter|resend-email|codes|draw))?)?$/.exec(path);
   if (!match) return json({ error: 'not_found' }, 404);
   const [, admin, id, action] = match;
@@ -289,11 +298,11 @@ export async function handleActivityRequest(request, env, path, authorized) {
   if (user && user.status !== 'active') return json({ error: 'user_banned' }, 403);
   if (user && !user.email.trim()) return json({ error: 'email_required' }, 403);
   if (!admin && request.method === 'GET' && !action && id !== 'me') {
-    return listActivities(env, user, id, false);
+    return listActivities(env, user, id, false, ctx);
   }
   if (!adminToken && !user) return json({ error: 'unauthorized' }, 401);
   if (admin && !adminToken && !isSuperAdminUser(user, env)) return json({ error: 'forbidden' }, 403);
-  if (!admin && request.method === 'GET' && id === 'me' && !action) return listActivities(env, user, null, true);
+  if (!admin && request.method === 'GET' && id === 'me' && !action) return listActivities(env, user, null, true, ctx);
   if (request.method !== 'POST') return json({ error: 'not_found' }, 404);
   if (!admin && action === 'enter') return enter(env, user, id);
   if (!admin && action === 'resend-email') return resendEmail(env, user, id);

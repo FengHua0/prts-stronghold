@@ -512,8 +512,8 @@ function sqlitePlazaFixture(extraEnv = {}) {
     ...extraEnv,
   };
 
-  const send = (pathUrl, options = {}) =>
-    worker.fetch(new Request(new URL(pathUrl, origin), options), env, { waitUntil() {} });
+  const send = (pathUrl, options = {}, ctx = { waitUntil() {} }) =>
+    worker.fetch(new Request(new URL(pathUrl, origin), options), env, ctx);
 
   return { db, env, r2Map, send };
 }
@@ -749,6 +749,7 @@ function activityFixture(t) {
   t.after(() => db.close());
   const authEmails = [];
   const notices = [];
+  const waits = [];
   const mail = { fail: false };
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(url, 'https://dm.aliyuncs.com/');
@@ -757,6 +758,7 @@ function activityFixture(t) {
     if (params.get('Subject').includes('验证码')) authEmails.push({ text });
     else {
       notices.push({ to: params.get('ToAddress'), text, body: decodeURIComponent(init.body) });
+      if (mail.hold) await mail.hold;
       if (mail.fail) throw new Error('test transport unavailable');
     }
     return Response.json({ EnvId: 'ok' });
@@ -770,7 +772,7 @@ function activityFixture(t) {
     const res = await send(`/v1/${path}`, {
       headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
       ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
-    });
+    }, { waitUntil: task => waits.push(task) });
     const payload = await res.json();
     assert.ok([].concat(expected).includes(res.status), `${path}: ${res.status} ${payload.error || ''}`);
     if (bearer || body !== undefined || path === 'activities/me' || !res.ok) {
@@ -794,7 +796,7 @@ function activityFixture(t) {
   };
   const draw = (id, expected = 200) => call(`admin/activities/${id}/draw`, token, {}, expected);
   const cron = () => worker.scheduled({ cron: '*/15 * * * *' }, env);
-  return { db, env, send, user, call, create, codes, enter, me, close, draw, cron, notices, mail };
+  return { db, env, send, user, call, create, codes, enter, me, close, draw, cron, notices, mail, waits };
 }
 
 test('activities: migration upgrades existing auth tables twice and matches clean schema', t => {
@@ -903,7 +905,7 @@ test('activities: verified legacy sessions, optional cutoff, exact deadline and 
   assert.equal((await call(`activities/${id}`, other.token)).activity.myStatus, null);
   close(id);
   assert.equal((await enter(id, other, 409)).error, 'activity_closed');
-  assert.equal((await me(player)).activities[0].myStatus, 'awaiting_draw');
+  assert.equal((await me(player)).activities[0].myStatus, 'allocation_failed');
   db.prepare("UPDATE users SET status = 'banned' WHERE id = ?").run(player.user.id);
   await enter(limited, player, 403);
   await call('activities/me', player.token, undefined, 403);
@@ -911,6 +913,76 @@ test('activities: verified legacy sessions, optional cutoff, exact deadline and 
   await call(`activities/${limited}/enter`, other.token, { email: player.user.email }, 403);
   db.exec("UPDATE sessions SET expires_at = '2000-01-01T00:00:00Z'");
   await call('activities/me', other.token, undefined, 401);
+});
+
+test('activities: concurrent first GETs finish one draw and return private results before mail completes', async t => {
+  const { db, call, user, create, enter, codes, close, me, waits, mail, notices, cron } = activityFixture(t);
+  const id = await create();
+  const players = [await user('left'), await user('right')];
+  for (const player of players) await enter(id, player);
+  await codes(id, ['private-test-first', 'private-test-spare']);
+  let release;
+  mail.hold = new Promise(resolve => { release = resolve; });
+  close(id);
+  const [list, left, right, detail] = await Promise.all([
+    call('activities', players[0].token), ...players.map(me), call(`activities/${id}`, players[1].token),
+  ]);
+  assert.equal(waits.length, 1);
+  const personal = [left, right];
+  assert.ok(personal.every(row => row.activities[0].status === 'completed'));
+  assert.deepEqual(list.activities, left.activities);
+  assert.deepEqual(detail.activity, right.activities[0]);
+  assert.deepEqual(personal.map(row => row.activities[0].myStatus).sort(), ['not_won', 'won']);
+  const [prize] = personal.flatMap(row => row.prizes);
+  assert.equal(prize.code, 'private-test-first');
+  assert.equal(prize.emailStatus, 'pending');
+  assert.equal(personal.find(row => row.activities[0].myStatus === 'not_won').prizes.length, 0);
+  assert.doesNotMatch(JSON.stringify([list, detail]), /private-test/);
+  release();
+  await Promise.all(waits);
+  await cron();
+  assert.equal(notices.length, 1);
+  const repeated = await Promise.all(players.map(me));
+  assert.deepEqual(repeated.map(row => row.activities), personal.map(row => row.activities));
+  assert.deepEqual(repeated.flatMap(row => row.prizes.map(p => [p.code, p.emailStatus])), [[prize.code, 'sent']]);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM activity_reward_codes WHERE winner_id IS NULL').get().n, 1);
+  assert.equal(waits.length, 1);
+});
+
+test('activities: first list isolates broken draws, detail resumes the same batch and /me closes a fresh draw', async t => {
+  const { db, call, user, create, enter, codes, close, me, waits, notices } = activityFixture(t);
+  const player = await user('reader');
+  const broken = await create({ title: '中断' });
+  const normal = await create();
+  const last = await create();
+  for (const id of [broken, normal, last]) {
+    await enter(id, player);
+    await codes(id, [`private-test-${id}`]);
+  }
+  close(broken);
+  close(normal);
+  db.exec(`UPDATE activities SET ends_at = '2022-01-01T00:00:00Z' WHERE title = '中断';
+    CREATE TRIGGER abort_code BEFORE UPDATE OF reward_status ON activity_winners
+    WHEN OLD.activity_id = (SELECT id FROM activities WHERE title = '中断')
+    BEGIN SELECT RAISE(ABORT, 'private-test-do-not-log'); END`);
+  const log = t.mock.method(console, 'error', () => {});
+  const { activities } = await call('activities');
+  assert.equal(activities.find(a => a.id === broken).status, 'drawing');
+  assert.equal(activities.find(a => a.id === normal).status, 'completed');
+  assert.equal(activities.find(a => a.id === last).status, 'published');
+  assert.deepEqual(log.mock.calls.map(c => c.arguments), [['[activity] draw failed:', broken]]);
+  const batch = () => db.prepare('SELECT draw_batch_id FROM activities WHERE id = ?').get(broken).draw_batch_id;
+  const original = batch();
+  db.exec('DROP TRIGGER abort_code');
+  const { activity } = await call(`activities/${broken}`);
+  assert.equal(activity.status, 'completed');
+  assert.equal(batch(), original);
+  close(last);
+  const mine = await me(player);
+  assert.ok(mine.activities.every(a => a.status === 'completed' && a.myStatus === 'won'));
+  assert.deepEqual(new Set(mine.prizes.map(p => p.code)), new Set([broken, normal, last].map(id => `private-test-${id}`)));
+  await Promise.all(waits);
+  assert.equal(notices.length, 3);
 });
 
 test('activities: cron closes empty draws, awards all eligible entrants and never exposes private codes', async t => {

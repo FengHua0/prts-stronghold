@@ -110,6 +110,17 @@ export function activityPhase(a: ActivitySummary, now: number) {
   return now < Date.parse(a.startsAt) ? 'upcoming' : 'open';
 }
 
+export function nextActivityRefresh(activities: ActivitySummary[], now: number) {
+  let next = Infinity;
+  for (const activity of activities) {
+    if (activity.status !== 'published') continue;
+    const start = Date.parse(activity.startsAt);
+    const end = Date.parse(activity.endsAt);
+    if (end > now) next = Math.min(next, start > now ? start : end);
+  }
+  return next + 100 + Math.floor(Math.random() * 501);
+}
+
 export function activityLabel(a: ActivitySummary, now: number): string {
   const phase = activityPhase(a, now);
   switch (a.myStatus) {
@@ -160,6 +171,7 @@ type FeedState = {
   activities: ActivitySummary[];
   prizes: ActivityPrize[];
   offset: number;
+  refreshAt: number;
   loading: boolean;
   busy: boolean;
   error: string;
@@ -171,7 +183,7 @@ type FeedState = {
 // 一个 feed 只服务于一次登录。换号时 React 同步切换快照，退订同时使在途回包失效。
 export class ActivityFeed {
   private state: FeedState = {
-    activities: [], prizes: [], offset: 0, loading: true, busy: false, error: '', notice: '', unread: false, newPrize: false,
+    activities: [], prizes: [], offset: 0, refreshAt: Infinity, loading: true, busy: false, error: '', notice: '', unread: false, newPrize: false,
   };
   private seq = 0;
   private lastSyncAt = 0;
@@ -233,7 +245,7 @@ export class ActivityFeed {
   }
 
   resume = () => {
-    if (document.hidden || (!this.state.loading && Date.now() - this.lastSyncAt < 30_000)) return;
+    if (document.hidden || (!this.state.loading && Date.now() < this.state.refreshAt && Date.now() - this.lastSyncAt < 30_000)) return;
     void this.refresh();
   };
 
@@ -241,7 +253,8 @@ export class ActivityFeed {
     if (this.state.busy) return;
     const seq = ++this.seq;
     this.lastSyncAt = Date.now();
-    this.update({ loading: true, error: '', notice: '' });
+    // 已触发的定时器只消费一次，断网时等手动刷新或恢复前台。
+    this.update({ loading: true, error: '', notice: '', refreshAt: this.state.refreshAt > this.lastSyncAt ? this.state.refreshAt : Infinity });
     // 鉴权失败立即撤销快照；普通错误须等另一条请求确认身份后才能显示。
     const checkSession = (error: unknown): never => {
       if (seq === this.seq && sessionRejected(error)) this.fail(error);
@@ -254,9 +267,10 @@ export class ActivityFeed {
     if (seq !== this.seq) return;
     if (list.status === 'rejected') return this.fail(list.reason);
     if (mine.status === 'rejected') return this.fail(mine.reason);
-    const { activities, offset } = list.value;
+    const { activities, offset, serverTime } = list.value;
     this.update({
       activities, offset, prizes: mine.value && this.prizeView ? mine.value.prizes : [], loading: false,
+      refreshAt: nextActivityRefresh(activities, Date.parse(serverTime)) - offset,
       ...this.badges(activities, Date.now() + offset),
     });
   };
@@ -289,17 +303,31 @@ export class ActivityFeed {
   }
 }
 
-export function useActivityCenter(session: PlazaSession | null, onSessionChange: (value: PlazaSession | null) => void, enabled = true) {
-  const [open, setOpen] = useState(false);
-  const [activityId, setActivityId] = useState<string>();
-  const [tab, setTab] = useState<'all' | 'mine' | 'prizes'>('all');
-  const userId = enabled ? session?.user.id : undefined;
+export function useCenterSession(session: PlazaSession | null, onSessionChange: (value: PlazaSession | null) => void, enabled = true) {
   const token = enabled ? session?.token : undefined;
   const expireSession = useCallback(() => {
     const stored = loadStoredPlazaSession();
     if (stored?.token === token) saveStoredPlazaSession(null);
     onSessionChange(stored?.token === token ? null : stored);
   }, [token, onSessionChange]);
+  useEffect(() => {
+    if (!enabled) return;
+    const syncSession = (event: StorageEvent) => {
+      if (event.key === 'stronghold.plaza.auth.v1' || event.key === null) onSessionChange(loadStoredPlazaSession());
+    };
+    window.addEventListener('storage', syncSession);
+    return () => window.removeEventListener('storage', syncSession);
+  }, [enabled, onSessionChange]);
+  return { session, enabled, expireSession };
+}
+
+export function useActivityCenter(session: PlazaSession | null, onSessionChange: (value: PlazaSession | null) => void, enabled = true) {
+  const [open, setOpen] = useState(false);
+  const [activityId, setActivityId] = useState<string>();
+  const [tab, setTab] = useState<'all' | 'mine' | 'prizes'>('all');
+  const userId = enabled ? session?.user.id : undefined;
+  const token = enabled ? session?.token : undefined;
+  const { expireSession } = useCenterSession(session, onSessionChange, enabled);
   const feed = useMemo(() => new ActivityFeed(userId, token, expireSession), [userId, token, expireSession, enabled]);
   const state = useSyncExternalStore(feed.subscribe, feed.snapshot, feed.snapshot);
   const prizes = open && tab === 'prizes' && !!userId;
@@ -317,10 +345,6 @@ export function useActivityCenter(session: PlazaSession | null, onSessionChange:
         return;
       }
     }
-    const syncSession = (event: StorageEvent) => {
-      if (event.key === 'stronghold.plaza.auth.v1' || event.key === null) onSessionChange(loadStoredPlazaSession());
-    };
-    window.addEventListener('storage', syncSession);
     document.addEventListener('visibilitychange', feed.resume);
     window.addEventListener('focus', feed.resume);
     const initial = (open || feed.snapshot().loading) ? window.setTimeout(() => {
@@ -328,21 +352,17 @@ export function useActivityCenter(session: PlazaSession | null, onSessionChange:
     }, 0) : undefined;
     return () => {
       window.clearTimeout(initial);
-      window.removeEventListener('storage', syncSession);
       document.removeEventListener('visibilitychange', feed.resume);
       window.removeEventListener('focus', feed.resume);
     };
   }, [enabled, feed, open, prizes, token, userId, onSessionChange]);
 
   useEffect(() => {
-    if (!enabled || state.busy || state.loading) return;
-    const now = Date.now() + state.offset;
-    const boundaries = state.activities.filter(a => a.status === 'published').flatMap(a => [Date.parse(a.startsAt), Date.parse(a.endsAt)]);
-    const delay = Math.min(...boundaries.filter(t => t > now)) - now;
-    if (delay > 2_147_483_647) return;
-    const timer = window.setTimeout(() => { if (!document.hidden) void feed.refresh(); }, delay + 50);
+    if (!enabled || state.busy || state.loading || !Number.isFinite(state.refreshAt)) return;
+    const delay = Math.min(state.refreshAt - Date.now(), 2_147_483_647);
+    const timer = window.setTimeout(() => { if (!document.hidden) void feed.refresh(); }, delay);
     return () => window.clearTimeout(timer);
-  }, [enabled, feed, state.activities, state.offset, state.loading, state.busy]);
+  }, [enabled, feed, state.refreshAt, state.loading, state.busy]);
 
   const label = `活动中心${state.unread ? '，有新活动' : ''}${state.newPrize ? '，有新奖品' : ''}`;
   const dot = (type: 'activity' | 'prize') => createElement('i', {

@@ -78,12 +78,16 @@ app.whenReady().then(async () => {
   const notice = { id: 'linked', kind: 'activity', title: '活动通知', summary: '', bodyMd: '<img src=x>', pinned: true,
     nonDismissible: false, updatedAt: serverTime, publishedAt: serverTime, expiresAt: null, targetProduct: 'all',
     targetPlatform: 'all', activityId: 'second', actionUrl: link, actionLabel: '活动说明', readAt: null };
+  const activity = {id:'first',title:'第一期',summary:'',rulesMd:'',prizeName:'奖品',prizeCount:2,entryCount:0,
+    startsAt:'2026-12-21T00:00:00Z',endsAt:'2026-12-31T00:00:00Z',createdAt:serverTime,status:'published',
+    stockSufficient:true,registerBefore:null,drawnAt:null};
   for (const [target, width, height, platform] of [['app/',1280,800,'win'], ['app/?mobile=1',360,640,'android'],
     ['plaza/',1280,800,'all'], ['plaza/',360,640,'all']]) {
     requests.length = 0;
     win.setContentSize(width, height);
     await win.loadURL(`prts://${target}`);
     await until(`!!document.querySelector('${entry}')`);
+    if (platform === 'all') assert.equal(await js(`!!document.querySelector('button[aria-label^="活动中心"]')`), false);
     assert.equal(await js(`performance.getEntriesByType('resource').some(r=>r.name.includes('AnnouncementCenterModal'))`), false);
     await click(entry);
     await until(`!!document.querySelector('${dialog} .ac-list button') && !!document.querySelector('[aria-label="刷新公告"]:enabled')`);
@@ -157,6 +161,28 @@ app.whenReady().then(async () => {
         const input = document.querySelector('.ann-dialog input[aria-label="链接地址"]');
         return [window.legacy,input.readOnly,input.value.slice(input.selectionStart,input.selectionEnd)];
       })()`), ['copy', true, link]);
+      await js(`(() => {
+        const activity = ${JSON.stringify(activity)};
+        window.fetch = async url => new URL(url,location.href).pathname === '/v1/activities'
+          ? Response.json({serverTime:'${serverTime}',activities:window.available
+            ? [activity,{...activity,id:'second',title:'第二期'}] : [activity]})
+          : Response.json({announcements:[${JSON.stringify(notice)}]});
+      })()`);
+      if (platform === 'win') {
+        await click('.ann-dialog button.ann-link');
+        await until(`document.querySelector('.ac-empty')?.textContent.includes('该活动已下架') && !!document.querySelector('[data-unread="activity"]')`);
+        assert.equal(await js(`localStorage.getItem('prts.activity.seen')`), null);
+        await click('.ac-empty button');
+        await until(`!!document.querySelector('.ac-list button') && !document.querySelector('[data-unread="activity"]')`);
+        assert.deepEqual(await js(`JSON.parse(localStorage.getItem('prts.activity.seen'))`), ['first']);
+        await escape();
+        await until(`!document.querySelector('.ac-dialog')`);
+        await click(entry);
+        await until(`!!document.querySelector('.ann-dialog button.ann-link')`);
+      }
+      await js('window.available = true');
+      await click('.ann-dialog button.ann-link');
+      await until(`document.querySelector('.ac-detail h3')?.textContent === '第二期' && !document.querySelector('.ann-dialog')`);
     }
   }
   const excluded = [['?mobile=1&overlay=1','.mlite-root[data-overlay="1"], .mobile-app.is-overlay']];
@@ -174,10 +200,8 @@ app.whenReady().then(async () => {
   await until(`!!document.querySelector('${entry}')`);
   await js(`(() => {
     const serverTime = '${serverTime}';
-    const activity = {id:'first',title:'第一期',summary:'',rulesMd:'',prizeName:'奖品',prizeCount:2,entryCount:0,
-      startsAt:'2026-12-21T00:00:00Z',endsAt:'2026-12-31T00:00:00Z',createdAt:serverTime,status:'published',
-      stockSufficient:true,registerBefore:null,drawnAt:null};
     const row = ${JSON.stringify(notice)};
+    window.activityRequests = 0;
     window.switchUser = token => {
       const key = 'stronghold.plaza.auth.v1';
       localStorage.setItem(key, JSON.stringify({token, expiresAt:'2099-01-01T00:00:00Z',
@@ -192,8 +216,7 @@ app.whenReady().then(async () => {
         if (auth === 'Bearer banned') return Response.json({error:'user_banned'},{status:403});
         return Response.json({serverTime,announcements:[{...row,readAt:auth ? serverTime : null}]});
       }
-      if (path === '/v1/activities') return Response.json({serverTime,activities:window.available
-        ? [activity,{...activity,id:'second',title:'第二期'}] : [activity]});
+      if (path.startsWith('/v1/activities')) window.activityRequests++;
       return Response.json({}, {status:404});
     };
     window.dispatchEvent(new Event('online'));
@@ -210,22 +233,13 @@ app.whenReady().then(async () => {
   await until(`!!document.querySelector('.ac-confirm[open]')`);
   await escape();
   await until(`!document.querySelector('.ac-confirm') && !!document.querySelector('.ann-dialog .ac-detail')`);
+  assert.equal(await js(`document.querySelector('.ann-dialog .ac-body').textContent.includes('本活动仅限在 PRTS 客户端内参与')`), true);
+  assert.equal(await js(`document.querySelector('.ann-dialog button.ann-link').textContent`), '下载客户端');
   await click('.ann-dialog button.ann-link');
-  await until(`document.querySelector('.ac-empty')?.textContent.includes('该活动已下架') && !!document.querySelector('[data-unread="activity"]')`);
+  await until(`!!document.querySelector('.wp-dl-dialog-shell[open]') && !document.querySelector('.ac-dialog')`);
   assert.equal(await js(`localStorage.getItem('prts.activity.seen')`), null);
-  await click('.ac-empty button');
-  await until(`!!document.querySelector('.ac-list button') && !document.querySelector('[data-unread="activity"]')`);
-  assert.deepEqual(await js(`JSON.parse(localStorage.getItem('prts.activity.seen'))`), ['first']);
   await escape();
-  await until(`!document.querySelector('.ac-dialog')`);
-  await js('window.available = true');
-  await click('.wp-notice-lead');
-  await until(`!!document.querySelector('.ann-dialog button.ann-link')`);
-  await click('.ann-dialog button.ann-link');
-  await until(`document.querySelector('.ac-detail h3')?.textContent === '第二期' && !document.querySelector('.ann-dialog')`);
-  await escape();
-  await escape();
-  await until(`!document.querySelector('.ac-dialog')`);
+  await until(`!document.querySelector('.wp-dl-dialog-shell')`);
   await js(`switchUser('old')`);
   await until(`!!window.completeOld`);
   await js(`switchUser('new')`);
@@ -242,5 +256,6 @@ app.whenReady().then(async () => {
     window.dispatchEvent(new StorageEvent('storage',{key}));
   })()`);
   await until(`!document.querySelector('[data-unread="announcement"]')`);
+  assert.equal(await js('window.activityRequests'), 0);
   finish();
 }).catch(finish);

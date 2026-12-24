@@ -3,12 +3,35 @@ import { ArrowLeft, CalendarClock, Check, ChevronRight, Clock3, Copy, Eye, EyeOf
 import { DesktopDialog } from '../desktop/DesktopDialog';
 import { activityLabel, activityPhase, type ActivityCenter, type ActivityPrize, type ActivitySummary } from '../shared/activityApi';
 import { useEscapeLayer } from '../shared/escapeStack';
+import anniversary from '../assets/activity/closure-anniversary.webp';
+import christmas from '../assets/activity/closure-christmas.webp';
+import newYear from '../assets/activity/closure-newyear.webp';
+import standard1 from '../assets/activity/closure-std-1.webp';
+import standard2 from '../assets/activity/closure-std-2.webp';
 import './activityCenter.css';
 
 const tabs = [['all', '全部活动'], ['mine', '我的活动'], ['prizes', '我的奖品']] as const;
 const dates = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
 });
+
+export function activityArtwork({ id, title, summary }: Pick<ActivitySummary, 'id' | 'title' | 'summary'>) {
+  const text = `${title} ${summary}`;
+  if (/新年|春节|元旦|除夕|贺岁/.test(text)) return newYear;
+  if (/圣诞|冬日|平安夜/.test(text)) return christmas;
+  if (/周年|庆典|嘉年华|感谢祭/.test(text)) return anniversary;
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) hash = (Math.imul(hash, 31) + id.charCodeAt(i)) | 0;
+  return hash & 1 ? standard1 : standard2;
+}
+
+function ActivityHeading({ activity, status }: { activity: ActivitySummary; status?: string }) {
+  return <header className="ac-art ac-heading">
+    <img src={activityArtwork(activity)} alt="" decoding="async" />
+    {status && <span className="ac-status">{status}</span>}
+    <h3>{activity.title}</h3>
+  </header>;
+}
 
 function dateText(value: string) {
   const time = Date.parse(value);
@@ -89,8 +112,7 @@ export function ActivityDetail({ activity: a, now, busy, enter, showPrizes }: {
   const until = phase === 'upcoming' ? a.startsAt : a.endsAt;
   return <>
     <article className="ac-body">
-      <span className="ac-status">{activityLabel(a, now)}</span>
-      <h3>{a.title}</h3>
+      <ActivityHeading activity={a} status={activityLabel(a, now)} />
       {a.summary && <p>{a.summary}</p>}
       <strong className="ac-reward"><Gift size={18} />{a.prizeName} × {a.prizeCount}</strong>
       <div className="ac-meta"><CalendarClock size={16} /><span>{dateText(a.startsAt)} 至 {dateText(a.endsAt)}</span></div>
@@ -218,7 +240,9 @@ export default function ActivityCenterModal({ center, onRequireAuth }: {
       </div> : <div className="ac-columns" data-detail={showDetail}>
         <div className="ac-list">
           {rows.map(row => <button type="button" key={row.id} aria-current={selected.id === row.id}
+            className={'activity' in row ? 'ac-art' : undefined}
             onClick={() => { setSelectedId(row.id); setDetail(true); }}>
+            {'activity' in row && <img src={activityArtwork(row.activity)} alt="" loading="lazy" decoding="async" />}
             <span className="ac-status">{row.label}</span>
             <strong>{row.title}</strong><small>{row.prizeName}</small><ChevronRight size={16} />
           </button>)}
@@ -235,7 +259,7 @@ export default function ActivityCenterModal({ center, onRequireAuth }: {
     {session && activity && confirmation?.feed === feed && confirmation.id === activity.id && !activity.myStatus &&
     <DesktopDialog title="确认报名" dialogClassName="ac-dialog ac-confirm" contentClassName="ac-content" onClose={cancel} escapePriority={190}>
       <div className="ac-body">
-        <h3>{activity.title}</h3>
+        <ActivityHeading activity={activity} />
         <strong className="ac-reward"><Gift size={18} />{activity.prizeName} × {activity.prizeCount}</strong>
         <p>当前账号：{session.user.nickname}（{session.user.email}）</p>
         <p>每账号仅限一次，截止统一随机开奖。</p>

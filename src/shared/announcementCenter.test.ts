@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import test, { type TestContext } from 'node:test';
+import { buildSync } from 'esbuild';
 import { AnnouncementFeed, type Announcement } from './announcementApi';
 
 const time = '2026-12-24T00:00:00.000Z';
@@ -11,6 +13,61 @@ const general: Announcement = {
 const important: Announcement = { ...general, id: 'safe', title: '安全提醒', kind: 'important', nonDismissible: true };
 const list = (...announcements: Announcement[]) => Response.json({ announcements, serverTime: time });
 const noop = () => {};
+
+test('广场公告真实 Hook：仅引导下载，跨标签切号、清空和当前会话过期均不请求活动', t => {
+  const probe = String.raw`
+    import { act, useState } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { usePlazaAnnouncements } from './announcementApi';
+    import { loadStoredPlazaSession, saveStoredPlazaSession } from './plazaApi';
+    import AnnouncementCenterModal from '../components/AnnouncementCenterModal';
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    window.run = async () => {
+      const root = createRoot(document.getElementById('app'));
+      const key = 'stronghold.plaza.auth.v1';
+      const session = id => ({token:id, user:{id,nickname:id,email:id+'@example.invalid'}, expiresAt:'2099-01-01T00:00:00Z'});
+      const requests = [];
+      const check = (ok, label) => { if (!ok) throw Error(label + ': ' + JSON.stringify(requests)); };
+      const settle = () => act(async () => { await new Promise(r => setTimeout(r, 25)); });
+      let center, downloads = 0;
+      window.fetch = async (url, init) => {
+        const auth = init.headers.Authorization;
+        requests.push([new URL(url).pathname, auth]);
+        if (auth === 'Bearer expired') return Response.json({error:'unauthorized'}, {status:401});
+        return Response.json({announcements:[{...${JSON.stringify(general)}, title:auth || '游客', kind:'activity', activityId:'second'}]});
+      };
+      function Probe() {
+        const [account, setAccount] = useState(loadStoredPlazaSession);
+        center = usePlazaAnnouncements(account, setAccount);
+        return center.open && <AnnouncementCenterModal center={center} onDownload={() => downloads++}/>;
+      }
+      saveStoredPlazaSession(session('one'));
+      await act(async () => root.render(<Probe/>));
+      await settle();
+      await act(async () => center.show('a1'));
+      check(!center.openActivity && document.body.textContent.includes('本活动仅限在 PRTS 客户端内参与') &&
+        !document.body.textContent.includes('查看活动'), 'no web signup');
+      await act(async () => document.querySelector('button.ann-link').click());
+      check(!center.open && downloads === 1, 'download');
+      for (const id of ['two', null, 'expired']) {
+        saveStoredPlazaSession(id && session(id));
+        await act(async () => window.dispatchEvent(new StorageEvent('storage',{key:id ? key : null})));
+        await settle();
+        if (id === 'expired') await settle();
+        check(center.state.items[0].title === (id === 'two' ? 'Bearer two' : '游客'), 'session ' + id);
+      }
+      check(!loadStoredPlazaSession() && !localStorage.getItem('prts.announcements.all.all.account'), 'expired cleanup');
+      check(requests.every(([path]) => path === '/v1/announcements'), 'announcements only');
+      await act(async () => root.unmount());
+    };
+  `;
+  const bundle = buildSync({
+    stdin: { contents: probe, loader: 'tsx', resolveDir: import.meta.dirname },
+    bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
+    define: { 'process.env.NODE_ENV': '"development"', 'import.meta.env': '{}' },
+  });
+  createRequire(import.meta.url)('../../tests/activity-center-ui.test.cjs')(t, bundle.outputFiles[0].text);
+});
 
 function storage(t: TestContext) {
   const store = new Map<string, string>();

@@ -381,7 +381,7 @@ export default {
 
       if (/^\/v1\/(?:admin\/)?activities(?:\/|$)/.test(pathname)) {
         try {
-          return await handleActivityRequest(request, env, pathname, authorized);
+          return await handleActivityRequest(request, env, pathname, authorized, ctx);
         } catch {
           // D1 异常可能带绑定参数，禁止记录导入的奖码。
           console.error('[activity] request failed:', method);

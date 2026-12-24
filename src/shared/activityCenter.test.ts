@@ -6,16 +6,17 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   ActivityFeed, activityLabel, activityPhase, enterActivity, fetchActivities, fetchActivity,
-  fetchMyActivities, readActivityIds, resendActivityEmail, serverOffset, type ActivityPrize, type ActivitySummary,
+  fetchMyActivities, nextActivityRefresh, readActivityIds, resendActivityEmail, serverOffset, type ActivityPrize, type ActivitySummary,
 } from './activityApi';
 import { PlazaApiError } from './plazaApi';
 
 register(`data:text/javascript,${encodeURIComponent(`
   export function load(url, context, next) {
+    if (url.endsWith('.webp')) return { format: 'module', source: 'export default ' + JSON.stringify(url), shortCircuit: true };
     return url.endsWith('.css') ? { format: 'module', source: '', shortCircuit: true } : next(url, context);
   }
 `)}`, import.meta.url);
-const { ActivityDetail, PrizeDetail, copyPrize, countdown } = await import('../components/ActivityCenterModal');
+const { ActivityDetail, PrizeDetail, activityArtwork, copyPrize, countdown } = await import('../components/ActivityCenterModal');
 const serverTime = '2026-12-24T00:00:00.000Z';
 const now = Date.parse(serverTime);
 const activity: ActivitySummary = {
@@ -33,6 +34,36 @@ const list = { activities: [activity, winner], serverTime };
 const mine = { activities: [winner], prizes: [prize], serverTime };
 const entered = { ok: true, myStatus: 'entered', enteredAt: serverTime, duplicate: false, serverTime };
 const noop = () => {};
+
+test('节日图按标题或摘要匹配，常规图按活动 ID 固定且两种背影均可选', () => {
+  for (const [name, keywords] of [
+    ['newyear', ['新年', '春节', '元旦', '除夕', '贺岁']],
+    ['christmas', ['圣诞', '冬日', '平安夜']],
+    ['anniversary', ['周年', '庆典', '嘉年华', '感谢祭']],
+  ] as const) {
+    for (const keyword of keywords) {
+      for (const field of ['title', 'summary']) {
+        const url = activityArtwork({ ...activity, title: '常规', [field]: `本期${keyword}抽奖` });
+        assert.ok(url.endsWith(`/closure-${name}.webp`), url);
+      }
+    }
+  }
+  const regular = { ...activity, title: '常规' };
+  assert.equal(activityArtwork(regular), activityArtwork({ ...regular, title: '改标题' }));
+  assert.deepEqual(new Set(['act-1', 'act-2'].map(id => activityArtwork({ ...regular, id }).split('/').pop())),
+    new Set(['closure-std-1.webp', 'closure-std-2.webp']));
+});
+
+test('仅对最近的有效开始或截止时间错峰 100 到 600 毫秒，已结束和空列表不轮询', t => {
+  const future = { ...activity, startsAt: new Date(now + 1000).toISOString() };
+  const random = t.mock.method(Math, 'random', () => 0);
+  assert.equal(nextActivityRefresh([activity, future, winner], now), now + 1100);
+  random.mock.mockImplementation(() => 0.999999);
+  assert.equal(nextActivityRefresh([future], now + 1000), Date.parse(future.endsAt) + 600);
+  assert.equal(nextActivityRefresh([future], Date.parse(future.endsAt)), Infinity);
+  assert.equal(nextActivityRefresh([winner], now), Infinity);
+  assert.equal(nextActivityRefresh([], now), Infinity);
+});
 
 function useStore(t: TestContext) {
   const values = new Map<string, string>();
@@ -319,6 +350,32 @@ test('真实 Hook：后台切号恢复不受前账号节流，禁用清空快照
       await settle();
       check(switches.join() === 'two,three' && !center.state.loading &&
         requests.join() === 'Bearer three,Bearer three', 'reenable');
+      const near = {...${JSON.stringify(activity)}, id:'win', endsAt:new Date(${now}+100).toISOString(), myStatus:'entered'};
+      let drawn = false;
+      const paths = [];
+      window.fetch = async url => {
+        paths.push(new URL(url).pathname);
+        const personal = url.endsWith('/me');
+        return Response.json(drawn ? (personal ? ${JSON.stringify(mine)} : ${JSON.stringify({ ...list, activities: [winner] })})
+          : {serverTime:'${serverTime}', activities:[near], prizes:[]});
+      };
+      await act(async () => { await center.feed.refresh(); });
+      check(!center.state.newPrize && !center.state.prizes.length, 'before boundary');
+      paths.length = 0;
+      drawn = true;
+      await act(async () => { await new Promise(r => setTimeout(r, 800)); });
+      check(paths.join() === '/v1/activities,/v1/activities/me' && center.state.newPrize &&
+        center.state.prizes[0].code === '${prize.code}', 'automatic prize update');
+      drawn = false;
+      await act(async () => { await center.feed.refresh(); });
+      paths.length = 0;
+      hidden = true;
+      await act(async () => { await new Promise(r => setTimeout(r, 800)); });
+      check(!paths.length, 'no hidden draw polling');
+      drawn = true;
+      hidden = false;
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+      check(paths.length === 2 && center.state.newPrize, 'missed boundary bypasses throttle');
       await act(async () => root.unmount());
     };
   `;

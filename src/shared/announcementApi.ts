@@ -1,7 +1,7 @@
 import { createElement, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
-import { sessionRejected, type ActivityCenter } from './activityApi';
-import { PlazaApiError, requestJson } from './plazaApi';
+import { sessionRejected, useCenterSession } from './activityApi';
+import { PlazaApiError, requestJson, type PlazaSession } from './plazaApi';
 
 export const announcementKinds = { general: '普通', update: '更新', activity: '活动', important: '重要' };
 type Platform = 'win' | 'android' | 'all';
@@ -236,9 +236,14 @@ export class AnnouncementFeed {
   }
 }
 
-// 五个入口均由活动中心同步同一份广场会话（含跨标签 storage 和抽屉重新启用）。
-export function useAnnouncementCenter(platform: Platform, activity: ActivityCenter) {
-  const { enabled, session, expireSession } = activity;
+export function usePlazaAnnouncements(session: PlazaSession | null, onSessionChange: (value: PlazaSession | null) => void) {
+  const account = useCenterSession(session, onSessionChange);
+  return useAnnouncementCenter('all', account);
+}
+
+type AnnouncementHost = ReturnType<typeof useCenterSession> & { openActivity?(id: string): void };
+
+export function useAnnouncementCenter(platform: Platform, { enabled, session, expireSession, openActivity }: AnnouncementHost) {
   const [open, setOpen] = useState(false);
   const [initialId, setInitialId] = useState<string>();
   const feed = useMemo(() => new AnnouncementFeed(platform, session?.user.id, session?.token, expireSession, enabled),
@@ -273,7 +278,7 @@ export function useAnnouncementCenter(platform: Platform, activity: ActivityCent
       style: { position: 'absolute', right: 2, top: 2, width: 7, height: 7, borderRadius: '50%',
         background: 'var(--wp-yellow, var(--accent-endfield))' } }),
     open: enabled && open, initialId, show, close: () => setOpen(false), state, feed, isPlaza: platform === 'all',
-    openActivity: (id: string) => { setOpen(false); activity.openActivity(id); },
+    openActivity: openActivity && ((id: string) => { setOpen(false); openActivity(id); }),
   };
 }
 
