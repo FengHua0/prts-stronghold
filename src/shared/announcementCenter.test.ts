@@ -197,6 +197,8 @@ test('首次离线与首批发布前只保留对应正式升级提示，广场�
   }
   assert.deepEqual(urls, ['GET ?product=stronghold&platform=win', 'GET ?product=stronghold&platform=android',
     'GET ?product=all&platform=all']);
+  await feed('all').refresh();
+  assert.equal(urls.at(-1), 'GET ?product=all&platform=all&guest=1');
 });
 
 test('游客本机已读、删除、横幅收起互相独立；被删公告改为受保护后恢复，修订后再提示', async t => {

@@ -829,7 +829,8 @@ function announcementFixture(t) {
     const payload = await response.json();
     assert.ok([].concat(expected).includes(response.status), `${method} ${path}: ${response.status} ${payload.error || ''}`);
     assert.equal(response.headers.get('Vary'), 'Authorization');
-    assert.equal(response.headers.get('Cache-Control'), method === 'GET' && !bearer && response.status === 200
+    const explicitGuest = new URL(`https://example.invalid/v1/${path}`).searchParams.get('guest') === '1';
+    assert.equal(response.headers.get('Cache-Control'), method === 'GET' && !bearer && explicitGuest && response.status === 200
       ? 'public, max-age=120, s-maxage=300, stale-while-revalidate=600' : 'private, no-store');
     assert.equal(new Date(payload.serverTime).toISOString(), payload.serverTime);
     return payload;
@@ -848,16 +849,19 @@ test('announcements: guest list is one public query without user state; session 
   const id = await create({ kind: 'activity', actionUrl: 'https://example.org/draw' });
   await mark(player.token, `${id}/read`);
   const prepare = t.mock.method(env.DB, 'prepare');
-  const [guest] = await list();
+  const [guest] = await list('?guest=1');
   assert.equal(guest.readAt, null);
   assert.equal(prepare.mock.callCount(), 1);
   assert.doesNotMatch(prepare.mock.calls[0].arguments[0], /announcement_user_states|activities/i);
+  const [legacyGuest] = await list();
+  assert.deepEqual(legacyGuest, guest);
   const [personal] = await list('', player.token);
   assert.ok(personal.readAt);
   assert.deepEqual({ ...personal, readAt: null }, guest);
   for (const Authorization of ['', 'Bearer', 'Basic invalid']) {
-    const res = await send('/v1/announcements', { headers: { Authorization } });
+    const res = await send('/v1/announcements?guest=1', { headers: { Authorization } });
     assert.equal(res.status, 401);
+    assert.equal(res.headers.get('Cache-Control'), 'private, no-store');
     assert.equal(res.headers.get('Cache-Control'), 'private, no-store');
     assert.equal(res.headers.get('Vary'), 'Authorization');
   }

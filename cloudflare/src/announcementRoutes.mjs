@@ -30,7 +30,8 @@ async function list(db, params, user) {
   const announcements = results.map(row => ({
     ...row, pinned: Boolean(row.pinned), nonDismissible: Boolean(row.nonDismissible),
   }));
-  return reply({ announcements }, 200, !user);
+  // 仅显式 guest=1 的无身份请求可进 EdgeOne 边缘缓存，避免 EdgeOne 忽略 Vary: Authorization 导致登录态串命中游客缓存。
+  return reply({ announcements }, 200, !user && params.get('guest') === '1');
 }
 
 async function markOne(db, userId, id, remove) {

@@ -103,7 +103,7 @@ app.whenReady().then(async () => {
     assert.equal(await js(`performance.getEntriesByType('resource').some(r=>r.name.includes('AnnouncementCenterModal'))`), false);
     await click(entry);
     await until(`!!document.querySelector('${dialog} .ac-list button') && !!document.querySelector('[aria-label="刷新公告"]:enabled')`);
-    assert.deepEqual([...new Set(requests)], [`?product=${platform === 'all' ? 'all' : product}&platform=${platform}`]);
+    assert.deepEqual([...new Set(requests)], [`?product=${platform === 'all' ? 'all' : product}&platform=${platform}&guest=1`]);
     await js(`Promise.all(document.querySelector('${dialog}').getAnimations().map(a => a.finished)).then(() => true)`);
     const layout = await js(`(() => {
       const colors = new Set(), sizes = new Set(), issues = [];

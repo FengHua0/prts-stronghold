@@ -203,7 +203,7 @@ export class AnnouncementFeed {
     this.update({ loading: true, error: '' });
     try {
       const { announcements } = await requestJson<{ announcements: Announcement[] }>(
-        `${root}?product=${this.product}&platform=${this.platform}`, { token: this.token });
+        `${root}?product=${this.product}&platform=${this.platform}${this.token ? '' : '&guest=1'}`, { token: this.token });
       if (seq !== this.seq) return;
       validate(Array.isArray(announcements) && announcements.every(validRow));
       this.lastSync = Date.now();
