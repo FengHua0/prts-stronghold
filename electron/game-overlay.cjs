@@ -1484,7 +1484,24 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
     return strip >= 55 && text >= 5;
   }
 
-  // 结算横幅会淡出到灰白色。同一列必须同时有上、下两条暗边，排除雪地图块。
+  const int SettlementContrast = 35*3; // RGB 三通道亮度差之和
+
+  // 在原内外采样带之间寻找同一高度的横边。跨一行比较，容许缩略图边缘混色。
+  static bool SettlementEdge(byte[] thumb, int k, int start, int end, bool rising) {
+    int left=SceneRules[k], right=SceneRules[k+2];
+    for (int y=start; y+2<end; y++) {
+      int columns=0;
+      for (int x=left; x<right; x++) {
+        int a=(y*384+x)*4, b=a+2*384*4;
+        int delta=thumb[b]+thumb[b+1]+thumb[b+2]-thumb[a]-thumb[a+1]-thumb[a+2];
+        if ((rising ? delta : -delta)>SettlementContrast) columns++;
+      }
+      if (columns*100 >= (right-left)*SceneRules[k+5]) return true;
+    }
+    return false;
+  }
+
+  // 灰白底和同列上下暗边也可能来自错落的雪砖，横幅的两条边还须分别横向对齐。
   static bool SettlementBanner(byte[] thumb) {
     int k=19*6, top=SceneRules[k+1], bottom=SceneRules[k+3];
     if (top<12 || bottom>205 || bottom-top<10 || !Region(thumb,19)) return false;
@@ -1498,9 +1515,11 @@ ${fs.readFileSync(path.join(__dirname, 'window-frames.cs'), 'utf8')}
           below+=thumb[b+c]-thumb[b+c+11*384*4];
         }
       }
-      if (above>35*15 && below>35*15) columns++;
+      if (above>5*SettlementContrast && below>5*SettlementContrast) columns++;
     }
-    return columns*100 >= (SceneRules[k+2]-SceneRules[k])*SceneRules[k+5];
+    return columns*100 >= (SceneRules[k+2]-SceneRules[k])*SceneRules[k+5]
+      && SettlementEdge(thumb,k,top-12,top+5,true)
+      && SettlementEdge(thumb,k,bottom-5,bottom+11,false);
   }
 
   static bool CentralPopup(byte[] thumb) {

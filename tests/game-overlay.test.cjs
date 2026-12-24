@@ -4028,6 +4028,29 @@ public static class OverlayRegression {
       }
     }
   }
+  static void SnowBoard(byte[] scene) {
+    // Four tile strips pass the old column contrast check. Stagger either edge,
+    // then move a single grey pixel across the 55% paper coverage threshold.
+    foreach (bool staggerTop in new[]{true,false}) {
+      var gate=new PrtsGameViewportWatcher.SceneGate();
+      var rail=new PrtsGameViewportWatcher.CompanionGate();
+      byte[] tiles=(byte[])scene.Clone();
+      Fill(tiles,384,201,80,59,57,85,85,85);
+      for(int i=0;i<4;i++) {
+        int top=staggerTop?85+i*2:90, bottom=staggerTop?128:126+i*2;
+        Fill(tiles,384,201+i*10,top,10,bottom-top,170,170,170);
+      }
+      Fill(tiles,384,233,92,8,34,130,172,208);
+      foreach(int height in new[]{15,16,15,16,16,15}) {
+        byte[] frame=(byte[])tiles.Clone();
+        Fill(frame,384,233,95,1,height,170,170,170);
+        gate.Sample(frame,false,PrtsGameViewportWatcher.Cover.Clear);
+        Require(gate.Obstruction==PrtsGameViewportWatcher.Cover.Clear && gate.ProbeShop
+          && rail.CompanionVisible(true,true,true,false,gate.BlocksCompanion),
+          "staggered "+(staggerTop?"upper":"lower")+" tile edges must leave rail and shop active at "+height);
+      }
+    }
+  }
   static void Broadcasts(byte[] scene, byte[] detail) {
     var gate=new PrtsGameViewportWatcher.SceneGate();
     var rail=new PrtsGameViewportWatcher.CompanionGate();
@@ -4371,6 +4394,7 @@ public static class OverlayRegression {
     Require(PrtsGameViewportWatcher.SceneMask(scene,false)==2,"no player rail");
     for(int column=7;column<22;column+=2) Fill(scene,384,column,45,1,60,190,190,190);
     Require(PrtsGameViewportWatcher.SceneMask(scene,false)==3,"board and rail");
+    SnowBoard(scene);
     ExitRedWindow(scene);
     Require(PrtsGameViewportWatcher.SceneMask(scene,true)==0,"detail veto");
     Require(gate.Observe(3,false)==0 && gate.Observe(3,false)==3,"confirm both regions");
