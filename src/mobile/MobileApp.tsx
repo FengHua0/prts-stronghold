@@ -56,10 +56,12 @@ import {
 } from './androidHudPrefs';
 import { useAndroidHudPrefs } from './useAndroidHudPrefs';
 import { CollapsedFrameControls } from './CollapsedFrameControls';
+import { OverlayHelp } from '../shared/OverlayHelp';
 import { OcclusionSettings } from './OcclusionSettings';
 import { CalibrationMenuButton, OverlayCutoutControls } from './MobileCalibrationPanel';
 import {
   buildAndroidShopTargetsPayload,
+  MobileFrameControls,
   MobileShopControls,
   MobileShopTargetSheet,
   type AndroidShopTargetsPayload,
@@ -243,7 +245,6 @@ interface PrtsOverlayHudV2Bridge extends AndroidHudBridge {
   setFocusable?(focusable: boolean): void;
   stopScreenShare?(): void;
   setRibbonDock?(dock: HudDock): void;
-  setLeftCompanionMode?(mode: HudLeftMode): void;
   setLeftCompanionStyle?(style: HudLeftStyle): void;
   setHudTheme?(theme: DesktopThemeId): void;
   setHudFontScale?(scale: FontScaleId): void;
@@ -252,7 +253,6 @@ interface PrtsOverlayHudV2Bridge extends AndroidHudBridge {
   collapseDrawer?(): void;
   stopOverlay?(): void;
   setShopTargets?(json: string): void;
-  setShopHighlightEnabled?(enabled: boolean): void;
 }
 
 function getOverlayBridge(): PrtsOverlayHudV2Bridge | undefined {
@@ -416,7 +416,8 @@ export default function MobileApp(props: MobileAppProps) {
   const overlayBridge = getOverlayBridge();
   const hasNativeHudV2 = Boolean(overlay && overlayBridge?.getHudPrefsJson);
   const [shopTargetSheet, setShopTargetSheet] = useState<'targets' | 'calibration' | null>(null);
-  const { hudPrefs, setHudPrefs, calibrationProps, collapsedFrameProps } = useAndroidHudPrefs(overlayBridge, themeId, overlay, !!shopTargetSheet);
+  const { hudPrefs, setHudPrefs, calibrationProps, collapsedFrameProps, frameControls } =
+    useAndroidHudPrefs(overlayBridge, themeId, overlay, !!shopTargetSheet);
   const [ovTab, setOvTab] = useState<OverlayDrawerTab>(() => savedMobileUi?.ovTab ?? 'round');
   const [ovPickerOpen, setOvPickerOpen] = useState(() => Boolean(props?.initialOvPickerOpen));
   const [ovPickerPool, setOvPickerPool] = useState<PlanPoolTab>(() => props?.initialOvPickerPool ?? 's1');
@@ -1186,17 +1187,9 @@ export default function MobileApp(props: MobileAppProps) {
     bridge.setRibbonDock(next);
     setHudPrefs(prev => ({ ...prev, dock: next }));
   };
-  const handleSelectLeftMode = (mode: HudLeftMode) => {
-    getOverlayBridge()?.setLeftCompanionMode?.(mode);
-    setHudPrefs(prev => ({ ...prev, leftMode: mode }));
-  };
   const handleSelectLeftStyle = (style: HudLeftStyle) => {
     getOverlayBridge()?.setLeftCompanionStyle?.(style);
     setHudPrefs(prev => ({ ...prev, leftStyle: style }));
-  };
-  const handleSetShopHighlightEnabled = (enabled: boolean) => {
-    getOverlayBridge()?.setShopHighlightEnabled?.(enabled);
-    setHudPrefs(prev => ({ ...prev, shopHighlight: enabled }));
   };
   const handleCollapseDrawer = () => {
     setOvPickerOpen(false);
@@ -1248,19 +1241,19 @@ export default function MobileApp(props: MobileAppProps) {
         />
         {hasNativeHudV2 && (
           <div className="m-ov-companion-ctrl" aria-label="左侧 4 队友伴生条控制">
-            <div className="m-ov-comp-ctrl-group">
+            {frameControls.setLeftMode && <div className="m-ov-comp-ctrl-group">
               <span>左侧信息</span>
               {HUD_LEFT_MODE_OPTIONS.map(opt => (
                 <button
                   key={opt.id}
                   type="button"
                   aria-pressed={hudPrefs.leftMode === opt.id}
-                  onClick={() => handleSelectLeftMode(opt.id)}
+                  onClick={() => frameControls.setLeftMode!(opt.id)}
                 >
                   {opt.label}
                 </button>
               ))}
-            </div>
+            </div>}
             <div className="m-ov-comp-ctrl-group">
               <span>风格</span>
               <button
@@ -1281,20 +1274,6 @@ export default function MobileApp(props: MobileAppProps) {
             <div className="m-ov-hud-shop-row">
               <div className="m-ov-comp-ctrl-group">
                 <span>商店描框</span>
-                <button
-                  type="button"
-                  aria-pressed={hudPrefs.shopHighlight}
-                  onClick={() => handleSetShopHighlightEnabled(true)}
-                >
-                  开
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={!hudPrefs.shopHighlight}
-                  onClick={() => handleSetShopHighlightEnabled(false)}
-                >
-                  关
-                </button>
                 <button
                   type="button"
                   className="m-ov-shop-lib-btn"
@@ -1398,8 +1377,7 @@ export default function MobileApp(props: MobileAppProps) {
             onClick={() => handleReset(false)}
           >重置</button>
           <div className="m-ov-tools">
-            <MobileShopControls enabled={hudPrefs.shopHighlight} onToggle={handleSetShopHighlightEnabled}
-              onOpen={() => setShopTargetSheet('targets')} />
+            <MobileShopControls enabled={hudPrefs.shopHighlight} onOpen={() => setShopTargetSheet('targets')} />
             {hasNativeHudV2 && isLandscapeViewport && (
               <button
                 type="button"
@@ -1431,6 +1409,7 @@ export default function MobileApp(props: MobileAppProps) {
             )}
           </div>
         </header>
+        <MobileFrameControls {...frameControls} />
 
         {confirmReset && (
           <div className="m-modal-backdrop" onClick={() => setConfirmReset(null)}>
@@ -2353,6 +2332,7 @@ export default function MobileApp(props: MobileAppProps) {
             <button type="button" className="m-icon-button" aria-label="关闭菜单" onClick={() => setSysMenuOpen(false)}><X size={16} /></button>
           </div>
           <div className="m-sysmenu-scroll">
+            <MobileFrameControls {...frameControls} />
             <div className="m-sysmenu-theme-row">
               <span className="m-sysmenu-row-label"><Palette size={13} /><span>界面主题</span></span>
               <div className="m-sysmenu-theme-seg" role="radiogroup" aria-label="主题切换">
@@ -2440,6 +2420,7 @@ export default function MobileApp(props: MobileAppProps) {
               </div>
             )}
             <CollapsedFrameControls {...collapsedFrameProps} />
+            {(frameControls.setLeftMode || frameControls.setShopHighlight) && <OverlayHelp android settings />}
             <TelemetryPrivacyToggle variant="mobile" />
             <div className="m-sysmenu-list">
               <CalibrationMenuButton {...calibrationProps} overlay={overlay} onOpen={() => {
@@ -2575,7 +2556,7 @@ export default function MobileApp(props: MobileAppProps) {
       productMode="full"
       overlay={overlay}
       enabled={hudPrefs.shopHighlight}
-      onToggleEnabled={handleSetShopHighlightEnabled}
+      onToggleEnabled={frameControls.setShopHighlight}
       comp={comp}
       round={round}
       liveShopLevel={liveShopLevel}

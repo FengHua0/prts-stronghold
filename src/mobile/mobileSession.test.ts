@@ -849,18 +849,33 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
   assert.match(v2Html, /漏兜·DPS/);
   assert.match(v2Html, />宽窗</);
   assert.match(v2Html, /m-ov-reset" disabled="">重置/);
-  for (const shopHighlight of [true, false]) {
-    const bridge = { ...fullV2Bridge, getHudPrefsJson: () => JSON.stringify({ shopHighlight, alphaPct: 100 }) };
+  assert.match(v2Html, /aria-label="队友标记" aria-pressed="true"/);
+  assert.doesNotMatch(v2Html, /aria-label="商店描框" aria-pressed/);
+  for (const leftMode of ['dps', 'off']) for (const shopHighlight of [true, false]) {
+    const bridge = { ...fullV2Bridge, setShopHighlightEnabled() {},
+      getHudPrefsJson: () => JSON.stringify({ leftMode, shopHighlight, alphaPct: 100 }) };
     const session = JSON.stringify({ ...emptySession(), compId: META_COMPS[0].id });
     for (const app of [createElement(MobileApp), createElement(TelemetryMobileApp)]) {
       const html = withEnv('?mobile=1&overlay=1', bridge, session, () => renderToStaticMarkup(app));
       const header = html.match(/<header class="(?:m-ov-topbar|mlite-topbar)">(.*?)<\/header>/s)?.[1] ?? '';
-      assert.match(header, shopHighlight ? /aria-pressed="true">商店描框·开/ : /aria-pressed="false">商店描框·关/);
+      const row = html.match(/<\/header><div class="m-frame-controls"(.*?)<\/div>/s)?.[1] ?? '';
+      assert.ok(row.includes(`aria-label="队友标记" aria-pressed="${leftMode !== 'off'}"`));
+      assert.ok(row.includes(`aria-label="商店描框" aria-pressed="${shopHighlight}"`));
+      assert.match(row, /队友标记.*商店描框.*overlay-help-trigger.*画面开关与使用说明/);
       assert.match(header, /aria-label="打开商店描框目标库" title="打开商店描框目标库".*选牌/);
-      assert.doesNotMatch(header, /透明度|100%|86%|72%/);
+      assert.doesNotMatch(header, /透明度|100%|86%|72%|商店描框·/);
       if (app.type === MobileApp) assert.match(header, /⇄ 换阵.*m-ov-reset">重置.*商店描框/);
       else assert.doesNotMatch(header, /重置/);
     }
+  }
+  for (const bridge of [
+    { ...legacy301Bridge, getHudPrefsJson: () => '{"shopHighlight":true,"leftMode":"auto"}' },
+    { ...fullV2Bridge, setShopHighlightEnabled() {}, getHudPrefsJson: () => '{}' },
+    legacy301Bridge,
+  ]) for (const app of [createElement(MobileApp), createElement(TelemetryMobileApp)]) {
+    const html = withEnv('?mobile=1&overlay=1', bridge, null, () => renderToStaticMarkup(app));
+    assert.doesNotMatch(html, /class="m-frame-controls"/);
+    assert.match(html, /常见问题与使用手册/);
   }
   assert.match(v2Html, />收起</);
   assert.doesNotMatch(v2Html, /右缘6dp/);
@@ -939,10 +954,12 @@ test('Android 两版发送本局自选、单张排除与显式禁选，静态盟
     userState.covenants = ['精准', '炎'];
     userState.covenantExcludedIds = ['char_193_frostl'];
     userState.customEntries = [{ id: 'char_143_ghost', kind: 'operator', name: '幽灵鲨', tier: 3, mode: 'key' }];
-    const payload = buildAndroidShopTargetsPayload({
-      productMode, userState, round: 3, matchSerial: 8, enabled: true,
+    const input = {
+      productMode, userState, round: 3, matchSerial: 8,
       bannedCovenants: ['阿戈尔', '炎', '坚守', '不屈'], bannedOperators: ['卡达'],
-    });
+    };
+    const payload = buildAndroidShopTargetsPayload({ ...input, enabled: true });
+    assert.deepEqual(buildAndroidShopTargetsPayload({ ...input, enabled: false }), { ...payload, enabled: false });
     assert.deepEqual(payload.coreNames, ['幽灵鲨']);
     assert.deepEqual(payload.liveRules, {
       matchSerial: 8, selected: ['精准', '炎'], excluded: ['char_193_frostl'],
@@ -1199,13 +1216,16 @@ test('收球两个开关按原生回执各自保留，旧版没有接口就不�
     bridge: { getHudPrefsJson: bridge.getHudPrefsJson }, prefs: defaults, refresh,
   })), '');
   for (const left of [true, false]) for (const shop of [true, false]) {
-    const raw = JSON.stringify({ showLeftWhenCollapsed: left, showShopWhenCollapsed: shop, legacyBall: false });
+    const raw = JSON.stringify({ showLeftWhenCollapsed: left, showShopWhenCollapsed: shop, legacyBall: false,
+      leftMode: 'off', shopHighlight: false });
     const prefs = parseHudPrefsJson(raw);
-    const after = mergeHudReceipt(prefs, { showLeftWhenCollapsed: !left, legacyBall: true }, raw);
+    const after = mergeHudReceipt(prefs, { showLeftWhenCollapsed: !left, legacyBall: true, leftMode: 'auto', shopHighlight: true }, raw);
     assert.equal(after.legacyBall, false);
     assert.equal(after.showLeftWhenCollapsed, left);
     assert.equal(after.showShopWhenCollapsed, shop);
     const partial = mergeHudReceipt(after, { showShopWhenCollapsed: !shop }, undefined);
+    assert.equal(partial.leftMode, 'off');
+    assert.equal(partial.shopHighlight, false);
     assert.equal(partial.showLeftWhenCollapsed, left);
     assert.equal(partial.showShopWhenCollapsed, !shop);
     const html = renderToStaticMarkup(createElement(CollapsedFrameControls, { bridge, prefs, refresh }));

@@ -1946,6 +1946,52 @@ test('LiteCockpitView and BattleReportDeckPool expose pre-match & live shop over
   assert.doesNotMatch(deckNoTriggerHtml, /提前定好商店抓牌目标/);
 });
 
+test('悬浮顶栏与设置复用真实偏好，无目标、遮挡和暂不可见不改变两个开关', () => {
+  for (const leftMode of ['off', 'bonds'] as const) for (const enabled of [true, false]) {
+    const snapshot = { ...DEFAULT_SHOP_OVERLAY_PREFS, available: true, safeGpu: false, visible: false,
+      occluded: true, hasVisibleContent: false, dragging: false, prefs: { ...DEFAULT_SHOP_OVERLAY_PREFS, enabled },
+      enabled: !enabled };
+    withMockBrowser(() => {
+      (window as unknown as Record<string, unknown>).electronAPI = {
+        hud: { setCompanionPrefs() {} }, gameOverlay: { updatePrefs() {} },
+      };
+      const hud = renderToStaticMarkup(createElement(HudStripApp, {
+        previewState: { open: true, locked: false, leftMode, scale: 'md', shortcut: '', shortcutAvailable: false,
+          status: 'listening', report: null, guide: { round: 1, compTitle: '', paceTip: '', suggestedOperators: [] } },
+        initialGameOverlayState: snapshot, initialExpanded: true,
+      }));
+      assert.match(hud, /叠层曲线/);
+      const modal = renderToStaticMarkup(createElement(ShopTargetModal, {
+        open: true, leftMode, initialBridgeState: snapshot, onClose() {}, initialView: 'calibrate',
+      }));
+      for (const html of [hud, modal]) {
+        for (const [label, on] of [['队友标记', leftMode !== 'off'], ['商店描框', enabled]]) {
+          const buttons = html.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`, 'g')) ?? [];
+          assert.equal(buttons.length, 1);
+          assert.ok(buttons[0].includes(`aria-pressed="${on}"`));
+        }
+        assert.match(html, /aria-label="画面开关与使用说明"/);
+      }
+      assert.match(modal, /常见问题与使用手册/);
+    });
+  }
+});
+
+test('离线帮助复制的链接均落到手册现有章节，商店与整窗黄边对应各自的 FAQ', async () => {
+  const { OVERLAY_MANUAL } = await import('../shared/OverlayHelp');
+  const { bySlug, docPath } = await import('../plaza/docs/manual');
+  const paths = OVERLAY_MANUAL.map(([, path]) => path);
+  for (const path of paths) {
+    const [slug, id] = path.slice('/docs/'.length).split('#');
+    const article = bySlug.get(slug)!;
+    assert.ok(article.sections.some(section => section.id === id), path);
+    assert.equal(docPath(article, id), path);
+  }
+  const questions = bySlug.get('trouble')!.sections.find(section => section.id === 'display')!.questions!;
+  assert.deepEqual(paths, ['/docs/trouble#display', questions.find(q => q.id === 'shop')!.target,
+    '/docs/offset#windows', '/docs/offset#android', questions.find(q => q.id === 'border')!.target]);
+});
+
 test('HudStripApp shows compact shop overlay toggle pill when gameOverlay bridge is present and not safeGpu', () => {
   const previewState = {
     open: true,

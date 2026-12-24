@@ -29,7 +29,8 @@
   border-color: var(--shop-accent);
   color: var(--ov-accent-fg, var(--mtt-accent-fg, var(--accent-endfield-fg)));
 }
-.m-shop-split > button:last-child {
+.m-shop-split > button:only-child { border-radius: 2px; }
+.m-shop-split > button + button {
   border-radius: 0 2px 2px 0;
   border-left: 0;
 }

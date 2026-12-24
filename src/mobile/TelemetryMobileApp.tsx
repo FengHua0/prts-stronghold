@@ -75,10 +75,12 @@ import {
 import type { AndroidHudBridge } from './androidHudPrefs';
 import { useAndroidHudPrefs } from './useAndroidHudPrefs';
 import { CollapsedFrameControls } from './CollapsedFrameControls';
+import { OverlayHelp } from '../shared/OverlayHelp';
 import { OcclusionSettings } from './OcclusionSettings';
 import { CalibrationMenuButton, OverlayCutoutControls } from './MobileCalibrationPanel';
 import {
   buildAndroidShopTargetsPayload,
+  MobileFrameControls,
   MobileShopControls,
   MobileShopTargetSheet,
 } from './MobileShopTargetSheet';
@@ -179,7 +181,6 @@ export default function TelemetryMobileApp() {
     setRibbonDock?(dock: 'center' | 'right' | 'left'): void;
     setLeftCompanionStyle?(style: 'minimal' | 'frosted'): void;
     setShopTargets?(json: string): void;
-    setShopHighlightEnabled?(enabled: boolean): void;
     toggleLegacyBall?(): boolean;
   };
   const getLiteOverlayBridge = () =>
@@ -193,7 +194,7 @@ export default function TelemetryMobileApp() {
     getLiteOverlayBridge()?.setHudTheme?.(applied);
   };
   const [shopTargetSheet, setShopTargetSheet] = useState<'targets' | 'calibration' | null>(null);
-  const { hudPrefs: liteHudPrefs, setHudPrefs: setLiteHudPrefs, calibrationProps, collapsedFrameProps } =
+  const { hudPrefs: liteHudPrefs, setHudPrefs: setLiteHudPrefs, calibrationProps, collapsedFrameProps, frameControls } =
     useAndroidHudPrefs(getLiteOverlayBridge(), themeId, overlay, !!shopTargetSheet);
   const [shopTargetState, setShopTargetState] = useState(() => readShopTargetUserState());
   const [shopTargetPrefs, setShopTargetPrefs] = useState(() => readLocalShopOverlayPrefs());
@@ -201,10 +202,6 @@ export default function TelemetryMobileApp() {
     setShopTargetState(readShopTargetUserState());
     setShopTargetPrefs(readLocalShopOverlayPrefs());
   }), []);
-  const handleSetLiteShopHighlight = useCallback((next: boolean) => {
-    getLiteOverlayBridge()?.setShopHighlightEnabled?.(next);
-    setLiteHudPrefs(prev => ({ ...prev, shopHighlight: next }));
-  }, []);
   const lanHost = useMobileLanHost();
   const [fontScale, setFontScale] = useState<FontScaleId>(() => readFontScale());
   useEffect(() => subscribeFontScale(setFontScale), []);
@@ -406,7 +403,7 @@ export default function TelemetryMobileApp() {
           <span className="mlite-brand-name">{PRODUCT_BRAND.shortName}</span>
         </div>
         <div className="mlite-topbar-actions">
-          <MobileShopControls enabled={liteHudPrefs.shopHighlight} onToggle={handleSetLiteShopHighlight}
+          <MobileShopControls enabled={liteHudPrefs.shopHighlight} onToggle={overlay ? undefined : frameControls.setShopHighlight}
             onOpen={() => setShopTargetSheet('targets')} />
           {lanHost.supported && (
             <button
@@ -465,6 +462,7 @@ export default function TelemetryMobileApp() {
           </button>
         </div>
       </header>
+      {overlay && <MobileFrameControls {...frameControls} />}
       {/* Main Content Area (方案 1：精简三页签 实况 / 出怪 / 战报，Keep-Alive 切页保活与独立滚动) */}
       {(visitedTabs.has('live') || tab === 'live') && (
         <main
@@ -732,6 +730,7 @@ export default function TelemetryMobileApp() {
               <button type="button" className="mlite-top-btn" aria-label="关闭菜单" onClick={() => setSysMenuOpen(false)}><X size={14} /></button>
             </div>
             <div className="m-sysmenu-scroll">
+              <MobileFrameControls {...frameControls} />
               <div className="m-sysmenu-theme-row">
                 <span className="m-sysmenu-row-label"><Palette size={13} /><span>界面主题</span></span>
                 <div className="m-sysmenu-theme-seg" role="radiogroup" aria-label="主题切换">
@@ -849,12 +848,13 @@ export default function TelemetryMobileApp() {
                 </div>
               )}
               <CollapsedFrameControls {...collapsedFrameProps} />
+              {(frameControls.setLeftMode || frameControls.setShopHighlight) && <OverlayHelp android settings />}
               <TelemetryPrivacyToggle variant="mobile" />
               <div className="m-sysmenu-list">
                 <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setShopTargetSheet('targets'); }}>
                   <Crosshair size={14} />
                   <span className="m-sysmenu-item-text">商店描框目标库</span>
-                  <span className="m-sysmenu-badge">{liteHudPrefs.shopHighlight ? '已开' : '已关'}</span>
+                  {liteHudPrefs.hasShopHighlight && <span className="m-sysmenu-badge">{liteHudPrefs.shopHighlight ? '已开' : '已关'}</span>}
                 </button>
                 <CalibrationMenuButton {...calibrationProps} overlay={overlay} onOpen={() => {
                   setSysMenuOpen(false);
@@ -958,7 +958,7 @@ export default function TelemetryMobileApp() {
         productMode="telemetry"
         overlay={overlay}
         enabled={liteHudPrefs.shopHighlight}
-        onToggleEnabled={handleSetLiteShopHighlight}
+        onToggleEnabled={frameControls.setShopHighlight}
         round={curRound}
         liveShopLevel={liteSelfShopLevel}
         bannedCovenants={capture?.bannedCovenants}

@@ -1340,6 +1340,7 @@ export default function TelemetryApp({
       {hasShopOverlayUi && (
         <ShopTargetModal
           open={shopOverlay.modalOpen}
+          leftMode={hudState?.leftMode}
           onClose={shopOverlay.closeModal}
           report={liveReport}
           hasExplicitComp={false}

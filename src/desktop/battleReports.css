@@ -2431,7 +2431,7 @@ html.prts-hud-safe-gpu #root {
 /* Row 2: Unified Single-Row Sub-Navigation (Tabs Left + Terminal Controls Right) */
 .d-hud-v2-subbar {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
   padding: 0 6px 0 0;
@@ -2443,6 +2443,7 @@ html.prts-hud-safe-gpu #root {
 .d-hud-v2-tabs {
   display: inline-flex;
   align-items: stretch;
+  flex-wrap: wrap;
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -2453,7 +2454,7 @@ html.prts-hud-safe-gpu #root {
   cursor: pointer;
   border: none;
   border-bottom: 2px solid transparent;
-  padding: 6px 7.5px 5px;
+  padding: 6px 5px 5px;
   background: transparent;
   color: var(--hud2-muted);
   font-family: inherit;
@@ -2497,6 +2498,8 @@ html.prts-hud-safe-gpu #root {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  padding-block: 3px;
+  margin-left: auto;
 }
 
 .d-hud-v2-tool-btn {

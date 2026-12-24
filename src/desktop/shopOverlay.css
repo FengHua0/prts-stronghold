@@ -1643,6 +1643,7 @@ html:not(.prts-hud-transparent, .prts-hud-safe-gpu) .d-guide.has-shop-bar,
 .st-modal-head-left,
 .st-modal-head-right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   min-width: 0;

@@ -1,5 +1,8 @@
 // 青逝痕 Tenkinoko 制作
 import { OverlayDiagnosticButton } from '../shared/OverlayDiagnosticButton';
+import { OverlayHelp } from '../shared/OverlayHelp';
+import { toggledLeftMode, useRememberLeftMode } from '../shared/leftMarkerMode';
+import type { HudLeftCompanionMode } from './hudTelemetryViewModel';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -489,6 +492,7 @@ export interface ShopTargetModalProps {
   productMode?: 'full' | 'telemetry';
   initialView?: 'pick' | 'calibrate';
   initialBridgeState?: GameOverlayBridgeState | null;
+  leftMode?: HudLeftCompanionMode;
 }
 
 export const ShopTargetModal: React.FC<ShopTargetModalProps> = (props) => {
@@ -515,7 +519,10 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   productMode,
   initialView = 'pick',
   initialBridgeState = null,
+  leftMode,
 }) => {
+  useRememberLeftMode(leftMode);
+  const hud = typeof window !== 'undefined' ? window.electronAPI?.hud : undefined;
   const effectiveMode = productMode ?? PRODUCT_BRAND.mode;
   const isFullMode = effectiveMode === 'full';
   const matchKey = matchKeyProp ?? buildDeckMatchKey(report);
@@ -559,6 +566,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
     () => normalizeShopOverlayPrefs(liveBridgeState?.activeCalibration, prefsProp ?? localPrefs),
     [prefsProp, localPrefs, liveBridgeState?.activeCalibration],
   );
+  const shopEnabled = liveBridgeState?.prefs?.enabled ?? liveBridgeState?.enabled ?? effectivePrefs.enabled;
 
   // Reset subview cleanly when reopened
   useEffect(() => {
@@ -922,17 +930,25 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
             <button
               type="button"
               className="st-toggle-pill"
-              aria-pressed={effectivePrefs.enabled && !safeGpu}
+              aria-label="商店描框"
+              aria-pressed={shopEnabled && !safeGpu}
               disabled={safeGpu}
-              onClick={() => applyPrefPatch({ enabled: !effectivePrefs.enabled })}
+              onClick={() => applyPrefPatch({ enabled: !shopEnabled })}
               title={safeGpu ? '安全图形模式已停用透明覆层' : '点击开关游戏内商店描框'}
             >
               <i className="st-toggle-dot" aria-hidden="true" />
-              <span>{safeGpu ? '安全模式停用' : effectivePrefs.enabled ? '已开启' : '已关闭'}</span>
+              <span>{safeGpu ? '安全模式停用' : shopEnabled ? '已开启' : '已关闭'}</span>
             </button>
+            {leftMode && hud?.setCompanionPrefs && !safeGpu && (
+              <button type="button" className="st-toggle-pill" aria-label="队友标记" aria-pressed={leftMode !== 'off'}
+                onClick={() => void hud.setCompanionPrefs!({ leftMode: toggledLeftMode(leftMode) })}>
+                队友标记 · {leftMode === 'off' ? '关' : '开'}
+              </button>
+            )}
           </div>
 
           <div className="st-modal-head-right">
+            <OverlayHelp />
             {!safeGpu && !liveBridgeState?.safeGpu && (
               <FrameSessionControls state={liveBridgeState} onState={setLiveBridgeState} />
             )}
@@ -1468,6 +1484,7 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                 </div>
               );
             })()}
+            <OverlayHelp settings />
             <details className="st-cal-fold" data-testid="modal-cal-advanced-fold">
               <summary className="st-cal-fold-summary">
                 <span>高级微调参数（界面缩放 · 商店/左框 X/Y/缩放 · 预设与防闪）</span>

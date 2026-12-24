@@ -2,12 +2,14 @@
 import { usePanelVisible } from './usePanelVisible';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopThemeId } from '../desktop/desktopTheme';
+import { useRememberLeftMode } from '../shared/leftMarkerMode';
 import {
   mergeHudReceipt,
   parseHudPrefsJson,
   sendCalibrationPatch,
   type AndroidCalibrationPatch,
   type AndroidHudBridge,
+  type HudLeftMode,
 } from './androidHudPrefs';
 
 function snapshot(bridge?: AndroidHudBridge) {
@@ -48,6 +50,8 @@ export function useAndroidHudPrefs(
   bridge: AndroidHudBridge | undefined, theme: DesktopThemeId, overlay: boolean, sheetOpen: boolean,
 ) {
   const [hudPrefs, setHudPrefs] = useState(() => parseHudPrefsJson(snapshot(bridge), theme));
+  useRememberLeftMode(hudPrefs.hasLeftMode ? hudPrefs.leftMode : undefined);
+  const [switchError, setSwitchError] = useState('');
   const [calibrationError, setCalibrationError] = useState('');
   const lastSnapshot = useRef<string | undefined>(undefined);
   useEffect(() => overlay ? listenForDrawerWake() : undefined, [overlay]);
@@ -60,8 +64,15 @@ export function useAndroidHudPrefs(
 
   useEffect(() => {
     const onChanged = (event: Event) => refresh((event as CustomEvent).detail);
+    const reread = () => refresh();
     window.addEventListener('prts-hud-prefs-changed', onChanged);
-    return () => window.removeEventListener('prts-hud-prefs-changed', onChanged);
+    window.addEventListener('prts-overlay-expanded', reread);
+    window.addEventListener('focus', reread);
+    return () => {
+      window.removeEventListener('prts-hud-prefs-changed', onChanged);
+      window.removeEventListener('prts-overlay-expanded', reread);
+      window.removeEventListener('focus', reread);
+    };
   }, [refresh]);
 
   const visible = usePanelVisible();
@@ -75,6 +86,22 @@ export function useAndroidHudPrefs(
     const timer = window.setInterval(refresh, 1000);
     return () => window.clearInterval(timer);
   }, [sheetOpen, bridge, refresh, visible]);
+
+  const changeSwitch = (write: () => void) => {
+    try {
+      write();
+      setSwitchError('');
+    } catch {
+      setSwitchError('开关未保存，请重新打开悬浮窗。');
+    }
+    refresh();
+  };
+  const setLeftMode = bridge?.getHudPrefsJson && bridge.setLeftCompanionMode && hudPrefs.hasLeftMode
+    ? (mode: HudLeftMode) => changeSwitch(() => bridge.setLeftCompanionMode!(mode))
+    : undefined;
+  const setShopHighlight = bridge?.getHudPrefsJson && bridge.setShopHighlightEnabled && hudPrefs.hasShopHighlight
+    ? (enabled: boolean) => changeSwitch(() => bridge.setShopHighlightEnabled!(enabled))
+    : undefined;
 
   const submit = (send: () => boolean) => {
     let accepted = false;
@@ -102,6 +129,7 @@ export function useAndroidHudPrefs(
 
   return {
     hudPrefs, setHudPrefs,
+    frameControls: { prefs: hudPrefs, setLeftMode, setShopHighlight, switchError },
     collapsedFrameProps: { bridge, prefs: hudPrefs, refresh },
     calibrationProps: {
       cutoutMarginPct: hudPrefs.cutoutMarginPct,

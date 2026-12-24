@@ -1,5 +1,8 @@
 // 青逝痕 Tenkinoko 制作
 import { OverlayDiagnosticButton } from '../shared/OverlayDiagnosticButton';
+import { OverlayHelp } from '../shared/OverlayHelp';
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
+import { toggledLeftMode, useRememberLeftMode } from '../shared/leftMarkerMode';
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Filter, Lock, PanelRightOpen, RotateCcw, Settings2, Skull, Unlock, X, Zap } from 'lucide-react';
 import { flyingWaveAlert } from '../shared/flyingWaveAlert';
@@ -1856,7 +1859,6 @@ export default function HudStripApp({
     initialRibbonTab ?? (initialIsLiveBoss ? 'telem' : (savedHudV2?.ribbonTab ?? (isLiteBrand ? 'intel' : 'round'))),
   );
   const [localDock, setLocalDock] = useState<HudDockPosition>(() => state.dock ?? 'center');
-  const [localLeftMode, setLocalLeftMode] = useState<HudLeftCompanionMode>(() => state.leftMode ?? 'auto');
   const [globalPhaseOverride, setGlobalPhaseOverride] = useState<number | null>(() => savedHudV2?.globalPhaseOverride ?? null);
   const selectedCompId = state.guide.selectedCompId;
   const [seasonCatalog, setSeasonCatalog] = useState(() => getActiveSeasonCatalog());
@@ -1873,13 +1875,13 @@ export default function HudStripApp({
   const lastBossAutoKeyRef = useRef('');
 
   const dock: HudDockPosition = state.dock ?? localDock;
-  const leftMode: HudLeftCompanionMode = state.leftMode ?? localLeftMode;
+  const leftMode: HudLeftCompanionMode = state.leftMode ?? 'auto';
   const leftEnabled = leftMode !== 'off';
+  useRememberLeftMode(previewState ? undefined : state.leftMode);
 
   useEffect(() => {
     if (state.dock) setLocalDock(state.dock);
-    if (state.leftMode) setLocalLeftMode(state.leftMode);
-  }, [state.dock, state.leftMode]);
+  }, [state.dock]);
 
   useEffect(() => {
     setGlobalPhaseOverride(null);
@@ -2530,24 +2532,10 @@ export default function HudStripApp({
     }
   }, []);
 
-  // Esc collapses expanded card in HUD 2.0
-  useEffect(() => {
-    if (!isRibbonV2 || !ribbonExpanded) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        if (companionCalOpen) {
-          setCompanionCalOpen(false);
-          return;
-        }
-        setRibbonExpandedAnimated(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [companionCalOpen, isRibbonV2, ribbonExpanded]);
+  useEscapeLayer(isRibbonV2 && ribbonExpanded, ESCAPE_PRIORITY.GUIDE, () => {
+    if (companionCalOpen) setCompanionCalOpen(false);
+    else setRibbonExpandedAnimated(false);
+  });
 
   // Keep the same width when collapsed and expanded so buttons never shift.
   useLayoutEffect(() => {
@@ -2685,9 +2673,7 @@ export default function HudStripApp({
   };
 
   const handleToggleLeftMode = () => {
-    const nextMode: HudLeftCompanionMode = leftEnabled ? 'off' : 'auto';
-    setLocalLeftMode(nextMode);
-    void hudApi?.setCompanionPrefs?.({ leftMode: nextMode });
+    void hudApi?.setCompanionPrefs?.({ leftMode: toggledLeftMode(leftMode) });
   };
 
   if (isRibbonV2) {
@@ -4023,27 +4009,31 @@ export default function HudStripApp({
             )}
 
             {/* Simple Binary Toggle for Left 4-Teammate Companion Bars (ON / OFF Only) */}
-            <button
+            {(previewState || (hudApi?.setCompanionPrefs && state.leftMode)) && <button
               type="button"
               className={`d-hud-v2-btn${leftEnabled ? ' is-on' : ''}`}
               data-testid="hud-v2-left-mode-btn"
               aria-pressed={leftEnabled}
+              aria-label="队友标记"
               title={leftEnabled ? '左侧 4 队友伴生条已开启（点击关闭）' : '左侧 4 队友伴生条已关闭（点击开启）'}
               onClick={handleToggleLeftMode}
             >
               {leftEnabled ? '左标开' : '左标关'}
-            </button>
+            </button>}
 
-            {gameOverlayApi && !isOverlaySafeGpu && (
+            {gameOverlayApi && gameOverlayState && !isOverlaySafeGpu && (
               <button
                 type="button"
                 className={`d-hud-v2-btn${shopOverlayEnabled ? ' is-on' : ''}`}
+                aria-label="商店描框"
+                aria-pressed={shopOverlayEnabled}
                 title={shopOverlayEnabled ? '商店描框已开启（点击关闭）' : '商店描框已关闭（点击开启）'}
                 onClick={() => void gameOverlayApi.updatePrefs({ enabled: !shopOverlayEnabled })}
               >
                 {shopOverlayEnabled ? '⊕描框' : '描框关'}
               </button>
             )}
+            <OverlayHelp />
 
             {!ribbonExpanded && !previewState && hudApi?.expandDrawer && !hasPoolAlertConcurrency && (
               <button
@@ -4229,6 +4219,7 @@ export default function HudStripApp({
                       ))}
                     </div>
                     <FrameStatus state={gameOverlayState} target={calTarget} />
+                    <OverlayHelp settings />
                   </div>
                   {calActionFeedback && <div role="status">{calActionFeedback}</div>}
                   <details className="d-hud-v2-cal-adv" data-testid="hud-v2-cal-advanced">

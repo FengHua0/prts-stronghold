@@ -1,0 +1,106 @@
+/* 青逝痕 Tenkinoko 制作 */
+.overlay-help-trigger, .overlay-help, .m-frame-controls {
+  --oh-accent: var(--hud2-accent, var(--st-accent, var(--ov-accent, var(--mtt-accent, var(--accent-endfield)))));
+  --oh-line: var(--hud2-line, var(--st-line, var(--ov-line, var(--mtt-line, var(--border-hairline)))));
+  --oh-surface: var(--hud2-card-bg, var(--st-elevated, var(--ov-card, var(--mtt-elevated, var(--bg-elevated)))));
+  --oh-text: var(--hud2-text, var(--st-ink, var(--ov-text, var(--mtt-text, var(--text-primary)))));
+  --oh-size: 12px;
+}
+html[data-font-scale="lg"] :is(.overlay-help-trigger, .overlay-help, .m-frame-controls) { --oh-size: 13px; }
+html[data-font-scale="xl"] :is(.overlay-help-trigger, .overlay-help, .m-frame-controls) { --oh-size: 14px; }
+button.overlay-help-trigger, .overlay-help button, .m-frame-controls > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 7px;
+  min-height: 30px;
+  border: 1px solid var(--oh-line);
+  border-radius: 2px;
+  background: var(--oh-surface);
+  color: var(--oh-text);
+  font: 700 var(--oh-size)/1.3 var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+button.overlay-help-trigger, .overlay-help b { color: var(--oh-accent); }
+button.overlay-help-trigger:hover, .overlay-help button:hover { border-color: var(--oh-accent); }
+.d-hud-v2-ribbon .overlay-help-trigger {
+  flex: none;
+  width: 21px;
+  height: 21px;
+  min-height: 0;
+  padding: 0;
+}
+/* 顶栏收起时原生窗仅一行高。借现有 ResizeObserver 调整窗高，不切页或改变展开偏好。 */
+.d-hud-v2-shell:has(.overlay-help[open]) { min-height: 380px; }
+dialog.overlay-help {
+  position: fixed;
+  inset: 0;
+  width: min(490px, calc(100% - 12px));
+  max-width: none;
+  max-height: calc(100% - 12px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--oh-line);
+  border-left: 3px solid var(--oh-accent);
+  border-radius: 2px;
+  box-sizing: border-box;
+  background: var(--hud2-bg-solid, var(--st-canvas, var(--ov-bg, var(--mtt-canvas, var(--bg-canvas)))));
+  color: var(--oh-text);
+  font: 500 var(--hud2-guide-fs, var(--oh-size))/1.6 var(--font-sans);
+  white-space: normal;
+  text-align: left;
+  overflow: hidden;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+.overlay-help[open] { display: flex; flex-direction: column; }
+.overlay-help::backdrop { background: color-mix(in srgb, var(--bg-canvas) 70%, transparent); }
+.overlay-help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  padding: 5px 8px 5px 12px;
+  border-bottom: 1px solid var(--oh-line);
+  background: var(--oh-surface);
+}
+.overlay-help-head strong { font-size: 1.12em; }
+.overlay-help-body {
+  min-height: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.overlay-help .overlay-help-body p { margin: 0 0 8px; }
+.overlay-help-links { display: flex; flex-wrap: wrap; gap: 5px; }
+.overlay-help-body [role="status"] { user-select: text; overflow-wrap: anywhere; }
+.m-frame-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) 34px;
+  gap: 5px;
+  flex: none;
+  padding: 4px 6px;
+  border-left: 3px solid var(--oh-accent);
+  border-bottom: 1px solid var(--oh-line);
+  background: var(--oh-surface);
+}
+.m-frame-controls > button {
+  min-height: 34px;
+  padding: 0;
+  color: var(--oh-text);
+}
+.m-frame-controls > button:first-child:nth-last-of-type(2) { grid-column: span 2; }
+.m-frame-controls > button[aria-pressed=true] {
+  border-color: var(--oh-accent);
+  color: var(--oh-accent);
+  background: color-mix(in srgb, var(--oh-accent) 10%, var(--oh-surface));
+}
+.m-frame-controls > [role="alert"] { grid-column: 1 / -1; font-size: var(--oh-size); }
+@media (max-width: 320px) {
+  .m-frame-controls { padding-inline: 2px; gap: 3px; grid-template-columns: repeat(2, minmax(0, 1fr)) 30px; }
+  .m-frame-controls > button { font-size: min(var(--oh-size), 12px); gap: 2px; }
+}

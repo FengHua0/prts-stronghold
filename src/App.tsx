@@ -2055,6 +2055,7 @@ export default function App() {
       {hasShopOverlayUi && (
         <ShopTargetModal
           open={shopOverlay.modalOpen}
+          leftMode={hudState?.leftMode}
           onClose={shopOverlay.closeModal}
           report={liveReportWithNames}
           hasExplicitComp={guideStage === 'detail'}

@@ -20,6 +20,9 @@ import {
 } from '../data/pactEncyclopedia';
 import type { MetaCompGuide } from '../data/strongholdData';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
+import { OverlayHelp } from '../shared/OverlayHelp';
+import { toggledLeftMode } from '../shared/leftMarkerMode';
+import type { useAndroidHudPrefs } from './useAndroidHudPrefs';
 import { normalizeOperatorName } from '../desktop/covenantBonds';
 import { EquipIcon } from '../desktop/EquipIcon';
 import {
@@ -60,16 +63,34 @@ import './mobileShopTargetSheet.css';
 
 export { DEFAULT_ANDROID_OVERLAY_CALIBRATION, type AndroidOverlayCalibration, type AndroidOverlayDiagnostics };
 
+export function MobileFrameControls({ prefs, setLeftMode, setShopHighlight, switchError }:
+  ReturnType<typeof useAndroidHudPrefs>['frameControls']) {
+  if (!setLeftMode && !setShopHighlight) return <OverlayHelp android settings />;
+  const left = prefs.leftMode !== 'off';
+  return <div className="m-frame-controls" role="group" aria-label="画面开关">
+    {setLeftMode && <button type="button" aria-label="队友标记" aria-pressed={left}
+      onClick={() => setLeftMode(toggledLeftMode(prefs.leftMode))}>
+      队友标记<span>{left ? '开' : '关'}</span>
+    </button>}
+    {setShopHighlight && <button type="button" aria-label="商店描框" aria-pressed={prefs.shopHighlight}
+      onClick={() => setShopHighlight(!prefs.shopHighlight)}>
+      商店描框<span>{prefs.shopHighlight ? '开' : '关'}</span>
+    </button>}
+    <OverlayHelp android />
+    {switchError && <small role="alert">{switchError}</small>}
+  </div>;
+}
+
 export function MobileShopControls({ enabled, onToggle, onOpen }: {
   enabled: boolean;
-  onToggle(enabled: boolean): void;
+  onToggle?(enabled: boolean): void;
   onOpen(): void;
 }) {
   return (
     <div className="m-shop-split" role="group" aria-label="商店描框">
-      <button type="button" aria-pressed={enabled} onClick={() => onToggle(!enabled)}>
+      {onToggle && <button type="button" aria-pressed={enabled} onClick={() => onToggle(!enabled)}>
         {enabled ? '商店描框·开' : '商店描框·关'}
-      </button>
+      </button>}
       <button type="button" aria-label="打开商店描框目标库" title="打开商店描框目标库" onClick={onOpen}>
         <Crosshair size={12} aria-hidden="true" />选牌
       </button>
@@ -358,7 +379,7 @@ export interface MobileShopTargetSheetProps extends MobileCalibrationProps {
   productMode: 'full' | 'telemetry';
   overlay?: boolean;
   enabled: boolean;
-  onToggleEnabled: (next: boolean) => void;
+  onToggleEnabled?: (next: boolean) => void;
   comp?: MetaCompGuide | null;
   round?: number;
   liveShopLevel?: number | null;
@@ -621,7 +642,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
           <div className="m-shop-head-left">
             <Crosshair size={14} aria-hidden="true" />
             <strong>商店描框库</strong>
-            <button
+            {onToggleEnabled && <button
               type="button"
               className={`m-shop-switch${enabled ? ' is-on' : ''}`}
               aria-pressed={enabled}
@@ -629,7 +650,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
             >
               <i className="m-shop-switch-dot" aria-hidden="true" />
               <span>{enabled ? '已开' : '已关'}</span>
-            </button>
+            </button>}
           </div>
           <button
             type="button"

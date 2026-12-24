@@ -20,7 +20,8 @@
 .st-modal-head-right:has(.frame-session) { margin-left: auto; }
 .d-hud-v2-tools .frame-session { font-size: 10px; }
 .d-hud-v2-tools .frame-session[data-active=false] { flex-wrap: nowrap; white-space: nowrap; }
-.d-hud-v2-tools:has(.frame-session[data-active=true]) { max-width: 100%; flex-shrink: 1; }
+.d-hud-v2-tools:has(.frame-session[data-active=true]) { max-width: 100%; flex-wrap: wrap; }
+.d-hud-v2-subbar:has(.frame-session[data-active=true]) { flex-wrap: wrap; row-gap: 0; }
 .frame-session button:disabled { cursor: default; opacity: .55; }
 .d-hud-v2-tools .frame-entry {
   border-color: var(--hud2-sec);
@@ -144,11 +145,26 @@
   min-height: 0;
   overflow-y: auto;
 }
-.d-hud-v2-subbar .d-hud-v2-tabs { flex-wrap: wrap; }
+.d-hud-v2-cal-bar .overlay-help-trigger { min-height: 24px; font-size: 11px; margin-left: auto; }
+.d-hud-v2-ribbon .d-hud-v2-pool-alert-chip { min-width: 46px; }
 @media (max-width: 520px) {
+  .d-hud-v2-shell .d-hud-v2-ribbon { padding-inline: 3px; gap: 2px; }
+  .d-hud-v2-ribbon :is(.d-hud-v2-btn, .d-hud-v2-round-step, .d-hud-v2-prep-rem-btn, .d-hud-v2-prep-solo) { padding-inline: 3px; }
+  .d-hud-v2-ribbon .d-hud-v2-expand-btn { padding-inline: 3px; min-width: 0; }
+  .d-hud-v2-ribbon .d-hud-v2-comp-title { min-width: 0; padding-inline: 3px; }
+  .d-hud-v2-subbar .d-hud-v2-tool-btn { padding-inline: 4px; }
   .d-hud-v2-tools .frame-entry { padding-inline: 4px; font-size: 10px; }
   .d-hud-v2-card .d-hud-v2-cal-bar { padding-inline: 5px; }
   .d-hud-v2-cal-bar .d-hud-v2-cal-btn { padding-inline: 4px; }
   .d-hud-v2-cal-bar .d-hud-v2-cal-row { gap: 4px; }
   .d-hud-v2-cal-bar .d-hud-v2-cal-step-group { gap: 1px; }
+}
+@media (max-width: 440px) {
+  .d-hud-v2-ribbon .d-hud-v2-brand { display: none; }
+  .d-hud-v2-ribbon :is(.d-hud-v2-prep-rem-btn, .d-hud-v2-prep-solo, .d-hud-v2-combat-chip) {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }

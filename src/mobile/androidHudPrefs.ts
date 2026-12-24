@@ -66,6 +66,8 @@ export type HudLeftStyle = 'minimal' | 'frosted';
 export interface HudV2Prefs {
   dock: HudDock;
   leftMode: HudLeftMode;
+  hasLeftMode: boolean;
+  hasShopHighlight: boolean;
   leftStyle: HudLeftStyle;
   widePanel: boolean;
   alphaIndex: number;
@@ -91,6 +93,8 @@ export function parseHudPrefsJson(
   const defaults: HudV2Prefs = previous ?? {
     dock: 'center',
     leftMode: 'auto',
+    hasLeftMode: false,
+    hasShopHighlight: false,
     leftStyle: 'minimal',
     widePanel: false,
     alphaIndex: 0,
@@ -124,10 +128,10 @@ export function parseHudPrefsJson(
   }
   if (!obj) return defaults;
   const dock: HudDock = obj.dock === 'right' || obj.dock === 'left' || obj.dock === 'center' ? obj.dock : defaults.dock;
-  const leftMode: HudLeftMode =
+  const leftMode =
     obj.leftMode === 'auto' || obj.leftMode === 'bonds' || obj.leftMode === 'leak' || obj.leftMode === 'dps' || obj.leftMode === 'off'
       ? obj.leftMode
-      : defaults.leftMode;
+      : undefined;
   const leftStyle: HudLeftStyle = obj.leftStyle === 'frosted' || obj.leftStyle === 'minimal' ? obj.leftStyle : defaults.leftStyle;
   const alphaIndex = typeof obj.alphaIndex === 'number' && Number.isFinite(obj.alphaIndex)
     ? Math.max(0, Math.min(2, Math.trunc(obj.alphaIndex)))
@@ -188,7 +192,9 @@ export function parseHudPrefsJson(
   };
   return {
     dock,
-    leftMode,
+    leftMode: leftMode ?? defaults.leftMode,
+    hasLeftMode: defaults.hasLeftMode || leftMode !== undefined,
+    hasShopHighlight: defaults.hasShopHighlight || typeof obj.shopHighlight === 'boolean',
     leftStyle,
     widePanel: obj.widePanel === undefined ? defaults.widePanel : Boolean(obj.widePanel),
     alphaIndex,
@@ -245,6 +251,8 @@ export function calibrationFrame(state: CalibrationState, target: CalibrationTar
 
 export interface AndroidHudBridge {
   getHudPrefsJson?(): string;
+  setLeftCompanionMode?(mode: HudLeftMode): void;
+  setShopHighlightEnabled?(enabled: boolean): void;
   setShowLeftWhenCollapsed?(enabled: boolean): void;
   setShowShopWhenCollapsed?(enabled: boolean): void;
   setCutoutMarginPct?(pct: number): void;
