@@ -532,17 +532,46 @@ test('migration retry replaces an earlier R1 copy with R15 without changing the 
   await assertReopened(env, store, [1]);
 });
 
-test('switching back to a newer destination must not overwrite its R15 with the old R1', async t => {
+test('editing a teammate on the old R1 cannot overwrite the complete R15 on migration or restart', async t => {
   const env = seededHistory(t, 0);
   const store = createReportStore(env);
-  await store.saveRecord(sampleRecord(1, 1, 1));
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => ++now);
+  const { storageId } = await store.saveRecord(sampleRecord(1, 1, 1));
   await store.setCustomDirectoryAsync(env.customDir);
-  await store.saveRecord(sampleRecord(1, 1, 15));
-  assert.equal((await store.resetDirectoryAsync()).records[0].report.current, 1);
+  const final = sampleRecord(1, 1, 15);
+  await store.saveRecord(final);
+  const [old] = (await store.resetDirectoryAsync()).records;
+  assert.equal(old.report.current, 1);
+  assert.equal((await store.saveRecord({ ...old, manualNames: { 2: '改名' } })).ok, true);
   assert.equal((await store.setCustomDirectoryAsync(env.customDir)).records[0].report.current, 15);
+  const reopened = await createReportStore(env).loadRecordsAsync();
+  assert.equal(reopened.records[0].storageId, storageId);
+  assert.deepEqual(reopened.records[0].report, final.report);
   store.resetDirectory();
   assert.equal(store.setCustomDirectory(env.customDir).records[0].report.current, 15);
   await assertReopened(env, store, [1]);
+});
+
+test('migration replay keeps an ended match over a concurrent edit to the same round in progress', async t => {
+  const env = seededHistory(t, 0);
+  const store = createReportStore(env);
+  const live = sampleRecord(1, 1, 15);
+  await store.saveRecord(live);
+  await store.setCustomDirectoryAsync(env.customDir);
+  await store.saveRecord({ ...live, report: { ...live.report, livePhase: 'end' } });
+  const [old] = (await store.resetDirectoryAsync()).records;
+  await store.saveRecord(sampleRecord(2, 2));
+  const copy = fs.promises.copyFile;
+  t.mock.method(fs.promises, 'copyFile', async (src, dst) => {
+    await copy(src, dst);
+    if (src.endsWith('report-2-2.json')) {
+      assert.equal((await store.saveRecord({ ...old, manualNames: { 2: '改名' } })).ok, true);
+    }
+  });
+  const switched = await store.setCustomDirectoryAsync(env.customDir);
+  assert.equal(switched.records[1].report.livePhase, 'end');
+  await assertReopened(env, store, [2, 1]);
 });
 
 test('migration repairs an incomplete destination without overwriting a valid target with corrupt JSON', async t => {
@@ -701,9 +730,14 @@ test('a denied cancellation must keep R15 queued behind the outstanding R1 renam
 });
 
 for (const phase of ['cutover', 'cutover-denied']) {
-  test(`quit during ${phase} cannot strand the last round or let a stale delete remove it`, async t => {
+  test(`before-quit during ${phase} preserves the queued R15 without a second save`, async t => {
     const env = seededHistory(t, 0);
-    const store = createReportStore(env);
+    const app = new (require('node:events').EventEmitter)();
+    const quit = Promise.withResolvers();
+    app.quit = () => quit.resolve(createReportStore(env).loadRecords());
+    app.getPath = () => env.userDataDir;
+    const store = installReportStore({ app, ipcMain: { handle() {}, removeHandler() {} }, defaultDirOverride: env.defaultDir });
+    t.after(() => store.dispose());
     await store.saveRecord(sampleRecord(1, 1, 1));
     const started = Promise.withResolvers();
     const resume = Promise.withResolvers();
@@ -719,27 +753,23 @@ for (const phase of ['cutover', 'cutover-denied']) {
     await started.promise;
     const last = store.saveRecord(sampleRecord(1, 1, 15));
     if (phase === 'cutover-denied') {
-      const deny = t.mock.method(fs, 'renameSync', () => {
-        throw Object.assign(new Error('read only'), { code: 'EACCES' });
+      const rename = fs.renameSync;
+      t.mock.method(fs, 'renameSync', (src, dst) => {
+        if (dst.endsWith('report-storage.json')) throw Object.assign(new Error('read only'), { code: 'EACCES' });
+        return rename(src, dst);
       });
-      const failed = store.flushSync();
-      deny.mock.restore();
-      resume.resolve();
-      await earlier;
-      assert.deepEqual(failed, { ok: false, error: 'EACCES' });
-      assert.deepEqual(await last, failed);
-      assert.equal((await store.loadRecordsAsync()).records[0].report.current, 1);
-      assert.equal((await store.saveRecord(sampleRecord(1, 1, 15))).ok, true);
-      await assertReopened(env, store, [1]);
-      return;
     }
-    store.flushSync();
-    const onQuit = createReportStore(env).loadRecords();
+    let prevented = false;
+    app.emit('before-quit', { preventDefault() { prevented = true; } });
+    const onQuit = prevented ? quit.promise : createReportStore(env).loadRecords();
     resume.resolve();
-    await earlier;
-    assert.equal(onQuit.records[0].report.current, 15);
-    assert.equal((await last).ok, true);
-    assert.equal((await store.loadRecordsAsync()).records[0].report.current, 15);
+    const [switched, saved] = await Promise.all([earlier, last]);
+    assert.equal(prevented, phase === 'cutover-denied');
+    assert.equal(switched.config.dir, env.customDir);
+    assert.equal(saved.ok, true);
+    const reopened = await onQuit;
+    assert.equal(reopened.config.dir, env.customDir);
+    assert.equal(reopened.records[0].report.current, 15);
     await assertReopened(env, store, [1]);
   });
 }

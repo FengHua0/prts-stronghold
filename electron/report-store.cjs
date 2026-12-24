@@ -186,15 +186,32 @@ function parseStoredRecordPayload(file, rawText) {
   };
 }
 
-// 迁移副本的文件时间是复制时间，不能用 mtime 判断哪一份是更新的战报。
+function reportProgress(report) {
+  const rounds = Array.isArray(report.rounds) ? report.rounds : [];
+  const last = rounds.at(-1);
+  return {
+    round: Math.max(report.current ?? 0, last?.number ?? 0),
+    ended: report.livePhase === 'end' || last?.phase === 'end',
+    count: rounds.length,
+  };
+}
+
+// 复制会刷新 mtime，手工改名会刷新 savedAt；同局先保留更完整的战斗进度。
 function newerDestination(sourceText, destinationText) {
   const source = decodeStoredRecord(sourceText);
   const destination = decodeStoredRecord(destinationText);
   if (!source || !destination) return !source;
-  if (source.savedAt && destination.savedAt && source.savedAt !== destination.savedAt) {
-    return destination.savedAt > source.savedAt;
-  }
-  return destination.record.report.current > source.record.report.current;
+  const from = reportProgress(source.record.report);
+  const to = reportProgress(destination.record.report);
+  if (to.round !== from.round) return to.round > from.round;
+  if (to.ended !== from.ended) return to.ended;
+  if (to.count !== from.count) return to.count > from.count;
+  return (destination.savedAt ?? 0) > (source.savedAt ?? 0);
+}
+
+async function newerDestinationAsync(sourceText, dst) {
+  return (await fs.promises.stat(dst)).size <= MAX_RECORD_BYTES &&
+    newerDestination(sourceText, await fs.promises.readFile(dst, 'utf8'));
 }
 
 function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_REPORTS, asyncIo = false }) {
@@ -265,11 +282,8 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
       if (warmup?.wrote) ensureCacheSync(activeDir());
       return failures.values().next().value ?? { ok: true };
     } catch (err) {
-      const failed = ioFailure(err);
-      if (switchingTo) {
-        for (const op of pending) op.result = finish(op, failed);
-      }
-      return failed;
+      // 同步切库或撤销 rename 失败时，原队列仍能完成，不能提前结算尾帧。
+      return ioFailure(err);
     }
   }
 
@@ -794,9 +808,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
               const dst = path.join(resolvedNext, file);
               const st = await fs.promises.stat(src);
               if (!st.isFile() || st.size <= 0 || st.size > MAX_RECORD_BYTES) return null;
-              if (existing.has(file) && (await fs.promises.stat(dst)).size <= MAX_RECORD_BYTES && newerDestination(
-                await fs.promises.readFile(src, 'utf8'), await fs.promises.readFile(dst, 'utf8'),
-              )) return null;
+              if (existing.has(file) && await newerDestinationAsync(await fs.promises.readFile(src, 'utf8'), dst)) return null;
               await atomicReplaceAsync(dst, tmp => fs.promises.copyFile(src, tmp));
               return file;
             }));
@@ -817,12 +829,14 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
         // 复制可以并发，回放和切换必须独占提交队列。之后排队的写入直接使用新目录。
         await runReportTask(async () => {
           requireSaved();
-          if (prevDir.toLowerCase() !== resolvedNext.toLowerCase()) {
+          if (tracker.size && prevDir.toLowerCase() !== resolvedNext.toLowerCase()) {
+            const existing = new Set(await listReportFilesAsync(resolvedNext));
             for (const [file, serialized] of tracker) {
               const dst = path.join(resolvedNext, file);
               if (serialized === null) {
                 await fs.promises.rm(dst, { force: true });
               } else {
+                if (existing.has(file) && await newerDestinationAsync(serialized, dst)) continue;
                 await atomicWriteJsonAsync(dst, serialized);
                 if (!copiedFiles.has(file)) migratedCount += 1;
               }
@@ -896,7 +910,7 @@ function installReportStore({ app, ipcMain, dialog, shell, mainWindow, product, 
   const onBeforeQuit = event => {
     const result = store.flushSync();
     if (!result.ok && store.hasPendingWrites()) {
-      // OS 拒绝撤销在途 rename，等待原队列收敛后再让 Electron 退出。
+      // 无法同步接管切库或在途 rename，等原队列完成后再让 Electron 退出。
       event.preventDefault();
       void store.flush().then(() => app.quit());
     }
