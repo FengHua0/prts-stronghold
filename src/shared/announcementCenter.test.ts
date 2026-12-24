@@ -8,14 +8,23 @@ const time = '2026-12-24T00:00:00.000Z';
 const general: Announcement = {
   id: 'a1', kind: 'general', title: '广场公告', summary: '摘要', bodyMd: '正文', pinned: false,
   nonDismissible: false, publishedAt: time, expiresAt: null, updatedAt: time, targetProduct: 'all',
-  targetPlatform: 'all', activityId: null, actionUrl: null, actionLabel: null, readAt: null,
+  targetPlatform: 'all', actionUrl: null, actionLabel: null, readAt: null,
 };
 const important: Announcement = { ...general, id: 'safe', title: '安全提醒', kind: 'important', nonDismissible: true };
 const list = (...announcements: Announcement[]) => Response.json({ announcements, serverTime: time });
 const noop = () => {};
 
-test('广场公告真实 Hook：仅引导下载，跨标签切号、清空和当前会话过期均不请求活动', t => {
-  const probe = String.raw`
+function runProbe(t: TestContext, probe: string) {
+  const bundle = buildSync({
+    stdin: { contents: probe, loader: 'tsx', resolveDir: import.meta.dirname },
+    bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
+    define: { 'process.env.NODE_ENV': '"development"', 'import.meta.env': '{}' },
+  });
+  createRequire(import.meta.url)('../../tests/announcement-center-ui.test.cjs')(t, bundle.outputFiles[0].text);
+}
+
+test('广场公告真实 Hook：活动仅展示外链，更新可下载，跨标签切号、清空和会话过期只请求公告', t => {
+  runProbe(t, String.raw`
     import { act, useState } from 'react';
     import { createRoot } from 'react-dom/client';
     import { usePlazaAnnouncements } from './announcementApi';
@@ -34,7 +43,11 @@ test('广场公告真实 Hook：仅引导下载，跨标签切号、清空和当
         const auth = init.headers.Authorization;
         requests.push([new URL(url).pathname, auth]);
         if (auth === 'Bearer expired') return Response.json({error:'unauthorized'}, {status:401});
-        return Response.json({announcements:[{...${JSON.stringify(general)}, title:auth || '游客', kind:'activity', activityId:'second'}]});
+        const item = ${JSON.stringify(general)};
+        return Response.json({announcements:[
+          {...item, title:auth || '游客', kind:'activity', activityId:'legacy', actionUrl:'https://example.org/draw'},
+          {...item, id:'update', kind:'update'},
+        ]});
       };
       function Probe() {
         const [account, setAccount] = useState(loadStoredPlazaSession);
@@ -45,8 +58,9 @@ test('广场公告真实 Hook：仅引导下载，跨标签切号、清空和当
       await act(async () => root.render(<Probe/>));
       await settle();
       await act(async () => center.show('a1'));
-      check(!center.openActivity && document.body.textContent.includes('本活动仅限在 PRTS 客户端内参与') &&
-        !document.body.textContent.includes('查看活动'), 'no web signup');
+      check(document.querySelector('a.ann-link')?.href === 'https://example.org/draw' &&
+        !document.querySelector('button.ann-link') && !document.body.textContent.includes('客户端内参与'), 'link only');
+      await act(async () => document.querySelectorAll('.ac-list button')[1].click());
       await act(async () => document.querySelector('button.ann-link').click());
       check(!center.open && downloads === 1, 'download');
       for (const id of ['two', null, 'expired']) {
@@ -60,13 +74,86 @@ test('广场公告真实 Hook：仅引导下载，跨标签切号、清空和当
       check(requests.every(([path]) => path === '/v1/announcements'), 'announcements only');
       await act(async () => root.unmount());
     };
-  `;
-  const bundle = buildSync({
-    stdin: { contents: probe, loader: 'tsx', resolveDir: import.meta.dirname },
-    bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
-    define: { 'process.env.NODE_ENV': '"development"', 'import.meta.env': '{}' },
-  });
-  createRequire(import.meta.url)('../../tests/activity-center-ui.test.cjs')(t, bundle.outputFiles[0].text);
+  `);
+});
+
+test('客户端公告真实 Hook：切窗静默、前台 15 分钟、开窗成功后 5 分钟，手动刷新和恢复联网立即生效', t => {
+  runProbe(t, String.raw`
+    import { act, useState } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { useAnnouncementCenter } from './announcementApi';
+    import { loadStoredPlazaSession, saveStoredPlazaSession } from './plazaApi';
+    import AnnouncementCenterModal from '../components/AnnouncementCenterModal';
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    window.run = async () => {
+      const root = createRoot(document.getElementById('app'));
+      let center, toggle, now = Date.now(), hidden = false, fail = false;
+      Date.now = () => now;
+      Object.defineProperty(document, 'hidden', {get: () => hidden});
+      const requests = [];
+      window.fetch = async (url, init) => {
+        requests.push(init.headers.Authorization);
+        return fail ? Response.json({error:'internal_error'}, {status:500})
+          : Response.json({announcements:[${JSON.stringify(general)}]});
+      };
+      function Probe() {
+        const [account, setAccount] = useState(loadStoredPlazaSession);
+        const [enabled, setEnabled] = useState(true);
+        toggle = setEnabled;
+        center = useAnnouncementCenter('win', account, setAccount, enabled);
+        return center.open && <AnnouncementCenterModal center={center}/>;
+      }
+      const count = (n, name) => { if (requests.length !== n) throw Error(name + ': ' + JSON.stringify(requests)); };
+      const settle = () => act(async () => { await new Promise(r => setTimeout(r, 25)); });
+      const visibility = () => act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+      const open = () => act(async () => center.button.onClick());
+      const close = () => act(async () => center.close());
+      await act(async () => root.render(<Probe/>));
+      await settle();
+      count(1, 'initial');
+      now += 300000 - 1;
+      await open();
+      count(1, 'cached');
+      await close();
+      now++;
+      await open();
+      count(2, 'open at five minutes');
+      await act(async () => document.querySelector('[aria-label="刷新公告"]').click());
+      count(3, 'manual');
+      await close();
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+      count(4, 'online');
+      now += 900000 - 1;
+      await visibility();
+      count(4, 'before fifteen minutes');
+      now++;
+      await act(async () => { for (let i = 0; i < 5; i++) window.dispatchEvent(new Event('focus')); });
+      count(4, 'focus after cooldown');
+      hidden = true;
+      await visibility();
+      count(4, 'hidden');
+      hidden = false;
+      fail = true;
+      await visibility();
+      count(5, 'resume at fifteen minutes');
+      await visibility();
+      count(5, 'failed attempt still throttles automatic refresh');
+      fail = false;
+      await open();
+      count(6, 'failure does not renew open cooldown');
+      await close();
+      await open();
+      count(6, 'repeated open');
+      await act(async () => toggle(false));
+      if (center.open || center.state.items.length) throw Error('disabled view');
+      saveStoredPlazaSession({token:'new', user:{id:'new', nickname:'new'}, expiresAt:'2099-01-01T00:00:00Z'});
+      await act(async () => toggle(true));
+      await settle();
+      count(7, 'reenable');
+      if (requests[6] !== 'Bearer new') throw Error('stale session');
+      await act(async () => root.unmount());
+    };
+  `);
 });
 
 function storage(t: TestContext) {

@@ -1,3 +1,169 @@
+dialog.desktop-dialog.ac-dialog {
+  --ac-bg: var(--wp-surface, var(--bg-surface));
+  --ac-panel: var(--wp-surface-2, var(--bg-elevated));
+  --ac-line: var(--wp-border, var(--border-hairline));
+  --ac-text: var(--wpt-text, var(--text-primary));
+  --ac-muted: var(--wpt-text-sec, var(--text-secondary));
+  --ac-accent: var(--wp-cyan, var(--accent-prts));
+  --ac-highlight: var(--wp-yellow, var(--accent-endfield));
+  --ac-ink: var(--wp-yellow-ink, var(--accent-endfield-fg));
+  box-sizing: border-box;
+  margin: auto;
+  width: min(960px, 94vw);
+  height: min(660px, 86vh);
+  max-width: 100%;
+  max-height: calc(100% - var(--m-workbar-inset, env(safe-area-inset-top)) - env(safe-area-inset-bottom));
+  padding: 0;
+  overflow: hidden;
+  color: var(--ac-text);
+  background: var(--ac-bg) !important;
+  border: 1px solid var(--ac-line);
+  border-radius: 2px;
+  font-size: var(--prts-fs-body);
+  line-height: 1.55;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+dialog.desktop-dialog.ac-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.desktop-dialog.ac-dialog::backdrop {
+  background: color-mix(in srgb, var(--bg-canvas) 77%, transparent) !important;
+}
+
+dialog.desktop-dialog.ac-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  padding: 8px 14px;
+  border-left: 3px solid var(--ac-accent);
+  border-bottom: 1px solid var(--ac-line);
+  background: var(--ac-panel);
+}
+
+dialog.ac-dialog > header h2 { margin: 0; color: var(--ac-text); font-size: var(--prts-fs-h2); }
+dialog.ac-dialog .ac-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  padding: 0;
+  overflow: hidden;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.ac-dialog button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 5px 12px;
+  cursor: pointer;
+  background: var(--ac-panel);
+  border: 1px solid var(--ac-line);
+  border-radius: 2px;
+  color: var(--ac-text);
+  font: inherit;
+  font-weight: 650;
+  letter-spacing: 0;
+}
+
+.ac-dialog svg { flex: none; }
+.ac-dialog button[aria-label] { width: 34px; padding: 0; flex: none; }
+.ac-dialog button:hover:not(:disabled), .ac-dialog button:focus-visible { border-color: var(--ac-accent); }
+.ac-dialog button:disabled { opacity: .55; cursor: default; }
+.ac-dialog button.ac-primary { background: var(--ac-highlight); color: var(--ac-ink); border-color: var(--ac-highlight); }
+.ac-message, .ac-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--ac-line);
+  flex: none;
+}
+
+.ac-message { color: var(--ac-highlight); }
+.ac-empty { display: flex; flex: 1; flex-direction: column; justify-content: center; align-items: center; gap: 14px; color: var(--ac-muted); }
+.ac-empty svg { color: var(--ac-accent); }
+.ac-columns {
+  display: grid;
+  grid-template-columns: minmax(230px, 32%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  flex: 1;
+}
+.ac-list, .ac-body { overflow-y: auto; overscroll-behavior: contain; }
+.ac-list { border-right: 1px solid var(--ac-line); }
+.ac-list button {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  justify-items: start;
+  text-align: left;
+  padding: 14px;
+  border: none;
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid var(--ac-line);
+  background: transparent;
+}
+.ac-list button[aria-current="true"] { background: var(--ac-panel); border-left-color: var(--ac-accent); }
+.ac-list button svg { grid-area: 1 / 2 / 4; color: var(--ac-muted); }
+.ac-list small { font-size: var(--prts-fs-caption); color: var(--ac-muted); }
+.ac-status { color: var(--ac-accent); font-size: var(--prts-fs-caption); font-weight: 750; }
+.ac-detail { display: flex; flex-direction: column; min-height: 0; }
+.ac-detail .ac-back { display: none; }
+.ac-body { flex: 1; padding: 22px; user-select: text; }
+.ac-dialog .ac-body h3 { margin: 4px 0 12px; font-size: var(--prts-fs-h1); color: var(--ac-text); }
+.ac-body h4 { margin: 20px 0 8px; font-weight: 750; }
+.ac-dialog .ac-body p { margin: 8px 0; white-space: pre-line; }
+.ac-meta, .ac-code { display: flex; gap: 8px; align-items: center; }
+.ac-meta { margin-block: 6px; color: var(--ac-muted); }
+.ac-rules { white-space: pre-wrap; line-height: 1.8; }
+.ac-actions {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  background: var(--ac-panel);
+  border-top: 1px solid var(--ac-line);
+  border-bottom: none;
+}
+.ac-code input {
+  min-width: 0;
+  flex: 1;
+  padding: 8px;
+  border: 1px solid var(--ac-line);
+  border-radius: 2px;
+  background: var(--ac-panel);
+  color: var(--ac-text);
+  font: 650 1em var(--font-mono);
+  user-select: text;
+}
+dialog.desktop-dialog.ac-dialog.ac-confirm { width: min(440px, 94vw); height: fit-content; }
+.ac-confirm .ac-content, .ac-confirm .ac-body { flex: 0 1 auto; }
+.ac-confirm .ac-actions { justify-content: flex-end; }
+
+@media (max-width: 767.98px) {
+  dialog.desktop-dialog.ac-dialog:not(.ac-confirm) {
+    width: 100%;
+    height: 100%;
+    margin-block: var(--m-workbar-inset, env(safe-area-inset-top)) env(safe-area-inset-bottom);
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
+  .ac-columns { grid-template-columns: minmax(0, 1fr); }
+  .ac-columns[data-detail="true"] .ac-list, .ac-columns[data-detail="false"] .ac-detail { display: none; }
+  .ac-detail .ac-back { display: flex; justify-content: flex-start; flex: none; min-height: 40px; border-width: 0 0 1px; }
+  .ac-body { padding: 14px; }
+  .ac-actions { padding: 10px; }
+  .ac-dialog button.ac-primary, .ac-code button { min-height: 40px; }
+}
+
 .ann-tools {
   display: flex;
   align-items: center;
@@ -7,10 +173,10 @@
 }
 .ann-tools strong { flex: 1; color: var(--ac-muted); font-size: var(--prts-fs-caption); }
 .ann-dialog .ac-status { display: flex; align-items: center; gap: 6px; }
-.ann-dialog .ac-status[data-kind="important"] { color: var(--ac-reward); }
+.ann-dialog .ac-status[data-kind="important"] { color: var(--ac-highlight); }
 .ann-dialog .ac-status b {
   padding: 0 5px;
-  background: var(--ac-reward);
+  background: var(--ac-highlight);
   color: var(--ac-ink);
   border-radius: 2px;
 }

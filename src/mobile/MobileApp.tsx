@@ -13,7 +13,6 @@ import {
   CircleHelp,
   Crosshair,
   Download,
-  Gift,
   Import,
   Megaphone,
   MessageSquarePlus,
@@ -108,9 +107,7 @@ const MobileGuide = lazy(() =>
   import('./MobileGuide').then(m => ({ default: m.MobileGuide })),
 );
 const MatchReport = lazy(() => import('./MatchReport'));
-const ActivityCenterModal = lazy(() => import('../components/ActivityCenterModal'));
 const AnnouncementCenterModal = lazy(() => import('../components/AnnouncementCenterModal'));
-import { useActivityCenter } from '../shared/activityApi';
 import { useAnnouncementCenter } from '../shared/announcementApi';
 import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
 import { consumeHomeAction } from './homeAction';
@@ -552,8 +549,7 @@ export default function MobileApp(props: MobileAppProps) {
     setPlazaSession(next);
     void refreshPlaza(true, next?.token ?? null);
   }, [refreshPlaza]);
-  const activityCenter = useActivityCenter(plazaSession, handlePlazaSessionChange, !overlay);
-  const announcements = useAnnouncementCenter('android', activityCenter);
+  const announcements = useAnnouncementCenter('android', plazaSession, handlePlazaSessionChange, !overlay);
 
   useEffect(() => {
     let alive = true;
@@ -1673,9 +1669,6 @@ export default function MobileApp(props: MobileAppProps) {
       <button type="button" className="m-icon-button" {...announcements.button}>
         <Megaphone size={16} />{announcements.badge}
       </button>
-      <button type="button" className="m-icon-button" {...activityCenter.button}>
-        <Gift size={16} />{activityCenter.dots}
-      </button>
       <button
         type="button"
         className={`m-workbar-ticket-btn${adminOpenTickets > 0 ? ' has-alert' : ''}`}
@@ -2529,9 +2522,6 @@ export default function MobileApp(props: MobileAppProps) {
     {image && <section className="m-image-modal" role="dialog" aria-modal="true" aria-label={image.title}><header><button className="m-icon-button" aria-label="关闭原图" onClick={() => setImage(null)}><X /></button><strong>{image.title}</strong><button className="m-secondary" onClick={() => setZoom(zoom >= 250 ? 100 : zoom + 50)}>{zoom}%</button></header><div className="m-image-scroll"><img src={image.url} alt={image.title} style={{ width: `${zoom}%`, maxWidth: 'none' }} /></div><p>拖动查看长图 · 点击比例放大 · 支持双指缩放</p></section>}
     {announcements.open && <Suspense fallback={null}>
       <AnnouncementCenterModal center={announcements} />
-    </Suspense>}
-    {activityCenter.open && <Suspense fallback={null}>
-      <ActivityCenterModal center={activityCenter} onRequireAuth={handleRequireAuth} />
     </Suspense>}
     <PlazaAuthModal
       open={authModalState.open}

@@ -1,7 +1,6 @@
-import { createElement, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { createElement, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
-import { sessionRejected, useCenterSession } from './activityApi';
-import { PlazaApiError, requestJson, type PlazaSession } from './plazaApi';
+import { loadStoredPlazaSession, PlazaApiError, requestJson, saveStoredPlazaSession, type PlazaSession } from './plazaApi';
 
 export const announcementKinds = { general: '普通', update: '更新', activity: '活动', important: '重要' };
 type Platform = 'win' | 'android' | 'all';
@@ -18,7 +17,6 @@ export interface Announcement {
   updatedAt: string;
   targetProduct: 'all' | 'stronghold' | 'telemetry' | 'plaza';
   targetPlatform: Platform | 'web';
-  activityId: string | null;
   actionUrl: string | null;
   actionLabel: string | null;
   readAt: string | null;
@@ -36,11 +34,13 @@ function releaseNotice(platform: Platform): Announcement {
       win && 'Windows 完整版和 Lite 已修复 Mirror酱下载跳转异常。退出程序后，在原目录替换旧 EXE，保留 PRTS-Data 文件夹即可沿用战报与收藏。',
     ].filter(Boolean).join('\n\n'),
     pinned: false, nonDismissible: android, publishedAt: null, expiresAt: null, updatedAt: '',
-    targetProduct: 'all', targetPlatform: platform, activityId: null, actionUrl: null, actionLabel: null, readAt: null,
+    targetProduct: 'all', targetPlatform: platform, actionUrl: null, actionLabel: null, readAt: null,
   };
 }
 
 const root = '/v1/announcements';
+const RESUME_COOLDOWN_MS = 15 * 60_000;
+const OPEN_COOLDOWN_MS = 5 * 60_000;
 const validId = (id: string) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(id);
 const validTime = (value: string) => typeof value === 'string' && Number.isFinite(Date.parse(value));
 function validRow(a: Announcement) {
@@ -51,7 +51,7 @@ function validRow(a: Announcement) {
     && ['all', 'win', 'android', 'web'].includes(a.targetPlatform)
     && validTime(a.updatedAt) && (a.publishedAt === null || validTime(a.publishedAt))
     && (a.readAt === null || validTime(a.readAt)) && (a.expiresAt === null || validTime(a.expiresAt))
-    && (a.activityId === null || validId(a.activityId)) && (a.actionLabel === null || typeof a.actionLabel === 'string')
+    && (a.actionLabel === null || typeof a.actionLabel === 'string')
     && (a.actionUrl === null || (typeof a.actionUrl === 'string' && /^https:\/\/[^/\\\s]/.test(a.actionUrl)));
 }
 
@@ -81,6 +81,11 @@ function validate(ok: boolean): asserts ok {
   if (!ok) throw new PlazaApiError('公告数据异常', 502, 'invalid_announcement');
 }
 
+function sessionRejected(error: unknown): error is PlazaApiError {
+  return error instanceof PlazaApiError && (error.status === 401 ||
+    (error.status === 403 && (error.code === 'user_banned' || error.code === 'email_required')));
+}
+
 type State = {
   items: Announcement[];
   banner?: Announcement;
@@ -98,7 +103,8 @@ export class AnnouncementFeed {
   private cache: Cache;
   private state: State;
   private seq = 0;
-  private lastSync = 0;
+  private lastAttempt = -Infinity;
+  private lastSync = -Infinity;
   private notify!: () => void;
 
   constructor(private platform: Platform, userId: string | undefined, private token: string | undefined,
@@ -181,19 +187,26 @@ export class AnnouncementFeed {
   }
 
   resume = () => {
-    if (!document.hidden && Date.now() - this.lastSync >= 30_000) void this.refresh();
+    if (!document.hidden && Date.now() - this.lastAttempt >= RESUME_COOLDOWN_MS) void this.refresh();
   };
+
+  refreshOnOpen() {
+    if (this.state.loading) return;
+    if (Date.now() - this.lastSync >= OPEN_COOLDOWN_MS) void this.refresh();
+    else this.update(this.visible());
+  }
 
   refresh = async () => {
     if (!this.enabled || this.state.busy) return;
     const seq = ++this.seq;
-    this.lastSync = Date.now();
+    this.lastAttempt = Date.now();
     this.update({ loading: true, error: '' });
     try {
       const { announcements } = await requestJson<{ announcements: Announcement[] }>(
         `${root}?product=${this.product}&platform=${this.platform}`, { token: this.token });
       if (seq !== this.seq) return;
       validate(Array.isArray(announcements) && announcements.every(validRow));
+      this.lastSync = Date.now();
       // 已发布过的列表即使因删除、下架而变空，也不能复活内置公告。
       if (announcements.length || this.cache.rows !== null) this.save({ rows: announcements });
       this.update({ loading: false });
@@ -236,14 +249,38 @@ export class AnnouncementFeed {
   }
 }
 
-export function usePlazaAnnouncements(session: PlazaSession | null, onSessionChange: (value: PlazaSession | null) => void) {
-  const account = useCenterSession(session, onSessionChange);
-  return useAnnouncementCenter('all', account);
+type SessionChange = (value: PlazaSession | null) => void;
+
+function useCenterSession(session: PlazaSession | null, onSessionChange: SessionChange, enabled: boolean) {
+  const token = session?.token;
+  const wasEnabled = useRef(enabled);
+  useEffect(() => {
+    const reenabled = enabled && !wasEnabled.current;
+    wasEnabled.current = enabled;
+    if (!enabled) return;
+    if (reenabled) {
+      const stored = loadStoredPlazaSession();
+      if (stored?.token !== token) onSessionChange(stored);
+    }
+    const syncSession = (event: StorageEvent) => {
+      if (event.key === 'stronghold.plaza.auth.v1' || event.key === null) onSessionChange(loadStoredPlazaSession());
+    };
+    window.addEventListener('storage', syncSession);
+    return () => window.removeEventListener('storage', syncSession);
+  }, [enabled, token, onSessionChange]);
+  return useCallback(() => {
+    const stored = loadStoredPlazaSession();
+    if (stored?.token === token) saveStoredPlazaSession(null);
+    onSessionChange(stored?.token === token ? null : stored);
+  }, [token, onSessionChange]);
 }
 
-type AnnouncementHost = ReturnType<typeof useCenterSession> & { openActivity?(id: string): void };
+export function usePlazaAnnouncements(session: PlazaSession | null, onSessionChange: SessionChange) {
+  return useAnnouncementCenter('all', session, onSessionChange);
+}
 
-export function useAnnouncementCenter(platform: Platform, { enabled, session, expireSession, openActivity }: AnnouncementHost) {
+export function useAnnouncementCenter(platform: Platform, session: PlazaSession | null, onSessionChange: SessionChange, enabled = true) {
+  const expireSession = useCenterSession(session, onSessionChange, enabled);
   const [open, setOpen] = useState(false);
   const [initialId, setInitialId] = useState<string>();
   const feed = useMemo(() => new AnnouncementFeed(platform, session?.user.id, session?.token, expireSession, enabled),
@@ -253,13 +290,11 @@ export function useAnnouncementCenter(platform: Platform, { enabled, session, ex
     if (!enabled) return;
     const timer = window.setTimeout(feed.resume, 0);
     document.addEventListener('visibilitychange', feed.resume);
-    window.addEventListener('focus', feed.resume);
     window.addEventListener('online', feed.refresh);
     window.addEventListener('storage', feed.syncGuest);
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', feed.resume);
-      window.removeEventListener('focus', feed.resume);
       window.removeEventListener('online', feed.refresh);
       window.removeEventListener('storage', feed.syncGuest);
     };
@@ -268,7 +303,7 @@ export function useAnnouncementCenter(platform: Platform, { enabled, session, ex
   const show = (id?: string) => {
     setInitialId(id);
     setOpen(true);
-    if (!state.loading) void feed.refresh();
+    feed.refreshOnOpen();
   };
   const unread = state.items.filter(a => !a.readAt).length;
   const label = `公告中心${unread ? `，${unread} 条未读` : ''}`;
@@ -278,7 +313,6 @@ export function useAnnouncementCenter(platform: Platform, { enabled, session, ex
       style: { position: 'absolute', right: 2, top: 2, width: 7, height: 7, borderRadius: '50%',
         background: 'var(--wp-yellow, var(--accent-endfield))' } }),
     open: enabled && open, initialId, show, close: () => setOpen(false), state, feed, isPlaza: platform === 'all',
-    openActivity: openActivity && ((id: string) => { setOpen(false); openActivity(id); }),
   };
 }
 

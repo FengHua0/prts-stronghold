@@ -6,9 +6,10 @@ const { pathToFileURL } = require('node:url');
 const { setTimeout: wait } = require('node:timers/promises');
 
 if (!process.versions.electron) {
-  require('node:test').test('公告中心：构建产物离屏验证，禁用外网', { timeout: 150000 }, t => {
+  function runElectron(t, probe) {
     const work = path.resolve(__dirname, '../work');
     const dir = fs.mkdtempSync(path.join(work, 'ann-'));
+    if (probe) fs.writeFileSync(path.join(dir, 'probe.js'), probe);
     t.after(() => {
       if (path.dirname(fs.realpathSync(dir)) === fs.realpathSync(work)) {
         fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
@@ -26,19 +27,26 @@ if (!process.versions.electron) {
     assert.equal(result.status, 0, report);
     assert.match(report, /passed/);
     t.diagnostic(report);
-  });
+  }
+  module.exports = runElectron;
+  if (require.main === module) {
+    require('node:test').test('公告中心：构建产物离屏验证，禁用外网', { timeout: 150000 }, t => runElectron(t));
+  }
   return;
 }
 
 const { app, BrowserWindow, net, protocol, session } = require('electron');
 const dir = process.env.ANN_DIR;
-const product = require('../dist/product.json').id;
+const probe = path.join(dir, 'probe.js');
+const probeOnly = fs.existsSync(probe);
+const product = probeOnly ? null : require('../dist/product.json').id;
 app.setPath('userData', dir);
 app.setPath('sessionData', dir);
 protocol.registerSchemesAsPrivileged([{ scheme: 'prts', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 const requests = [];
 function finish(error) {
-  const text = error ? String(error.stack) : `${product} + plaza: 48 layouts, targeting, lazy load, offline, overlay exclusion; links, storage, activity and session fixtures passed`;
+  const text = error ? String(error.stack) : probeOnly ? 'Announcement hook probe passed'
+    : `${product} + plaza: 48 layouts, targeting, lazy load, offline, overlay exclusion; links, delete confirmation, session and stale vote fixtures passed`;
   fs.writeFileSync(path.join(dir, 'result.txt'), text);
   app.exit(error ? 1 : 0);
 }
@@ -47,6 +55,7 @@ process.on('unhandledRejection', finish);
 setTimeout(() => finish(new Error('Electron timeout')), 115000);
 app.whenReady().then(async () => {
   protocol.handle('prts', request => {
+    if (probeOnly) return new Response('<div id="app"></div>', { headers: { 'Content-Type': 'text/html' } });
     const url = new URL(request.url);
     const root = path.resolve(__dirname, url.host === 'plaza' ? '../dist-plaza' : '../dist');
     const file = path.resolve(root, '.' + (url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname)));
@@ -60,6 +69,12 @@ app.whenReady().then(async () => {
   const win = new BrowserWindow({ width: 1280, height: 800, show: false, frame: false,
     webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, backgroundThrottling: false } });
   const js = code => win.webContents.executeJavaScript(code);
+  if (probeOnly) {
+    await win.loadURL('prts://app/');
+    await js(fs.readFileSync(probe, 'utf8'));
+    await js('window.run()');
+    return finish();
+  }
   const click = selector => js(`document.querySelector('${selector}').click()`);
   const escape = () => js(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',cancelable:true}))`);
   async function until(code) {
@@ -77,17 +92,14 @@ app.whenReady().then(async () => {
   const serverTime = '2026-12-24T00:00:00Z';
   const notice = { id: 'linked', kind: 'activity', title: '活动通知', summary: '', bodyMd: '<img src=x>', pinned: true,
     nonDismissible: false, updatedAt: serverTime, publishedAt: serverTime, expiresAt: null, targetProduct: 'all',
-    targetPlatform: 'all', activityId: 'second', actionUrl: link, actionLabel: '活动说明', readAt: null };
-  const activity = {id:'first',title:'第一期',summary:'',rulesMd:'',prizeName:'奖品',prizeCount:2,entryCount:0,
-    startsAt:'2026-12-21T00:00:00Z',endsAt:'2026-12-31T00:00:00Z',createdAt:serverTime,status:'published',
-    stockSufficient:true,registerBefore:null,drawnAt:null};
+    targetPlatform: 'all', activityId: null, actionUrl: link, actionLabel: '活动说明', readAt: null };
   for (const [target, width, height, platform] of [['app/',1280,800,'win'], ['app/?mobile=1',360,640,'android'],
     ['plaza/',1280,800,'all'], ['plaza/',360,640,'all']]) {
     requests.length = 0;
     win.setContentSize(width, height);
     await win.loadURL(`prts://${target}`);
     await until(`!!document.querySelector('${entry}')`);
-    if (platform === 'all') assert.equal(await js(`!!document.querySelector('button[aria-label^="活动中心"]')`), false);
+    assert.equal(await js(`!!document.querySelector('button[aria-label^="活动中心"], [data-unread="activity"]')`), false);
     assert.equal(await js(`performance.getEntriesByType('resource').some(r=>r.name.includes('AnnouncementCenterModal'))`), false);
     await click(entry);
     await until(`!!document.querySelector('${dialog} .ac-list button') && !!document.querySelector('[aria-label="刷新公告"]:enabled')`);
@@ -120,6 +132,13 @@ app.whenReady().then(async () => {
     assert.equal(await js(`document.querySelector('.ann-dialog .ac-body').textContent.includes('先导出重要战报')`), platform !== 'win');
     await click('.ann-dialog .ac-actions .ac-primary');
     await until(`!document.querySelector('[data-unread="announcement"]')`);
+    if (platform === 'all' && width >= 768) {
+      await click('.ann-dialog button.ann-link');
+      await until(`!!document.querySelector('.wp-dl-dialog-shell[open]') && !document.querySelector('.ac-dialog')`);
+      await escape();
+      await until(`!document.querySelector('.wp-dl-dialog-shell')`);
+      continue;
+    }
     if (width < 768) {
       await escape();
       await until(`!!document.querySelector('${dialog}') && !document.querySelector('.ann-dialog .ac-detail')`);
@@ -161,28 +180,8 @@ app.whenReady().then(async () => {
         const input = document.querySelector('.ann-dialog input[aria-label="链接地址"]');
         return [window.legacy,input.readOnly,input.value.slice(input.selectionStart,input.selectionEnd)];
       })()`), ['copy', true, link]);
-      await js(`(() => {
-        const activity = ${JSON.stringify(activity)};
-        window.fetch = async url => new URL(url,location.href).pathname === '/v1/activities'
-          ? Response.json({serverTime:'${serverTime}',activities:window.available
-            ? [activity,{...activity,id:'second',title:'第二期'}] : [activity]})
-          : Response.json({announcements:[${JSON.stringify(notice)}]});
-      })()`);
-      if (platform === 'win') {
-        await click('.ann-dialog button.ann-link');
-        await until(`document.querySelector('.ac-empty')?.textContent.includes('该活动已下架') && !!document.querySelector('[data-unread="activity"]')`);
-        assert.equal(await js(`localStorage.getItem('prts.activity.seen')`), null);
-        await click('.ac-empty button');
-        await until(`!!document.querySelector('.ac-list button') && !document.querySelector('[data-unread="activity"]')`);
-        assert.deepEqual(await js(`JSON.parse(localStorage.getItem('prts.activity.seen'))`), ['first']);
-        await escape();
-        await until(`!document.querySelector('.ac-dialog')`);
-        await click(entry);
-        await until(`!!document.querySelector('.ann-dialog button.ann-link')`);
-      }
-      await js('window.available = true');
-      await click('.ann-dialog button.ann-link');
-      await until(`document.querySelector('.ac-detail h3')?.textContent === '第二期' && !document.querySelector('.ann-dialog')`);
+      assert.equal(await js(`!!document.querySelector('.ann-dialog button.ann-link')`), false);
+      assert.equal(await js(`document.querySelector('.ac-detail [data-kind="activity"]').textContent.includes('活动')`), true);
     }
   }
   const excluded = [['?mobile=1&overlay=1','.mlite-root[data-overlay="1"], .mobile-app.is-overlay']];
@@ -195,13 +194,13 @@ app.whenReady().then(async () => {
     assert.deepEqual(requests, []);
   }
 
-  // 独立的关联活动、删除确认和跨标签会话模拟。不向线上发送请求。
+  // 活动类公告只展示外链，删除确认和跨标签会话在同一套产物上验证。
+  win.setContentSize(360, 640);
   await win.loadURL('prts://plaza/');
   await until(`!!document.querySelector('${entry}')`);
   await js(`(() => {
     const serverTime = '${serverTime}';
     const row = ${JSON.stringify(notice)};
-    window.activityRequests = 0;
     window.switchUser = token => {
       const key = 'stronghold.plaza.auth.v1';
       localStorage.setItem(key, JSON.stringify({token, expiresAt:'2099-01-01T00:00:00Z',
@@ -216,7 +215,6 @@ app.whenReady().then(async () => {
         if (auth === 'Bearer banned') return Response.json({error:'user_banned'},{status:403});
         return Response.json({serverTime,announcements:[{...row,readAt:auth ? serverTime : null}]});
       }
-      if (path.startsWith('/v1/activities')) window.activityRequests++;
       return Response.json({}, {status:404});
     };
     window.dispatchEvent(new Event('online'));
@@ -240,13 +238,11 @@ app.whenReady().then(async () => {
   assert.equal(confirmFit.ok, true, `announcement delete confirm fit: ${JSON.stringify(confirmFit)}`);
   await escape();
   await until(`!document.querySelector('.ac-confirm') && !!document.querySelector('.ann-dialog .ac-detail')`);
-  assert.equal(await js(`document.querySelector('.ann-dialog .ac-body').textContent.includes('本活动仅限在 PRTS 客户端内参与')`), true);
-  assert.equal(await js(`document.querySelector('.ann-dialog button.ann-link').textContent`), '下载客户端');
-  await click('.ann-dialog button.ann-link');
-  await until(`!!document.querySelector('.wp-dl-dialog-shell[open]') && !document.querySelector('.ac-dialog')`);
-  assert.equal(await js(`localStorage.getItem('prts.activity.seen')`), null);
+  assert.equal(await js(`!!document.querySelector('.ann-dialog button.ann-link')`), false);
   await escape();
-  await until(`!document.querySelector('.wp-dl-dialog-shell')`);
+  await until(`!!document.querySelector('${dialog}') && !document.querySelector('.ann-dialog .ac-detail')`);
+  await escape();
+  await until(`!document.querySelector('.ann-dialog')`);
   await js(`switchUser('old')`);
   await until(`!!window.completeOld`);
   await js(`switchUser('new')`);
@@ -263,6 +259,50 @@ app.whenReady().then(async () => {
     window.dispatchEvent(new StorageEvent('storage',{key}));
   })()`);
   await until(`!document.querySelector('[data-unread="announcement"]')`);
-  assert.equal(await js('window.activityRequests'), 0);
+
+  // 用内置阵容产生真实投票请求，延迟旧账号的成功与 401，验证不会覆盖新账号。
+  win.setContentSize(1280, 800);
+  await win.loadURL('prts://plaza/');
+  await until(`!!document.querySelector('${entry}')`);
+  await js(`(() => {
+    const id = 'ursus-gravel-machine';
+    window.votes = [];
+    window.syncs = [];
+    window.switchTo = token => {
+      const key = 'stronghold.plaza.auth.v1';
+      localStorage.setItem(key, JSON.stringify({token, expiresAt:'2099-01-01T00:00:00Z',
+        user:{id:token,nickname:token,email:token+'@example.invalid'}}));
+      window.dispatchEvent(new StorageEvent('storage', {key}));
+    };
+    const original = window.fetch;
+    window.fetch = async (url, init) => {
+      const target = new URL(url, location.href);
+      const auth = init?.headers?.Authorization;
+      if (target.pathname === '/v1/comps/sync') {
+        syncs.push([auth, target.search]);
+        return Response.json({serverTime:new Date().toISOString(), items:[], deletedIds:[],
+          viewerVotes:{likedIds:[], favoritedIds:auth === 'Bearer old' ? [id] : []}});
+      }
+      if (target.pathname === '/v1/comps/'+id+'/vote' && auth === 'Bearer old') {
+        return new Promise(resolve => votes.push(resolve));
+      }
+      return original(url, init);
+    };
+    history.pushState({}, '', '/comp/'+id);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    switchTo('old');
+  })()`);
+  await until(`document.querySelector('.d-fav-header-btn')?.getAttribute('aria-pressed') === 'true'`);
+  await click('.d-like-header-btn');
+  await click('.d-like-header-btn');
+  await until('votes.length === 2');
+  await js(`switchTo('new')`);
+  await until(`syncs.some(([auth,query]) => auth === 'Bearer new' && !query) &&
+    document.querySelector('.d-fav-header-btn')?.getAttribute('aria-pressed') === 'false'`);
+  await js(`votes[0](Response.json({ok:true,kind:'upvote',active:true,likeCount:5,favoriteCount:0}));
+    votes[1](Response.json({error:'unauthorized'}, {status:401}));
+    new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`);
+  assert.equal(await js(`document.querySelector('.d-like-header-btn').getAttribute('aria-pressed')`), 'false');
+  assert.equal(await js(`JSON.parse(localStorage.getItem('stronghold.plaza.auth.v1')).token`), 'new');
   finish();
 }).catch(finish);

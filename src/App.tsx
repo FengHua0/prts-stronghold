@@ -1,7 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import React, { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppWindow, ChevronDown, Crosshair, Download, Gift, Megaphone, MessageSquareWarning, PanelRight, Pin, Settings2, Smartphone, Unlock, User } from 'lucide-react';
-import { useActivityCenter } from './shared/activityApi';
+import { AppWindow, ChevronDown, Crosshair, Download, Megaphone, MessageSquareWarning, PanelRight, Pin, Settings2, Smartphone, Unlock, User } from 'lucide-react';
 import { useAnnouncementCenter } from './shared/announcementApi';
 import { HUD_CMD_STORAGE_KEY, isHudNewMatchAction } from './desktop/hudCommandBridge';
 import type { SharedReportTab, SharedReportViewState } from './desktop/BattleReportsView';
@@ -122,7 +121,6 @@ const FunToolsView = lazy(() => import('./desktop/FunToolsView').then(m => ({ de
 const MumuDrawerApp = lazy(() => import('./desktop/MumuDrawerApp'));
 const ImageLightboxModal = lazy(() => import('./components/ImageLightboxModal').then(m => ({ default: m.ImageLightboxModal })));
 const PlazaAuthModal = lazy(() => import('./components/PlazaAuthModal').then(m => ({ default: m.PlazaAuthModal })));
-const ActivityCenterModal = lazy(() => import('./components/ActivityCenterModal'));
 const AnnouncementCenterModal = lazy(() => import('./components/AnnouncementCenterModal'));
 const FeedbackTicketModal = lazy(() => import('./components/FeedbackTicketModal').then(m => ({ default: m.FeedbackTicketModal })));
 
@@ -636,8 +634,7 @@ export default function App() {
   }, [matchSyncId, matchSyncSource, banState, currentRound, guideStage]);
 
   const [windowMode, setWindowMode] = useState<WindowLayoutMode>(isMumuDemo ? 'mumu-drawer' : 'wide');
-  const activityCenter = useActivityCenter(plazaSession, handlePlazaSessionChange, windowMode !== 'mumu-drawer');
-  const announcements = useAnnouncementCenter('win', activityCenter);
+  const announcements = useAnnouncementCenter('win', plazaSession, handlePlazaSessionChange, windowMode !== 'mumu-drawer');
   const [sharedReportOpenedKey, setSharedReportOpenedKey] = useState<string | null>(null);
   const [sharedReportTab, setSharedReportTab] = useState<SharedReportTab>('rounds');
   const [sharedReportPerspective, setSharedReportPerspective] = useState<{ key: string; seat: ReportSeat } | null>(null);
@@ -1679,12 +1676,9 @@ export default function App() {
               <Pin size={13} />
             </button>
           )}
-          {activityCenter.enabled && <button type="button" className="d-button d-small d-ticket-top-btn" {...announcements.button}>
+          {windowMode !== 'mumu-drawer' && <button type="button" className="d-button d-small d-ticket-top-btn" {...announcements.button}>
             <Megaphone size={13} /><span>公告</span>{announcements.badge}
           </button>}
-          <button type="button" className="d-button d-small d-ticket-top-btn" {...activityCenter.button}>
-            <Gift size={13} /><span>活动</span>{activityCenter.dots}
-          </button>
           <button
             type="button"
             className={`d-button d-small d-ticket-top-btn${adminOpenTickets > 0 ? ' has-alert' : ''}`}
@@ -2016,9 +2010,6 @@ export default function App() {
       )}
       {announcements.open && <Suspense fallback={null}>
         <AnnouncementCenterModal center={announcements} />
-      </Suspense>}
-      {activityCenter.open && <Suspense fallback={null}>
-        <ActivityCenterModal center={activityCenter} onRequireAuth={openAuthModal} />
       </Suspense>}
       {authModalState.open && (
         <Suspense fallback={null}>

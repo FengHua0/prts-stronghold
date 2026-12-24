@@ -1,10 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, CheckCheck, ChevronRight, Copy, Download, ExternalLink, Gift, Megaphone, Pin, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
+import { ArrowLeft, Check, CheckCheck, ChevronRight, Copy, Download, ExternalLink, Megaphone, Pin, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { DesktopDialog } from '../desktop/DesktopDialog';
 import { announcementKinds, type Announcement, type AnnouncementCenter } from '../shared/announcementApi';
 import { copyTextWithFallback } from '../shared/clipboard';
 import { useEscapeLayer } from '../shared/escapeStack';
-import './activityCenter.css';
 import './announcementCenter.css';
 
 const dates = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'short', day: 'numeric' });
@@ -37,7 +36,7 @@ function ClientLink({ url, label }: { url: string; label: string | null }) {
 export default function AnnouncementCenterModal({ center, onDownload }: {
   center: AnnouncementCenter; onDownload?: () => void;
 }) {
-  const { state, feed, initialId, close, openActivity } = center;
+  const { state, feed, initialId, close } = center;
   const { items, loading, busy, error } = state;
   const processing = loading || busy;
   const [selectedId, select] = useState(initialId);
@@ -98,11 +97,7 @@ export default function AnnouncementCenterModal({ center, onDownload }: {
               <div className="ac-meta">{metadata(selected)}</div>
               {selected.summary && <p className="ann-summary">{selected.summary}</p>}
               {selected.bodyMd && <div className="ac-rules">{selected.bodyMd}</div>}
-              {selected.activityId && (openActivity
-                ? <button type="button" className="ac-primary ann-link"
-                    onClick={() => openActivity(selected.activityId!)}><Gift size={16} />查看活动</button>
-                : <p className="ann-summary">本活动仅限在 PRTS 客户端内参与</p>)}
-              {onDownload && (selected.activityId || state.local || (selected.kind === 'update' && !selected.actionUrl)) &&
+              {onDownload && (state.local || (selected.kind === 'update' && !selected.actionUrl)) &&
                 <button type="button" className="ann-link ac-primary" onClick={() => { close(); onDownload(); }}>
                   <Download size={16} />下载客户端
                 </button>}

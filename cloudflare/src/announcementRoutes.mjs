@@ -2,7 +2,6 @@ import { isSuperAdminUser, resolveSessionUser } from './plazaRoutes.mjs';
 
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const PUBLIC = `a.status = 'published' AND (a.expires_at IS NULL OR a.expires_at > ${NOW})`;
-const PUBLIC_ACTIVITY = "c.status IN ('published', 'drawing', 'completed')";
 const VISIBLE = '(s.deleted_at IS NULL OR a.non_dismissible = 1)';
 const PRODUCTS = ['all', 'stronghold', 'telemetry', 'plaza'];
 const PLATFORMS = ['all', 'win', 'android', 'web'];
@@ -14,19 +13,20 @@ async function list(db, params, user) {
   const product = params.get('product') ?? 'all';
   const platform = params.get('platform') ?? 'all';
   if (!PRODUCTS.includes(product) || !PLATFORMS.includes(platform)) {
-    return reply({ error: 'invalid_target' }, 400, !user);
+    return error('invalid_target', 400);
   }
+  // 旧客户端要求 activityId 字段存在；不再暴露或解析历史关联。
   const { results } = await db.prepare(`SELECT a.id, a.kind, a.title, a.summary, a.body_md AS bodyMd,
       a.pinned, a.non_dismissible AS nonDismissible, a.published_at AS publishedAt, a.expires_at AS expiresAt,
-      a.target_product AS targetProduct, a.target_platform AS targetPlatform, c.id AS activityId,
+      a.target_product AS targetProduct, a.target_platform AS targetPlatform, NULL AS activityId,
       a.action_url AS actionUrl, a.action_label AS actionLabel, a.created_at AS createdAt, a.updated_at AS updatedAt,
-      s.read_at AS readAt
-    FROM announcements a LEFT JOIN activities c ON c.id = a.activity_id AND ${PUBLIC_ACTIVITY}
-    LEFT JOIN announcement_user_states s ON s.announcement_id = a.id AND s.user_id = ?
-    WHERE ${PUBLIC} AND ${VISIBLE}
+      ${user ? 's.read_at' : 'NULL'} AS readAt
+    FROM announcements a
+    ${user ? 'LEFT JOIN announcement_user_states s ON s.announcement_id = a.id AND s.user_id = ?' : ''}
+    WHERE ${PUBLIC} ${user ? `AND ${VISIBLE}` : ''}
       AND (? = 'all' OR a.target_product IN ('all', ?)) AND (? = 'all' OR a.target_platform IN ('all', ?))
     ORDER BY a.pinned DESC, COALESCE(a.published_at, a.created_at) DESC, a.id DESC`)
-    .bind(user?.id ?? null, product, product, platform, platform).all();
+    .bind(...(user ? [user.id] : []), product, product, platform, platform).all();
   const announcements = results.map(row => ({
     ...row, pinned: Boolean(row.pinned), nonDismissible: Boolean(row.nonDismissible),
   }));
@@ -79,18 +79,17 @@ function validUrl(value) {
 
 const EDITABLE = {
   title: 'title', summary: 'summary', bodyMd: 'body_md', pinned: 'pinned', nonDismissible: 'non_dismissible',
-  status: 'status', expiresAt: 'expires_at', activityId: 'activity_id', actionUrl: 'action_url', actionLabel: 'action_label',
+  status: 'status', expiresAt: 'expires_at', actionUrl: 'action_url', actionLabel: 'action_label',
 };
 
 function validContent(body) {
-  const { title, summary, bodyMd, pinned, nonDismissible, status, expiresAt, activityId, actionUrl, actionLabel } = body;
+  const { title, summary, bodyMd, pinned, nonDismissible, status, expiresAt, actionUrl, actionLabel } = body;
   return (title === undefined || (typeof title === 'string' && title.trim() && title.length <= 120))
     && (summary === undefined || (typeof summary === 'string' && summary.length <= 500))
     && (bodyMd === undefined || (typeof bodyMd === 'string' && bodyMd.length <= 16000))
     && [pinned, nonDismissible].every(value => value === undefined || [true, false, 0, 1].includes(value))
     && (status === undefined || ['draft', 'published', 'archived'].includes(status))
     && (expiresAt == null || validExpiry(expiresAt))
-    && (activityId == null || (typeof activityId === 'string' && ID.test(activityId)))
     && (actionUrl == null || validUrl(actionUrl))
     && (actionLabel == null || (typeof actionLabel === 'string' && actionLabel.length <= 40));
 }
@@ -103,14 +102,14 @@ function fieldValue(key, value) {
 }
 
 async function create(db, body, releaseKey = null) {
-  const { kind, targetProduct = 'all', targetPlatform = 'all', status = 'draft', activityId = null } = body;
+  const { kind, targetProduct = 'all', targetPlatform = 'all', status = 'draft' } = body;
   const validKind = releaseKey ? kind === 'update' : ['general', 'activity', 'important'].includes(kind);
   if (!validKind || !PRODUCTS.includes(targetProduct)
     || !PLATFORMS.includes(targetPlatform) || !['draft', 'published'].includes(status)
     || body.title === undefined || !validContent(body)) return error('invalid_announcement', 400);
   const id = `ann-${crypto.randomUUID()}`;
   // 与写入原子核验。all 覆盖的每个产品、平台组合都必须已发布；按公开清单的底壳优先级选 UI。
-  const releaseGate = releaseKey ? `AND (SELECT count(*) FROM releases
+  const releaseGate = releaseKey ? `WHERE (SELECT count(*) FROM releases
     WHERE channel = 'stable' AND (? = 'all' OR product = ?) AND (? = 'all' OR platform = ?)
       AND json_extract(manifest_json, '$.native.version') = ?
       AND (? IS NULL OR COALESCE(json_extract(manifest_json, ?), json_extract(manifest_json, '$.ui.version')) = ?)
@@ -121,17 +120,15 @@ async function create(db, body, releaseKey = null) {
   // 去重重试只取回原 ID，不覆盖人工修订，也不重新发布已归档公告。
   const row = await db.prepare(`INSERT INTO announcements
       (id, kind, title, summary, body_md, pinned, non_dismissible, status, published_at, expires_at,
-       target_product, target_platform, release_key, activity_id, action_url, action_label, created_at, updated_at)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'published' THEN ${NOW} END, ?, ?, ?, ?, ?, ?, ?, ${NOW}, ${NOW}
-    WHERE (? IS NULL OR EXISTS (SELECT 1 FROM activities c WHERE c.id = ? AND (? != 'published' OR ${PUBLIC_ACTIVITY})))
-      ${releaseGate}
+       target_product, target_platform, release_key, action_url, action_label, created_at, updated_at)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'published' THEN ${NOW} END, ?, ?, ?, ?, ?, ?, ${NOW}, ${NOW}
+    ${releaseGate}
     ON CONFLICT(release_key) DO UPDATE SET release_key = excluded.release_key RETURNING id, status`)
     .bind(id, kind, body.title.trim(), body.summary ?? '', body.bodyMd ?? '', Number(body.pinned ?? false),
       Number(body.nonDismissible ?? false), status, status, fieldValue('expiresAt', body.expiresAt ?? null),
-      targetProduct, targetPlatform, releaseKey, activityId, body.actionUrl ?? null, body.actionLabel ?? null,
-      activityId, activityId, status, ...releaseArgs).first();
-  if (!row) return error(releaseKey ? 'invalid_release' : 'invalid_activity', 400);
+      targetProduct, targetPlatform, releaseKey, body.actionUrl ?? null, body.actionLabel ?? null, ...releaseArgs).first();
   if (!releaseKey) return reply({ ok: true, ...row }, 201);
+  if (!row) return error('invalid_release', 400);
   const deduplicated = row.id !== id;
   return reply({ ok: true, ...row, releaseKey, deduplicated }, deduplicated ? 200 : 201);
 }
@@ -158,23 +155,17 @@ async function update(db, id, body, publishDraft = false) {
   const sets = keys.map(key => `${EDITABLE[key]} = ?`);
   const values = keys.map(key => fieldValue(key, body[key]));
   if (body.status === 'published') sets.push(`published_at = COALESCE(published_at, ${NOW})`);
-  // 同一条 SQL 校验修改后的关联；发布草稿时也要复核原活动是否仍对外可见。
-  const linkChanged = Object.hasOwn(body, 'activityId');
-  const link = linkChanged ? '?' : 'announcements.activity_id';
   const row = await db.prepare(`UPDATE announcements SET ${sets.join(', ')}, updated_at = ${NOW}
     WHERE id = ? ${publishDraft ? "AND status = 'draft'" : ''}
       ${body.status === 'published' ? "AND (kind != 'update' OR status = 'published')" : ''}
-      AND (${link} IS NULL OR EXISTS (SELECT 1 FROM activities c WHERE c.id = ${link}
-        AND (COALESCE(?, announcements.status) != 'published' OR ${PUBLIC_ACTIVITY})))
     RETURNING id, status`)
-    .bind(...values, id, ...(linkChanged ? [body.activityId, body.activityId] : []), body.status ?? null).first();
+    .bind(...values, id).first();
   if (row) return reply({ ok: true, ...row });
-  const existing = await db.prepare('SELECT kind, status FROM announcements WHERE id = ?').bind(id).first();
-  if (!existing || (publishDraft && existing.status !== 'draft')) return error('announcement_not_found', 404);
-  if (existing.kind === 'update' && body.status === 'published' && existing.status !== 'published') {
+  if (body.status === 'published' && await db.prepare(`SELECT 1 FROM announcements
+    WHERE id = ? AND kind = 'update' AND status ${publishDraft ? "= 'draft'" : "!= 'published'"}`).bind(id).first()) {
     return error('invalid_release', 400);
   }
-  return error('invalid_activity', 400);
+  return error('announcement_not_found', 404);
 }
 
 async function remove(db, id) {
@@ -194,7 +185,7 @@ async function route(request, env, url, authorized) {
   const authorization = request.headers.get('Authorization');
   const adminToken = admin && env.ADMIN_TOKEN && await authorized(authorization, env.ADMIN_TOKEN);
   const user = adminToken ? null : await resolveSessionUser(request, env);
-  if (!adminToken && !user && /^Bearer\s+\S/i.test(authorization)) return error('unauthorized', 401);
+  if (!adminToken && !user && authorization !== null) return error('unauthorized', 401);
   if (user && user.status !== 'active') return error('user_banned', 403);
   if (!admin && method === 'GET' && !id) return list(env.DB, url.searchParams, user);
   if (!adminToken && !user) return error('unauthorized', 401);
@@ -237,7 +228,7 @@ export async function handleAnnouncementRequest(request, env, url, authorized) {
     status: result.status,
     headers: {
       'Access-Control-Allow-Origin': '*',
-      'Cache-Control': result.guest ? 'no-store' : 'private, no-store',
+      'Cache-Control': result.guest ? 'public, max-age=120, s-maxage=300, stale-while-revalidate=600' : 'private, no-store',
       Vary: 'Authorization',
     },
   });

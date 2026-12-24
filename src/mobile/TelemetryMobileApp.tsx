@@ -8,7 +8,6 @@ import {
   ChevronRight,
   Crosshair,
   Download,
-  Gift,
   ListTree,
   Megaphone,
   MessageSquarePlus,
@@ -25,7 +24,6 @@ import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
 import { consumeHomeAction } from './homeAction';
 import { ImageLightboxModal } from '../components/ImageLightboxModal';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
-import { useActivityCenter } from '../shared/activityApi';
 import { useAnnouncementCenter } from '../shared/announcementApi';
 import {
   fetchFeedbackTickets,
@@ -87,7 +85,6 @@ import {
 import { isOverlayRuntime } from './RoundSync';
 
 const MatchReport = lazy(() => import('./MatchReport'));
-const ActivityCenterModal = lazy(() => import('../components/ActivityCenterModal'));
 const AnnouncementCenterModal = lazy(() => import('../components/AnnouncementCenterModal'));
 
 type LiteMobileTab = 'live' | 'waves' | 'report';
@@ -207,8 +204,7 @@ export default function TelemetryMobileApp() {
   useEffect(() => subscribeFontScale(setFontScale), []);
   useEffect(() => { getLiteOverlayBridge()?.setHudFontScale?.(fontScale); }, [fontScale]);
   const [plazaSession, setPlazaSession] = useState<PlazaSession | null>(() => loadStoredPlazaSession());
-  const activityCenter = useActivityCenter(plazaSession, setPlazaSession, !overlay);
-  const announcements = useAnnouncementCenter('android', activityCenter);
+  const announcements = useAnnouncementCenter('android', plazaSession, setPlazaSession, !overlay);
   const [sysMenuOpen, setSysMenuOpen] = useState(false);
   const [lanModal, setLanModal] = useState(false);
   const [authModalState, setAuthModalState] = useState<{ open: boolean; hint?: string }>({ open: false });
@@ -435,9 +431,6 @@ export default function TelemetryMobileApp() {
           )}
           {!overlay && <button type="button" className="mlite-top-btn" {...announcements.button}>
             <Megaphone size={14} />{announcements.badge}
-          </button>}
-          {!overlay && <button type="button" className="mlite-top-btn" {...activityCenter.button}>
-            <Gift size={14} />{activityCenter.dots}
           </button>}
           <button
             type="button"
@@ -931,9 +924,6 @@ export default function TelemetryMobileApp() {
       )}
       {announcements.open && <Suspense fallback={null}>
         <AnnouncementCenterModal center={announcements} />
-      </Suspense>}
-      {activityCenter.open && <Suspense fallback={null}>
-        <ActivityCenterModal center={activityCenter} onRequireAuth={hint => setAuthModalState({ open: true, hint })} />
       </Suspense>}
       <PlazaAuthModal
         open={authModalState.open}

@@ -86,7 +86,7 @@ export async function sendVerificationEmail(env, { to, code, purpose }) {
   return deliverMail(env, provider, { to, subject, textBody, htmlBody });
 }
 
-// 两类邮件共用北京日和累计额度。同一事务预扣，网络超时也不退回。
+// 北京日和累计额度在同一事务预扣，网络超时也不退回。
 export async function reserveGlobalEmailQuota(env) {
   const day = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
   const daily = Number(env.MAX_DAILY_EMAILS || 180);
@@ -108,20 +108,7 @@ export async function reserveGlobalEmailQuota(env) {
   return (row?.count ?? 0) >= daily ? 'daily' : 'total';
 }
 
-export async function sendActivityWinEmail(env, { to, activityTitle, prizeName }) {
-  const provider = resolveMailProvider(env);
-  if (!provider) return { ok: false, status: 503, error: 'mail_unavailable' };
-  if (await reserveGlobalEmailQuota(env)) return { ok: false, status: 429, error: 'mail_quota' };
-
-  return deliverMail(env, provider, {
-    to,
-    subject: '【PRTS 卫戍协议战术终端】活动中奖通知',
-    textBody: `你好，博士：\n\n你在「${activityTitle}」中获得了「${prizeName}」。请登录 PRTS，在「活动中心 → 我的奖品」查看并复制奖码。`,
-    signal: AbortSignal.timeout(15000),
-  });
-}
-
-async function deliverMail(env, provider, { to, subject, textBody, htmlBody, signal }) {
+async function deliverMail(env, provider, { to, subject, textBody, htmlBody }) {
   if (provider === 'aliyun') {
     const req = await buildAliyunDirectMailRequest({
       accessKeyId: env.ALIYUN_DM_ACCESS_KEY_ID,
@@ -134,7 +121,7 @@ async function deliverMail(env, provider, { to, subject, textBody, htmlBody, sig
     });
     let resp;
     try {
-      resp = await fetch(req.url, { ...req.init, signal });
+      resp = await fetch(req.url, req.init);
     } catch {
       return { ok: false, status: 502, error: 'mail_failed', message: '验证码邮件发送失败，请稍后重试' };
     }
@@ -157,7 +144,6 @@ async function deliverMail(env, provider, { to, subject, textBody, htmlBody, sig
   try {
     resp = await fetch('https://api.resend.com/emails', {
       method: 'POST',
-      signal,
       headers: {
         Authorization: `Bearer ${env.RESEND_API_KEY}`,
         'Content-Type': 'application/json',
