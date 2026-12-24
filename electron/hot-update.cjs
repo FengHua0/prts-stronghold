@@ -379,11 +379,9 @@ function resolveActiveUiRoot({ userDataDir, builtinDistDir, productId, nativeVer
   return changed ? commit({ ...builtin, rolledBack }) : builtin;
 }
 
-function isProxyOrRefusedError(error) {
-  const msg = String(error?.message || error || '');
+function isProxyFailure(error) {
   const code = String(error?.code || error?.cause?.code || '');
-  return /ERR_CONNECTION_REFUSED|ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_SOCKS_CONNECTION_FAILED/i.test(msg)
-    || code === 'ECONNREFUSED';
+  return /ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_SOCKS_CONNECTION_FAILED/i.test(`${code} ${error.message}`);
 }
 
 function isRetryableNetworkError(error) {
@@ -393,11 +391,11 @@ function isRetryableNetworkError(error) {
   const causeMsg = String(error?.cause?.message || '');
   const detail = causeMsg ? `${msg} ${causeMsg}` : msg;
   const code = String(error?.code || error?.cause?.code || '');
-  if (error.retryable === true || error.name === 'TimeoutError' || error.name === 'AbortError' || isProxyOrRefusedError(error)) {
+  if (error.retryable === true || error.name === 'TimeoutError' || error.name === 'AbortError' || isProxyFailure(error)) {
     return true;
   }
-  return /ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_TIMED_OUT|ERR_NAME_NOT_RESOLVED|ERR_EMPTY_RESPONSE|ERR_NETWORK_CHANGED|ERR_INTERNET_DISCONNECTED|aborted due to timeout|The operation was aborted|Download stalled|\bterminated\b|timed out|timeout|TimeoutError|socket hang up|fetch failed|network/i.test(detail)
-    || ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'EPIPE', 'ENOTFOUND', 'ENETUNREACH', 'EHOSTUNREACH', 'ECONNABORTED', 'ABORT_ERR', 'UND_ERR_ABORT'].includes(code);
+  return /ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_TIMED_OUT|ERR_NAME_NOT_RESOLVED|ERR_EMPTY_RESPONSE|ERR_NETWORK_CHANGED|ERR_INTERNET_DISCONNECTED|aborted due to timeout|The operation was aborted|Download stalled|\bterminated\b|timed out|timeout|TimeoutError|socket hang up|fetch failed|network/i.test(detail)
+    || ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'EPIPE', 'ENOTFOUND', 'ENETUNREACH', 'EHOSTUNREACH', 'ECONNABORTED', 'ABORT_ERR', 'UND_ERR_ABORT'].includes(code);
 }
 
 function buildCandidateUrls(rawUrl) {
@@ -756,42 +754,48 @@ function createHotUpdateManager({
   async function getBytes(rawUrl, limit, { mirrorUrls, decode, onProgress, manifest = false }) {
     const [primary, ...fallbacks] = buildCandidateUrls(rawUrl);
     const urls = [...new Set([primary, ...mirrorUrls, ...fallbacks])];
+    const mirroredPatch = !manifest && mirrorUrls.length > 0;
     const deadline = performance.now() + PATCH_TOTAL_MS;
-    const transports = [['primary', fetchImpl]];
-    if (directFetchImpl) transports.push(['direct', directFetchImpl]);
-    else if (urls.length === 1) transports.push(['retry', fetchImpl]);
+    const attempts = urls.map(url => ({ url, via: 'primary', budget: PATCH_SOURCE_MS }));
     let lastError;
-    let proxyRefusedSeen = false;
-    for (const url of urls) {
-      // 补丁同源的代理、直连和续传共享预算；清单保留每次请求的短超时。
-      const sourceDeadline = Math.min(deadline, performance.now() + PATCH_SOURCE_MS);
-      const hasFallback = url !== urls.at(-1);
-      for (const [via, fetcher] of transports) {
-        if (proxyRefusedSeen && via === 'primary' && directFetchImpl) continue;
-        if (via === 'retry') await waitAbortable(retryDelayMs, lifetime.signal);
-        lifetime.signal.throwIfAborted();
-        const remaining = manifest ? 3500 : sourceDeadline - performance.now();
-        if (remaining <= 0) break;
-        if (lastError) onProgress?.(0);
-        try {
-          const bytes = await getBytesOnce(url, limit, remaining, onProgress, fetcher, {
-            stallTimeoutMs: manifest ? 0 : stallTimeoutMs,
-            maxRangeResumes: manifest ? 0 : 2,
-          });
-          return decode(bytes);
-        } catch (error) {
-          if (lifetime.signal.aborted || error.userAborted) throw error;
-          lastError = error;
-          const proxyFailed = isProxyOrRefusedError(error);
-          if (proxyFailed) proxyRefusedSeen = true;
-          logStartup('hot-update-fetch-retry', { url, via, message: error.message });
-          if (manifest && hasFallback) continue;
-          // 有独立镜像时不在坏源上重复下载；本地代理故障仍先走直连。
-          if (hasFallback && !proxyFailed && (mirrorUrls.length || error.status)) break;
-          if (!isRetryableNetworkError(error)) break;
+    let proxyFailed = false;
+    while (attempts.length) {
+      const { url, via, budget } = attempts.shift();
+      if (proxyFailed && via === 'primary') {
+        attempts.push({ url, via: 'direct', budget });
+        continue;
+      }
+      if (via === 'retry') await waitAbortable(retryDelayMs, lifetime.signal);
+      lifetime.signal.throwIfAborted();
+      const start = performance.now();
+      if (start >= deadline) break;
+      const remaining = Math.min(deadline - start, manifest ? 3500 : budget);
+      if (remaining <= 0) continue;
+      if (lastError) onProgress?.(0);
+      try {
+        const bytes = await getBytesOnce(url, limit, remaining, onProgress, via === 'direct' ? directFetchImpl : fetchImpl, {
+          stallTimeoutMs: manifest ? 0 : stallTimeoutMs,
+          maxRangeResumes: manifest ? 0 : 2,
+        });
+        return decode(bytes);
+      } catch (error) {
+        if (lifetime.signal.aborted || error.userAborted) throw error;
+        lastError = error;
+        logStartup('hot-update-fetch-retry', { url, via, message: error.message });
+        if (via !== 'primary') continue;
+        const alternateRoute = directFetchImpl && (mirroredPatch || (manifest && url !== urls.at(-1)));
+        if (!alternateRoute && !isRetryableNetworkError(error)) continue;
+        // 同源两条通道和续传共用 60 秒；有镜像先走完系统通道，再按原顺序直连。
+        const left = budget - (performance.now() - start);
+        if (directFetchImpl) {
+          proxyFailed ||= isProxyFailure(error);
+          const direct = { url, via: 'direct', budget: left };
+          if (mirroredPatch) attempts.push(direct);
+          else attempts.unshift(direct);
+        } else if (urls.length === 1) {
+          attempts.push({ url, via: 'retry', budget: left });
         }
       }
-      if (performance.now() >= deadline) break;
     }
     throw lastError;
   }

@@ -575,7 +575,7 @@ test('hot update falls back to directFetchImpl on ERR_CONNECTION_REFUSED and fro
     ['direct', 'https://api.prts325.top/releases/hot-test/ui.zip'],
   ]);
 
-  // 2. Both primary & direct fail on preferred api.prts325.top -> falls back to api.arknightsprts.ggff.net via directFetchImpl.
+  // 2. A refused origin is not proof that the system proxy is down on the next host.
   const fixture2 = workspace(t);
   const calls2 = [];
   const manager2 = createHotUpdateManager({
@@ -605,6 +605,7 @@ test('hot update falls back to directFetchImpl on ERR_CONNECTION_REFUSED and fro
   assert.deepEqual(calls2.slice(1), [
     ['primary', 'https://api.prts325.top/releases/hot-test/ui.zip'],
     ['direct', 'https://api.prts325.top/releases/hot-test/ui.zip'],
+    ['primary', 'https://api.arknightsprts.ggff.net/releases/hot-test/ui.zip'],
     ['direct', 'https://api.arknightsprts.ggff.net/releases/hot-test/ui.zip'],
   ]);
 
@@ -737,6 +738,99 @@ for (const product of ['stronghold', 'telemetry']) {
   const ui = mirroredPatch('ui', zip, product);
   const oss = `${patchOss}/ui`;
   const legacy = `${patchLegacy}/ui`;
+  for (const from of [ui.url, oss]) {
+    test(`${product}: signed patch recovers via direct ${from} after system sources fail`, async t => {
+      const calls = [];
+      const fetch = via => async (url, init) => {
+        if (new URL(url).pathname === '/v1/manifest.json') return Response.json({ schemaVersion: 1, product, ui });
+        calls.push([via, url, init.headers?.Range, m.getPublicState().downloadProgress, m.isDownloadActive()]);
+        if (via === 'direct') return new Response(url === from ? zip : Buffer.alloc(zip.length));
+        if (url === legacy) return new Response(null, { status: 404 });
+        throw new Error('net::ERR_CONNECTION_RESET');
+      };
+      const m = createHotUpdateManager({ ...workspace(t), product: { id: product }, nativeVersion, publicKeyPem,
+        fetchImpl: fetch('primary'), directFetchImpl: fetch('direct') });
+      t.after(() => m.dispose());
+      await m.checkForUpdates();
+      const staged = await m.downloadAndStageUi();
+      assert.deepEqual(calls, [
+        ...[ui.url, oss, legacy].map(url => ['primary', url, undefined, 0, true]),
+        ...[...new Set([ui.url, from])].map(url => ['direct', url, undefined, 0, true]),
+      ]);
+      assert.equal(staged.stagedUiVersion, ui.version);
+      assert.equal(m.isDownloadActive(), false);
+    });
+  }
+
+  test(`${product}: direct ECONNREFUSED must not skip the working system OSS manifest`, async t => {
+    const calls = [];
+    const fetch = via => async url => {
+      const host = new URL(url).hostname;
+      calls.push([via, host]);
+      if (url === ui.url) return new Response(zip);
+      if (via === 'direct') throw Object.assign(new Error('connect refused'), { code: 'ECONNREFUSED' });
+      if (host === new URL(oss).hostname) return Response.json({ schemaVersion: 1, product, ui });
+      throw new Error('net::ERR_CONNECTION_RESET');
+    };
+    const m = createHotUpdateManager({ ...workspace(t), product: { id: product }, nativeVersion, publicKeyPem,
+      fetchImpl: fetch('primary'), directFetchImpl: fetch('direct') });
+    t.after(() => m.dispose());
+    await m.checkForUpdates();
+    const apiHost = new URL(ui.url).hostname;
+    assert.deepEqual(calls, [['primary', apiHost], ['direct', apiHost], ['primary', new URL(oss).hostname]]);
+    assert.equal((await m.downloadAndStageUi()).stagedUiVersion, ui.version);
+  });
+
+  test(`${product}: a proxy outage survives direct errors only for the current resource`, async t => {
+    const calls = [];
+    const apiHost = new URL(ui.url).hostname, ossHost = new URL(oss).hostname;
+    const fetch = via => async url => {
+      const host = new URL(url).hostname;
+      calls.push([via, host]);
+      if (url === ui.url) return new Response(zip);
+      if (via === 'primary') throw new Error('net::ERR_TUNNEL_CONNECTION_FAILED');
+      if (host === apiHost) throw Object.assign(new Error('connect refused'), { code: 'ECONNREFUSED' });
+      if (host === ossHost) return new Response(null, { status: 404 });
+      return Response.json({ schemaVersion: 1, product, ui });
+    };
+    const m = createHotUpdateManager({ ...workspace(t), product: { id: product }, nativeVersion, publicKeyPem,
+      fetchImpl: fetch('primary'), directFetchImpl: fetch('direct') });
+    t.after(() => m.dispose());
+    await m.checkForUpdates();
+    assert.equal((await m.downloadAndStageUi()).stagedUiVersion, ui.version);
+    assert.deepEqual(calls, [['primary', apiHost], ['direct', apiHost], ['direct', ossHost],
+      ['direct', new URL(legacy).hostname], ['primary', apiHost]]);
+  });
+
+  test(`${product}: invalid system payloads allow direct recovery; cancelling direct delta stops full UI`, async t => {
+    const data = Buffer.from('{"announcement":"direct"}');
+    const delta = mirroredPatch('ui-delta', Buffer.from('delta'), product);
+    const manifest = { schemaVersion: 1, product, data: mirroredPatch('data', data, product), ui: { ...ui, delta } };
+    const calls = [];
+    const m = createHotUpdateManager({ ...workspace(t), product: { id: product }, nativeVersion, publicKeyPem,
+      fetchImpl: async url => {
+        if (new URL(url).pathname === '/v1/manifest.json') return Response.json(manifest);
+        calls.push(['primary', url]);
+        if (url === manifest.data.url) return new Response(Buffer.alloc(data.length));
+        return new Response(null, { status: 403 });
+      },
+      directFetchImpl: async (url, { signal }) => {
+        calls.push(['direct', url]);
+        if (url === manifest.data.url) return new Response(data);
+        m.dispose();
+        signal.throwIfAborted();
+      } });
+    t.after(() => m.dispose());
+    assert.equal((await m.checkForUpdates()).announcement, 'direct');
+    const result = await m.downloadAndStageUi();
+    assert.equal(result.status, 'error');
+    assert.equal(result.stagedUiVersion, null);
+    assert.deepEqual(calls, ['data', 'ui-delta'].flatMap(kind => [
+      ...[patchApi, patchOss, patchLegacy].map(base => ['primary', `${base}/${kind}`]),
+      ['direct', `${patchApi}/${kind}`],
+    ]));
+  });
+
   for (const fault of ['ok', 403, 404, 500, 'reset', 'connect-timeout', 'read-timeout', 'proxy', 'short', 'large', 'hash', 'legacy']) {
     test(`${product}: signed UI primary -> OSS -> legacy (${fault})`, async t => {
       const calls = [];

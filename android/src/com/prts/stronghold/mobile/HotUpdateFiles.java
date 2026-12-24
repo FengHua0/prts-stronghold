@@ -21,8 +21,6 @@ final class HotUpdateFiles {
     private static final Pattern BAD_PART = Pattern.compile("[\\p{Cntrl}:<>\"|?*]|[. ]$|^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\\.|$)", Pattern.CASE_INSENSITIVE);
 
     interface Progress { void bytes(int count); }
-    @FunctionalInterface
-    interface Attempt { byte[] run() throws IOException; }
     static final class NonRetryableException extends IOException {
         NonRetryableException(String message) { super(message); }
     }
@@ -32,28 +30,6 @@ final class HotUpdateFiles {
             return "https".equalsIgnoreCase(uri.getScheme()) && uri.getRawUserInfo() == null && uri.getHost() != null
                 && HOSTS.contains(uri.getHost().toLowerCase(Locale.ROOT));
         } catch (Exception invalid) { return false; }
-    }
-
-    static byte[] downloadWithRetry(Attempt op, int maxAttempts, long backoffMs, Progress progress) throws IOException {
-        int total = Math.max(1, maxAttempts);
-        for (int attempt = 1; ; attempt++) {
-            try {
-                return op.run();
-            } catch (NonRetryableException e) {
-                throw e;
-            } catch (IOException e) {
-                if (attempt >= total) throw e;
-                if (progress != null) progress.bytes(0);
-                if (backoffMs > 0) {
-                    try {
-                        Thread.sleep(backoffMs);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                        throw new IOException("下载已中断", ie);
-                    }
-                }
-            }
-        }
     }
 
     static List<String> buildCandidateUrls(String raw) {
@@ -78,14 +54,13 @@ final class HotUpdateFiles {
                 orderedHosts.add("api.prts325.top");
                 orderedHosts.add("api.arknightsprts.ggff.net");
             }
-            if (orderedHosts.isEmpty()) {
+            if (orderedHosts.isEmpty() || uri.getRawUserInfo() != null) {
                 candidates.add(raw);
             } else {
+                // 只换主机名；路径、查询和片段已经编码，不能再交给 URI 分量构造器转义。
+                int start = uri.getScheme().length() + "://".length();
                 for (String altHost : orderedHosts) {
-                    URI alt = new URI(uri.getScheme(), uri.getRawUserInfo(), altHost, uri.getPort(),
-                        uri.getRawPath(), uri.getRawQuery(), uri.getRawFragment());
-                    String altStr = alt.toString();
-                    if (!candidates.contains(altStr)) candidates.add(altStr);
+                    candidates.add(host.equals(altHost) ? raw : raw.substring(0, start) + altHost + raw.substring(start + host.length()));
                 }
             }
         } catch (Exception ignored) {
@@ -98,11 +73,26 @@ final class HotUpdateFiles {
         return download(raw, limit, progress, deadline, url -> (HttpURLConnection) url.openConnection());
     }
 
-    // 阻塞的 read 和 disconnect 可能争用同一把锁。取消后由读取线程在 finally 中自行断开。
     static byte[] download(String raw, int limit, Progress progress, long deadline, ConnectionFactory connections) throws IOException {
+        return request(raw, limit, progress, deadline, false, connections);
+    }
+
+    static byte[] downloadManifest(String raw, int limit) throws IOException {
+        return downloadManifest(raw, limit, url -> (HttpURLConnection) url.openConnection());
+    }
+
+    static byte[] downloadManifest(String raw, int limit, ConnectionFactory connections) throws IOException {
+        return request(raw, limit, null, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(3500), true, connections);
+    }
+
+    // 阻塞的 read 和 disconnect 可能争用同一把锁。取消后由读取线程在 finally 中自行断开。
+    private static byte[] request(String raw, int limit, Progress progress, long deadline, boolean manifest,
+                                  ConnectionFactory connections) throws IOException {
         checkInterrupted();
-        FutureTask<byte[]> request = new FutureTask<>(() -> downloadCandidate(raw, limit, progress, deadline, false, connections));
-        new Thread(request, "hot-update-http").start();
+        FutureTask<byte[]> request = new FutureTask<>(() -> downloadCandidate(raw, limit, progress, deadline, manifest, connections));
+        Thread reader = new Thread(request, "hot-update-http");
+        reader.setDaemon(true);
+        reader.start();
         try {
             return request.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
         } catch (InterruptedException interrupted) {
@@ -121,10 +111,6 @@ final class HotUpdateFiles {
 
     static void checkInterrupted() throws InterruptedIOException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("下载已中断");
-    }
-
-    static byte[] downloadManifest(String raw, int limit) throws IOException {
-        return downloadCandidate(raw, limit, null, System.nanoTime() + 3_500_000_000L, true, url -> (HttpURLConnection) url.openConnection());
     }
 
     interface ConnectionFactory { HttpURLConnection open(URL url) throws IOException; }

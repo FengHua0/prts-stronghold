@@ -692,6 +692,113 @@ public final class VpnCodecAndWireTest {
         @Override public void close() { main.shutdownNow(); }
     }
 
+    private static BattleCaptureState.TelemetrySnapshot displayedSnapshot() throws Exception {
+        java.lang.reflect.Field field = OverlayService.class.getDeclaredField("liveTelemetry");
+        field.setAccessible(true);
+        return (BattleCaptureState.TelemetrySnapshot) field.get(null);
+    }
+
+    private static void resetHud() {
+        RoundScanState.reset();
+        BattleCaptureState.setStatus(false, "idle", "");
+        BattleCaptureState.resetMatch();
+        // 与真实抓包版本一起推进显示下限，清除 JVM 没有 Looper 投递的上一张快照。
+        OverlayService.applyTelemetrySnapshotOnMain(null);
+    }
+
+    private static void testObservedBeforeSubmit() throws Exception {
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.setStatus(true, "running", "");
+        try (HudQueue queue = new HudQueue()) {
+            OverlayService.TelemetryThrottle<BattleCaptureState.TelemetrySnapshot> throttle =
+                    new OverlayService.TelemetryThrottle<>(OverlayService.TELEMETRY_THROTTLE_MS, queue,
+                            OverlayService::applyTelemetrySnapshotOnMain);
+            BattleCaptureState.accept(singleFrame(1, buildFrame300(705, new String[0], 3, 2, null, 0, 0)));
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
+            queue.next();
+            check(displayedSnapshot().currentRound == 2, "R02 already displayed");
+            long fit = OverlayService.currentFitGeneration();
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
+            BattleCaptureState.accept(singleFrame(1, buildPrep306(1, 3, new int[]{10}, new int[]{9101},
+                    new int[1][0], new int[]{65537}, new int[0], new int[0], 9101)));
+            // 生产入口已观察 306，此时放行仍持有效票据的旧 R02，再给测试队列投递 R03。
+            queue.next();
+            int between = displayedSnapshot().currentRound;
+            throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
+            queue.next();
+            long fitDelta = OverlayService.currentFitGeneration() - fit;
+            check(between == 2 && displayedSnapshot().currentRound == 3 && fitDelta == 0,
+                    "R02 -> " + between + " -> " + displayedSnapshot().currentRound + ", fit delta " + fitDelta);
+        } finally {
+            resetHud();
+        }
+    }
+
+    private static void testOcrStandby() throws Exception {
+        resetHud();
+        try {
+            RoundScanState.begin();
+            RoundScanState.projectionReady(2400, 1080);
+            RoundScanState.calibrate("preview", 2400, 1080);
+            check(RoundScanState.select(.1, .1, .2, .2), "round OCR starts");
+            check(displayedSnapshot() == null && !OverlayService.applyObservedRound(1), "no unconfirmed round before HUD startup");
+            check(RoundScanState.observe(1, RoundScanState.generation()), "embedded guide confirms OCR before HUD startup");
+            OverlayService.applyObservedRound(1);
+            OverlayService.applyTelemetrySnapshotOnMain(BattleCaptureState.buildTelemetrySnapshot());
+            check(OverlayService.getCurrentRound() == 1
+                    && OverlayService.resolveActiveMatchRound(displayedSnapshot(), 1) == 1
+                    && !RoundScanState.observe(1, RoundScanState.generation()), "first standby restores OCR without a second notice");
+            for (boolean running : new boolean[]{false, true}) {
+                BattleCaptureState.setStatus(running, running ? "running" : "idle", "");
+                OverlayService.applyTelemetrySnapshotOnMain(BattleCaptureState.buildTelemetrySnapshot());
+                BattleCaptureState.TelemetrySnapshot standby = displayedSnapshot();
+                int round = running ? 3 : 2;
+                check(standby != null && !standby.inMatch() && standby.currentRound == 0, "real startup standby");
+                check(OverlayService.resolveActiveMatchRound(standby, round) == 0, "strip alone is not OCR");
+                check(RoundScanState.observe(round, RoundScanState.generation()), "OCR confirmed");
+                boolean refresh = OverlayService.applyObservedRound(round);
+                int pending = OverlayService.getCurrentRound();
+                int display = OverlayService.resolveActiveMatchRound(standby, pending);
+                check(refresh && pending == round && display == round,
+                        "refresh=" + refresh + ", pending=" + pending + ", display=" + display);
+                check(("R0" + round).equals(OverlayService.roundBadge(standby.vpnRunning, display, standby.phase, false, 0)),
+                        "OCR round takes precedence over the VPN prompt");
+                OverlayService.applyTelemetrySnapshotOnMain(BattleCaptureState.buildTelemetrySnapshot());
+                check(OverlayService.getCurrentRound() == round, "reapplying the same standby keeps a confirmed scan");
+            }
+            BattleCaptureState.setStatus(false, "idle", "");
+            assertClearedRound("stop before first protocol frame");
+            BattleCaptureState.setStatus(true, "running", "");
+            BattleCaptureState.accept(singleFrame(1, buildFrame300(706, new String[0], 3, 8, null, 0, 0)));
+            OverlayService.applyTelemetrySnapshotOnMain(BattleCaptureState.buildTelemetrySnapshot());
+            check(OverlayService.resolveActiveMatchRound(displayedSnapshot(), 3) == 8, "protocol wins over OCR");
+            BattleCaptureState.noteGameConnectionClosing();
+            assertClearedRound("half-close");
+            connection310(1, 1, 10);
+            OverlayService.applyTelemetrySnapshotOnMain(BattleCaptureState.buildTelemetrySnapshot());
+            connection310(1, 3, 10);
+            assertClearedRound("self exit");
+            BattleCaptureState.noteGameConnectionClosed();
+            assertClearedRound("end");
+            BattleCaptureState.setStatus(false, "idle", "");
+            assertClearedRound("retained R08 after stop");
+            BattleCaptureState.setStatus(true, "running", "");
+            assertClearedRound("restart with retained report");
+            check(RoundScanState.observe(9, RoundScanState.generation()) && !OverlayService.applyObservedRound(9)
+                    && OverlayService.getCurrentRound() == 0, "even a new OCR result cannot revive a retained report");
+        } finally {
+            resetHud();
+        }
+    }
+
+    private static void assertClearedRound(String reason) throws Exception {
+        OverlayService.applyTelemetrySnapshotOnMain(BattleCaptureState.buildTelemetrySnapshot());
+        BattleCaptureState.TelemetrySnapshot standby = displayedSnapshot();
+        check(standby != null && standby.currentRound == 0 && OverlayService.getCurrentRound() == 0
+                && !OverlayService.applyObservedRound(3) && OverlayService.getCurrentRound() == 0
+                && OverlayService.resolveActiveMatchRound(standby, 3) == 0, reason + ": no late OCR or stale strip");
+    }
+
     private static void testQueuedHud() throws Exception {
         java.lang.reflect.Field field = OverlayService.class.getDeclaredField("frames");
         field.setAccessible(true);
@@ -707,10 +814,6 @@ public final class VpnCodecAndWireTest {
                         OverlayService.applyTelemetrySnapshotOnMain(incoming);
                         hud.observe(incoming, frames.live(incoming), false, false, false);
                     });
-            queue.postImmediate(() -> check(OverlayService.applyObservedRound(2)
-                    && OverlayService.resolveActiveMatchRound(null, OverlayService.getCurrentRound()) == 2,
-                    "without protocol, OCR updates the ribbon and ball"));
-            queue.next();
             BattleCaptureState.accept(singleFrame(1, buildFrame300(705, new String[0], 3, 2, null, 0, 0)));
             throttle.submit(BattleCaptureState::buildTelemetrySnapshot, true);
             check(delivered.isEmpty(), "leading snapshot waits for the HUD queue");
@@ -788,8 +891,7 @@ public final class VpnCodecAndWireTest {
             queue.next();
             check(delivered.size() == 6, "destroyed HUD does not receive a queued immediate");
         } finally {
-            BattleCaptureState.setStatus(false, "idle", "");
-            BattleCaptureState.resetMatch();
+            resetHud();
         }
     }
 
@@ -875,6 +977,8 @@ public final class VpnCodecAndWireTest {
         testFlyingWaveAlert();
         testCaptureRestart();
         testOverlayPresence();
+        testObservedBeforeSubmit();
+        testOcrStandby();
         testQueuedHud();
         // 1. PacketCodec IPv4 + TCP (含 MSS 选项) 与 UDP 往返校验
         int clientIp = (10 << 24) | (215 << 16) | (173 << 8) | 1;

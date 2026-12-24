@@ -11,7 +11,7 @@ final class RoundScanState {
     private static double[] region;
     private static int round, sequence, regionWidth, regionHeight;
     private static boolean reconfirm;
-    private static long generation;
+    private static long generation, observedCaptureVersion;
     private RoundScanState() {}
 
     static synchronized String begin() {
@@ -35,9 +35,13 @@ final class RoundScanState {
     }
     static synchronized double[] region() { return region == null ? null : region.clone(); }
     static synchronized long generation() { return generation; }
+    static synchronized int confirmedRound(long captureVersion) {
+        return is("scanning") && !reconfirm && observedCaptureVersion == captureVersion ? round : 0;
+    }
     static synchronized boolean observe(int value, long expectedGeneration) {
         if (!is("scanning") || generation != expectedGeneration || value < 1 || value > 15 || (!reconfirm && round == value)) return false;
         reconfirm = false;
+        observedCaptureVersion = BattleCaptureState.getStateVersion();
         round = value; sequence++; message = "已确认游戏 R" + value + "；展开攻略查看";
         return true;
     }

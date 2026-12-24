@@ -91,6 +91,40 @@ public final class HotUpdateManagerTest {
         check("ready-to-restart".equals(settled(m).getString("status")), "verified slot staged");
         check(m.hasUpdate() && !m.snapshot(false).isNull("stagedUiVersion"), "badge stays until activation");
     }
+    private static void onTerminal(HotUpdateManager m, String expected, Runnable next, String accepted) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        do {
+            // 看到终态就按下下一步，持锁至检查受理状态，不能给前后两个 worker 补跑的机会。
+            synchronized (m) {
+                String status = m.snapshot(false).getString("status");
+                if (!"checking".equals(status) && !"downloading".equals(status)) {
+                    check(expected.equals(status), "expected " + expected + ", got " + status);
+                    next.run();
+                    check(accepted.equals(m.snapshot(false).getString("status")), status + " dropped " + accepted);
+                    return;
+                }
+            }
+            Thread.yield();
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("timed out waiting for " + expected);
+    }
+    private static void terminalHandoff(File root) throws Exception {
+        Fixture f = new Fixture(root);
+        f.manifest.remove("data");
+        f.manifest.remove("native");
+        f.ui = new byte[UI.length];
+        HotUpdateManager m = f.start("2.4.0");
+        m.checkForUpdates();
+        onTerminal(m, "available", m::downloadAndStageUi, "downloading");
+        onTerminal(m, "error", () -> { f.ui = UI; m.downloadAndStageUi(); }, "downloading");
+        onTerminal(m, "ready-to-restart", m::applyPendingAndReload, "idle");
+        check(f.reloads == 1 && "pending".equals(state(m).getString("activeKind")), "immediate apply reloads once");
+        m.confirmHealthy(m.currentSlot());
+        f.manifest.remove("ui");
+        m.checkForUpdates();
+        for (int i = 0; i < 32; i++) onTerminal(m, "up-to-date", m::checkForUpdates, "checking");
+        check("up-to-date".equals(settled(m).getString("status")), "last check completes");
+    }
     private static void bridgeCheckModes(File root) throws Exception {
         List<String> urls = new ArrayList<>();
         HotUpdateManager manager = new HotUpdateManager(root, "fixture", "3.2.5", "https://api.prts325.top/v1/manifest.json", PEM,
@@ -238,60 +272,91 @@ public final class HotUpdateManagerTest {
                 "https://cdn.arknightsprts.ggff.net/releases/ui.zip"
             )), "cdn candidate fallback");
     }
-    private static void downloadRetries() throws Exception {
-        List<Integer> progressEvents = new ArrayList<>();
-        HotUpdateFiles.Progress progress = progressEvents::add;
-        AtomicInteger transientAttempts = new AtomicInteger();
-        byte[] ok = HotUpdateFiles.downloadWithRetry(() -> {
-            if (transientAttempts.incrementAndGet() == 1) {
-                progress.bytes(128);
-                throw new SocketTimeoutException("read timed out");
-            }
-            progress.bytes(2);
-            return utf("ok");
-        }, 2, 1L, progress);
-        check(transientAttempts.get() == 2 && Arrays.equals(ok, utf("ok")), "retry succeeds after transient timeout");
-        check(progressEvents.equals(Arrays.asList(128, 0, 2)), "progress resets to 0 before retry");
-
-        AtomicInteger nonRetryableAttempts = new AtomicInteger();
-        try {
-            HotUpdateFiles.downloadWithRetry(() -> {
-                nonRetryableAttempts.incrementAndGet();
-                throw new HotUpdateFiles.NonRetryableException("下载超过大小限制");
-            }, 2, 1L, null);
-            throw new AssertionError("non-retryable error should fail immediately");
-        } catch (HotUpdateFiles.NonRetryableException expected) {
-            check(nonRetryableAttempts.get() == 1 && "下载超过大小限制".equals(expected.getMessage()),
-                "non-retryable error does not retry");
-        }
-
-        AtomicInteger exhaustedAttempts = new AtomicInteger();
-        try {
-            HotUpdateFiles.downloadWithRetry(() -> {
-                exhaustedAttempts.incrementAndGet();
-                throw new SocketTimeoutException("connect timed out");
-            }, 2, 1L, null);
-            throw new AssertionError("exhausted retries should throw");
-        } catch (SocketTimeoutException expected) {
-            check(exhaustedAttempts.get() == 2, "exhausted retries stop at maxAttempts");
-        }
-
-        AtomicInteger interruptedAttempts = new AtomicInteger();
-        Thread.currentThread().interrupt();
-        try {
-            HotUpdateFiles.downloadWithRetry(() -> {
-                interruptedAttempts.incrementAndGet();
-                throw new SocketTimeoutException("timeout");
-            }, 2, 10L, null);
-            throw new AssertionError("interrupted backoff should throw");
-        } catch (IOException expected) {
-            check(interruptedAttempts.get() == 1 && Thread.interrupted() && "下载已中断".equals(expected.getMessage()),
-                "interrupted backoff preserves interrupt flag");
-        }
-    }
     private static final String API = "https://api.prts325.top/releases/test/";
     private static final String OSS = "https://prts-stronghold-hot.oss-cn-hangzhou.aliyuncs.com/releases/test/";
     private static final String LEGACY = "https://api.arknightsprts.ggff.net/releases/test/";
+
+    private static void encodedSources(File root) throws Exception {
+        String suffix = "ui%20patch%2Ffull.zip?path=a%2Fb&token=x%2By%3D&dup=1&dup=2#%20";
+        String primary = API + suffix;
+        List<String> urls = HotUpdateFiles.buildCandidateUrls(primary);
+        check(urls.equals(Arrays.asList(primary, LEGACY + suffix)), "raw escapes preserved: " + urls);
+        JSONObject ui = new JSONObject(PATCH1).put("url", primary).put("mirrorUrls", new JSONArray().put(OSS + suffix));
+        JSONObject manifest = new JSONObject().put("schemaVersion", 1).put("product", "fixture").put("platform", "android").put("ui", ui);
+        List<String> calls = new ArrayList<>();
+        HotUpdateManager m = new HotUpdateManager(root, "fixture", "2.4.0", "https://api.prts325.top/v1/manifest.json", PEM,
+            (raw, limit, progress, deadline) -> HotUpdateFiles.download(raw, limit, progress, deadline, url -> {
+                calls.add(url.toString());
+                throw new SocketTimeoutException("connect timed out");
+            }), () -> {}, null, (url, limit) -> utf(manifest.toString()), null);
+        m.checkForUpdates();
+        check("available".equals(settled(m).getString("status")), "signed URL accepted");
+        m.downloadAndStageUi();
+        check("error".equals(settled(m).getString("status")) && calls.equals(Arrays.asList(primary, OSS + suffix, LEGACY + suffix)),
+            "exhaust each encoded source exactly once: " + calls);
+    }
+
+    private static void pendingCrashCancelsData(File root) throws Exception {
+        Fixture fixture = new Fixture(root);
+        fixture.manifest.remove("data");
+        HotUpdateManager m = fixture.start("2.4.0");
+        stage(m);
+        JSONObject data = new JSONObject(DATA).put("url", API + "data").put("mirrorUrls", new JSONArray().put(OSS + "data"));
+        fixture.manifest.put("data", data);
+        CountDownLatch reading = new CountDownLatch(1), interrupted = new CountDownLatch(1), finishOld = new CountDownLatch(1);
+        CountDownLatch checking = new CountDownLatch(1), finishNew = new CountDownLatch(1);
+        AtomicInteger manifests = new AtomicInteger();
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        Thread[] old = new Thread[1];
+        HotUpdateManager.Fetch fetch = (url, limit, progress, deadline) -> {
+            calls.add(url);
+            if (url.equals(API + "data")) {
+                old[0] = Thread.currentThread();
+                reading.countDown();
+                try { finishOld.await(5, TimeUnit.SECONDS); }
+                catch (InterruptedException cancelled) {
+                    interrupted.countDown();
+                    // 网络层可能清除中断位后才返回。故意跨过下一代 start 和 busy 检查。
+                    try { finishOld.await(5, TimeUnit.SECONDS); }
+                    catch (InterruptedException repeated) { throw new AssertionError(repeated); }
+                }
+            }
+            throw new IOException("reset");
+        };
+        m = new HotUpdateManager(root, "fixture", "2.4.0", "https://api.prts325.top/v1/manifest.json", PEM, fetch, () -> {}, null,
+            (url, limit) -> {
+                if (manifests.incrementAndGet() == 1) return utf(fixture.manifest.toString());
+                checking.countDown();
+                try { finishNew.await(5, TimeUnit.SECONDS); }
+                catch (InterruptedException unexpected) { throw new AssertionError(unexpected); }
+                return utf("{\"schemaVersion\":1,\"product\":\"fixture\",\"platform\":\"android\"}");
+            }, null);
+        try (InputStream in = m.openUiAsset("index.html", name -> { throw new AssertionError(name); })) {
+            check(in.read() == 'u' && "pending".equals(state(m).getString("activeKind")), "first document activates pending");
+        }
+        try {
+            m.checkForUpdates();
+            check(reading.await(3, TimeUnit.SECONDS), "pending renderer is downloading signed data");
+            m.handleRendererCrash();
+            JSONObject rolled = state(m);
+            check("idle".equals(rolled.getString("status")) && "renderer-gone".equals(rolled.getString("lastRollbackReason")),
+                "renderer crash rolls back the pending slot");
+            m.checkForUpdates(true);
+            boolean restarted = checking.await(1, TimeUnit.SECONDS);
+            finishOld.countDown();
+            old[0].join(2000);
+            check(restarted && interrupted.getCount() == 0 && !old[0].isAlive() && calls.equals(Collections.singletonList(API + "data")),
+                "new check started=" + restarted + ", interrupted=" + (interrupted.getCount() == 0) + ", requests=" + calls);
+            m.checkForUpdates();
+            check(manifests.get() == 2 && "checking".equals(state(m).getString("status")), "old finally cannot unlock the new worker");
+        } finally {
+            finishOld.countDown();
+            finishNew.countDown();
+        }
+        JSONObject done = settled(m);
+        check(manifests.get() == 2 && "up-to-date".equals(done.getString("status")) && done.isNull("activeData")
+            && !new File(root, "hot-update/data/2.4.0.json").exists(), "only new check may commit");
+    }
 
     private static JSONObject mirrored(KeyPair pair, String product, String kind, byte[] bytes) throws Exception {
         return signed(pair, bytes, kind, "2.4.0-p6", product).put("url", API + kind)
@@ -363,11 +428,22 @@ public final class HotUpdateManagerTest {
         manifest.getJSONObject("ui").put("delta", mirrored(pair, product, "ui-delta", utf("delta")));
         for (boolean cancel : new boolean[] { false, true }) {
             List<String> calls = new ArrayList<>();
+            CountDownLatch downloading = new CountDownLatch(1);
+            Thread[] worker = new Thread[1];
             HotUpdateManager.Fetch fetch = (raw, limit, progress, deadline) -> {
                 calls.add(raw);
                 if (raw.equals(API + "data")) return new byte[data.length];
                 if (raw.equals(OSS + "data")) return data;
-                if (raw.equals(API + "ui-delta") && cancel) Thread.currentThread().interrupt();
+                if (raw.equals(API + "ui-delta") && cancel) {
+                    worker[0] = Thread.currentThread();
+                    progress.bytes(1);
+                    downloading.countDown();
+                    try { new CountDownLatch(1).await(5, TimeUnit.SECONDS); }
+                    catch (InterruptedException cancelled) {
+                        progress.bytes(limit);
+                        throw new IOException("cancelled", cancelled);
+                    }
+                }
                 if (raw.equals(OSS + "ui")) return zip;
                 throw new IOException("HTTP 404");
             };
@@ -376,12 +452,18 @@ public final class HotUpdateManagerTest {
             m.checkForUpdates();
             check("verified".equals(settled(m).optString("announcement")), "bad data primary replaced by OSS");
             m.downloadAndStageUi();
+            if (cancel) {
+                check(downloading.await(3, TimeUnit.SECONDS) && state(m).getInt("downloadProgress") > 0, "delta started");
+                m.rollbackToPrevious();
+                worker[0].join(2000);
+                check(!worker[0].isAlive() && state(m).getInt("downloadProgress") == 0, "late delta progress discarded");
+            }
             JSONObject state = settled(m);
             List<String> expected = new ArrayList<>(Arrays.asList(API + "data", OSS + "data", API + "ui-delta"));
             if (!cancel) expected.addAll(Arrays.asList(OSS + "ui-delta", LEGACY + "ui-delta", API + "ui", OSS + "ui"));
             check(calls.equals(expected), product + " delta sequence " + calls);
-            check((cancel ? "error" : "ready-to-restart").equals(state.getString("status"))
-                && state.isNull("stagedUiVersion") == cancel, "interrupt stops both OSS and full fallback");
+            check((cancel ? "idle" : "ready-to-restart").equals(state.getString("status"))
+                && state.isNull("stagedUiVersion") == cancel, "rollback stops both OSS and full fallback");
         }
     }
 
@@ -394,7 +476,7 @@ public final class HotUpdateManagerTest {
                 List<String> calls = new ArrayList<>();
                 CountDownLatch reading = new CountDownLatch(1);
                 AtomicInteger ticks = new AtomicInteger();
-                Thread[] waiter = new Thread[1];
+                Thread[] reader = new Thread[1], waiter = new Thread[1];
                 HotUpdateManager.Fetch fetch = (raw, limit, progress, deadline) -> {
                     calls.add(raw);
                     if (raw.equals(OSS + "ui")) return UI;
@@ -403,8 +485,10 @@ public final class HotUpdateManagerTest {
                         ticks.incrementAndGet();
                         progress.bytes(count);
                         if (count > 0) reading.countDown();
-                    }, cancel ? deadline : System.nanoTime() + TimeUnit.SECONDS.toNanos(1), url ->
-                        (HttpURLConnection) new URL("http://127.0.0.1:" + server.getLocalPort() + "/ui").openConnection(java.net.Proxy.NO_PROXY));
+                    }, cancel ? deadline : System.nanoTime() + TimeUnit.SECONDS.toNanos(1), url -> {
+                        reader[0] = Thread.currentThread();
+                        return (HttpURLConnection) new URL("http://127.0.0.1:" + server.getLocalPort() + "/ui").openConnection(java.net.Proxy.NO_PROXY);
+                    });
                 };
                 HotUpdateManager m = new HotUpdateManager(new File(root, "blocking-" + cancel), "fixture", "2.4.0",
                     "https://api.prts325.top/v1/manifest.json", PEM, fetch, () -> {}, null, (url, limit) -> utf(manifest.toString()), null);
@@ -418,16 +502,54 @@ public final class HotUpdateManagerTest {
                     peer.getOutputStream().write(utf("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " + UI.length + "\r\n\r\nx"));
                     check(reading.await(2, TimeUnit.SECONDS), "partial loopback response read");
                     long start = System.nanoTime();
-                    if (cancel) waiter[0].interrupt();
+                    if (cancel) m.rollbackToBuiltin();
                     JSONObject result = settled(m);
+                    waiter[0].join(2000);
+                    check(!waiter[0].isAlive(), "download worker exited");
                     check(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(3), "stop before socket timeout");
-                    check((cancel ? "error" : "ready-to-restart").equals(result.getString("status")), "cancel or timed fallback");
+                    check((cancel ? "idle" : "ready-to-restart").equals(result.getString("status")), "cancel or timed fallback");
                     check(calls.equals(cancel ? Collections.singletonList(API + "ui") : Arrays.asList(API + "ui", OSS + "ui")),
                         "cancel must not request OSS; timeout must switch immediately");
                     // 取消已对调用者生效，再放出迟到字节，旧源不得回灌进度。
                     if (cancel) peer.getOutputStream().write(utf("late"));
                     check(request.read() == -1 && ticks.get() == 1, "old stream closed without publishing late bytes");
+                    reader[0].join(2000);
+                    check(!reader[0].isAlive(), "cancelled or timed-out HTTP reader exited");
                 }
+            }
+        }
+    }
+
+    private static void blockedManifest(File root) throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+            server.setSoTimeout(5000);
+            List<String> calls = new ArrayList<>();
+            Thread[] reader = new Thread[1];
+            long[] started = new long[1];
+            HotUpdateManager m = new HotUpdateManager(root, "fixture", "2.4.0", "https://api.prts325.top/v1/manifest.json",
+                PEM, HotUpdateFiles::download, () -> {}, null, (url, limit) -> {
+                    calls.add(url);
+                    if (calls.size() == 2) return utf("{\"schemaVersion\":1,\"product\":\"fixture\",\"platform\":\"android\"}");
+                    started[0] = System.nanoTime();
+                    return HotUpdateFiles.downloadManifest(url, limit, remote -> {
+                        reader[0] = Thread.currentThread();
+                        return (HttpURLConnection) new URL("http://127.0.0.1:" + server.getLocalPort() + "/manifest").openConnection(java.net.Proxy.NO_PROXY);
+                    });
+                }, null);
+            m.checkForUpdates();
+            try (Socket peer = server.accept()) {
+                peer.setSoTimeout(3000);
+                BufferedReader request = new BufferedReader(new InputStreamReader(peer.getInputStream(), StandardCharsets.US_ASCII));
+                while (!request.readLine().isEmpty()) { /* consume headers */ }
+                // 首字节消耗部分时间，不能再给阻塞读完整 3500 ms 后才换源。
+                Thread.sleep(1400);
+                peer.getOutputStream().write(utf("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 10\r\n\r\n{"));
+                JSONObject result = settled(m);
+                long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started[0]);
+                check(ms >= 3200 && ms < 4500 && calls.size() == 2 && calls.get(1).contains("/manifests/")
+                    && "up-to-date".equals(result.getString("status")), "manifest deadline then OSS, ms=" + ms);
+                reader[0].join(3000);
+                check(!reader[0].isAlive() && request.read() == -1, "manifest socket timeout retires the HTTP reader");
             }
         }
     }
@@ -764,12 +886,28 @@ public final class HotUpdateManagerTest {
         stage(m3);
         m3.applyPendingAndReload();
         m3.confirmHealthy(m3.currentSlot());
-        HotUpdateManager corruptMgr = f3.start("2.4.0");
+        CountDownLatch fetching = new CountDownLatch(1);
+        Thread[] checking = new Thread[1];
+        AtomicInteger requests = new AtomicInteger();
+        HotUpdateManager corruptMgr = new HotUpdateManager(dir3, "fixture", "2.4.0", "https://api.prts325.top/v1/manifest.json",
+            PEM, HotUpdateFiles::download, () -> { throw new AssertionError("already opening first document"); }, null, (url, limit) -> {
+                requests.incrementAndGet();
+                checking[0] = Thread.currentThread();
+                fetching.countDown();
+                try { new CountDownLatch(1).await(5, TimeUnit.SECONDS); }
+                catch (InterruptedException cancelled) { throw new IOException("cancelled", cancelled); }
+                throw new IOException("timeout");
+            }, null);
+        corruptMgr.checkForUpdates();
+        check(fetching.await(3, TimeUnit.SECONDS), "manifest check in progress before first document");
         check(new File(corruptMgr.currentSlot(), "index.html").delete(), "simulate active slot corruption");
         try (InputStream in = corruptMgr.openUiAsset("index.html", n -> new ByteArrayInputStream(utf("builtin")))) {
             check(in.read() == 'u', "corrupt activeUi falls back to previousUi and serves its index.html");
         }
+        checking[0].join(2000);
         JSONObject corruptState = state(corruptMgr);
+        check(!checking[0].isAlive() && requests.get() == 1 && "idle".equals(corruptState.getString("status")),
+            "first document rollback cancels the manifest check without retry");
         check("stable".equals(corruptState.getString("activeKind"))
             && "2.4.0-p1".equals(corruptState.getString("uiVersion"))
             && "active-slot-invalid".equals(corruptState.getString("lastRollbackReason")),
@@ -822,7 +960,9 @@ public final class HotUpdateManagerTest {
         File root = Files.createTempDirectory("hot-update-tests-").toFile();
         try {
             signatures();
-            downloadRetries();
+            terminalHandoff(new File(root, "handoff"));
+            encodedSources(new File(root, "encoded"));
+            pendingCrashCancelsData(new File(root, "pending-crash"));
             rangeAndGzip();
             largeSlotAndLazyVerification(new File(root, "large-slot"));
             deltaAndManifest(new File(root, "delta"));
@@ -830,6 +970,7 @@ public final class HotUpdateManagerTest {
             explicitNullManifestFields(new File(root, "explicit-null"));
             mirrorUrlsFallbackAndValidation(new File(root, "mirrors"));
             blockedDownload(new File(root, "blocking"));
+            blockedManifest(new File(root, "manifest-timeout"));
             check(HotUpdateManager.compareVersions("2.4.0", "2.2.3") > 0 && HotUpdateManager.compareVersions("2.2.3", "2.2.0") > 0, "rollout ordering");
             check(HotUpdateManager.compareVersions("2.4.0-p10", "2.4.0-p2") > 0 && HotUpdateManager.compareVersions("2.4.0-p0", "2.4.0") > 0, "patch ordering");
             activeSelfProtection(new File(root, "active-self-protection"));

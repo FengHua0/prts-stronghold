@@ -403,6 +403,7 @@ public class OverlayService extends Service {
     private static volatile boolean shopStopOnGold = true;
     private static OverlayCalibrationState calibration = new OverlayCalibrationState();
     private static final OverlayFrameState frames = new OverlayFrameState();
+    private static long minDisplayVersion;
     private static final OverlayVisibilityController visibility = new OverlayVisibilityController();
     private static volatile long fitGeneration;
     private static volatile long detailProbeGeneration;
@@ -454,6 +455,7 @@ public class OverlayService extends Service {
 
     // 来自免 Root 本机 VPN 抓包的实时结构化战报快照
     private static volatile BattleCaptureState.TelemetrySnapshot liveTelemetry = null;
+    private static BattleCaptureState.TelemetrySnapshot ocrStandby;
 
     private WindowManager manager;
     private DisplayManager displayManager;
@@ -1323,8 +1325,9 @@ public class OverlayService extends Service {
     }
 
     static int resolveActiveMatchRound(BattleCaptureState.TelemetrySnapshot snap, int pendingRound) {
-        if (snap != null) return snap.inMatch() && snap.currentRound <= 15 ? snap.currentRound : 0;
-        return (pendingRound >= 1 && pendingRound <= 15) ? pendingRound : 0;
+        if (snap == null) return pendingRound >= 1 && pendingRound <= 15 ? pendingRound : 0;
+        if (snap.inMatch()) return snap.currentRound <= 15 ? snap.currentRound : 0;
+        return snap == ocrStandby && RoundScanState.confirmedRound(snap.stateVersion) == pendingRound ? pendingRound : 0;
     }
 
     static boolean shouldShowPickingPlaceholder(boolean isKo, int shownBonds, boolean prepReadyBadgeShown, boolean seatReady, int deployedCount) {
@@ -1934,11 +1937,14 @@ public class OverlayService extends Service {
     }
 
     static boolean applyObservedRound(int round) {
-        if (round < 1 || round > 15) return false;
+        BattleCaptureState.TelemetrySnapshot snap = liveTelemetry;
+        if (round < 1 || round > 15 || snap == null) return false;
+        boolean protocol = snap.inMatch();
+        if (!protocol && resolveActiveMatchRound(snap, round) == 0) return false;
         if (active != null) active.stripManualStepped = false;
         pendingRound = round;
         // 协议回合先于完整快照到达。仅无局内快照时由 OCR 通知刷新顶栏和球。
-        return liveTelemetry == null || !liveTelemetry.inMatch();
+        return !protocol;
     }
 
     /** 仅当展开面板与用户框选的回合归一化区域真正重叠时才暂停回合 OCR，避免右侧抽屉阻断左侧回合识别。 */
@@ -2066,21 +2072,35 @@ public class OverlayService extends Service {
     }
 
     static void updateTelemetrySnapshot(BattleCaptureState.OverlayFrame frame, boolean urgent) {
-        frames.observe(frame);
-        MainHolder.TELEMETRY_THROTTLE.submit(BattleCaptureState::buildTelemetrySnapshot, urgent || !frame.inMatch());
+        boolean immediate = urgent || !frame.inMatch();
+        synchronized (frames) {
+            // 抢发帧在观察前即作废旧快照，包括刚通过节流票据检查的回调。
+            if (immediate) minDisplayVersion = frame.stateVersion;
+            frames.observe(frame);
+        }
+        MainHolder.TELEMETRY_THROTTLE.submit(BattleCaptureState::buildTelemetrySnapshot, immediate);
     }
 
     static void applyTelemetrySnapshotOnMain(final BattleCaptureState.TelemetrySnapshot incoming) {
         BattleCaptureState.TelemetrySnapshot previous = liveTelemetry;
-        if (incoming != null && previous != null && incoming.stateVersion < previous.stateVersion) return;
-        frames.observe(incoming);
-        BattleCaptureState.TelemetrySnapshot snap = frames.forDisplay(incoming);
+        BattleCaptureState.TelemetrySnapshot snap;
+        synchronized (frames) {
+            if (incoming != null && incoming.stateVersion < minDisplayVersion) return;
+            if (incoming != null) minDisplayVersion = incoming.stateVersion;
+            frames.observe(incoming);
+            snap = frames.forDisplay(incoming);
+            // standby() 会抹平停抓、断流和终局，只允许尚无协议对局的空闲态使用回合 OCR。
+            ocrStandby = incoming != null && incoming.currentRound == 0 && incoming.matchId == 0
+                    && "idle".equals(incoming.phase) && incoming.presence == BattleCaptureState.OverlayPresence.NORMAL ? snap : null;
+            liveTelemetry = snap;
+        }
         boolean interrupted = previous != null && previous.vpnRunning && (snap == null || !snap.vpnRunning
                 || snap.currentRound < previous.currentRound);
         if (interrupted) resetVisualFits();
-        liveTelemetry = snap;
         if (snap == null || !snap.inMatch()) {
-            pendingRound = pendingTier = pendingPrevTier = 0;
+            // 主应用可先识别再切到浮窗，同回合不会重发通知。
+            pendingRound = ocrStandby == null ? 0 : RoundScanState.confirmedRound(ocrStandby.stateVersion);
+            pendingTier = pendingPrevTier = 0;
             pendingGrabHint = pendingProgress = pendingBanWarning = pendingDetail = "";
             if (active != null) {
                 if (incoming != null && incoming.confirmedExit()) active.dismissedRoundKey = null;
@@ -2906,6 +2926,14 @@ public class OverlayService extends Service {
         return round == 15 && ("prep".equals(phase) || "special_prep".equals(phase));
     }
 
+    static String roundBadge(boolean vpnRunning, int round, String phase, boolean boss, int tier) {
+        if (round == 0) return vpnRunning ? "待开局" : "未抓包·开启";
+        if (hiddenBossPrep(round, phase)) return "R15·隐藏备战";
+        String label = String.format(Locale.US, "R%02d", round);
+        if (boss) return label + "·BOSS";
+        return tier > 0 ? label + "·" + tier + "本" : label;
+    }
+
     private static RibbonSummary currentRibbonSummary(boolean liteMode) {
         return !liteMode && pendingSummary != null && pendingSummary.compTitle.equals(pendingHeadline)
             && !isBrandPlaceholderHeadline(pendingHeadline) ? pendingSummary : null;
@@ -2986,7 +3014,6 @@ public class OverlayService extends Service {
         if (summary != null) loadRibbonPortrait(summary.avatar);
         boolean landscape = isLandscapeScreen();
         int activeRound = resolveActiveMatchRound(snap, pendingRound);
-        int curRound = activeRound > 0 ? activeRound : 1;
 
         int selfShopLevel = 0;
         if (snap != null && snap.cumulativeLeak != null && snap.cumulativeLeak.seats != null) {
@@ -3025,28 +3052,14 @@ public class OverlayService extends Service {
 
         applyRibbonPill(ribbonRoundBox, pal.trackBg, 4, pal.line, 7);
 
-        String roundBadge;
-        if (!vpnRunning) {
-            roundBadge = "未抓包·开启";
+        String phase = snap == null ? "" : snap.phase;
+        if (!vpnRunning && activeRound == 0) {
             ribbonRoundText.setTextColor(0xffffd278);
             applyRibbonPill(ribbonRoundBox, 0xff582811, 4, 0xffffb54b, 7);
-        } else if (activeRound <= 0) {
-            roundBadge = "待开局";
-            ribbonRoundText.setTextColor(pal.sec);
-        } else if (snap != null && hiddenBossPrep(activeRound, snap.phase)) {
-            roundBadge = "R15·隐藏备战";
-            ribbonRoundText.setTextColor(pal.sec);
-        } else if (isBossContext) {
-            roundBadge = String.format(Locale.US, "R%02d·BOSS", curRound);
-            ribbonRoundText.setTextColor(pal.danger);
-        } else if (displayTier > 0) {
-            roundBadge = String.format(Locale.US, "R%02d·%d本", curRound, displayTier);
-            ribbonRoundText.setTextColor(pal.sec);
         } else {
-            roundBadge = String.format(Locale.US, "R%02d", curRound);
-            ribbonRoundText.setTextColor(pal.sec);
+            ribbonRoundText.setTextColor(activeRound > 0 && isBossContext && !hiddenBossPrep(activeRound, phase) ? pal.danger : pal.sec);
         }
-        ribbonRoundText.setText(roundBadge);
+        ribbonRoundText.setText(roundBadge(vpnRunning, activeRound, phase, isBossContext, displayTier));
 
         String titleText;
         if (liteMode) {

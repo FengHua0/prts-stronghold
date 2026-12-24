@@ -48,8 +48,8 @@ final class HotUpdateManager {
     private String kind = "builtin", status = "idle", error, lastChecked;
     private volatile File uiRoot;
     private Runnable onSlotChanged;
-    private volatile int progress;
-    private boolean busy;
+    private int progress;
+    private Thread worker;
     private boolean stableConfirmed;
     private boolean stableBootAttempted;
     private int generation;
@@ -361,7 +361,8 @@ final class HotUpdateManager {
         entry.put("failures", entry.optInt("failures") + 1);
         save(next);
         pendingOnFirstDocument = false;
-        kind = "pending"; selectUiRoot(root); status = "idle";
+        kind = "pending"; selectUiRoot(root);
+        if (worker == null) status = "idle";
         stableConfirmed = false;
         stableBootAttempted = false;
         watchdog = timer.schedule(() -> rollbackPending("watchdog-timeout"), 15, TimeUnit.SECONDS);
@@ -381,40 +382,15 @@ final class HotUpdateManager {
         if (stableConfirmed || stableBootAttempted || !"stable".equals(kind)) return;
         try {
             JSONObject active = saved.optJSONObject("activeUi");
-            if (active == null || slot(active) == null) {
+            boolean invalid = slot(active) == null;
+            int failures = invalid ? 0 : Math.max(0, active.optInt("failures"));
+            if (invalid || failures >= ACTIVE_STARTUP_FAILURE_LIMIT) {
                 JSONObject next = copySaved();
-                rollbackActiveSlot(next, "active-slot-invalid");
+                rollbackActiveSlot(next, invalid ? "active-slot-invalid" : "active-startup-failure-limit");
                 save(next);
-                selectStable();
-                cleanSlots();
-                if ("stable".equals(kind) && uiRoot != null) {
-                    JSONObject restored = copySaved();
-                    JSONObject restoredActive = restored.optJSONObject("activeUi");
-                    if (restoredActive != null) {
-                        restoredActive.put("failures", 1);
-                        save(restored);
-                        stableBootAttempted = true;
-                    }
-                }
-                return;
-            }
-            int failures = Math.max(0, active.optInt("failures"));
-            if (failures >= ACTIVE_STARTUP_FAILURE_LIMIT) {
-                JSONObject next = copySaved();
-                rollbackActiveSlot(next, "active-startup-failure-limit");
-                save(next);
-                selectStable();
-                cleanSlots();
-                if ("stable".equals(kind) && uiRoot != null) {
-                    JSONObject restored = copySaved();
-                    JSONObject restoredActive = restored.optJSONObject("activeUi");
-                    if (restoredActive != null) {
-                        restoredActive.put("failures", 1);
-                        save(restored);
-                        stableBootAttempted = true;
-                    }
-                }
-                return;
+                finishRollback(false);
+                if (!"stable".equals(kind)) return;
+                failures = 0;
             }
             JSONObject next = copySaved();
             next.getJSONObject("activeUi").put("failures", failures + 1);
@@ -425,7 +401,7 @@ final class HotUpdateManager {
         }
     }
     synchronized void applyPendingAndReload() {
-        if (busy || "pending".equals(kind) || !saved.has("pendingUi")) return;
+        if (worker != null || "pending".equals(kind) || !saved.has("pendingUi")) return;
         try { activatePending(); reload.run(); } catch (Exception e) { fail(e); }
         changed();
     }
@@ -485,16 +461,26 @@ final class HotUpdateManager {
     private synchronized void rollbackPending(String reason) {
         if ("pending".equals(kind)) rollback(reason, false);
     }
+    private void finishRollback(boolean reloadDocument) {
+        // 先撤销旧任务的所有权。网络读取可能晚于新一轮检查才退出，不能在这里等它。
+        generation++;
+        if (worker != null) worker.interrupt();
+        worker = null;
+        progress = 0;
+        if (watchdog != null) watchdog.cancel(false);
+        stableConfirmed = false;
+        stableBootAttempted = false;
+        selectStable(); status = "idle"; error = null; cleanSlots();
+        if (reloadDocument) reload.run();
+        changed();
+    }
+
     private void rollbackActive(String reason) {
         try {
             JSONObject next = copySaved();
             rollbackActiveSlot(next, reason);
             save(next);
-            generation++;
-            if (watchdog != null) watchdog.cancel(false);
-            stableConfirmed = false;
-            stableBootAttempted = false;
-            selectStable(); status = "idle"; error = null; cleanSlots(); reload.run();
+            finishRollback(true);
         } catch (Exception e) { fail(e); }
     }
     synchronized void rollbackToPrevious() {
@@ -511,11 +497,7 @@ final class HotUpdateManager {
             next.put("activeUi", restored);
             next.remove("previousUi");
             save(next.put("lastRollbackReason", "manual-rollback-previous"));
-            generation++;
-            if (watchdog != null) watchdog.cancel(false);
-            stableConfirmed = false;
-            stableBootAttempted = false;
-            selectStable(); status = "idle"; error = null; cleanSlots(); reload.run();
+            finishRollback(true);
         } catch (Exception e) { fail(e); }
     }
     synchronized void rollbackToBuiltin() { rollback("manual-rollback", true); }
@@ -534,11 +516,7 @@ final class HotUpdateManager {
                 else if ((active != null || next.has("previousUi")) && verifiedSlot(active) == null) rollbackActiveSlot(next, "active-slot-invalid");
             }
             save(next);
-            generation++;
-            if (watchdog != null) watchdog.cancel(false);
-            stableConfirmed = false;
-            stableBootAttempted = false;
-            selectStable(); status = "idle"; error = null; cleanSlots(); reload.run();
+            finishRollback(true);
         } catch (Exception e) { fail(e); }
     }
 
@@ -617,7 +595,12 @@ final class HotUpdateManager {
                 && Ed25519Verify.verify(payload.getBytes(StandardCharsets.UTF_8), signature, publicKey);
         } catch (Exception invalid) { return false; }
     }
-    private byte[] payload(JSONObject entry, HotUpdateFiles.Progress onProgress) throws Exception {
+    private synchronized void checkCurrent(int ticket) throws InterruptedIOException {
+        if (ticket != generation) throw new InterruptedIOException("下载已中断");
+        HotUpdateFiles.checkInterrupted();
+    }
+
+    private byte[] payload(int ticket, JSONObject entry, HotUpdateFiles.Progress onProgress) throws Exception {
         int size = entry.getInt("size");
         String expected = entry.getString("sha256");
         List<String> hosts = HotUpdateFiles.buildCandidateUrls(entry.getString("url"));
@@ -631,19 +614,19 @@ final class HotUpdateManager {
         long deadline = System.nanoTime() + PATCH_TOTAL_NS;
         IOException lastError = null;
         for (String url : candidates) {
-            HotUpdateFiles.checkInterrupted();
             long now = System.nanoTime();
             if (now >= deadline) throw new IOException("下载超时，请重试");
             if (lastError != null && onProgress != null) onProgress.bytes(0);
+            checkCurrent(ticket);
             try {
                 byte[] bytes = fetch.get(url, size, onProgress, Math.min(deadline, now + PATCH_SOURCE_NS));
-                HotUpdateFiles.checkInterrupted();
+                checkCurrent(ticket);
                 byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
                 String hex = String.format(Locale.ROOT, "%064x", new BigInteger(1, digest));
                 if (bytes.length != size || !hex.equalsIgnoreCase(expected)) throw new IOException("补丁大小或 SHA-256 不匹配");
                 return bytes;
             } catch (IOException e) {
-                if (Thread.currentThread().isInterrupted()) throw e;
+                checkCurrent(ticket);
                 lastError = e;
             }
         }
@@ -651,15 +634,25 @@ final class HotUpdateManager {
     }
     private interface Operation { void run(int ticket) throws Exception; }
     private synchronized void start(String state, Operation operation) {
-        if (busy) return;
-        busy = true; status = state; error = null; progress = 0;
-        changed();
-        int ticket = generation;
-        new Thread(() -> {
+        if (worker != null) return;
+        status = state; error = null; progress = 0;
+        int ticket = ++generation;
+        worker = new Thread(() -> {
+            Exception failure = null;
             try { operation.run(ticket); }
-            catch (Exception e) { synchronized (this) { if (ticket == generation) fail(e); } }
-            finally { synchronized (this) { busy = false; } changed(); }
-        }, "hot-update").start();
+            catch (Exception e) { failure = e; }
+            synchronized (this) {
+                // 终态一旦可见就必须能接收下一条命令。回滚已撤销的任务不再发布任何状态。
+                if (worker != Thread.currentThread()) return;
+                worker = null;
+                if (failure != null) fail(failure);
+                else status = saved.has("pendingUi") && !"pending".equals(kind) ? "ready-to-restart"
+                    : availableUi != null || nativeUpdate != null ? "available" : "up-to-date";
+                changed();
+            }
+        }, "hot-update");
+        worker.start();
+        changed();
     }
     void checkForUpdates() { checkForUpdates(false); }
     void checkForUpdates(boolean manual) { start("checking", ticket -> check(ticket, manual)); }
@@ -677,6 +670,7 @@ final class HotUpdateManager {
         JSONObject m = null;
         Exception manifestFailure = null;
         for (String candidate : urls) {
+            checkCurrent(ticket);
             try {
                 JSONObject parsed = json(manifestFetch.get(candidate, 1024 * 1024));
                 if (parsed.optInt("schemaVersion") != 1 || !product.equals(parsed.opt("product")) || !"android".equals(parsed.opt("platform")))
@@ -686,20 +680,18 @@ final class HotUpdateManager {
                 break;
             } catch (Exception failure) {
                 manifestFailure = failure;
-                if (candidate.equals(urls.get(urls.size() - 1)) || Thread.currentThread().isInterrupted()) break;
             }
         }
+        checkCurrent(ticket);
         if (m == null) {
             // 热更清单不可达时仍独立检查 Mirror酱，不阻断正式包高速更新
             if (mirror != null) {
                 mirror.execute(false);
                 synchronized (this) {
-                    if (generation != ticket) return;
+                    checkCurrent(ticket);
                     mergeMirrorNative(null);
                     if (nativeUpdate != null) {
                         lastChecked = Instant.now().toString();
-                        error = null;
-                        status = saved.has("pendingUi") && !"pending".equals(kind) ? "ready-to-restart" : "available";
                         return;
                     }
                 }
@@ -712,7 +704,7 @@ final class HotUpdateManager {
         JSONObject apk = m.optJSONObject("native"), info = m.optJSONObject("data");
         boolean hasUi = valid(ui, "ui"), hasData = valid(info, "data");
         synchronized (this) {
-            if (generation != ticket) return;
+            checkCurrent(ticket);
             JSONObject staged = saved.optJSONObject("pendingUi");
             String version = uiVersion();
             if (builtinFloor != null && compareVersions(builtinFloor, version) > 0) version = builtinFloor;
@@ -728,18 +720,17 @@ final class HotUpdateManager {
             JSONObject activeData = saved.optJSONObject("activeData");
             hasData = hasData && (data == null || activeData == null || compareVersions(info.getString("version"), activeData.getString("version")) > 0);
         }
-        JSONObject value = hasData ? json(payload(info, null)) : null;
+        JSONObject value = hasData ? json(payload(ticket, info, null)) : null;
+        checkCurrent(ticket);
         if (mirror != null) mirror.execute(false);
         synchronized (this) {
-            if (generation != ticket) return;
+            checkCurrent(ticket);
             if (value != null) {
                 value.put("version", info.getString("version"));
                 HotUpdateFiles.atomicWrite(new File(dataDir, info.getString("version") + ".json"), value.toString().getBytes(StandardCharsets.UTF_8));
                 save(copySaved().put("activeData", info)); data = value;
             }
             mergeMirrorNative(apk);
-            status = saved.has("pendingUi") && !"pending".equals(kind) ? "ready-to-restart"
-                : availableUi != null || nativeUpdate != null ? "available" : "up-to-date";
         }
     }
 
@@ -748,6 +739,7 @@ final class HotUpdateManager {
         if (entry == null || "pending".equals(kind)) return;
         start("downloading", ticket -> {
             if (!valid(entry, "ui")) throw new IOException("补丁签名或元数据无效");
+            checkCurrent(ticket);
             if (Files.isSymbolicLink(slots.toPath())) throw new IOException("非法补丁目录");
             Files.createDirectories(slots.toPath());
             String version = entry.getString("version");
@@ -759,21 +751,22 @@ final class HotUpdateManager {
                 if (valid(delta, "ui-delta") && version.equals(delta.optString("version"))
                     && entry.getString("minNativeVersion").equals(delta.optString("minNativeVersion"))) {
                     try {
-                        extractSafeZip(downloadUi(delta), dir);
+                        extractSafeZip(downloadUi(ticket, delta), dir);
+                        checkCurrent(ticket);
                         restoreDelta(dir);
                         restored = true;
                     } catch (Exception unusable) {
-                        if (Thread.currentThread().isInterrupted()) throw unusable;
+                        checkCurrent(ticket);
                         HotUpdateFiles.removeSlot(dir);
                         if (dir.exists()) throw new IOException("增量补丁清理失败");
-                        progress = 0;
-                        changed();
+                        reportProgress(ticket, 0);
                     }
                 }
-                if (!restored) extractSafeZip(downloadUi(entry), dir);
+                if (!restored) extractSafeZip(downloadUi(ticket, entry), dir);
+                checkCurrent(ticket);
                 String treeSha256 = treeDigest(dir);
                 synchronized (this) {
-                    if (generation != ticket) return;
+                    checkCurrent(ticket);
                     JSONObject pending = new JSONObject().put("version", version).put("nativeVersion", nativeVersion)
                         .put("minNativeVersion", entry.getString("minNativeVersion"))
                         .put("slotDir", dir.getName()).put("treeSha256", treeSha256).put("failures", 0);
@@ -781,18 +774,23 @@ final class HotUpdateManager {
                     if (!maxNative.isEmpty()) pending.put("maxNativeVersion", maxNative);
                     if (builtinBuildId != null) pending.put("builtinBuildId", builtinBuildId);
                     save(copySaved().put("pendingUi", pending)); kept = true;
-                    availableUi = null; status = "ready-to-restart"; cleanSlots();
+                    availableUi = null; cleanSlots();
                 }
             } finally { if (!kept) HotUpdateFiles.removeSlot(dir); }
         });
     }
 
-    private byte[] downloadUi(JSONObject entry) throws Exception {
+    private synchronized void reportProgress(int ticket, int next) {
+        // 回调运行在 HTTP 读取线程，可能来自已取消的请求。
+        if (ticket != generation || worker == null || Thread.currentThread().isInterrupted()) return;
+        if (progress != next) { progress = next; changed(); }
+    }
+
+    private byte[] downloadUi(int ticket, JSONObject entry) throws Exception {
         int size = entry.getInt("size");
-        return payload(entry, count -> {
-            int next = (int)(100L * count / size);
-            if (progress != next) { progress = next; changed(); }
-        });
+        byte[] bytes = payload(ticket, entry, count -> reportProgress(ticket, (int)(100L * count / size)));
+        checkCurrent(ticket);
+        return bytes;
     }
     static byte[] readLimited(InputStream in, int limit) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
