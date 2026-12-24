@@ -1,11 +1,11 @@
 import { useState } from 'react';
-import { ArrowUpCircle, ChevronDown, ClipboardPaste, CloudDownload, Copy, ExternalLink, FolderOpen, Github, Rocket, ShieldCheck } from 'lucide-react';
+import { ArrowUpCircle, ChevronDown, ClipboardPaste, CloudDownload, Copy, ExternalLink, FolderOpen, Github, Rocket, ShieldCheck, Square } from 'lucide-react';
 import type { HotUpdateNativeInfo, MirrorChyanState } from '../desktop/battleReports';
 import { formatMirrorChyanBytes, formatMirrorChyanExpiry, parseHotUpdateChangelog } from '../utils/hotUpdateDisplay';
 import { copyTextWithFallback } from './clipboard';
 import {
-  canOpenLegacyDownload, nativeUpdateMode, OFFICIAL_DOWNLOADS, UPDATE_QQ_GROUP,
-  type OfficialChannel, type UpdatePlatform,
+  canOpenLegacyDownload, githubReleases, nativeTransfer, nativeUpdateMode, OFFICIAL_DOWNLOADS, UPDATE_QQ_GROUP,
+  type NativeTransfer, type OfficialChannel, type UpdatePlatform,
 } from './nativeUpdate';
 import './nativeUpdate.css';
 
@@ -16,9 +16,14 @@ type Props = {
   busy: boolean;
   portableCleanup?: boolean;
   openChannel?: (channel: OfficialChannel) => boolean | Promise<boolean>;
+  openGithubRelease?: (version: string) => boolean | Promise<boolean>;
   copyGroup?: () => boolean | Promise<boolean>;
   openLegacy: () => void | Promise<boolean>;
   download?: () => void;
+  relay?: () => void;
+  relayVersion?: string | null;
+  stop?: () => void;
+  transfer?: NativeTransfer | null;
   install?: () => void;
   reveal?: () => void;
   save?: (value: string) => void;
@@ -28,40 +33,48 @@ type Props = {
   overlay?: boolean;
 };
 
-function Channels({ update, backup, openChannel, openLegacy, copyGroup }: Pick<Props, 'openChannel' | 'openLegacy' | 'copyGroup'> & {
-  update: HotUpdateNativeInfo; backup: boolean;
+function Channels({ update, stop, openChannel, openGithubRelease, openLegacy, copyGroup, relayVersion }: Pick<Props,
+  'openChannel' | 'openGithubRelease' | 'openLegacy' | 'copyGroup' | 'stop' | 'relayVersion'> & {
+  update: HotUpdateNativeInfo;
 }) {
   const [feedback, setFeedback] = useState('');
-  const direct = (channel: OfficialChannel) => Boolean(openChannel || canOpenLegacyDownload(channel, update.downloadUrl));
+  const version = relayVersion ?? update.version;
+  const githubUrl = githubReleases(version);
+  const tagged = githubUrl !== OFFICIAL_DOWNLOADS.github;
+  const direct = (channel: OfficialChannel) => channel === 'github' && tagged
+    ? Boolean(openGithubRelease) : Boolean(openChannel || canOpenLegacyDownload(channel, update.downloadUrl));
   const open = async (channel: OfficialChannel) => {
+    stop?.();
     setFeedback('');
     try {
-      if (openChannel) {
+      if (channel === 'github' && tagged) {
+        if (await openGithubRelease?.(version)) return;
+      } else if (openChannel) {
         if (await openChannel(channel)) return;
       } else if (canOpenLegacyDownload(channel, update.downloadUrl)) {
-        await openLegacy();
-        return;
+        if (await openLegacy() !== false) return;
       }
     } catch {
       // 没有关联浏览器或系统拒绝拉起时，保留可复制的完整地址。
     }
-    const url = OFFICIAL_DOWNLOADS[channel];
-    setFeedback(await copyTextWithFallback(url) ? '已复制下载链接，请在浏览器中打开' : `请复制到浏览器：${url}`);
+    const url = channel === 'github' ? githubUrl : OFFICIAL_DOWNLOADS.quark;
+    setFeedback(await copyTextWithFallback(url) ? '已复制下载链接，请在浏览器中粘贴打开' : `请复制到浏览器：${url}`);
   };
   const copy = async () => {
+    stop?.();
     const copied = copyGroup && await Promise.resolve().then(copyGroup).catch(() => false);
     setFeedback(copied || await copyTextWithFallback(UPDATE_QQ_GROUP)
       ? `已复制群号 ${UPDATE_QQ_GROUP}，进群文件下载 · 非强制加群` : `请手动复制群号 ${UPDATE_QQ_GROUP} · 非强制加群`);
   };
   return (
     <div className="nu-channels">
-      <strong>{backup ? '备用下载渠道' : '免费官方下载渠道'}</strong>
+      <strong>手动下载</strong>
       <div className="nu-grid">
-        <button type="button" className={backup ? '' : 'nu-recommended'} onClick={() => void open('quark')}>
+        <button type="button" onClick={() => void open('quark')}>
           <CloudDownload size={17} /><span>夸克网盘<small>国内推荐 · {direct('quark') ? '免登录' : '复制链接'}</small></span>
         </button>
         <button type="button" onClick={() => void open('github')}>
-          <Github size={17} /><span>GitHub Releases<small>{direct('github') ? '官方源' : '官方源 · 复制链接'}</small></span>
+          <Github size={17} /><span>GitHub Releases<small>{tagged ? `v${version}` : '官方源'}{!direct('github') && ' · 复制链接'}</small></span>
         </button>
         <button type="button" onClick={() => void copy()}>
           <Copy size={16} /><span>QQ 群文件<small>{UPDATE_QQ_GROUP}</small></span>
@@ -128,12 +141,17 @@ export function NativeUpdatePanel(props: Props) {
   const { platform, update: manifest, mc, busy, download, install, reveal, portableCleanup } = props;
   const mobile = platform === 'android';
   const webOnly = platform === 'windows' && !download;
-  // Android 可先恢复磁盘中已校验的 APK，再收到清单。
-  const update: HotUpdateNativeInfo | null = manifest ?? (mc?.latestVersion && mc.hasUpdate
-    ? { version: mc.latestVersion, downloadUrl: '', notes: mc.releaseNote ?? undefined } : null);
+  const task = nativeTransfer({ nativeUpdate: manifest, mirrorchyan: mc, nativeTransfer: props.transfer, githubRelayVersion: props.relayVersion });
+  const choosing = !task || task.status === 'error';
+  const update: HotUpdateNativeInfo | null = task && (!manifest || (!choosing && task.version !== manifest.version))
+    ? { version: task.version, downloadUrl: '', size: task.totalBytes }
+    : manifest ?? (mc?.latestVersion && mc.hasUpdate ? { version: mc.latestVersion, downloadUrl: '', notes: mc.releaseNote ?? undefined } : null);
   const mode = update && nativeUpdateMode(update, mc);
+  const active = task?.status === 'downloading' || task?.status === 'verifying';
+  const source = task?.source === 'github' ? 'GitHub 中转' : 'Mirror酱 高速';
+  const stop = active ? props.stop : undefined;
   const notes = parseHotUpdateChangelog(update?.notes);
-  const total = update && mc?.latestVersion === update.version ? mc.totalBytes || mc.filesize || update.size : update?.size;
+  const total = task?.totalBytes || update?.size || (mc?.latestVersion === update?.version ? mc?.filesize : null);
   const size = update?.size || total;
   if (!update && !mc) return null;
   return (
@@ -146,14 +164,14 @@ export function NativeUpdatePanel(props: Props) {
           </div>
           {notes.length > 0 && <ul>{notes.map((note, i) => <li key={i}>{note}</li>)}</ul>}
           <p className="nu-retain"><ShieldCheck size={15} />
-            {mobile ? '同签名 APK 直接覆盖安装即可' : '直接替换旧程序即可'}，本地战报与配置自动保留
+            {mobile ? '同签名 APK 可覆盖安装。签名冲突时请先在应用外备份重要数据。' : '手动更新请先退出，在原目录使用同产品新版，保留 PRTS-Data/。'}
           </p>
-          {mode === 'cdk' && download && (
+          {choosing && mode === 'cdk' && download && (
             <button type="button" className="nu-primary" disabled={busy} onClick={download}>
               <Rocket size={16} />Mirror酱 一键覆盖更新{size ? ` · ${formatMirrorChyanBytes(size)}` : ''}
             </button>
           )}
-          {mode === 'cdk' && webOnly && (
+          {choosing && mode === 'cdk' && webOnly && (
             <>
               <p role="status">当前客户端无法正常跳转到 Mirror酱 下载地址。为避免重复消耗 CDK 次数，已暂停内置下载。请前往网页或使用下方免费渠道下载。</p>
               {props.purchase && (
@@ -163,18 +181,25 @@ export function NativeUpdatePanel(props: Props) {
               )}
             </>
           )}
-          {mode === 'downloading' && mc && (
+          {choosing && props.relay && (
+            <button type="button" className={mode === 'cdk' && download ? '' : 'nu-primary'} disabled={busy} onClick={props.relay}>
+              <Github size={16} />GitHub 中转下载 · v{props.relayVersion ?? update.version}
+            </button>
+          )}
+          {active && (
             <div role="status" className="nu-progress">
-              <div className="nu-row"><strong>Mirror酱 高速下载中 {mc.downloadProgress}%</strong>
-                <span>{formatMirrorChyanBytes(mc.downloadedBytes)}{total ? ` / ${formatMirrorChyanBytes(total)}` : ''}</span>
+              <div className="nu-row"><strong>{source}{task.status === 'verifying' ? '校验中' : `下载中 ${task.downloadProgress}%`}</strong>
+                <span>{formatMirrorChyanBytes(task.downloadedBytes)}{total ? ` / ${formatMirrorChyanBytes(total)}` : ''}</span>
+                {stop && <button type="button" onClick={stop}><Square size={13} />停止下载</button>}
               </div>
-              <progress max={100} value={mc.downloadProgress} aria-label="Mirror酱 整包下载进度" />
+              <progress max={100} value={task.downloadProgress} aria-label={`${source}整包下载进度`} />
             </div>
           )}
-          {mode === 'ready' && mc && (
+          {task?.status === 'installing' && <p role="status">{source} · 正在核验安装包</p>}
+          {task?.status === 'ready' && task.stagedFileName && (
             <>
-              <p className="nu-verified" role="status">SHA-256 校验通过 · {mc.stagedFileName}</p>
-              {mobile && <p>{mc.needsInstallPermission ? '请先在系统设置中允许安装未知来源应用，返回后再点安装，无需重下。' : '如系统提示，请允许安装未知来源应用。'}</p>}
+              <p className="nu-verified" role="status">{source} · SHA-256 校验通过 · {task.stagedFileName}</p>
+              {mobile && <p>{task.needsInstallPermission ? '请先在系统设置中允许安装未知来源应用，返回后再点安装，无需重下。' : '如系统提示，请允许安装未知来源应用。'}</p>}
               {install && (
                 <button type="button" className="nu-primary" disabled={busy} onClick={install}>
                   <ArrowUpCircle size={16} />{mobile ? '立即覆盖安装新版 APK' : portableCleanup ? '立即启动新版并清理旧版' : '立即启动新版并退出当前版'}
@@ -183,10 +208,12 @@ export function NativeUpdatePanel(props: Props) {
               {!mobile && reveal && <button type="button" disabled={busy} onClick={reveal}><FolderOpen size={14} />打开所在文件夹</button>}
             </>
           )}
-          <Channels update={update} backup={mode !== 'free'} openChannel={props.openChannel} openLegacy={props.openLegacy} copyGroup={props.copyGroup} />
+          {task?.error && <p className="nu-error" role="alert">{source} · {task.error}</p>}
+          <Channels update={update} stop={stop} openChannel={props.openChannel} openGithubRelease={props.openGithubRelease}
+            relayVersion={props.relayVersion} openLegacy={props.openLegacy} copyGroup={props.copyGroup} />
         </div>
       )}
-      {mc?.error && <p className="nu-error" role="alert">{mc.error}</p>}
+      {!task && mc?.error && <p className="nu-error" role="alert">{mc.error}</p>}
       {mc && <MirrorSettings {...props} mc={mc} guide={mode === 'free' && !webOnly} />}
     </section>
   );

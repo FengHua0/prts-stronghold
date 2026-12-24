@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { HotUpdateState, MirrorChyanState } from '../desktop/battleReports';
 import { META_COMPS } from '../data/strongholdData';
 import { MOBILE_SESSION_KEY } from '../mobile/mobileSession';
-import { canOpenLegacyDownload, nativeUpdateMode, OFFICIAL_DOWNLOADS, UPDATE_QQ_GROUP } from '../shared/nativeUpdate';
+import { canOpenLegacyDownload, nativeTransfer, nativeUpdateMode, OFFICIAL_DOWNLOADS, UPDATE_QQ_GROUP, type NativeTransfer, type UpdateState } from '../shared/nativeUpdate';
 import { shouldAutoPromptHotUpdate } from './hotUpdatePrompt';
 import {
   formatHotPatchLabel,
@@ -94,6 +94,8 @@ function withMockMobileUpdateBrowser<T>(
       openNativeUpdate: () => {},
       installNativeMirrorChyan: () => {},
       downloadNativeMirrorChyan: () => {},
+      downloadNativeGithub: () => {},
+      cancelNativeDownload: () => {},
       setMirrorChyanCdk: (_value: string) => {},
       openMirrorChyanWebsite: () => {},
     },
@@ -304,12 +306,12 @@ test('整包分流不混用不同版本的下载票据，失效 CDK 回到免费
   const mc = createMirrorChyanState({ hasCdk: true, canDownload: true });
   assert.equal(nativeUpdateMode(update, null), 'free');
   assert.equal(nativeUpdateMode(update, mc), 'cdk');
-  assert.equal(nativeUpdateMode(update, { ...mc, status: 'downloading' }), 'downloading');
+  assert.equal(nativeTransfer({nativeUpdate:update,mirrorchyan:{ ...mc, status: 'downloading' }})?.status, 'downloading');
   for (const difference of [{ configured: false }, { hasCdk: false }, { errorCode: 7002 }, { errorCode: 7001 },
     { cdkExpiredAt: 1 }, { latestVersion: '3.1.9' }, { canDownload: false }]) {
     assert.equal(nativeUpdateMode(update, { ...mc, ...difference }), 'free');
   }
-  assert.equal(nativeUpdateMode(update, { ...mc, status: 'ready', stagedFileName: 'file.apk', errorCode: 7003 }), 'ready');
+  assert.equal(nativeTransfer({nativeUpdate:update,mirrorchyan:{ ...mc, status: 'ready', stagedFileName: 'file.apk', errorCode: 7003 }})?.status, 'ready');
   assert.equal(OFFICIAL_DOWNLOADS.github, GITHUB_RELEASE_URL);
   assert.equal(OFFICIAL_DOWNLOADS.quark, 'https://pan.quark.cn/s/1a3556488849');
   assert.equal(UPDATE_QQ_GROUP, OFFICIAL_QQ_GROUP);
@@ -326,8 +328,8 @@ test('双端整包按下载状态展示官方渠道、覆盖更新、进度和�
       openLegacy: () => {}, download: () => {}, install: () => {},
     }));
     const free = panel(createMirrorChyanState());
-    assert.match(free, /夸克网盘.*复制链接.*GitHub Releases.*官方源<\/small>.*1042680905/);
-    assert.match(free, /本地战报与配置自动保留/);
+    assert.match(free, /夸克网盘.*复制链接.*GitHub Releases.*v3\.2\.0 · 复制链接.*1042680905/);
+    assert.match(free, platform === 'windows' ? /保留 PRTS-Data/ : /应用外备份/);
     assert.match(free, /已有 Mirror酱 CDK/);
     const mc = createMirrorChyanState({ hasCdk: true, canDownload: true });
     assert.match(panel(mc), /Mirror酱 一键覆盖更新/);
@@ -381,7 +383,7 @@ test('MobileHotUpdateControl stays silent when MirrorChyan is unconfigured and r
     );
     assert.doesNotMatch(html, /Mirror酱/);
     assert.doesNotMatch(html, /m-mc-box/);
-    assert.match(html, /免费官方下载渠道/);
+    assert.match(html, /手动下载/);
     assert.match(html, /夸克网盘/);
     assert.match(html, /GitHub Releases/);
     assert.match(html, /1042680905/);
@@ -418,12 +420,86 @@ test('MobileHotUpdateControl stays silent when MirrorChyan is unconfigured and r
     assert.match(html, /SHA-256 校验通过 · PRTS-v3\.2\.0\.apk/);
     assert.match(html, /请先在系统设置中允许安装未知来源应用/);
     assert.match(html, /立即覆盖安装新版 APK/);
-    assert.match(html, /备用下载渠道/);
+    assert.match(html, /手动下载/);
   });
   configuredState.nativeUpdate = null;
   withMockMobileUpdateBrowser({ updateState: configuredState }, () => {
     assert.match(renderToStaticMarkup(createElement(MobileHotUpdateControl, { overlay: true, headless: true })), /立即覆盖安装新版 APK/);
   });
+});
+
+test('中转能力和目标资格缺一不可，未配置 Mirror酱 也可在两版安卓显示', () => {
+  for (const variant of ['full','lite'] as const) {
+    const updateState: UpdateState = { ...createAvailableUpdateState(), mirrorchyan:null,
+      nativeUpdate:{version:'3.2.0',size:4096,sha256:'a'.repeat(64),
+        downloadUrl:`https://github.com/Tenkinoko-Hen/prts-stronghold/releases/download/v3.2.0/PRTS-Stronghold-${variant === 'full' ? 'Full' : 'Lite'}-3.2.0-Android.apk`} };
+    const render = () => withMockMobileUpdateBrowser({updateState}, () =>
+      renderToStaticMarkup(createElement(MobileHotUpdateControl, {variant,overlay:false})));
+    updateState.githubRelayAvailable = true;
+    assert.doesNotMatch(render(), /GitHub 中转下载/);
+    updateState.githubRelayDownload = true;
+    assert.match(render(), /nu-primary.*GitHub 中转下载.*手动下载/);
+    updateState.githubRelayAvailable = false;
+    assert.doesNotMatch(render(), /GitHub 中转下载/);
+  }
+});
+
+test('双端高速领先或摘要冲突时保留免费目标，下载与安装显示实际版本及大小', () => {
+  for (const platform of ['windows','android'] as const) {
+    const mc = createMirrorChyanState({hasCdk:true,canDownload:true,latestVersion:'2.2.0'});
+    const update = {version:'2.2.0',downloadUrl:'',size:21,notes:'高速新版说明'};
+    const render = (mirror: MirrorChyanState, transfer?: NativeTransfer) => renderToStaticMarkup(createElement(NativeUpdatePanel, {
+      platform, update, mc:mirror, transfer, relayVersion:'2.1.0', busy:false,
+      openLegacy:()=>{}, download:()=>{}, install:()=>{}, relay:()=>{},
+    }));
+    assert.match(render(mc), /v2\.2\.0.*一键覆盖更新.*GitHub 中转下载 · v2\.1\.0/);
+    const task: NativeTransfer = {source:'mirror',version:'2.2.0',status:'error',downloadedBytes:0,
+      downloadProgress:0,totalBytes:21,error:'CDK 今日下载次数已达上限'};
+    const failed = render({...mc,canDownload:false,errorCode:7003},task);
+    assert.match(failed, /GitHub 中转下载 · v2\.1\.0.*次数已达上限.*GitHub Releases.*v2\.1\.0/);
+    const ready = render(mc,{...task,source:'github',version:'2.1.0',status:'ready',totalBytes:17,
+      error:null,stagedFileName:'verified',downloadProgress:100,downloadedBytes:17});
+    assert.match(ready, /v2\.1\.0.*17 B.*SHA-256 校验通过.*立即(启动新版|覆盖安装)/);
+    assert.doesNotMatch(ready, /高速新版说明|v2\.2\.0|21 B/);
+    update.version = '2.1.0';
+    const conflict = {...mc,latestVersion:'2.1.0',canDownload:false,error:'安装包 SHA-256 与正式清单冲突，请改用其他下载渠道'};
+    assert.equal(nativeUpdateMode(update,conflict),'free');
+    const blocked = render(conflict);
+    assert.match(blocked,/GitHub 中转下载 · v2\.1\.0.*手动下载.*SHA-256 与正式清单冲突/);
+    assert.doesNotMatch(blocked,/一键覆盖更新/);
+  }
+});
+
+test('双端中转与高速独立选择，校验、失败、已验包及手动三渠道不依赖票据', () => {
+  const update = { version:'3.2.0',downloadUrl:'',size:4096 };
+  for (const platform of ['windows','android'] as const) {
+    const panel = (mc: MirrorChyanState | null, transfer?: NativeTransfer) => {
+      const html = renderToStaticMarkup(createElement(NativeUpdatePanel, { platform,update,mc,transfer,
+        openLegacy:()=>{},download:()=>{},install:()=>{},stop:()=>{},relay:()=>{},busy:false }));
+      assert.match(html,/手动下载.*夸克网盘.*GitHub Releases.*QQ 群文件/);
+      return html;
+    };
+    const mc = createMirrorChyanState({hasCdk:true,canDownload:true});
+    assert.match(panel(mc),/一键覆盖更新.*GitHub 中转下载/);
+    for (const errorCode of [7001,7002,7003]) {
+      const html = panel({...mc,errorCode});
+      assert.match(html,/nu-primary.*GitHub 中转下载/);
+      assert.doesNotMatch(html,/一键覆盖更新/);
+    }
+    const task: NativeTransfer = { source:'github',version:update.version,status:'downloading',downloadedBytes:2048,totalBytes:4096,downloadProgress:50 };
+    for (const status of ['downloading','verifying'] as const) {
+      const html = panel(null,{...task,status});
+      assert.match(html,/GitHub 中转(下载中 50%|校验中).*2(\.0)? KB.*4(\.0)? KB.*停止下载/);
+      assert.doesNotMatch(html,/立即启动新版|立即覆盖安装/);
+    }
+    const failed = panel(null,{...task,status:'error',error:'SHA-256 校验失败'});
+    assert.match(failed,/GitHub 中转下载.*SHA-256 校验失败/);
+    assert.doesNotMatch(failed,/立即启动新版|立即覆盖安装/);
+    const ready = {...task,status:'ready' as const,stagedFileName:'verified'};
+    assert.match(panel(null,ready),/立即启动新版|立即覆盖安装/);
+    assert.doesNotMatch(panel(mc,ready),/一键覆盖更新|GitHub 中转下载/);
+    assert.doesNotMatch(panel(null,{...ready,version:'3.1.0'}),/立即启动新版|立即覆盖安装/);
+  }
 });
 
 test('ClientDownloadDialog and DownloadChannelGrid render all 4 download channels with MirrorChyan fallback and GitHub Releases', () => {

@@ -851,14 +851,16 @@ public class MainActivity extends Activity {
         JSONObject ui = state.optJSONObject("availableUi"), apk = state.optJSONObject("nativeUpdate");
         JSONObject mirror = state.optJSONObject("mirrorchyan");
         if (mirror == null) mirror = new JSONObject();
+        JSONObject transfer = state.optJSONObject("nativeTransfer");
+        if (transfer != null) mirror = transfer;
         boolean staged = !state.isNull("stagedUiVersion") && !"pending".equals(state.optString("activeKind"));
         boolean patch = staged || ui != null;
-        boolean newer = patch || apk != null || mirror.optBoolean("hasUpdate");
+        boolean newer = patch || apk != null || transfer != null || mirror.optBoolean("hasUpdate");
         String status = state.optString("status"), mirrorStatus = mirror.optString("status");
         boolean checking = "checking".equals(status);
-        boolean downloading = "downloading".equals(status) || "downloading".equals(mirrorStatus);
+        boolean downloading = "downloading".equals(status) || "downloading".equals(mirrorStatus) || "verifying".equals(mirrorStatus);
         String version = staged ? state.optString("stagedUiVersion") : ui != null ? ui.optString("version")
-            : apk != null ? apk.optString("version") : mirror.optString("latestVersion", "");
+            : transfer != null ? transfer.optString("version") : apk != null ? apk.optString("version") : mirror.optString("latestVersion", "");
         String old = state.optString(patch ? "uiVersion" : "nativeVersion");
         String key = (patch ? "ui:" : "apk:") + version + ":" + java.time.LocalDate.now();
         boolean failed = "error".equals(status) || (!patch && "error".equals(mirrorStatus) && !newer);
@@ -880,11 +882,15 @@ public class MainActivity extends Activity {
         }
         if (newer && !checking) prompted = key;
         String notes = ui != null && !staged ? ui.optString("notes", "")
-            : staged ? "补丁已下载，重启页面后生效。" : apk != null ? apk.optString("notes", "") : mirror.optString("releaseNote", "");
+            : staged ? "补丁已下载，重启页面后生效。" : apk != null && version.equals(apk.optString("version"))
+            ? apk.optString("notes", "") : mirror.optString("releaseNote", "");
         if (notes.length() > 360) notes = notes.substring(0, 360) + "…";
         String message = newer ? "v" + old + " → v" + version + "\n\n" + notes : "当前版本 v" + old + "\n" + summary;
-        if (downloading) message += "\n正在下载 " + ("downloading".equals(status) ? state : mirror).optInt("downloadProgress") + "%";
-        if (failed || (!patch && "error".equals(mirrorStatus) && mirror.optBoolean("hasUpdate"))) {
+        if ("verifying".equals(mirrorStatus)) message += "\n正在校验安装包";
+        else if (downloading) message += "\n正在下载 " + ("downloading".equals(status) ? state : mirror).optInt("downloadProgress") + "%";
+        if (!patch && state.optBoolean("githubRelayAvailable") && !version.equals(state.optString("githubRelayVersion")))
+            message += "\nGitHub 中转可下载 v" + state.optString("githubRelayVersion");
+        if (failed || (!patch && "error".equals(mirrorStatus) && newer)) {
             message += "\n" + ("error".equals(status) ? state : mirror).optString("error", "更新暂不可用");
         }
         updateDialog.setMessage(message);

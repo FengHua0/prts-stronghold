@@ -14,6 +14,7 @@ import {
 import { PRODUCT_BRAND } from '../brand/productBrand';
 import { DESKTOP_RECHECK_MS, HOT_UPDATE_POLL_MS, silentCheckDue } from '../shared/hotUpdateChecks';
 import { NativeUpdatePanel } from '../shared/NativeUpdatePanel';
+import { nativeBusy, nativeTransfer, type UpdateState } from '../shared/nativeUpdate';
 import {
   formatHotPatchLabel,
   formatHotUpdateError,
@@ -30,7 +31,14 @@ import { DesktopDialog } from './DesktopDialog';
 import { StorageManagerPanel } from './StorageManagerPanel';
 import { WindowCloseDialog } from './WindowCloseDialog';
 import './mirrorChyan.css';
-import type { HotUpdatePatchInfo, HotUpdateState, WindowCloseBehavior } from './battleReports';
+import type { HotUpdateBridge, HotUpdatePatchInfo, HotUpdateState, WindowCloseBehavior } from './battleReports';
+
+type UpdateBridge = HotUpdateBridge & {
+  githubRelayDownload?: boolean;
+  openGithubRelease?: (version: string) => Promise<boolean>;
+  downloadNativeGithub?: () => Promise<UpdateState>;
+  cancelNativeDownload?: () => Promise<UpdateState>;
+};
 
 export interface HotUpdateSummary {
   label: string;
@@ -94,15 +102,16 @@ export function HotUpdateControl({
   externalOpenSignal = 0,
   onSummaryChange,
 }: HotUpdateControlProps) {
-  const api = typeof window !== 'undefined' ? window.electronAPI?.hotUpdate : undefined;
+  const api: UpdateBridge | undefined = typeof window !== 'undefined' ? window.electronAPI?.hotUpdate : undefined;
   const closeApi = typeof window !== 'undefined' ? window.electronAPI?.windowClose : undefined;
-  const [state, setState] = useState<HotUpdateState | null>(null);
+  const [state, setState] = useState<UpdateState | null>(null);
+  const actionId = useRef(0);
   const [open, setOpen] = useState(false);
   const closeDialog = () => setOpen(false);
   const [storageOpen, setStorageOpen] = useState(false);
   const [closePref, setClosePref] = useState<WindowCloseBehavior | null>(null);
   const [busyAction, setBusyAction] = useState<
-    'check' | 'download' | 'restart' | 'rollback' | 'mc-cdk' | 'mc-download' | 'mc-install' | 'mc-reveal' | 'mc-web' | null
+    'check' | 'download' | 'restart' | 'rollback' | 'mc-cdk' | 'mc-download' | 'mc-cancel' | 'mc-install' | 'mc-reveal' | 'mc-web' | null
   >(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const lastPatchRef = useRef<HotUpdatePatchInfo | null>(null);
@@ -130,16 +139,16 @@ export function HotUpdateControl({
       const now = Date.now();
       const cur = latestStateRef.current;
       if (!silentCheckDue(now, lastAutoCheckAtRef.current, cur?.lastCheckedAt)) return;
-      const mcCur = cur?.mirrorchyan?.configured ? cur.mirrorchyan : null;
+      const task = cur && nativeTransfer(cur);
       if (
         cur && (
           cur.status === 'checking'
           || cur.status === 'downloading'
           || cur.status === 'ready-to-restart'
           || cur.stagedUiVersion
-          || mcCur?.status === 'checking'
-          || mcCur?.status === 'downloading'
-          || (mcCur?.status === 'ready' && mcCur.stagedFileName)
+          || cur.mirrorchyan?.status === 'checking'
+          || nativeBusy(task)
+          || task?.status === 'ready'
         )
       ) {
         return;
@@ -215,8 +224,9 @@ export function HotUpdateControl({
     setLocalError(null);
     setOpen(true);
     const mcActive = state.mirrorchyan?.configured ? state.mirrorchyan : null;
-    const mcReadyFlag = Boolean(mcActive && mcActive.status === 'ready' && mcActive.stagedFileName);
-    const mcDownloadingFlag = Boolean(mcActive && mcActive.status === 'downloading');
+    const task = nativeTransfer(state);
+    const mcReadyFlag = Boolean(task?.status === 'ready' && task.stagedFileName);
+    const mcDownloadingFlag = nativeBusy(task);
     const mcCheckingFlag = Boolean(mcActive && mcActive.status === 'checking');
     const hasUpdate = Boolean(
       state.status === 'ready-to-restart'
@@ -244,15 +254,15 @@ export function HotUpdateControl({
     if (!state || !onSummaryChange) return;
     const ready = Boolean(state.status === 'ready-to-restart' || state.stagedUiVersion);
     const downloading = state.status === 'downloading';
-    const mcActive = state.mirrorchyan?.configured ? state.mirrorchyan : null;
-    const mcReadyFlag = Boolean(mcActive && mcActive.status === 'ready' && mcActive.stagedFileName);
-    const mcDownloadingFlag = Boolean(mcActive && mcActive.status === 'downloading');
+    const task = nativeTransfer(state);
+    const mcReadyFlag = Boolean(task?.status === 'ready' && task.stagedFileName);
+    const mcDownloadingFlag = nativeBusy(task);
     const hasUpdate = Boolean(ready || downloading || mcReadyFlag || mcDownloadingFlag || state.availableUi || state.nativeUpdate);
     let label = formatTriggerVersionLabel(state.uiVersion, state.nativeVersion, state.activeKind);
     if (ready) label = '重启更新';
     else if (downloading) label = `更新中 ${state.downloadProgress}%`;
     else if (mcReadyFlag) label = '安装新版';
-    else if (mcDownloadingFlag && mcActive) label = `新版下载 ${mcActive.downloadProgress}%`;
+    else if (mcDownloadingFlag && task) label = task.status === 'downloading' ? `新版下载 ${task.downloadProgress}%` : '校验中';
     else if (state.availableUi) label = `可更新 ${formatHotPatchLabel(state.availableUi.version)}`;
     else if (state.nativeUpdate) label = `新版 v${state.nativeUpdate.version}`;
     onSummaryChange({ label, hasUpdate, isReady: ready || mcReadyFlag });
@@ -264,8 +274,9 @@ export function HotUpdateControl({
   const isReady = Boolean(state.status === 'ready-to-restart' || state.stagedUiVersion);
   const isDownloading = state.status === 'downloading';
   const isChecking = state.status === 'checking';
-  const mcReady = Boolean(mc && mc.status === 'ready' && mc.stagedFileName);
-  const mcDownloading = Boolean(mc && mc.status === 'downloading');
+  const task = nativeTransfer(state);
+  const mcReady = Boolean(task?.status === 'ready' && task.stagedFileName);
+  const mcDownloading = nativeBusy(task);
   const mcChecking = Boolean(mc && mc.status === 'checking');
   const hasActionableUpdate = Boolean(isReady || isDownloading || mcReady || mcDownloading || state.availableUi || state.nativeUpdate);
 
@@ -277,11 +288,13 @@ export function HotUpdateControl({
     action: NonNullable<typeof busyAction>,
     fn: () => Promise<HotUpdateState | boolean | void>,
   ) => {
-    if (busyAction !== null) return;
+    if (busyAction !== null && action !== 'mc-cancel') return;
+    const id = ++actionId.current;
     setBusyAction(action);
     setLocalError(null);
     try {
       const result = await fn();
+      if (id !== actionId.current) return;
       if (result && typeof result === 'object' && typeof result.status === 'string' && 'uiVersion' in result) {
         if (result.availableUi) {
           lastPatchRef.current = result.availableUi;
@@ -291,9 +304,9 @@ export function HotUpdateControl({
         setLocalError('更新服务返回异常，请稍后重试');
       }
     } catch (err) {
-      setLocalError(err instanceof Error && err.message ? err.message : '更新操作失败，请稍后重试');
+      if (id === actionId.current) setLocalError(err instanceof Error && err.message ? err.message : '更新操作失败，请稍后重试');
     } finally {
-      setBusyAction(null);
+      if (id === actionId.current) setBusyAction(null);
     }
   };
 
@@ -319,13 +332,13 @@ export function HotUpdateControl({
     triggerText = variant === 'compact' ? `${state.downloadProgress}%` : `更新中 ${state.downloadProgress}%`;
     triggerTitle = `正在下载前端热更新 ${patchLabel} (${state.downloadProgress}%)`;
     TriggerIcon = Download;
-  } else if (mcReady && mc) {
+  } else if (mcReady && task) {
     triggerText = '安装新版';
-    triggerTitle = `新版安装包 ${mc.stagedFileName} 已校验就绪，点击启动安装`;
+    triggerTitle = `新版安装包 ${task.stagedFileName} 已校验就绪，点击启动安装`;
     TriggerIcon = ArrowUpCircle;
-  } else if (mcDownloading && mc) {
-    triggerText = variant === 'compact' ? `${mc.downloadProgress}%` : `新版下载 ${mc.downloadProgress}%`;
-    triggerTitle = `正在通过 Mirror酱 下载新版安装包 (${mc.downloadProgress}%)`;
+  } else if (mcDownloading && task) {
+    triggerText = task.status !== 'downloading' ? '校验中' : variant === 'compact' ? `${task.downloadProgress}%` : `新版下载 ${task.downloadProgress}%`;
+    triggerTitle = `${task.source === 'github' ? 'GitHub 中转' : 'Mirror酱'} v${task.version} · ${triggerText}`;
     TriggerIcon = Download;
   } else if (state.availableUi) {
     triggerText = variant === 'compact' ? '热更新' : `热更新 ${formatSize(state.availableUi.size)}`;
@@ -396,6 +409,12 @@ export function HotUpdateControl({
 
             <NativeUpdatePanel
               platform="windows"
+              transfer={task}
+              relayVersion={state.githubRelayVersion}
+              openGithubRelease={api.openGithubRelease}
+              relay={api.githubRelayDownload === true && state.githubRelayAvailable === true && api.downloadNativeGithub
+                ? () => void runAction('mc-download', api.downloadNativeGithub!) : undefined}
+              stop={api.cancelNativeDownload && (() => void runAction('mc-cancel', api.cancelNativeDownload!))}
               update={state.nativeUpdate} mc={mc} busy={busyAction !== null || isChecking || isDownloading || mcChecking || mcDownloading}
               portableCleanup={api.portableCleanup}
               openChannel={api.openOfficialDownload} openLegacy={() => api.openNativeDownload()} copyGroup={api.copyOfficialGroup}

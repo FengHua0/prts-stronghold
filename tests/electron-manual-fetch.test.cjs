@@ -270,5 +270,16 @@ async function run(dir) {
     assert.deepEqual(calls, [expected]);
     console.log('Click', args, calls);
   }
+  const manual = await win.webContents.executeJavaScript('panel.manualFallback()');
+  assert.deepEqual(manual.calls, ['stop','4.1.2','https://github.com/Tenkinoko-Hen/prts-stronghold/releases/tag/v4.1.2']);
+  assert.match(manual.feedback, /已复制下载链接/);
+  const link = 'https://github.com/Tenkinoko-Hen/prts-stronghold/releases/tag/v3.25.0';
+  for (const platform of ['windows','android']) {
+    for (const [mode, expected] of [['old',[link]],['new',['3.25.0']],['denied',['3.25.0',link]]]) {
+      const result = await win.webContents.executeJavaScript(`panel.clickUpdate('${platform}',true,'${mode}')`);
+      assert.deepEqual(result.calls,expected);
+      if (mode !== 'new') assert.match(result.feedback,/已复制下载链接.*浏览器中粘贴打开/);
+    }
+  }
   win.destroy();
 }

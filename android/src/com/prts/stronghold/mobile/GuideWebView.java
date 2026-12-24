@@ -295,8 +295,15 @@ final class GuideWebView {
         @JavascriptInterface public boolean openOfficialDownload(String channel) {
             String url;
             if ("quark".equals(channel)) url = "https://pan.quark.cn/s/1a3556488849";
-            else if ("github".equals(channel)) url = "https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest";
+            else if ("github".equals(channel)) url = manager.githubReleases();
             else return false;
+            return openDownload(url);
+        }
+        @JavascriptInterface public boolean openGithubRelease(String version) {
+            return version != null && version.matches("[0-9]+\\.[0-9]+\\.[0-9]+")
+                && openDownload("https://github.com/Tenkinoko-Hen/prts-stronghold/releases/tag/v" + version);
+        }
+        private boolean openDownload(String url) {
             try {
                 context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 return true;
@@ -305,7 +312,9 @@ final class GuideWebView {
             }
         }
         @JavascriptInterface public void setMirrorChyanCdk(String cdk) { manager.setMirrorChyanCdk(cdk); }
-        @JavascriptInterface public void downloadNativeMirrorChyan() { manager.downloadNativeMirrorChyan(); }
+        @JavascriptInterface public void downloadNativeMirrorChyan() { manager.downloadNative(false); }
+        @JavascriptInterface public void downloadNativeGithub() { manager.downloadNative(true); }
+        @JavascriptInterface public void cancelNativeDownload() { manager.cancelNativeDownload(); }
         @JavascriptInterface public void installNativeMirrorChyan() { manager.installNativeMirrorChyan(context); }
         @JavascriptInterface public void openMirrorChyanWebsite() { manager.openMirrorChyanWebsite(context); }
         @JavascriptInterface public String readClipboardText() {

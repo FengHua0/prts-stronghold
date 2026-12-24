@@ -54,6 +54,8 @@ final class HotUpdateManager {
     private boolean stableBootAttempted;
     private int generation;
     private MirrorChyanClient mirror;
+    private NativeApk relay;
+    private JSONObject official;
     private final java.util.Set<Runnable> listeners = new java.util.concurrent.CopyOnWriteArraySet<>();
     private android.os.Handler main;
     private final Runnable notifyState = () -> {
@@ -80,7 +82,7 @@ final class HotUpdateManager {
         try { cache = app.getCacheDir().getCanonicalFile(); }
         catch (IOException unavailable) { cache = app.getCacheDir(); }
         android.content.SharedPreferences prefs = app.getSharedPreferences("prts_mirrorchyan_prefs", Context.MODE_PRIVATE);
-        mirror = new MirrorChyanClient(() -> {
+        bindMirror(new MirrorChyanClient(() -> {
             try (InputStream in = openUiAsset(app, "product.json")) {
                 return json(readLimited(in, 1048576)).optJSONObject("mirrorchyan");
             }
@@ -88,15 +90,17 @@ final class HotUpdateManager {
             public String get() { return prefs.getString("cdk", ""); }
             public void set(String value) { prefs.edit().putString("cdk", value).apply(); }
         }, url -> (java.net.HttpURLConnection) url.openConnection(), new File(cache, "mirrorchyan-updates"),
-            product, nativeVersion, "https://mirrorchyan.com", false);
+            product, nativeVersion, "https://mirrorchyan.com", false, (file, version) -> NativeApk.verify(app, file, version)));
+    }
+    void bindMirror(MirrorChyanClient client) {
+        mirror = client;
         mirror.onStateChanged = this::changed;
     }
     private synchronized void mergeMirrorNative(JSONObject apk) throws org.json.JSONException {
         if (mirror == null) return;
         JSONObject ms = mirror.snapshot();
         if (!ms.optBoolean("hasUpdate")) return;
-        if (apk != null && product.equals(optStr(apk, "product", product))
-                && HotUpdateFiles.allowed(optStr(apk, "downloadUrl", ""))) {
+        if (matchesNative(apk) && HotUpdateFiles.allowed(optStr(apk, "downloadUrl", ""))) {
             try {
                 if (MirrorChyanClient.compareSemver(optStr(apk, "version", ""), ms.optString("latestVersion")) >= 0) nativeUpdate = apk;
             } catch (IllegalArgumentException ignored) {}
@@ -110,32 +114,35 @@ final class HotUpdateManager {
         }
         if ("idle".equals(status) || "up-to-date".equals(status)) status = "available";
     }
-    void setMirrorChyanCdk(String cdk) {
-        if (mirror == null) return;
+    synchronized void setMirrorChyanCdk(String cdk) {
+        if (mirror == null || worker != null || mirror.active()) return;
         mirror.setCdk(cdk);
         if (mirror.snapshot().optBoolean("configured")) {
-            mirror.markPending(false);
+            mirror.markPending();
             new Thread(() -> {
-                mirror.execute(false);
+                mirror.check();
                 try { mergeMirrorNative(null); } catch (org.json.JSONException ignored) {}
                 changed();
             }, "mirror-check").start();
         }
     }
-    void downloadNativeMirrorChyan() {
-        if (mirror == null) return;
-        mirror.markPending(true);
-        new Thread(() -> {
-            try { mirror.execute(true); } finally { changed(); }
-        }, "mirror-download").start();
+    private JSONObject transferTarget() {
+        return mirror.usingRelay() ? official : nativeUpdate;
     }
-    void installNativeMirrorChyan(Context ctx) {
-        if (mirror == null) return;
-        try {
-            File apk = mirror.stagedFile();
-            if (apk == null) return;
+    private boolean matchesNative(JSONObject apk) {
+        return apk != null && (!apk.has("product") || product.equals(apk.opt("product")))
+            && (!apk.has("platform") || "android".equals(apk.opt("platform")))
+            && (!apk.has("channel") || "stable".equals(apk.opt("channel")));
+    }
+    synchronized void downloadNative(boolean github) {
+        if (worker != null || mirror == null || (github && relay == null)) return;
+        mirror.startDownload(github ? relay : null, github ? official : nativeUpdate);
+    }
+    void cancelNativeDownload() { mirror.cancel(); }
+    synchronized void installNativeMirrorChyan(Context ctx) {
+        if (mirror == null || worker != null) return;
+        mirror.install(transferTarget(), apk -> {
             boolean needsPermission = android.os.Build.VERSION.SDK_INT >= 26 && !ctx.getPackageManager().canRequestPackageInstalls();
-            mirror.permission(needsPermission);
             // 发起系统安装页前将悬浮窗收起为边角迷你悬浮球，避免遮挡系统安装确认钮且取消/授权返回后仍可单击展开
             if (OverlayService.isServiceRunning()) {
                 OverlayService.minimizeToBallFromBridge();
@@ -145,7 +152,13 @@ final class HotUpdateManager {
                 : new Intent(Intent.ACTION_VIEW).setDataAndType(new Uri.Builder().scheme("content").authority(ctx.getPackageName()+".apkprovider")
                     .appendPath(apk.getName()).build(), ApkUpdateProvider.MIME).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        } catch (Exception e) { mirror.installFailed(); }
+            return needsPermission;
+        });
+    }
+    synchronized String githubReleases() {
+        String version = optStr(official != null ? official : nativeUpdate, "version", "");
+        return "https://github.com/Tenkinoko-Hen/prts-stronghold/releases/"
+            + (VERSION.matcher(version).matches() ? "tag/v" + version : "latest");
     }
     void openMirrorChyanWebsite(Context ctx) {
         if (mirror == null) return;
@@ -549,7 +562,12 @@ final class HotUpdateManager {
             if (builtinBuildId != null) o.put("builtinBuildId", builtinBuildId);
             nullable(o, "error", error); nullable(o, "lastCheckedAt", lastChecked);
             nullable(o, "availableUi", availableUi); nullable(o, "nativeUpdate", nativeUpdate);
-            if (mirror != null) o.put("mirrorchyan", mirror.snapshot());
+            if (mirror != null) {
+                o.put("mirrorchyan", mirror.snapshot(nativeUpdate)).put("githubRelayDownload", true)
+                    .put("githubRelayAvailable", relay != null);
+                nullable(o, "githubRelayVersion", relay == null ? null : relay.version);
+                nullable(o, "nativeTransfer", mirror.nativeTransfer(transferTarget()));
+            }
             nullable(o, "lastRollbackReason", saved.opt("lastRollbackReason"));
             JSONObject pending = saved.optJSONObject("pendingUi");
             nullable(o, "stagedUiVersion", pending == null ? null : pending.opt("version"));
@@ -634,7 +652,7 @@ final class HotUpdateManager {
     }
     private interface Operation { void run(int ticket) throws Exception; }
     private synchronized void start(String state, Operation operation) {
-        if (worker != null) return;
+        if (worker != null || (mirror != null && mirror.active())) return;
         status = state; error = null; progress = 0;
         int ticket = ++generation;
         worker = new Thread(() -> {
@@ -673,7 +691,8 @@ final class HotUpdateManager {
             checkCurrent(ticket);
             try {
                 JSONObject parsed = json(manifestFetch.get(candidate, 1024 * 1024));
-                if (parsed.optInt("schemaVersion") != 1 || !product.equals(parsed.opt("product")) || !"android".equals(parsed.opt("platform")))
+                if (parsed.optInt("schemaVersion") != 1 || !product.equals(parsed.opt("product")) || !"android".equals(parsed.opt("platform"))
+                    || (parsed.has("channel") && !"stable".equals(parsed.opt("channel"))))
                     throw new IOException("更新清单与当前产品不匹配");
                 m = parsed;
                 manifestFailure = null;
@@ -686,7 +705,7 @@ final class HotUpdateManager {
         if (m == null) {
             // 热更清单不可达时仍独立检查 Mirror酱，不阻断正式包高速更新
             if (mirror != null) {
-                mirror.execute(false);
+                mirror.check();
                 synchronized (this) {
                     checkCurrent(ticket);
                     mergeMirrorNative(null);
@@ -711,18 +730,23 @@ final class HotUpdateManager {
             if (staged != null && compareVersions(staged.getString("version"), version) > 0) version = staged.getString("version");
             availableUi = hasUi && compareVersions(ui.getString("version"), version) > 0 ? ui : null;
             nativeUpdate = null;
+            relay = NativeApk.relay(m, product, nativeVersion);
             String apkVersion = optStr(apk, "version", "");
             String minUiNative = optStr(ui, "minNativeVersion", "");
-            if (apk != null && product.equals(optStr(apk, "product", product)) && HotUpdateFiles.allowed(optStr(apk, "downloadUrl", ""))
+            if (matchesNative(apk)
                 && VERSION.matcher(apkVersion).matches() && (compareVersions(apkVersion, nativeVersion) > 0
-                || (VERSION.matcher(minUiNative).matches() && compareVersions(nativeVersion, minUiNative) < 0))) nativeUpdate = apk;
+                || (VERSION.matcher(minUiNative).matches() && compareVersions(nativeVersion, minUiNative) < 0))) {
+                if (!HotUpdateFiles.allowed(optStr(apk, "downloadUrl", ""))) apk.put("downloadUrl", "");
+                nativeUpdate = apk;
+            }
+            official = nativeUpdate;
             lastChecked = Instant.now().toString();
             JSONObject activeData = saved.optJSONObject("activeData");
             hasData = hasData && (data == null || activeData == null || compareVersions(info.getString("version"), activeData.getString("version")) > 0);
         }
         JSONObject value = hasData ? json(payload(ticket, info, null)) : null;
         checkCurrent(ticket);
-        if (mirror != null) mirror.execute(false);
+        if (mirror != null && !mirror.revalidate(transferTarget()) && (relay == null || mirror.snapshot().optBoolean("hasCdk"))) mirror.check();
         synchronized (this) {
             checkCurrent(ticket);
             if (value != null) {

@@ -31,8 +31,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   hotUpdate: {
     mirrorChyanSafeRedirect: true,
+    githubRelayDownload: true,
+    downloadNativeGithub: () => ipcRenderer.invoke('hot-update-native-relay'),
+    cancelNativeDownload: () => ipcRenderer.invoke('hot-update-native-cancel'),
     portableCleanup: Boolean(process.env.PORTABLE_EXECUTABLE_FILE),
     openOfficialDownload: (channel) => ipcRenderer.invoke('hot-update-open-official', channel),
+    openGithubRelease: (version) => ipcRenderer.invoke('hot-update-open-official', { channel: 'github', version }),
     copyOfficialGroup: () => ipcRenderer.invoke('hot-update-copy-group'),
     getState: () => ipcRenderer.invoke('hot-update-get'),
     check: (options) => ipcRenderer.invoke('hot-update-check', options),

@@ -8,7 +8,8 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import type { HotUpdatePatchInfo, HotUpdateState } from '../desktop/battleReports';
+import type { HotUpdatePatchInfo } from '../desktop/battleReports';
+import { nativeBusy, nativeTransfer, type UpdateState as HotUpdateState } from '../shared/nativeUpdate';
 import { checkMobileUpdate, HOT_UPDATE_POLL_MS, silentCheckDue } from '../shared/hotUpdateChecks';
 import { NativeUpdatePanel } from '../shared/NativeUpdatePanel';
 import {
@@ -34,9 +35,12 @@ interface UpdateBridge {
   rollback(): void;
   openNativeUpdate(): void;
   openOfficialDownload?(channel: 'quark' | 'github'): boolean;
+  openGithubRelease?(version: string): boolean;
   copyOfficialGroup?(): boolean;
   setMirrorChyanCdk?(cdk: string): void;
   downloadNativeMirrorChyan?(): void;
+  downloadNativeGithub?(): void;
+  cancelNativeDownload?(): void;
   installNativeMirrorChyan?(): void;
   openMirrorChyanWebsite?(): void;
   readClipboardText?(): string;
@@ -108,7 +112,7 @@ export function MobileHotUpdateControl({
       next.status === 'checking'
       || next.status === 'downloading'
       || next.mirrorchyan?.status === 'checking'
-      || next.mirrorchyan?.status === 'downloading'
+      || nativeBusy(nativeTransfer(next))
     ) {
       timer.current = window.setTimeout(read, 400);
     }
@@ -125,7 +129,7 @@ export function MobileHotUpdateControl({
   const openDialog = useCallback(() => {
     if (silent || !bridge || !dialog.current) return false;
     const next = sync();
-    if (next?.status === 'idle') {
+    if (next?.status === 'idle' && !nativeTransfer(next)) {
       checkMobileUpdate(bridge, true);
       sync();
     }
@@ -147,7 +151,9 @@ export function MobileHotUpdateControl({
     const silentCheck = () => {
       const now = Date.now();
       const current = sync();
+      const task = current && nativeTransfer(current);
       if (!silentCheckDue(now, lastCheckAt.current, current?.lastCheckedAt)
+        || (task && (nativeBusy(task) || task.status === 'ready'))
         || current?.status === 'checking' || current?.status === 'downloading' || current?.stagedUiVersion) return;
       lastCheckAt.current = now;
       checkMobileUpdate(bridge, false);
@@ -205,16 +211,16 @@ export function MobileHotUpdateControl({
   useEffect(() => {
     if (silent || !state || !onSummaryChange) return;
     const ready = Boolean(state.stagedUiVersion && state.activeKind !== 'pending');
-    const mcActive = state.mirrorchyan?.configured ? state.mirrorchyan : null;
-    const mcReadyFlag = Boolean(mcActive && mcActive.status === 'ready' && mcActive.stagedFileName);
-    const mcDownloadingFlag = Boolean(mcActive && mcActive.status === 'downloading');
+    const task = nativeTransfer(state);
+    const mcReadyFlag = Boolean(task?.status === 'ready' && task.stagedFileName);
+    const mcDownloadingFlag = nativeBusy(task);
     const hasUpdate = Boolean(state.availableUi || state.nativeUpdate || ready || mcReadyFlag || mcDownloadingFlag);
     const label = ready
       ? '重启更新'
       : mcReadyFlag
         ? '安装新版'
-        : mcDownloadingFlag && mcActive
-          ? `新版下载 ${mcActive.downloadProgress}%`
+        : mcDownloadingFlag && task
+          ? task.status === 'downloading' ? `新版下载 ${task.downloadProgress}%` : '校验中'
           : state.availableUi
             ? `可更 ${formatHotPatchLabel(state.availableUi.version)}`
             : state.nativeUpdate
@@ -225,8 +231,9 @@ export function MobileHotUpdateControl({
 
   if (!bridge || silent || !state) return null;
   const mc = state.mirrorchyan?.configured ? state.mirrorchyan : null;
-  const mcReady = Boolean(mc && mc.status === 'ready' && mc.stagedFileName);
-  const mcDownloading = Boolean(mc && mc.status === 'downloading');
+  const task = nativeTransfer(state);
+  const mcReady = Boolean(task?.status === 'ready' && task.stagedFileName);
+  const mcDownloading = nativeBusy(task);
   const mcChecking = Boolean(mc && mc.status === 'checking');
   const busy = state.status === 'checking' || state.status === 'downloading' || mcChecking || mcDownloading;
   const ready = Boolean(state.stagedUiVersion && state.activeKind !== 'pending');
@@ -299,6 +306,12 @@ export function MobileHotUpdateControl({
         </div>
         <NativeUpdatePanel
           platform="android"
+          transfer={task}
+          relayVersion={state.githubRelayVersion}
+          openGithubRelease={bridge.openGithubRelease && (version => bridge.openGithubRelease!(version))}
+          relay={state.githubRelayDownload === true && state.githubRelayAvailable === true && bridge.downloadNativeGithub
+            ? () => { bridge.downloadNativeGithub!(); sync(); } : undefined}
+          stop={bridge.cancelNativeDownload && (() => { bridge.cancelNativeDownload!(); sync(); })}
           update={state.nativeUpdate} mc={mc} busy={busy} overlay={overlay}
           openChannel={bridge.openOfficialDownload && (channel => bridge.openOfficialDownload!(channel))}
           copyGroup={bridge.copyOfficialGroup && (() => bridge.copyOfficialGroup!())}

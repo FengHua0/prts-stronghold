@@ -19,6 +19,7 @@ final class MirrorChyanClient {
     private final Config config;
     private final Secret secret;
     private final Transport transport;
+    private final NativeApk.Verify verify;
     private final File dir;
     private final String nativeVersion, apiBase, product;
     private final boolean local;
@@ -27,22 +28,33 @@ final class MirrorChyanClient {
     private String cdk, configKey, downloadUrl, hash;
     private static final String STAGED_META = ".staged-meta.json";
     private String stagedVersion, stagedSha256;
+    private long expectedSize;
     private File staged;
     private boolean busy;
+    private Thread owner;
+    private File partial;
+    private FileOutputStream output;
+    private HttpURLConnection connection;
+    private JSONObject transfer;
     private static final Pattern VERSION=Pattern.compile("^[vV]?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-([A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*))?(?:\\+[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)?$");
-    MirrorChyanClient(Config config,Secret secret,Transport transport,File dir,String product,String nativeVersion,String apiBase,boolean local) {
+    MirrorChyanClient(Config config,Secret secret,Transport transport,File dir,String product,String nativeVersion,String apiBase,boolean local,
+                      NativeApk.Verify verify) {
+        this.verify = verify;
         this.config=config; this.secret=secret; this.transport=transport; this.dir=dir; this.nativeVersion=nativeVersion;
         this.apiBase=apiBase; this.local=local; this.product=product; refresh(); restoreStagedFromDisk();
     }
     volatile Runnable onStateChanged;
     private synchronized void put(String key,Object value) {
-        Object before = state.opt(key);
-        try { state.put(key,value==null?JSONObject.NULL:value); } catch(Exception e) { throw new IllegalStateException(e); }
+        put(state,key,value);
+    }
+    private void put(JSONObject object,String key,Object value) {
+        Object before = object.opt(key);
+        try { object.put(key,value==null?JSONObject.NULL:value); } catch(org.json.JSONException e) { throw new IllegalStateException(e); }
         if (onStateChanged != null && ("status".equals(key) || "downloadProgress".equals(key))
                 && !java.util.Objects.equals(before, value)) onStateChanged.run();
     }
     private synchronized void clear() {
-        state=new JSONObject(); downloadUrl=hash=null; staged=null; stagedVersion=stagedSha256=null;
+        state=new JSONObject(); downloadUrl=hash=null;
         for(String key:"projectUrl cdkExpiredAt latestVersion releaseNote filesize errorCode error stagedFileName lastCheckedAt".split(" ")) put(key,null);
         for(String key:"hasUpdate canDownload needsInstallPermission".split(" ")) put(key,false);
         for(String key:"downloadProgress downloadedBytes totalBytes".split(" ")) put(key,0);
@@ -58,7 +70,8 @@ final class MirrorChyanClient {
             String name = meta.optString("fileName", "");
             String expectedHash = meta.optString("sha256", "");
             String ver = meta.optString("version", "");
-            if (name.isEmpty() || !expectedHash.matches("(?i)[a-f0-9]{64}") || ver.isEmpty()) return;
+            long size = meta.optLong("expectedSize");
+            if (ver.isEmpty() || !name.equals(packageName(ver)) || !expectedHash.matches("(?i)[a-f0-9]{64}") || size <= 0) return;
             if (compareSemver(ver, nativeVersion) <= 0) {
                 Files.deleteIfExists(metaFile.toPath());
                 try {
@@ -70,14 +83,19 @@ final class MirrorChyanClient {
                 return;
             }
             File candidate = new File(dir, name);
-            if (!candidate.isFile() || !candidate.equals(candidate.getCanonicalFile()) || !dir.equals(candidate.getParentFile())) return;
+            if (!candidate.isFile() || !candidate.equals(candidate.getCanonicalFile()) || !dir.equals(candidate.getParentFile())
+                    || candidate.length() != size) return;
             if (!expectedHash.equalsIgnoreCase(sha256File(candidate))) return;
+            verify.check(candidate, ver);
             staged = candidate;
             stagedVersion = ver;
             stagedSha256 = expectedHash;
+            expectedSize = size;
+            transfer = new JSONObject().put("version", ver).put("source", meta.optString("source", "mirror"))
+                .put("downloadProgress", 100).put("downloadedBytes", candidate.length()).put("totalBytes", candidate.length())
+                .put("stagedFileName", name).put("status", "ready");
             put("latestVersion", ver);
             put("hasUpdate", true);
-            put("canDownload", true);
             put("downloadProgress", 100);
             put("stagedFileName", candidate.getName());
             put("status", "ready");
@@ -92,11 +110,16 @@ final class MirrorChyanClient {
         }
         return String.format(Locale.ROOT, "%064x", new BigInteger(1, digest.digest()));
     }
+    private String packageName(String version) {
+        return product.replaceAll("[^A-Za-z0-9_-]","-")+"-v"+version.replaceAll("[^A-Za-z0-9.-]","-")+".apk";
+    }
     private void persistStagedMeta(File dest, String version, String sha256) {
         try {
             JSONObject meta = new JSONObject()
                 .put("fileName", dest.getName())
+                .put("source", transfer.getString("source"))
                 .put("version", version)
+                .put("expectedSize", expectedSize)
                 .put("sha256", sha256);
             Files.write(new File(dir, STAGED_META).toPath(), meta.toString().getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) {}
@@ -104,13 +127,9 @@ final class MirrorChyanClient {
     private void clearStagedMeta() {
         try { if (dir != null) Files.deleteIfExists(new File(dir, STAGED_META).toPath()); } catch (Exception ignored) {}
     }
-    synchronized void markPending(boolean download) {
+    synchronized void markPending() {
         if (busy) return;
-        if (download && downloadUrl != null) {
-            put("status", "downloading");
-            put("error", null);
-            put("errorCode", null);
-        } else if (!download && state.optBoolean("configured")) {
+        if (state.optBoolean("configured")) {
             put("status", "checking");
             put("error", null);
             put("errorCode", null);
@@ -140,27 +159,86 @@ final class MirrorChyanClient {
         put("projectUrl",https(root.optString("projectUrl")));
         put("hasCdk",!cdk.isEmpty()); put("cdkMasked",cdk.isEmpty()?"":cdk.length()<8?"••••••":cdk.substring(0,2)+"••••"+cdk.substring(cdk.length()-2));
     }
-    synchronized JSONObject snapshot() {
-        try { return new JSONObject(state.toString()); } catch(Exception e) { throw new IllegalStateException(e); }
+    JSONObject snapshot() { return snapshot(null); }
+    synchronized JSONObject snapshot(JSONObject target) {
+        try {
+            JSONObject result = new JSONObject(state.toString());
+            if (transfer != null && "mirror".equals(transfer.optString("source"))
+                && transfer.optString("version").equals(result.optString("latestVersion"))) {
+                Iterator<String> keys = transfer.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    result.put(key, transfer.get(key));
+                }
+            }
+            String conflict = ticketConflict(target);
+            if (conflict != null) result.put("canDownload",false).put("status","error").put("error",conflict);
+            return result;
+        } catch(Exception e) { throw new IllegalStateException(e); }
+    }
+    synchronized JSONObject nativeTransfer(JSONObject target) throws org.json.JSONException {
+        if (transfer == null || (target != null && !transfer.optString("version").equals(target.optString("version")))) return null;
+        if ("ready".equals(transfer.optString("status")) && !matches(target)) return null;
+        return new JSONObject(transfer.toString());
+    }
+    private boolean matches(JSONObject target) {
+        return staged != null && (target == null || (stagedVersion.equals(target.opt("version"))
+            && (!target.has("size") || expectedSize == target.optLong("size"))
+            && (!target.has("sha256") || stagedSha256.equalsIgnoreCase(target.optString("sha256")))));
+    }
+    synchronized boolean usingRelay() {
+        return transfer != null && "github".equals(transfer.optString("source"));
+    }
+    private String ticketConflict(JSONObject target) {
+        if (target == null || downloadUrl == null || !state.optString("latestVersion").equals(target.opt("version"))) return null;
+        if (target.has("sha256") && !hash.equalsIgnoreCase(target.optString("sha256")))
+            return "安装包 SHA-256 与正式清单冲突，请改用其他下载渠道";
+        if (target.has("size") && state.optLong("filesize") > 0 && state.optLong("filesize") != target.optLong("size"))
+            return "安装包大小与正式清单冲突，请改用其他下载渠道";
+        return null;
+    }
+    synchronized boolean active() { return busy; }
+    boolean revalidate(JSONObject target) {
+        if (staged == null) return false;
+        try {
+            verifyStaged(target);
+            return true;
+        } catch (Exception failure) {
+            invalidateStaged(failure);
+            return false;
+        }
+    }
+    private synchronized void invalidateStaged(Exception failure) {
+        staged = null;
+        clearStagedMeta();
+        put(transfer,"stagedFileName",null);
+        put(transfer,"error",classifyTransportError(failure));
+        put(transfer,"status","error");
+        if ("ready".equals(state.optString("status"))) {
+            put("stagedFileName",null);
+            put("canDownload",false);
+            put("status","error");
+            put("error",classifyTransportError(failure));
+        }
     }
     synchronized void setCdk(String value) {
         String trimmed = value == null ? "" : value.trim();
+        if (busy) return;
         secret.set(trimmed);
-        if (!busy) {
-            refresh();
-        } else {
-            cdk = trimmed;
-            put("hasCdk", !cdk.isEmpty());
-            put("cdkMasked", cdk.isEmpty() ? "" : cdk.length() < 8 ? "••••••" : cdk.substring(0, 2) + "••••" + cdk.substring(cdk.length() - 2));
-        }
+        refresh();
     }
     synchronized File stagedFile() throws IOException {
         if (staged == null) return null;
-        if (!staged.isFile() || !staged.equals(staged.getCanonicalFile()) || !dir.equals(staged.getParentFile())) throw new IOException();
+        if (!staged.isFile() || !staged.equals(staged.getCanonicalFile()) || !dir.equals(staged.getParentFile())
+            || !staged.getName().equals(packageName(stagedVersion)) || staged.length() != expectedSize) throw new IntegrityException();
         return staged;
     }
-    synchronized void permission(boolean needed) { put("needsInstallPermission",needed); }
-    synchronized void installFailed() { put("error","无法启动安装程序"); put("status","error"); }
+    private File verifyStaged(JSONObject target) throws Exception {
+        File apk = stagedFile();
+        if (!matches(target) || !stagedSha256.equalsIgnoreCase(sha256File(apk))) throw new IntegrityException();
+        verify.check(apk, stagedVersion);
+        return apk;
+    }
     static String redactSecrets(String text,String cdk) {
         String s=text.replaceAll("(?i)https?://[^\\s]*(?:mirrorchyan|\\?)[^\\s]*","[已隐藏]").replaceAll("(?i)cdk=[^&\\s]+","cdk=[已隐藏]");
         return cdk.isEmpty()?s:s.replace(cdk,"[已隐藏]");
@@ -202,7 +280,7 @@ final class MirrorChyanClient {
         IntegrityException(){super("安装包完整性校验失败，请重新下载");}
     }
     static String classifyTransportError(Throwable e) {
-        if (e instanceof Business || e instanceof IntegrityException) return e.getMessage();
+        if (e instanceof Business || e instanceof IntegrityException || e instanceof NativeApk.Invalid) return e.getMessage();
         if (e instanceof SocketTimeoutException) return "连接或下载超时，当前网络波动较大，请稍后重试";
         if (e instanceof UnknownHostException || e instanceof ConnectException || e instanceof NoRouteToHostException) {
             return "网络连接失败，请检查网络或关闭异常代理后重试";
@@ -221,15 +299,21 @@ final class MirrorChyanClient {
         if (remaining <= 0) throw new SocketTimeoutException();
         return (int)Math.max(1, remaining / 1000000);
     }
-    private HttpURLConnection request(String address,boolean api,long deadline) throws IOException {
+    private HttpURLConnection request(String address,boolean api,long deadline,boolean relay) throws IOException {
         URL u=new URL(address);
         for(int i=0;i<=5;i++) {
             if(u.getUserInfo()!=null || !(https(u.toString())!=null || (local && "http".equals(u.getProtocol()) && Arrays.asList("127.0.0.1","localhost","[::1]").contains(u.getHost())))) throw new IOException();
             HttpURLConnection c=transport.open(u);
             try {
+                synchronized (this) {
+                    checkOwner();
+                    if (owner != null) connection = c;
+                }
                 int timeout=api?remainingMillis(deadline):30000;
                 c.setInstanceFollowRedirects(false); c.setConnectTimeout(timeout); c.setReadTimeout(timeout);
+                if (relay) c.setRequestProperty("Accept-Encoding", "identity");
                 int code=c.getResponseCode();
+                if (relay) return c;
                 if(!Arrays.asList(301,302,303,307,308).contains(code)) return c;
                 URL next=new URL(u,c.getHeaderField("Location"));
                 if(api&&(!u.getProtocol().equals(next.getProtocol())||!u.getHost().equals(next.getHost())||u.getPort()!=next.getPort()))throw new IOException();
@@ -258,28 +342,30 @@ final class MirrorChyanClient {
         }
     }
     private void latest() throws Exception {
-        refresh();
         if(!state.optBoolean("configured"))return;
-        File prevStaged;
-        String prevStagedVer, prevStagedHash;
-        synchronized(this) {
-            prevStaged = staged;
-            prevStagedVer = stagedVersion;
-            prevStagedHash = stagedSha256;
+        synchronized (this) {
+            checkOwner();
+            downloadUrl=hash=null;
+            put("canDownload",false);
+            if (transfer == null || !"downloading".equals(transfer.optString("status"))) put("status","checking");
+            put("error",null); put("errorCode",null); put("lastCheckedAt",Instant.now().toString());
         }
-        put("status","checking"); put("error",null); put("errorCode",null); put("lastCheckedAt",Instant.now().toString());
         StringBuilder address=new StringBuilder(apiBase+"/api/resources/"+encode(platform.getString("rid"))+"/latest?channel="+state.getString("channel"));
         for(String k:Arrays.asList("os","arch","user_agent","cdk")){
             String v="cdk".equals(k)?cdk:platform.optString("user_agent".equals(k)?"userAgent":k);
             if(!v.isEmpty() && !("user_agent".equals(k)&&"mirrorchyan_web".equals(v)))address.append('&').append(k).append('=').append(encode(v));
         }
         long deadline=System.nanoTime()+12000000000L;
-        HttpURLConnection c=request(address.toString(),true,deadline);
+        HttpURLConnection c=request(address.toString(),true,deadline,false);
         JSONObject d; try { d=body(c,c.getResponseCode(),deadline); } finally { c.disconnect(); }
+        acceptLatest(d);
+    }
+    private synchronized void acceptLatest(JSONObject d) throws Exception {
+        checkOwner();
         String v=d.getString("version_name").replaceFirst("^[vV]","");
         boolean newer=compareSemver(v,nativeVersion)>0; put("latestVersion",v); put("hasUpdate",newer);
         if(!d.isNull("release_note")) put("releaseNote",redactSecrets(d.getString("release_note"),cdk));
-        if(d.optLong("filesize")>0) put("filesize",d.optLong("filesize"));
+        put("filesize",d.optLong("filesize")>0 ? d.optLong("filesize") : null);
         long expires=d.optLong("cdk_expired_time"); if(expires>0) put("cdkExpiredAt",expires<100000000000L?expires*1000:expires);
         String link=d.optString("url","");
         String remoteSha=d.optString("sha256","");
@@ -288,71 +374,211 @@ final class MirrorChyanClient {
         } else {
             downloadUrl=null; hash=null; put("canDownload",false);
         }
-        // 已下载校验好的同版本 APK 保持 ready 状态，避免系统授权回跳自动检查清空缓存
-        boolean keepStaged = newer && prevStaged != null && prevStaged.isFile() && v.equals(prevStagedVer)
-            && (remoteSha.isEmpty() || remoteSha.equalsIgnoreCase(prevStagedHash));
-        if (keepStaged) {
-            synchronized(this) {
-                staged = prevStaged;
-                stagedVersion = prevStagedVer;
-                stagedSha256 = prevStagedHash;
-                put("stagedFileName", prevStaged.getName());
-                put("downloadProgress", 100);
-                put("status", "ready");
-            }
-        } else {
-            if (!newer) clearStagedMeta();
-            synchronized(this) {
-                staged = null; stagedVersion = null; stagedSha256 = null;
-                put("stagedFileName", null);
-                put("status", newer ? "available" : "up-to-date");
-            }
-        }
+        put("stagedFileName", null);
+        put("status", newer ? "available" : "up-to-date");
     }
-    private void transfer() throws Exception {
-        if(downloadUrl==null)return;
-        staged=null; stagedVersion=null; stagedSha256=null; put("stagedFileName",null);
-        for(int attempt=0;attempt<2;attempt++){
-            put("status","downloading"); put("error",null); put("errorCode",null);
-            HttpURLConnection c=request(downloadUrl,false,0);
-            File temp=null;
+    private synchronized void checkOwner() throws InterruptedIOException {
+        if (owner != Thread.currentThread()) throw new InterruptedIOException();
+        HotUpdateFiles.checkInterrupted();
+    }
+    private synchronized NativeApk takeTicket() {
+        if (downloadUrl == null) return null;
+        NativeApk ticket = new NativeApk(state.optString("latestVersion"), downloadUrl, null, hash, state.optLong("filesize"));
+        downloadUrl = null;
+        put("canDownload", false);
+        return ticket;
+    }
+    synchronized void startDownload(NativeApk relay, JSONObject target) {
+        if (busy || matches(target) || target == null) return;
+        String conflict = relay == null ? ticketConflict(target) : null;
+        if (conflict != null) {
+            put("canDownload",false);
+            put("error",conflict);
+            put("status","error");
+            return;
+        }
+        NativeApk pkg = relay == null ? takeTicket() : relay;
+        if (pkg == null || !pkg.version.equals(target.opt("version"))
+            || (target.has("sha256") && !pkg.hash.equalsIgnoreCase(target.optString("sha256")))) return;
+        long size = pkg.size > 0 ? pkg.size : target.optLong("size");
+        Thread task = new Thread(() -> download(pkg, size), "native-download");
+        begin(task, pkg);
+        task.start();
+    }
+    private void begin(Thread task, NativeApk pkg) {
+        busy = true;
+        owner = task;
+        staged = null;
+        transfer = new JSONObject();
+        put(transfer,"source", pkg.backup == null ? "mirror" : "github");
+        put(transfer,"version", pkg.version);
+        put(transfer,"downloadedBytes", 0);
+        put(transfer,"totalBytes", pkg.size);
+        put(transfer,"downloadProgress", 0);
+        put(transfer,"status", "downloading");
+    }
+    private void release() {
+        owner = null;
+        busy = false;
+        connection = null;
+        partial = null;
+        output = null;
+    }
+    synchronized void cancel() {
+        if (owner == null || transfer == null || !"downloading".equals(transfer.optString("status"))
+            && !"verifying".equals(transfer.optString("status"))) return;
+        Thread task = owner;
+        File temp = partial;
+        FileOutputStream file = output;
+        HttpURLConnection http = connection;
+        release();
+        transfer = null;
+        task.interrupt();
+        if (file != null) {
+            try { file.close(); } catch (IOException ignored) { /* 读取线程退出时还会回收残包。 */ }
+        }
+        if (temp != null) temp.delete();
+        // 某些 ROM 的 disconnect 会等待阻塞读取，不能在桥线程持锁等待。
+        if (http != null) new Thread(http::disconnect, "native-disconnect").start();
+        if (onStateChanged != null) onStateChanged.run();
+    }
+    private HttpURLConnection openPackage(NativeApk pkg) throws Exception {
+        boolean relay = pkg.backup != null;
+        String url = pkg.url;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            checkOwner();
+            HttpURLConnection c;
+            try { c = request(url,false,0,relay); }
+            catch (IOException error) {
+                checkOwner();
+                if (!relay || attempt != 0) throw error;
+                url = pkg.backup;
+                continue;
+            }
+            if (c.getResponseCode() == 200) return c;
             try {
-                int status=c.getResponseCode();
-                if(status<200||status>=300){
-                    try{body(c,status,0);}catch(Business e){throw e;}catch(Exception ignored){}
-                    if(attempt==0&&(status==403||status==410)){ latest(); if(downloadUrl!=null)continue; return; }
-                    throw new IOException("HTTP " + status);
+                int status = c.getResponseCode();
+                if (!relay) {
+                    try { body(c,status,0); } catch(Business e) { throw e; } catch(Exception ignored) {}
+                    if (attempt == 0 && (status == 403 || status == 410)) {
+                        latest();
+                        synchronized (this) {
+                            checkOwner();
+                            NativeApk fresh = takeTicket();
+                            if (fresh == null || !pkg.version.equals(fresh.version) || !pkg.hash.equalsIgnoreCase(fresh.hash))
+                                throw new IntegrityException();
+                            url = fresh.url;
+                        }
+                        continue;
+                    }
                 }
-                if(!dir.mkdirs()&&!dir.isDirectory())throw new IOException("无法创建更新目录");
-                if(!dir.getCanonicalFile().equals(dir.getAbsoluteFile()))throw new IOException("更新目录路径异常");
-                temp=File.createTempFile("mirror-",".part",dir);
-                MessageDigest digest=MessageDigest.getInstance("SHA-256"); long bytes=0,total=c.getContentLengthLong();
-                if(total<=0)total=state.optLong("filesize",0); put("totalBytes",total); put("downloadProgress",0); put("downloadedBytes",0);
-                try(InputStream in=c.getInputStream();OutputStream out=new FileOutputStream(temp)){
-                    byte[] buf=new byte[65536]; int n;
-                    while((n=in.read(buf))!=-1){out.write(buf,0,n); digest.update(buf,0,n); bytes+=n;
-                        put("downloadedBytes",bytes); if(total>0)put("downloadProgress",Math.min(99,100*bytes/total));}
-                }
-                String actual=String.format(Locale.ROOT,"%064x",new BigInteger(1,digest.digest()));
-                if(!actual.equalsIgnoreCase(hash))throw new IntegrityException();
-                String latestVer = state.getString("latestVersion");
-                File dest=new File(dir,product.replaceAll("[^A-Za-z0-9_-]","-")+"-v"+latestVer.replaceAll("[^A-Za-z0-9.-]","-")+".apk");
-                Files.move(temp.toPath(),dest.toPath(),StandardCopyOption.REPLACE_EXISTING);
-                persistStagedMeta(dest, latestVer, actual);
-                synchronized(this){
-                    staged=dest; stagedVersion=latestVer; stagedSha256=actual;
-                    put("status","ready"); put("downloadProgress",100); put("stagedFileName",dest.getName());
-                }
-                return;
-            } finally { c.disconnect(); if(temp!=null) Files.deleteIfExists(temp.toPath()); }
+                throw new NativeApk.Invalid("整包下载失败 (HTTP " + status + ")");
+            } finally { c.disconnect(); }
         }
+        throw new IOException();
     }
-    void execute(boolean download) {
-        synchronized(this){if(busy)return; busy=true;}
-        try { refresh(); if(download)transfer();else latest(); }
+    private void download(NativeApk pkg, long size) {
+        File temp = null;
+        HttpURLConnection c = null;
+        try {
+            c = openPackage(pkg);
+            checkOwner();
+            if (!dir.mkdirs() && !dir.isDirectory()) throw new IOException("无法创建更新目录");
+            if (!dir.getCanonicalFile().equals(dir.getAbsoluteFile())) throw new IOException("更新目录路径异常");
+            long length = c.getContentLengthLong(), total = size > 0 ? size : length;
+            if (size > 0 && length >= 0 && size != length) throw new IntegrityException();
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            long bytes = 0;
+            FileOutputStream file;
+            synchronized (this) {
+                checkOwner();
+                put(transfer,"totalBytes",total);
+                partial = temp = File.createTempFile("native-", ".part", dir);
+                output = file = new FileOutputStream(temp);
+            }
+            try (OutputStream out = file; InputStream in = c.getInputStream()) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    checkOwner();
+                    bytes += n;
+                    if (bytes > (size > 0 ? size : 512L * 1024 * 1024)) throw new IntegrityException();
+                    out.write(buf,0,n);
+                    digest.update(buf,0,n);
+                    synchronized (this) {
+                        checkOwner();
+                        put(transfer,"downloadedBytes",bytes);
+                        if (total > 0) put(transfer,"downloadProgress",Math.min(99,100*bytes/total));
+                    }
+                }
+            }
+            synchronized (this) { checkOwner(); put(transfer,"status","verifying"); }
+            String actual = String.format(Locale.ROOT,"%064x",new BigInteger(1,digest.digest()));
+            if (bytes == 0 || (total > 0 && bytes != total) || !actual.equalsIgnoreCase(pkg.hash)) throw new IntegrityException();
+            verify.check(temp, pkg.version);
+            File dest = new File(dir,packageName(pkg.version));
+            synchronized (this) {
+                checkOwner();
+                Files.move(temp.toPath(),dest.toPath(),StandardCopyOption.REPLACE_EXISTING);
+                expectedSize = size > 0 ? size : bytes;
+                persistStagedMeta(dest, pkg.version, actual);
+                staged=dest; stagedVersion=pkg.version; stagedSha256=actual;
+                put(transfer,"stagedFileName",dest.getName());
+                put(transfer,"downloadProgress",100);
+                release();
+                put(transfer,"status","ready");
+            }
+        } catch (Exception failure) {
+            if (temp != null) temp.delete();
+            synchronized (this) {
+                if (owner != Thread.currentThread()) return;
+                put(transfer,"error",classifyTransportError(failure));
+                if (failure instanceof Business) put(transfer,"errorCode",((Business)failure).code);
+                release();
+                put(transfer,"status","error");
+            }
+        } finally { if (c != null) c.disconnect(); }
+    }
+    synchronized void install(JSONObject target, NativeApk.Install installer) {
+        if (busy || staged == null) return;
+        if (!matches(target)) {
+            if (stagedVersion.equals(target.opt("version"))) invalidateStaged(new IntegrityException());
+            return;
+        }
+        busy = true;
+        put(transfer, "status", "installing");
+        new Thread(() -> {
+            try {
+                File apk = verifyStaged(target);
+                boolean permission = installer.open(apk);
+                synchronized (this) {
+                    put(transfer,"needsInstallPermission",permission);
+                    put(transfer,"error",null);
+                }
+            } catch (Exception failure) {
+                synchronized (this) {
+                    if (failure instanceof IOException) invalidateStaged(failure);
+                    else put(transfer,"error","无法启动安装程序，请重试");
+                }
+            } finally {
+                synchronized (this) {
+                    busy = false;
+                    put(transfer,"status",staged == null ? "error" : "ready");
+                }
+            }
+        }, "native-install").start();
+    }
+    void check() {
+        synchronized(this){
+            if(busy)return;
+            busy=true;
+            owner=Thread.currentThread();
+            if (transfer != null && "error".equals(transfer.optString("status"))) transfer=null;
+        }
+        try { refresh(); latest(); }
         catch(Exception e){
             synchronized(this) {
-                boolean hasValidStaged = !download && staged != null && staged.isFile()
+                boolean hasValidStaged = staged != null && staged.isFile()
                     && stagedVersion != null && !stagedVersion.isEmpty()
                     && compareSemver(stagedVersion, nativeVersion) > 0;
                 if (hasValidStaged) {
@@ -371,6 +597,6 @@ final class MirrorChyanClient {
                 }
             }
         }
-        finally{synchronized(this){busy=false;}}
+        finally{synchronized(this){release();}}
     }
 }

@@ -450,7 +450,7 @@ function createHotUpdateManager({
   retryDelayMs = 800, stallTimeoutMs = 15_000, openExternal,
   getMainWindow = () => null, onUiRootChanged = () => {}, relaunchApp, logStartup = () => {}, watchdogMs = 15000, allowLocalhost = false,
 }) {
-  const { createMirrorChyan, mergeNative } = require('./mirrorchyan.cjs');
+  const { createMirrorChyan, mergeNative, githubTarget } = require('./mirrorchyan.cjs');
   const root = path.join(userDataDir, 'hot-update');
   const stateFile = path.join(root, 'state.json');
   const slotsDir = path.join(root, 'slots');
@@ -496,8 +496,9 @@ function createHotUpdateManager({
     nativeUpdate: null,
   };
 
+  let relay = null;
   const mirrorChyan = createMirrorChyan({ product, userDataDir, nativeVersion, getActiveUiDir, configOverride,
-    fetchImpl, allowLocalhost, app, shell, publish });
+    fetchImpl, allowLocalhost, app, shell, publish, getTarget: source => source === 'github' ? relay : update.nativeUpdate });
 
   let cachedPreviousUiKey = null;
   let cachedPreviousUiValid = false;
@@ -530,6 +531,9 @@ function createHotUpdateManager({
       ...(current.stateWriteFailed ? { status: 'error', error: '无法保存更新状态，已使用内置界面。请检查数据目录权限和磁盘空间后重启。' } : {}),
       ...(builtinBuildId ? { builtinBuildId } : {}),
       mirrorchyan: mirrorChyan.snapshot(),
+      nativeTransfer: mirrorChyan.nativeTransfer(),
+      githubRelayAvailable: relay !== null,
+      githubRelayVersion: relay?.version ?? null,
       lastRollbackReason: state.lastRollbackReason ?? null,
       stagedUiVersion: state.pendingUi?.version ?? null,
       previousUiVersion: previousUiVersion(),
@@ -853,6 +857,7 @@ function createHotUpdateManager({
   }
 
   function checkForUpdates({ manual = false } = {}) {
+    if (mirrorChyan.isDownloadActive()) return Promise.resolve(getPublicState());
     return run('checking', async () => {
       const url = new URL(process.env.PRTS_HOT_UPDATE_MANIFEST_URL || manifestUrl);
       url.searchParams.set('product', product.id);
@@ -871,7 +876,8 @@ function createHotUpdateManager({
           decode(bytes) {
             const value = JSON.parse(bytes.toString('utf8'));
             const expectedPlatform = url.searchParams.get('platform');
-            if (value?.schemaVersion !== 1 || value.product !== product.id || (value.platform && value.platform !== expectedPlatform)) {
+            if (value?.schemaVersion !== 1 || value.product !== product.id || (value.platform && value.platform !== expectedPlatform)
+              || (value.channel !== undefined && value.channel !== 'stable')) {
               throw new Error('Invalid hot update manifest');
             }
             return value;
@@ -884,6 +890,7 @@ function createHotUpdateManager({
           if (mirrorRes?.hasUpdate) {
             update.lastCheckedAt = new Date().toISOString();
             update.nativeUpdate = mergeNative(update.nativeUpdate, mirrorRes);
+            await mirrorChyan.revalidate();
             update.error = null;
             const staged = state.pendingUi?.version;
             update.status = staged && current.activeKind !== 'pending' ? 'ready-to-restart' : 'available';
@@ -905,10 +912,16 @@ function createHotUpdateManager({
       }
       update.availableUi = validPatch(ui, 'ui') && compareVersions(ui.version, effective) > 0 ? ui : null;
       update.nativeUpdate = null;
-      if (native && (!native.product || native.product === product.id) && allowed(native.downloadUrl)) {
+      relay = githubTarget(manifest, product.id, nativeVersion);
+      const matchesNative = native && (native.product === undefined || native.product === product.id)
+        && (native.platform === undefined || native.platform === 'win')
+        && (native.channel === undefined || native.channel === 'stable');
+      if (matchesNative) {
         try {
           const isNewer = compareVersions(native.version, nativeVersion) > 0;
-          if (isNewer || (ui && compareVersions(nativeVersion, ui.minNativeVersion) < 0)) update.nativeUpdate = native;
+          if (isNewer || (ui && compareVersions(nativeVersion, ui.minNativeVersion) < 0)) {
+            update.nativeUpdate = allowed(native.downloadUrl) ? native : { ...native, downloadUrl: '' };
+          }
         } catch {}
       }
       if (validPatch(data, 'data') && (!activeData || compareVersions(data.version, activeData.version) > 0)) {
@@ -928,14 +941,17 @@ function createHotUpdateManager({
         });
         activeData = { ...payload, version: data.version };
       }
-      if (mirrorChyan.snapshot().configured) {
+      const mc = mirrorChyan.snapshot();
+      const ready = await mirrorChyan.revalidate();
+      if (mc.configured && (!relay || mc.hasCdk) && !ready) {
         const mirror = await mirrorChyan.check();
         if (mirror.hasUpdate) {
           let candidate = update.nativeUpdate;
-          if (native && (!native.product || native.product === product.id) && allowed(native.downloadUrl)) {
+          if (matchesNative && allowed(native.downloadUrl)) {
             try { candidate = mergeNative(native, mirror); } catch { /* 无效版本沿用现有清单过滤结果 */ }
           }
           update.nativeUpdate = mergeNative(candidate, mirror);
+          await mirrorChyan.revalidate();
         }
       }
       update.status = staged && current.activeKind !== 'pending' ? 'ready-to-restart'
@@ -1154,7 +1170,12 @@ function createHotUpdateManager({
       },
       'hot-update-open-official': async channel => {
         if (channel === 'quark') await openExternal('https://pan.quark.cn/s/1a3556488849');
-        else if (channel === 'github') await openExternal('https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest');
+        else if (channel === 'github' || channel?.channel === 'github') {
+          const version = channel === 'github' ? relay?.version ?? update.nativeUpdate?.version : channel.version;
+          if (channel !== 'github' && (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version))) return false;
+          const tag = version && /^\d+\.\d+\.\d+$/.test(version) ? `tag/v${version}` : 'latest';
+          return await openExternal(`https://github.com/Tenkinoko-Hen/prts-stronghold/releases/${tag}`) !== false;
+        }
         else return false;
         return true;
       },
@@ -1171,8 +1192,15 @@ function createHotUpdateManager({
         }
         return mirror;
       },
-      'hot-update-mirrorchyan-download': mirrorChyan.download,
-      'hot-update-mirrorchyan-install': mirrorChyan.install,
+      'hot-update-native-relay': async () => {
+        if (!inFlight && relay) await mirrorChyan.downloadRelay(relay);
+        return getPublicState();
+      },
+      'hot-update-native-cancel': () => { mirrorChyan.cancel(); return getPublicState(); },
+      'hot-update-mirrorchyan-download': async () => {
+        if (!inFlight) await mirrorChyan.download();
+      },
+      'hot-update-mirrorchyan-install': async () => { if (!inFlight) await mirrorChyan.install(); },
       'hot-update-mirrorchyan-reveal': mirrorChyan.reveal,
       'hot-update-mirrorchyan-open-web': mirrorChyan.openWeb,
     });
@@ -1207,6 +1235,7 @@ function createHotUpdateManager({
       clearTimeout(watchdog);
       clearTimeout(rendererRetry);
       lifetime.abort();
+      mirrorChyan.cancel();
       if (registeredIpcMain && registeredIpcChannels.length > 0) {
         for (const ch of registeredIpcChannels) {
           try { registeredIpcMain.removeHandler?.(ch); } catch {}
