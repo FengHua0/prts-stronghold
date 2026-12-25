@@ -85,7 +85,7 @@ export function shouldAutoPromptHotUpdate(
   now: Date = new Date(),
 ): HotUpdatePromptDecision {
   const today = formatLocalDateKey(now);
-  if (!state || state.status === 'downloading') {
+  if (!state || state.updatesDisabled || state.status === 'downloading') {
     return { shouldOpen: false, versionKey: null, today };
   }
   const versionKey = buildHotUpdatePromptKey(state);

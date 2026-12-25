@@ -168,7 +168,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         updates = HotUpdateManager.getInstance(getApplicationContext());
         updates.listen(updateListener);
-        updates.checkForUpdates();
+        if (!updates.isUpdatesDisabled()) updates.checkForUpdates();
         OverlayService.installProcessCrashGuard();
         currentInstance = this;
         showHome();
@@ -344,9 +344,11 @@ public class MainActivity extends Activity {
             isLite ? "看历局数据与首领伤害" : "看配阵、禁选、历局战报", () -> showGuide(isLite ? "report" : "guide"));
         shortcut(first, "意见反馈 / 提交工单", "报 Bug、传录屏、查官方回复", () -> showGuide("feedback"));
         shortcut(second, "社区账号登录", "登录发工单、评论、同步", () -> showGuide("account"));
-        versionStatus = shortcut(second, "版本与热更新 (v" + updates.snapshot(false).optString("nativeVersion") + ")",
-            "检查更新 / Mirror酱", () -> {
-                updates.checkForUpdates(true);
+        boolean updatesDisabled = updates.isUpdatesDisabled();
+        versionStatus = shortcut(second, (updatesDisabled ? "版本信息 (v" : "版本与热更新 (v")
+                + updates.snapshot(false).optString("nativeVersion") + ")",
+            updatesDisabled ? "官方更新已禁用" : "检查更新 / Mirror酱", () -> {
+                if (!updates.isUpdatesDisabled()) updates.checkForUpdates(true);
                 renderUpdate(true);
             });
         actionButton(body, "无线网页副屏\n用平板或电脑浏览器看实时态势", secBtnBg, secBtnStroke,
@@ -847,6 +849,17 @@ public class MainActivity extends Activity {
 
     private void renderUpdate(boolean manual) {
         if (guide != null || isFinishing() || isDestroyed() || versionStatus == null) return;
+        if (updates.isUpdatesDisabled()) {
+            String version = updates.snapshot(false).optString("nativeVersion");
+            versionStatus.setText("版本信息 · v" + version);
+            versionStatus.setTextColor(0xffb4c9dd);
+            if (manual && visible && currentInstance == this) {
+                new AlertDialog.Builder(this).setTitle("版本信息")
+                    .setMessage("当前版本 v" + version + "\n\n此 fork 构建已禁用官方热更新与整包更新，请从 fork 的 GitHub Releases 手动下载新版。")
+                    .setPositiveButton("知道了", null).show();
+            }
+            return;
+        }
         JSONObject state = updates.snapshot(false);
         JSONObject ui = state.optJSONObject("availableUi"), apk = state.optJSONObject("nativeUpdate");
         JSONObject mirror = state.optJSONObject("mirrorchyan");

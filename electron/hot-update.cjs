@@ -451,19 +451,23 @@ function createHotUpdateManager({
   getMainWindow = () => null, onUiRootChanged = () => {}, relaunchApp, logStartup = () => {}, watchdogMs = 15000, allowLocalhost = false,
 }) {
   const { createMirrorChyan, mergeNative, githubTarget } = require('./mirrorchyan.cjs');
+  const updatesDisabled = product?.updates?.enabled === false;
   const root = path.join(userDataDir, 'hot-update');
   const stateFile = path.join(root, 'state.json');
   const slotsDir = path.join(root, 'slots');
   const dataDir = path.join(root, 'data');
   const selection = { userDataDir, builtinDistDir, productId: product.id, nativeVersion, logStartup };
   const { builtinBuildId, builtinMinUiVersion } = readBuiltinMeta(builtinDistDir, nativeVersion);
-  let current = resolveActiveUiRoot(selection);
+  // 关闭更新的构建始终以内置界面启动，不接管旧官方热更槽位。
+  let current = updatesDisabled
+    ? { uiRoot: builtinDistDir, activeKind: 'builtin', uiVersion: nativeVersion, rolledBack: false }
+    : resolveActiveUiRoot(selection);
   function readStartupState() {
     const saved = readJsonObject(stateFile) || {};
     // Do not advertise "restart to apply" for a slot we could not select.
     return current.stateWriteFailed ? { activeData: saved.activeData } : saved;
   }
-  let state = readStartupState();
+  let state = updatesDisabled ? {} : readStartupState();
   let stableConfirmed = false;
   if (current.rolledBack) {
     logStartup('hot-update-startup-rollback', {
@@ -478,7 +482,7 @@ function createHotUpdateManager({
   let inFlight;
   let downloadingData = false;
   let activeData = null;
-  if (state.activeData?.product === product.id && VERSION.test(state.activeData.version)) {
+  if (!updatesDisabled && state.activeData?.product === product.id && VERSION.test(state.activeData.version)) {
     try {
       if (compareVersions(nativeVersion, state.activeData.minNativeVersion) >= 0
         && (!state.activeData.maxNativeVersion || compareVersions(nativeVersion, state.activeData.maxNativeVersion) <= 0)) {
@@ -497,7 +501,8 @@ function createHotUpdateManager({
   };
 
   let relay = null;
-  const mirrorChyan = createMirrorChyan({ product, userDataDir, nativeVersion, getActiveUiDir, configOverride,
+  const mirrorChyan = createMirrorChyan({ product, userDataDir, nativeVersion, getActiveUiDir,
+    configOverride: updatesDisabled ? { ...configOverride, rid: '' } : configOverride,
     fetchImpl, allowLocalhost, app, shell, publish, getTarget: source => source === 'github' ? relay : update.nativeUpdate });
 
   let cachedPreviousUiKey = null;
@@ -528,6 +533,7 @@ function createHotUpdateManager({
   function getPublicState() {
     return {
       nativeVersion, uiVersion: current.uiVersion, activeKind: current.activeKind, ...update,
+      ...(updatesDisabled ? { updatesDisabled: true } : {}),
       ...(current.stateWriteFailed ? { status: 'error', error: '无法保存更新状态，已使用内置界面。请检查数据目录权限和磁盘空间后重启。' } : {}),
       ...(builtinBuildId ? { builtinBuildId } : {}),
       mirrorchyan: mirrorChyan.snapshot(),
@@ -841,6 +847,7 @@ function createHotUpdateManager({
   }
 
   function run(status, operation) {
+    if (updatesDisabled) return Promise.resolve(getPublicState());
     if (current.stateWriteFailed) return Promise.resolve(getPublicState());
     if (inFlight || lifetime.signal.aborted) return inFlight || Promise.resolve(getPublicState());
     update.status = status;
@@ -857,6 +864,7 @@ function createHotUpdateManager({
   }
 
   function checkForUpdates({ manual = false } = {}) {
+    if (updatesDisabled) return Promise.resolve(getPublicState());
     if (mirrorChyan.isDownloadActive()) return Promise.resolve(getPublicState());
     return run('checking', async () => {
       const url = new URL(process.env.PRTS_HOT_UPDATE_MANIFEST_URL || manifestUrl);
@@ -1227,6 +1235,7 @@ function createHotUpdateManager({
 
   return {
     getUiRoot: () => current.uiRoot, getActiveUiDir, getPublicState, checkForUpdates, downloadAndStageUi,
+    isDisabled: () => updatesDisabled,
     // checking 也会下载数据包；整包安装校验期间公开状态仍可为 ready。
     isDownloadActive: () => update.status === 'downloading' || downloadingData || mirrorChyan.isDownloadActive(),
     applyAndRestart, confirmHealthy, handleRendererGone, rollbackToPrevious, rollbackToBuiltin,

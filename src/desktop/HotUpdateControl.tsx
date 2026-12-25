@@ -138,6 +138,7 @@ export function HotUpdateControl({
       if (!mounted) return;
       const now = Date.now();
       const cur = latestStateRef.current;
+      if (cur?.updatesDisabled) return;
       if (!silentCheckDue(now, lastAutoCheckAtRef.current, cur?.lastCheckedAt)) return;
       const task = cur && nativeTransfer(cur);
       if (
@@ -170,7 +171,7 @@ export function HotUpdateControl({
       .then((res) => {
         applyState(res);
         // 给主进程 1.5 秒静默首检留出广播时间。
-        if (mounted) initialTimer = window.setTimeout(triggerSilentCheck, DESKTOP_RECHECK_MS);
+        if (mounted && !res?.updatesDisabled) initialTimer = window.setTimeout(triggerSilentCheck, DESKTOP_RECHECK_MS);
       })
       .catch(() => {
         if (typeof api.getState === 'function') {
@@ -198,7 +199,7 @@ export function HotUpdateControl({
   }, [api]);
 
   useEffect(() => {
-    if (!state) return;
+    if (!state || state.updatesDisabled) return;
     const decision = shouldAutoPromptHotUpdate(state, readHotUpdatePromptRecord());
     if (!decision.shouldOpen || !decision.versionKey) return;
     const sessionKey = `${decision.today}:${decision.versionKey}`;
@@ -221,6 +222,7 @@ export function HotUpdateControl({
     if (externalOpenSignal <= lastSignalRef.current) return;
     if (!api || !state) return;
     lastSignalRef.current = externalOpenSignal;
+    if (state.updatesDisabled) return;
     setLocalError(null);
     setOpen(true);
     const mcActive = state.mirrorchyan?.configured ? state.mirrorchyan : null;
@@ -252,6 +254,10 @@ export function HotUpdateControl({
 
   useEffect(() => {
     if (!state || !onSummaryChange) return;
+    if (state.updatesDisabled) {
+      onSummaryChange({ label: '更新已禁用', hasUpdate: false, isReady: false });
+      return;
+    }
     const ready = Boolean(state.status === 'ready-to-restart' || state.stagedUiVersion);
     const downloading = state.status === 'downloading';
     const task = nativeTransfer(state);
@@ -269,6 +275,7 @@ export function HotUpdateControl({
   }, [onSummaryChange, state]);
 
   if (!api || !state) return suppressCloseDialog ? null : <WindowCloseDialog />;
+  if (state.updatesDisabled) return null;
 
   const mc = state.mirrorchyan?.configured ? state.mirrorchyan : null;
   const isReady = Boolean(state.status === 'ready-to-restart' || state.stagedUiVersion);

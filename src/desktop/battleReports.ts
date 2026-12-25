@@ -383,6 +383,8 @@ export interface MirrorChyanState {
 }
 
 export interface HotUpdateState {
+  /** 产品清单关闭更新时由桌面壳或 Android 原生桥返回；前端不再请求更新源。 */
+  updatesDisabled?: boolean;
   nativeVersion: string;
   builtinBuildId?: string;
   uiVersion: string;

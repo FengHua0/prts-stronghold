@@ -1688,3 +1688,39 @@ test('same-process stable launch crashes restore previous UI and refresh native 
   manager.confirmHealthy();
   assert.equal(manager.handleRendererGone({ reloadInProcess: true }), false);
 });
+
+test('disabled updates ignore cached official slots and never contact official update sources', async t => {
+  const f = workspace(t);
+  f.writeSaved({ activeUi: f.makeSlot('2.1.0-p1') });
+  const calls = [];
+  const manager = createHotUpdateManager({
+    ...f,
+    product: {
+      id: productId,
+      updates: { enabled: false, reason: 'fork' },
+      mirrorchyan: {
+        desktop: { rid: 'prts-stronghold', os: 'win', arch: 'x64', channel: 'stable' },
+      },
+    },
+    nativeVersion,
+    publicKeyPem,
+    manifestUrl: 'https://api.prts325.top/v1/manifest.json',
+    fetchImpl: async (...args) => { calls.push(args); throw new Error('network disabled'); },
+    directFetchImpl: async (...args) => { calls.push(args); throw new Error('network disabled'); },
+  });
+  t.after(() => manager.dispose());
+
+  const state = manager.getPublicState();
+  assert.equal(manager.isDisabled(), true);
+  assert.equal(state.updatesDisabled, true);
+  assert.equal(state.activeKind, 'builtin');
+  assert.equal(manager.getUiRoot(), f.builtinDistDir);
+  assert.equal(state.availableUi, null);
+  assert.equal(state.nativeUpdate, null);
+  assert.equal(state.mirrorchyan.configured, false);
+
+  await manager.checkForUpdates({ manual: true });
+  await manager.downloadAndStageUi();
+  assert.equal(calls.length, 0);
+  assert.equal(manager.getPublicState().status, 'idle');
+});

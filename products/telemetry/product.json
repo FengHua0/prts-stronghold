@@ -25,6 +25,10 @@
   },
   "id": "telemetry",
   "mode": "telemetry",
+  "updates": {
+    "enabled": false,
+    "reason": "Fork 构建已禁用官方热更新与整包更新，请从 fork 的 GitHub Releases 手动更新。"
+  },
   "name": "PRTS 卫戍终端[Lite]",
   "shortName": "PRTS 卫戍终端",
   "codename": "PRTS Stronghold Lite",

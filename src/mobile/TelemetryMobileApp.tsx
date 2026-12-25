@@ -867,7 +867,7 @@ export default function TelemetryMobileApp() {
                     </span>
                   </button>
                 )}
-                {window.PRTSUpdate && (
+                {window.PRTSUpdate && hotUpdateSummary?.label !== '更新已禁用' && (
                   <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setHotUpdateOpenSignal(n => n + 1); }}>
                     <Download size={14} />
                     <span className="m-sysmenu-item-text">版本与热更新</span>

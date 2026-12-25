@@ -2440,7 +2440,7 @@ export default function MobileApp(props: MobileAppProps) {
                   <span className="m-sysmenu-badge">{lanHost.hostState?.enabled ? `已连 ${lanHost.hostState.peerCount} 台` : '未开启'}</span>
                 </button>
               )}
-              {window.PRTSUpdate && (
+              {window.PRTSUpdate && hotUpdateSummary?.label !== '更新已禁用' && (
                 <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setHotUpdateOpenSignal(n => n + 1); }}>
                   <Download size={14} />
                   <span className="m-sysmenu-item-text">版本与热更新</span>

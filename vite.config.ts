@@ -16,6 +16,10 @@ interface MirrorChyanPlatform {
 }
 
 interface ProductManifest {
+  updates?: {
+    enabled: boolean;
+    reason?: string;
+  };
   mirrorchyan?: {
     websiteUrl: string;
     projectUrl: string;
@@ -194,7 +198,8 @@ function productFlavorPlugin(product: ProductManifest, mode: string): Plugin {
             faviconFile: product.faviconFile,
             reportBrand: product.reportBrand,
             desktop: product.desktop,
-            ...(product.mirrorchyan ? { mirrorchyan: product.mirrorchyan } : {}),
+            ...(product.updates ? { updates: product.updates } : {}),
+            ...(product.updates?.enabled !== false && product.mirrorchyan ? { mirrorchyan: product.mirrorchyan } : {}),
             ...(product.android?.builtinMinUiByNative
               ? { android: { builtinMinUiByNative: product.android.builtinMinUiByNative } }
               : {}),

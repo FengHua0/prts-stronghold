@@ -109,10 +109,12 @@ export function MobileHotUpdateControl({
     }
     setState(next);
     if (
+      !next.updatesDisabled && (
       next.status === 'checking'
       || next.status === 'downloading'
       || next.mirrorchyan?.status === 'checking'
       || nativeBusy(nativeTransfer(next))
+      )
     ) {
       timer.current = window.setTimeout(read, 400);
     }
@@ -129,6 +131,7 @@ export function MobileHotUpdateControl({
   const openDialog = useCallback(() => {
     if (silent || !bridge || !dialog.current) return false;
     const next = sync();
+    if (next?.updatesDisabled) return false;
     if (next?.status === 'idle' && !nativeTransfer(next)) {
       checkMobileUpdate(bridge, true);
       sync();
@@ -151,6 +154,7 @@ export function MobileHotUpdateControl({
     const silentCheck = () => {
       const now = Date.now();
       const current = sync();
+      if (current?.updatesDisabled) return;
       const task = current && nativeTransfer(current);
       if (!silentCheckDue(now, lastCheckAt.current, current?.lastCheckedAt)
         || (task && (nativeBusy(task) || task.status === 'ready'))
@@ -179,7 +183,7 @@ export function MobileHotUpdateControl({
   }, [bridge, overlay, silent, sync, visible]);
 
   useEffect(() => {
-    if (silent || !state || new URLSearchParams(window.location.search).has('nativeUpdates')) return;
+    if (silent || !state || state.updatesDisabled || new URLSearchParams(window.location.search).has('nativeUpdates')) return;
     const stored = readHotUpdatePromptRecord();
     const decision = shouldAutoPromptHotUpdate(state, stored);
     if (decision.shouldOpen && decision.versionKey) {
@@ -205,11 +209,16 @@ export function MobileHotUpdateControl({
     if (externalOpenSignal <= lastSignalRef.current) return;
     if (silent || !bridge || !state || !dialog.current) return;
     lastSignalRef.current = externalOpenSignal;
+    if (state.updatesDisabled) return;
     openDialog();
   }, [bridge, externalOpenSignal, openDialog, silent, state]);
 
   useEffect(() => {
     if (silent || !state || !onSummaryChange) return;
+    if (state.updatesDisabled) {
+      onSummaryChange({ label: '更新已禁用', hasUpdate: false, isReady: false });
+      return;
+    }
     const ready = Boolean(state.stagedUiVersion && state.activeKind !== 'pending');
     const task = nativeTransfer(state);
     const mcReadyFlag = Boolean(task?.status === 'ready' && task.stagedFileName);
@@ -229,7 +238,7 @@ export function MobileHotUpdateControl({
     onSummaryChange({ label, hasUpdate, isReady: ready || mcReadyFlag });
   }, [onSummaryChange, silent, state]);
 
-  if (!bridge || silent || !state) return null;
+  if (!bridge || silent || !state || state.updatesDisabled) return null;
   const mc = state.mirrorchyan?.configured ? state.mirrorchyan : null;
   const task = nativeTransfer(state);
   const mcReady = Boolean(task?.status === 'ready' && task.stagedFileName);

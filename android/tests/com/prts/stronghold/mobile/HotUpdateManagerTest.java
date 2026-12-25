@@ -145,6 +145,46 @@ public final class HotUpdateManagerTest {
             for (String url : urls) check(url.contains("_t=") == (mode != 0), "cache key for mode " + mode);
         }
     }
+    private static void disabledUpdates(File root) throws Exception {
+        File base = new File(root, "disabled");
+        File oldSlot = new File(base, "hot-update/slots/ui-2.4.0-p1");
+        check(oldSlot.mkdirs(), "create cached official slot");
+        Files.write(new File(oldSlot, "index.html").toPath(), utf("official-hot-ui"));
+        Files.write(new File(oldSlot, "product.json").toPath(), utf("{\"id\":\"fixture\"}"));
+        JSONObject saved = new JSONObject().put("activeUi", new JSONObject().put("nativeVersion", "2.4.0")
+            .put("version", "2.4.0-p1").put("slotDir", "ui-2.4.0-p1").put("failures", 0));
+        new File(base, "hot-update").mkdirs();
+        Files.write(new File(base, "hot-update/state.json").toPath(), utf(saved.toString()));
+        JSONObject metadata = new JSONObject().put("id", "fixture")
+            .put("updates", new JSONObject().put("enabled", false));
+        AtomicInteger network = new AtomicInteger();
+        HotUpdateManager.Assets assets = name -> {
+            if (name.equals("product.json")) return new ByteArrayInputStream(utf(metadata.toString()));
+            return new ByteArrayInputStream(utf("builtin:" + name));
+        };
+        HotUpdateManager.Fetch fetch = (url, limit, progress, deadline) -> {
+            network.incrementAndGet(); throw new IOException("network disabled");
+        };
+        HotUpdateManager.ManifestFetch manifestFetch = (url, limit) -> {
+            network.incrementAndGet(); throw new IOException("network disabled");
+        };
+        HotUpdateManager manager = new HotUpdateManager(base, "fixture", "2.4.0",
+            "https://api.prts325.top/v1/manifest.json", PEM, fetch, () -> {}, assets, manifestFetch, null);
+        JSONObject state = state(manager);
+        check(manager.isUpdatesDisabled() && state.optBoolean("updatesDisabled"), "disabled state advertised");
+        check("builtin".equals(state.getString("activeKind")) && "2.4.0".equals(state.getString("uiVersion"))
+            && manager.currentSlot() == null, "cached official hot-update slot ignored");
+        check(!manager.hasUpdate() && state.isNull("availableUi") && state.isNull("nativeUpdate")
+            && state.isNull("stagedUiVersion"), "no update exposed");
+        manager.checkForUpdates(true);
+        manager.downloadAndStageUi();
+        manager.setMirrorChyanCdk("unused");
+        check(network.get() == 0 && "idle".equals(state(manager).getString("status")), "no update network request");
+        try (InputStream in = manager.openUiAsset("index.html", assets)) {
+            check("builtin:index.html".equals(new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8)).readLine()),
+                "builtin UI remains active");
+        }
+    }
     private static void explicitNullManifestFields(File root) throws Exception {
         Fixture f = new Fixture(root);
         f.manifest.getJSONObject("ui").put("maxNativeVersion", JSONObject.NULL)
@@ -960,6 +1000,7 @@ public final class HotUpdateManagerTest {
         File root = Files.createTempDirectory("hot-update-tests-").toFile();
         try {
             signatures();
+            disabledUpdates(new File(root, "disabled-updates"));
             terminalHandoff(new File(root, "handoff"));
             encodedSources(new File(root, "encoded"));
             pendingCrashCancelsData(new File(root, "pending-crash"));

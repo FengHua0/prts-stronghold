@@ -370,6 +370,8 @@ test('整包首次和次日提醒，同日仅新版本再提醒', () => {
   assert.equal(shouldAutoPromptHotUpdate(state, record, new Date(2026, 11, 22)).shouldOpen, true);
   state.nativeUpdate.version = '3.2.1';
   assert.equal(shouldAutoPromptHotUpdate(state, record, now).shouldOpen, true);
+  state.updatesDisabled = true;
+  assert.equal(shouldAutoPromptHotUpdate(state, null, now).shouldOpen, false);
 });
 
 test('MobileHotUpdateControl stays silent when MirrorChyan is unconfigured and renders MirrorChyan controls when configured', () => {

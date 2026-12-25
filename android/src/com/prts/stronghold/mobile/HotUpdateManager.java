@@ -38,6 +38,7 @@ final class HotUpdateManager {
     private final ManifestFetch manifestFetch;
     private final Assets builtin;
     private final String ossManifestBase, builtinBuildId, builtinFloor;
+    private final boolean updatesDisabled;
     private final Runnable reload;
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "ui-health"); t.setDaemon(true); return t;
@@ -72,6 +73,7 @@ final class HotUpdateManager {
     }
 
     synchronized boolean hasUpdate() {
+        if (updatesDisabled) return false;
         return availableUi != null || nativeUpdate != null || (saved.has("pendingUi") && !"pending".equals(kind))
             || (mirror != null && mirror.snapshot().optBoolean("hasUpdate"));
     }
@@ -115,7 +117,7 @@ final class HotUpdateManager {
         if ("idle".equals(status) || "up-to-date".equals(status)) status = "available";
     }
     synchronized void setMirrorChyanCdk(String cdk) {
-        if (mirror == null || worker != null || mirror.active()) return;
+        if (updatesDisabled || mirror == null || worker != null || mirror.active()) return;
         mirror.setCdk(cdk);
         if (mirror.snapshot().optBoolean("configured")) {
             mirror.markPending();
@@ -181,7 +183,7 @@ final class HotUpdateManager {
                 instance.bindCatalogReload(Executors.newSingleThreadExecutor(r -> {
                     Thread t = new Thread(r, "catalog-reload"); t.setDaemon(true); return t;
                 }));
-                instance.configureMirror(app);
+                if (!instance.updatesDisabled) instance.configureMirror(app);
             } catch (PackageManager.NameNotFoundException impossible) { throw new IllegalStateException(impossible); }
         }
         return instance;
@@ -202,18 +204,30 @@ final class HotUpdateManager {
             catch (Exception ignored) {}
         }
         String buildId = null, floor = null;
+        boolean disabledUpdates = false;
         if (meta != null) for (JSONObject part : Arrays.asList(meta, meta.optJSONObject("android"))) {
             if (part == null) continue;
+            JSONObject policy = part.optJSONObject("updates");
+            if (policy != null && policy.has("enabled") && !policy.optBoolean("enabled", true)) disabledUpdates = true;
             if (buildId == null && !optStr(part, "builtinBuildId", "").trim().isEmpty()) buildId = part.optString("builtinBuildId").trim();
             String candidate = optStr(part.optJSONObject("builtinMinUiByNative"), nativeVersion, "");
             if (floor == null && VERSION.matcher(candidate).matches() && compareVersions(candidate, nativeVersion) >= 0) floor = candidate;
         }
         builtinBuildId = buildId; builtinFloor = floor;
+        updatesDisabled = disabledUpdates;
         this.publicKey = Ed25519Verify.parseSpkiPublicKeyPem(pem); this.fetch = fetch; this.reload = reload;
         File root = new File(files, "hot-update");
         slots = new File(root, "slots"); dataDir = new File(root, "data"); stateFile = new File(root, "state.json");
         saved = read(stateFile);
         if (saved == null) saved = new JSONObject();
+        if (updatesDisabled) {
+            // 关闭更新的 fork 构建忽略旧官方热更槽位，始终使用 APK 内置资源且不初始化 Mirror酱。
+            uiRoot = null;
+            kind = "builtin";
+            status = "idle";
+            pendingOnFirstDocument = false;
+            return;
+        }
         try {
             JSONObject next = copySaved();
             // 原生首页先用稳定槽；待更新槽到首份文档、上一槽到实际回退时才验整树。
@@ -559,6 +573,13 @@ final class HotUpdateManager {
             JSONObject o = new JSONObject();
             o.put("nativeVersion", nativeVersion).put("uiVersion", uiVersion()).put("activeKind", kind)
                 .put("status", status).put("downloadProgress", progress);
+            if (updatesDisabled) {
+                o.put("updatesDisabled", true);
+                o.put("error", JSONObject.NULL).put("lastCheckedAt", JSONObject.NULL)
+                    .put("availableUi", JSONObject.NULL).put("nativeUpdate", JSONObject.NULL)
+                    .put("stagedUiVersion", JSONObject.NULL).put("activeData", JSONObject.NULL);
+                return o;
+            }
             if (builtinBuildId != null) o.put("builtinBuildId", builtinBuildId);
             nullable(o, "error", error); nullable(o, "lastCheckedAt", lastChecked);
             nullable(o, "availableUi", availableUi); nullable(o, "nativeUpdate", nativeUpdate);
@@ -652,6 +673,7 @@ final class HotUpdateManager {
     }
     private interface Operation { void run(int ticket) throws Exception; }
     private synchronized void start(String state, Operation operation) {
+        if (updatesDisabled) return;
         if (worker != null || (mirror != null && mirror.active())) return;
         status = state; error = null; progress = 0;
         int ticket = ++generation;
@@ -674,6 +696,7 @@ final class HotUpdateManager {
     }
     void checkForUpdates() { checkForUpdates(false); }
     void checkForUpdates(boolean manual) { start("checking", ticket -> check(ticket, manual)); }
+    boolean isUpdatesDisabled() { return updatesDisabled; }
 
     private void check(int ticket, boolean manual) throws Exception {
         String url = manifest + "?product=" + URLEncoder.encode(product, "UTF-8") + "&platform=android&native=" + URLEncoder.encode(nativeVersion, "UTF-8")

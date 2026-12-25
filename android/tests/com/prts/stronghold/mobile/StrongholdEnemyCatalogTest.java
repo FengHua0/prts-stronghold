@@ -101,7 +101,14 @@ public final class StrongholdEnemyCatalogTest {
     private static HotUpdateManager startManager(File root, ArrayDeque<Runnable> worker) {
         HotUpdateManager manager = new HotUpdateManager(root, "stronghold", "3.3.0", "", HotUpdateManager.PUBLIC_KEY_PEM,
                 (url, limit, progress, deadline) -> { throw new AssertionError(url); }, () -> {},
-                name -> Files.newInputStream("product.json".equals(name) ? Paths.get("products/stronghold/product.json") : asset(name)),
+                name -> {
+                    if (!"product.json".equals(name)) return Files.newInputStream(asset(name));
+                    // 此用例验证热更槽位的目录重载；fork 发布开关不应关闭测试用的热更管理器。
+                    JSONObject metadata = new JSONObject(new String(Files.readAllBytes(Paths.get("products/stronghold/product.json")),
+                        StandardCharsets.UTF_8));
+                    metadata.remove("updates");
+                    return new java.io.ByteArrayInputStream(metadata.toString().getBytes(StandardCharsets.UTF_8));
+                },
                 (url, limit) -> { throw new AssertionError(url); }, null);
         manager.bindCatalogReload(worker::add);
         return manager;

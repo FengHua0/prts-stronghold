@@ -1845,7 +1845,7 @@ export default function App() {
                     </button>
                   )}
 
-                  {desktopAPI?.hotUpdate && (
+                  {desktopAPI?.hotUpdate && hotUpdateSummary?.label !== '更新已禁用' && (
                     <button
                       type="button"
                       role="menuitem"

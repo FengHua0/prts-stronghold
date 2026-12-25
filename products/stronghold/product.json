@@ -25,6 +25,10 @@
   },
   "id": "stronghold",
   "mode": "full",
+  "updates": {
+    "enabled": false,
+    "reason": "Fork 构建已禁用官方热更新与整包更新，请从 fork 的 GitHub Releases 手动更新。"
+  },
   "name": "PRTS 卫戍终端",
   "shortName": "PRTS",
   "codename": "PRTS Stronghold",
@@ -65,8 +69,8 @@
   },
   "android": {
     "package": "com.prts.stronghold.mobile",
-    "versionCode": 38,
-    "versionName": "2.0.1",
+    "versionCode": 39,
+    "versionName": "2.0.2",
     "icon": "@mipmap/ic_prts",
     "roundIcon": "@mipmap/ic_prts",
     "apkTemplate": "PRTS卫戍终端-v${version}-Android.apk",
