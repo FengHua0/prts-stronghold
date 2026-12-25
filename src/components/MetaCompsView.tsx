@@ -31,6 +31,7 @@ import {
   rankCompsByBanState,
   VISIBLE_BAN_OPERATORS,
 } from '../utils/tacticalLogic';
+import { detectUnownedOperatorsFromReport } from '../utils/operatorOwnership';
 import { OperatorAvatar } from './OperatorAvatar';
 import { summarizeBlockedReasons } from './guidePresentation';
 import {
@@ -352,6 +353,11 @@ export const MetaCompsView = React.memo(function MetaCompsView(props: MetaCompsV
   const bannedOpNormSet = useMemo(
     () => new Set(banState.bannedOperators.map(n => normalizeBanOperatorName(n) || n)),
     [banState.bannedOperators],
+  );
+  const unownedOpNormSet = useMemo(
+    () => new Set(detectUnownedOperatorsFromReport(props.liveReport)
+      .map(item => normalizeBanOperatorName(item.name)).filter(Boolean)),
+    [props.liveReport],
   );
   const pureSecondaryCount = useMemo(
     () => VISIBLE_BAN_OPERATORS.filter(op => op.isPureSecondary).length,
@@ -1175,14 +1181,15 @@ export const MetaCompsView = React.memo(function MetaCompsView(props: MetaCompsV
             {(filteredModalOperators.length > 0 ? filteredModalOperators : fallbackModalOperators.ops).map(op => {
               const norm = normalizeBanOperatorName(op.name) || op.name;
               const isBanned = bannedOpNormSet.has(norm);
+              const isUnowned = !isBanned && unownedOpNormSet.has(norm);
               return (
                 <button
                   key={op.charId}
                   type="button"
                   data-testid={`ban-op-${op.name}`}
                   aria-pressed={isBanned}
-                  className={`d-ban-op-card${op.isPureSecondary ? ' is-pure-sub' : ''}`}
-                  title={`${op.name}（${ROMAN_TIER[op.tier] ?? op.tier}阶 · ${op.bonds.join('/')}）`}
+                  className={`d-ban-op-card${op.isPureSecondary ? ' is-pure-sub' : ''}${isUnowned ? ' is-unowned' : ''}`}
+                  title={`${op.name}（${ROMAN_TIER[op.tier] ?? op.tier}阶 · ${op.bonds.join('/')}）${isUnowned ? ' · 未拥有' : ''}`}
                   onClick={() => toggle('bannedOperators', op.name)}
                 >
                   <OperatorAvatar name={op.name} tier={ROMAN_TIER[op.tier]} size="sm" showName={false} showTier={false} />
@@ -1191,6 +1198,7 @@ export const MetaCompsView = React.memo(function MetaCompsView(props: MetaCompsV
                     <small>{ROMAN_TIER[op.tier]} · {op.bonds.slice(0, 2).join('/')}</small>
                   </span>
                   {isBanned && <span className="d-ban-op-card-tag">禁</span>}
+                  {isUnowned && <span className="d-ban-op-card-tag is-unowned">未拥有</span>}
                 </button>
               );
             })}

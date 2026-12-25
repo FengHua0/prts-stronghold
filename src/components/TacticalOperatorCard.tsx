@@ -152,6 +152,8 @@ export interface TacticalOperatorCardProps {
   onSelect?: (operator: GuideOperator) => void;
   focused?: boolean;
   isBanned?: boolean;
+  /** 玩家未持有该预设干员，本局只能由原型等替补入场。禁用状态优先显示。 */
+  isUnowned?: boolean;
   eager?: boolean;
 }
 
@@ -163,6 +165,7 @@ export const TacticalOperatorCard = React.memo(function TacticalOperatorCard({
   onSelect,
   focused = false,
   isBanned = false,
+  isUnowned = false,
   eager = false,
 }: TacticalOperatorCardProps) {
   const { name, role, note } = operator;
@@ -185,18 +188,22 @@ export const TacticalOperatorCard = React.memo(function TacticalOperatorCard({
     if (onSelect) onSelect(operator);
     else onClick?.();
   };
+  const unavailable = isBanned || isUnowned;
+  const availabilityClass = isBanned ? ' is-banned' : isUnowned ? ' is-unowned' : '';
+  const availabilityLabel = isBanned ? '本局已禁用' : isUnowned ? '未拥有' : '';
   return (
     <button
       type="button"
-      className={`ak-operator-card ${className}${focused ? ' is-focused' : ''}${isBanned ? ' is-banned' : ''}`}
+      className={`ak-operator-card ${className}${focused ? ' is-focused' : ''}${availabilityClass}`}
       data-tier={tier}
       data-long-name={name.length >= 5 || undefined}
       data-has-portrait={portrait.isSingle ? 'true' : undefined}
       data-assist={catalogEntry?.isAssist ? 'true' : undefined}
       data-banned={isBanned ? 'true' : undefined}
+      data-unowned={isUnowned && !isBanned ? 'true' : undefined}
       data-core-role={role && /核心|主C/i.test(role) ? 'true' : undefined}
-      aria-label={isBanned ? `查看${name}详情（本局已禁用）` : `查看${name}详情`}
-      title={`${note ? `${name}：${note.replace(NEWLINE_JOIN_RE, ' · ')}` : name}${isBanned ? '（本局已禁用）' : ''}`}
+      aria-label={unavailable ? `查看${name}详情（${availabilityLabel}）` : `查看${name}详情`}
+      title={`${note ? `${name}：${note.replace(NEWLINE_JOIN_RE, ' · ')}` : name}${unavailable ? `（${availabilityLabel}）` : ''}`}
       onClick={handleClick}
     >
       <div className="ak-operator-art">
@@ -218,6 +225,7 @@ export const TacticalOperatorCard = React.memo(function TacticalOperatorCard({
           {tier && <span className="ak-operator-tier-inline">{tier}</span>}
           <strong>{name}</strong>
           {isBanned && <span className="ak-banned-badge" aria-label="本局已禁用">禁</span>}
+          {!isBanned && isUnowned && <span className="ak-unowned-badge" aria-label="未拥有">未拥有</span>}
           {catalogEntry?.isAssist === true && <span className="ak-assist-badge">外援</span>}
         </span>
         <PlanACovenantPills

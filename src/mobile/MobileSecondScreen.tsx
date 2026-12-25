@@ -31,6 +31,7 @@ import {
   normalizeBanOperatorName,
   rankCompsByBanState,
 } from '../utils/tacticalLogic';
+import { detectUnownedOperatorsFromReport } from '../utils/operatorOwnership';
 import { DerivedText } from '../components/DerivedText';
 import { summarizeBlockedReasons } from '../components/guidePresentation';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
@@ -591,6 +592,11 @@ export function MobileSecondScreen({
   const bannedOpNormSet = useMemo(
     () => new Set(bannedOperators.map(normalizeBanOperatorName).filter(Boolean)),
     [bannedOperators],
+  );
+  const unownedOpNormSet = useMemo(
+    () => new Set(detectUnownedOperatorsFromReport(report, selfSeat)
+      .map(item => normalizeBanOperatorName(item.name)).filter(Boolean)),
+    [report, selfSeat],
   );
 
   useEffect(() => {
@@ -1289,13 +1295,15 @@ export function MobileSecondScreen({
                   </header>
                   <div className="ms-core-ops">
                     {(activePhase?.fieldOperators ?? []).map((op, idx) => {
-                      const isBannedOp = bannedOpNormSet.has(normalizeBanOperatorName(op.name));
+                      const normOp = normalizeBanOperatorName(op.name);
+                      const isBannedOp = bannedOpNormSet.has(normOp);
+                      const isUnownedOp = !isBannedOp && unownedOpNormSet.has(normOp);
                       const displayTier = resolveOperatorAvatars(op.name)[0]?.canonicalTier || op.tier;
                       return (
-                        <div key={`${op.name}-${idx}`} className={`ms-core-op-chip${isBannedOp ? ' is-banned' : ''}`}>
+                        <div key={`${op.name}-${idx}`} className={`ms-core-op-chip${isBannedOp ? ' is-banned' : isUnownedOp ? ' is-unowned' : ''}`}>
                           <CompactOperatorBadge name={op.name} size={22} />
                           <div>
-                            <strong>{op.name}{isBannedOp ? ' · 禁' : ''}</strong>
+                            <strong>{op.name}{isBannedOp ? ' · 禁' : isUnownedOp ? ' · 未拥有' : ''}</strong>
                             <small>{displayTier}阶 · {op.role}</small>
                           </div>
                         </div>
@@ -1519,13 +1527,15 @@ export function MobileSecondScreen({
               </div>
               <div className="ms-core-ops">
                 {(activePhase?.fieldOperators ?? []).map((op, i) => {
-                  const isBannedOp = bannedOpNormSet.has(normalizeBanOperatorName(op.name));
+                  const normOp = normalizeBanOperatorName(op.name);
+                  const isBannedOp = bannedOpNormSet.has(normOp);
+                  const isUnownedOp = !isBannedOp && unownedOpNormSet.has(normOp);
                   const displayTier = resolveOperatorAvatars(op.name)[0]?.canonicalTier || op.tier;
                   return (
-                    <div key={`${op.name}-${i}`} className={`ms-core-op-chip${isBannedOp ? ' is-banned' : ''}`}>
+                    <div key={`${op.name}-${i}`} className={`ms-core-op-chip${isBannedOp ? ' is-banned' : isUnownedOp ? ' is-unowned' : ''}`}>
                       <CompactOperatorBadge name={op.name} size={22} />
                       <div>
-                        <strong>{op.name}{isBannedOp ? ' · 禁' : ''}</strong>
+                        <strong>{op.name}{isBannedOp ? ' · 禁' : isUnownedOp ? ' · 未拥有' : ''}</strong>
                         <small>{displayTier}阶 · {op.role}</small>
                       </div>
                     </div>

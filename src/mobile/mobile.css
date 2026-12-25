@@ -965,6 +965,7 @@ html[data-theme="closure"] .m-card-check.is-elite .m-card-check-badge { backgrou
 }
 .m-ref-mini-chip.is-cyan { color:#7cf3ff; background:rgba(0,229,255,0.12); border-color:rgba(0,229,255,0.4); }
 .m-ref-mini-chip.is-danger { color:#ff9b95; background:rgba(255,59,48,0.14); border-color:rgba(255,59,48,0.45); }
+.m-ref-mini-chip.is-unowned { color:#ffd2bd; background:rgba(255,59,48,0.16); border-color:rgba(255,59,48,0.5); }
 .m-ref-cost-badge {
   font:800 10.5px/1.2 var(--font-mono); padding:1px 5px; border-radius:3px;
   color:#fde047; background:rgba(250,204,21,0.14); border:1px solid rgba(250,204,21,0.38); white-space:nowrap;
@@ -1400,6 +1401,11 @@ html[data-theme="closure"] .m-card-check.is-elite .m-card-check-badge { backgrou
   background: #30191b;
   color: #ffb3ae;
 }
+.m-op-picker-btn.is-unowned {
+  border-color: var(--accent-crisis);
+  background: #30191b;
+  color: #ffb3ae;
+}
 .m-op-picker-btn .w-12 {
   width: 24px !important;
   height: 24px !important;
@@ -1440,6 +1446,7 @@ html[data-theme="closure"] .m-op-picker-btn {
   color: #e6ecff;
 }
 html[data-theme="closure"] .m-op-picker-btn.is-banned,
+html[data-theme="closure"] .m-op-picker-btn.is-unowned,
 html[data-theme="closure"] .m-op-ban-chip {
   border-color: #ff2e93;
   background: rgba(255, 46, 147, 0.2);
@@ -1521,6 +1528,11 @@ html[data-theme="closure"] .m-op-ban-tabs button[aria-selected="true"] {
   background: rgba(127, 29, 29, 0.28);
   color: #fecaca;
 }
+.m-turn-op-pill.is-unowned {
+  border-color: rgba(255, 59, 48, 0.8);
+  background: rgba(127, 29, 29, 0.28);
+  color: #fecaca;
+}
 .m-turn-pill-ban {
   font-style: normal;
   padding: 0 3px;
@@ -1543,11 +1555,34 @@ html[data-theme="closure"] .m-op-ban-tabs button[aria-selected="true"] {
   border-color: rgba(255, 59, 48, 0.82) !important;
   box-shadow: inset 0 0 0 1px rgba(255, 59, 48, 0.35);
 }
+.m-guide-page .ak-operator-card.is-unowned {
+  border-color: rgba(255, 59, 48, 0.82) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 59, 48, 0.35);
+}
 .m-guide-page .ak-operator-card.is-banned .ak-operator-art,
 .m-guide-page .ak-operator-card.is-banned .ak-operator-avatar {
   filter: grayscale(0.55) saturate(0.72) brightness(0.84);
 }
+.m-guide-page .ak-operator-card.is-unowned .ak-operator-art,
+.m-guide-page .ak-operator-card.is-unowned .ak-operator-avatar {
+  filter: grayscale(0.55) saturate(0.72) brightness(0.84);
+}
 .m-guide-page .ak-operator-card .ak-banned-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 0 3px;
+  border: 1px solid rgba(255, 86, 79, 0.88);
+  border-radius: 2px;
+  background: rgba(185, 28, 28, 0.9);
+  color: #fff1f0;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 13px;
+  white-space: nowrap;
+}
+.m-guide-page .ak-operator-card .ak-unowned-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1570,7 +1605,15 @@ html[data-theme="closure"] .m-op-ban-tabs button[aria-selected="true"] {
   border-radius: 6px;
   background: rgba(255, 59, 48, 0.12);
 }
+.m-bench-avatars button.is-unowned {
+  border: 1px solid rgba(255, 59, 48, 0.72);
+  border-radius: 6px;
+  background: rgba(255, 59, 48, 0.12);
+}
 .m-bench-avatars button.is-banned img {
+  filter: grayscale(0.55) saturate(0.75);
+}
+.m-bench-avatars button.is-unowned img {
   filter: grayscale(0.55) saturate(0.75);
 }
 .m-bench-ban-dot {
@@ -1590,6 +1633,10 @@ html[data-theme="closure"] .m-op-ban-tabs button[aria-selected="true"] {
 
 .m-ref-op-card.is-banned-op {
   border-color: rgba(255, 59, 48, 0.52);
+}
+.m-ref-op-card.is-unowned-op {
+  border-color: rgba(255, 59, 48, 0.52);
+  opacity: 0.78;
 }
 .m-ref-cov-ops-btn {
   min-height: 30px;
@@ -2994,6 +3041,10 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   box-shadow: 0 0 8px color-mix(in srgb, var(--ov-accent) 32%, transparent);
 }
 .m-ov-op-card.is-banned {
+  border-color: var(--ov-danger);
+  opacity: 0.72;
+}
+.m-ov-op-card.is-unowned {
   border-color: var(--ov-danger);
   opacity: 0.72;
 }

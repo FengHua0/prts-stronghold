@@ -14,6 +14,7 @@ import { loadoutSummary, summarizeBlockedReasons } from '../components/guidePres
 import { TacticalRichText } from '../components/TacticalRichText';
 import { tokenizeTacticalText } from '../shared/tacticalTextHighlight';
 import { TacticalOperatorCard } from '../components/TacticalOperatorCard';
+import { detectUnownedOperatorsFromReport } from '../utils/operatorOwnership';
 import { CompCommentsPanel } from '../components/CompCommentsPanel';
 import type { PlazaSession } from '../shared/plazaApi';
 import { createPreferredShareCode } from '../shared/lineupShareCode';
@@ -238,10 +239,20 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
     () => new Set(bans.bannedOperators.map(normalizeBanOperatorName).filter(Boolean)),
     [bans.bannedOperators],
   );
+  const unownedOpNormSet = useMemo(
+    () => new Set(detectUnownedOperatorsFromReport(liveReport)
+      .map(item => normalizeBanOperatorName(item.name)).filter(Boolean)),
+    [liveReport],
+  );
   const isGuideOpBanned = (rawName: string): boolean => {
     if (bannedOpNormSet.size === 0) return false;
     const parts = rawName.split('/').map(s => normalizeBanOperatorName(s)).filter(Boolean);
     return parts.length > 0 && parts.every(p => bannedOpNormSet.has(p));
+  };
+  const isGuideOpUnowned = (rawName: string): boolean => {
+    if (unownedOpNormSet.size === 0) return false;
+    const parts = rawName.split('/').map(s => normalizeBanOperatorName(s)).filter(Boolean);
+    return parts.length > 0 && parts.every(p => unownedOpNormSet.has(p));
   };
   const allLoadouts = brief.allFeaturedLoadouts;
   const loadoutViewportRef = useRef<HTMLDivElement>(null);
@@ -739,14 +750,16 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
           </div><section className="d-bench" aria-label="整备区"><strong>整备区</strong><div className="d-bench-ops">
             {phase.benchOperators.map((op, index) => {
               const banned = isGuideOpBanned(op.name);
-              return <button key={`${op.name}-${index}`} className={banned ? 'is-banned' : undefined} aria-label={banned ? `查看${op.name}详情（本局已禁用）` : `查看${op.name}详情`} title={banned ? `${op.name}（本局已禁用）` : op.name} onClick={() => setOperator({ ...op, role: '整备区' })}><OperatorAvatar name={op.name} tier={op.tier} size="sm" showName={false} showTier={false} eager />{banned && <span className="d-bench-ban-dot" aria-hidden="true">禁</span>}</button>;
+              const unowned = !banned && isGuideOpUnowned(op.name);
+              const unavailableLabel = banned ? '本局已禁用' : unowned ? '未拥有' : '';
+              return <button key={`${op.name}-${index}`} className={banned ? 'is-banned' : unowned ? 'is-unowned' : undefined} aria-label={unavailableLabel ? `查看${op.name}详情（${unavailableLabel}）` : `查看${op.name}详情`} title={unavailableLabel ? `${op.name}（${unavailableLabel}）` : op.name} onClick={() => setOperator({ ...op, role: '整备区' })}><OperatorAvatar name={op.name} tier={op.tier} size="sm" showName={false} showTier={false} eager />{(banned || unowned) && <span className={`d-bench-ban-dot${unowned ? ' is-unowned' : ''}`} aria-hidden="true">{banned ? '禁' : '未拥有'}</span>}</button>;
             })}
           </div>{!phase.benchOperators.length && <span className="d-muted">无需固定挂件 · 留对子</span>}</section></div></div>
           <div className="d-phase-body" key={comp.id}>
             <div className="d-section-head d-phase-name"><h3>{phase.phaseName} <small>上场 {phase.fieldOperators.length} 人</small></h3>{phaseOverride !== null ? <button className="d-text-button" onClick={() => setPhaseOverride(null)}>返回 R{round} 对应阶段</button> : <span className="d-muted">{phase.shopTier}</span>}</div>
             <div className="d-field-ops">{phase.fieldOperators.length > 0
               ? phase.fieldOperators.map((op, index) => <TacticalOperatorCard key={`${op.name}-${index}`} compId={comp.id} operator={op}
-                  className="d-deploy-card" focused={focused?.has(op)} isBanned={isGuideOpBanned(op.name)} eager onSelect={setOperator} />)
+                  className="d-deploy-card" focused={focused?.has(op)} isBanned={isGuideOpBanned(op.name)} isUnowned={isGuideOpUnowned(op.name)} eager onSelect={setOperator} />)
               : <div className="d-field-ops-empty">暂未配置本阶段上阵干员</div>}</div>
             <div className="d-tactical-brief">
               <section className="d-brief-card d-brief-ops-card">

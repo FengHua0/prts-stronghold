@@ -56,6 +56,7 @@ import {
   VISIBLE_BAN_OPERATORS,
   type BanPickState,
 } from '../utils/tacticalLogic';
+import { detectUnownedOperatorsFromReport } from '../utils/operatorOwnership';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import { deriveBanScanDisplay, type BattleBanSyncState } from './battleBanSync';
 import {
@@ -677,6 +678,11 @@ export default function MumuDrawerApp({
   const bannedOpNormSet = useMemo(
     () => new Set(banState.bannedOperators.map(n => normalizeBanOperatorName(n) || n)),
     [banState.bannedOperators],
+  );
+  const unownedOpNormSet = useMemo(
+    () => new Set(detectUnownedOperatorsFromReport(report)
+      .map(item => normalizeBanOperatorName(item.name)).filter(Boolean)),
+    [report],
   );
   const drawerOpCandidates = useMemo(() => {
     const q = opBanQuery.trim();
@@ -1312,17 +1318,19 @@ export default function MumuDrawerApp({
                         </div>
                         <div className="mumu-op-ban-scroll">
                           {drawerOpCandidates.map(name => {
-                            const active = bannedOpNormSet.has(normalizeBanOperatorName(name) || name);
+                            const normName = normalizeBanOperatorName(name) || name;
+                            const active = bannedOpNormSet.has(normName);
+                            const unowned = !active && unownedOpNormSet.has(normName);
                             return (
                               <button
                                 key={name}
                                 type="button"
-                                className={`mumu-op-chip${active ? ' is-banned' : ''}`}
+                                className={`mumu-op-chip${active ? ' is-banned' : unowned ? ' is-unowned' : ''}`}
                                 aria-pressed={active}
                                 onClick={() => toggleBanOperator(name)}
                               >
                                 <span>{cleanOpLabel(name)}</span>
-                                {active && <X size={9} />}
+                                {active ? <X size={9} /> : unowned ? <em className="mumu-op-chip-unowned">未拥有</em> : null}
                               </button>
                             );
                           })}
@@ -1630,14 +1638,16 @@ export default function MumuDrawerApp({
                     {activePhase.fieldOperators.map((op, idx) => {
                       const opParts = op.name.split('/').map(s => normalizeBanOperatorName(s)).filter(Boolean);
                       const isBanned = opParts.length > 0 && opParts.every(p => bannedOpNormSet.has(p));
+                      const isUnowned = !isBanned && opParts.length > 0 && opParts.every(p => unownedOpNormSet.has(p));
                       return (
                         <div
                           key={`${op.name}-${idx}`}
-                          className={`mumu-op-box${focusedOps?.has(op) ? ' is-focused' : ''}${isBanned ? ' is-banned' : ''}`}
-                          title={`${op.note || op.role}${isBanned ? '（本局已禁用）' : ''}`}
+                          className={`mumu-op-box${focusedOps?.has(op) ? ' is-focused' : ''}${isBanned ? ' is-banned' : isUnowned ? ' is-unowned' : ''}`}
+                          title={`${op.note || op.role}${isBanned ? '（本局已禁用）' : isUnowned ? '（未拥有）' : ''}`}
                         >
                           <OperatorAvatar name={cleanOpLabel(op.name)} tier={op.tier} size="sm" eager />
                           {isBanned && <span className="mumu-op-ban-tag">禁</span>}
+                          {isUnowned && <span className="mumu-op-ban-tag is-unowned">未拥有</span>}
                           {op.note && <span className="mumu-op-note">{op.note}</span>}
                         </div>
                       );

@@ -12,6 +12,7 @@ import { RoundSync, type RoundScannerController, type RoundSyncProgress } from '
 import { TacticalRichText } from '../components/TacticalRichText';
 import { visibleLoadoutSummary, summarizeBlockedReasons } from '../components/guidePresentation';
 import { TacticalOperatorCard } from '../components/TacticalOperatorCard';
+import { detectUnownedOperatorsFromLineups } from '../utils/operatorOwnership';
 import {
   MobileLiveLeakStrip,
   MobileNextWavesPanel,
@@ -66,6 +67,7 @@ function PhaseInfo({
   compId,
   ownedMap,
   isOpBanned,
+  isOpUnowned,
   onToggleOwned,
   onOperator,
 }: {
@@ -73,6 +75,7 @@ function PhaseInfo({
   compId: string;
   ownedMap: Record<string, OperatorOwnership>;
   isOpBanned(rawName: string): boolean;
+  isOpUnowned(rawName: string): boolean;
   onToggleOwned(name: string): void;
   onOperator(op: GuideOperator): void;
 }) {
@@ -81,16 +84,19 @@ function PhaseInfo({
       const clean = canonicalOpName(op.name);
       const state = ownedMap[clean];
       const banned = isOpBanned(op.name);
+      const unowned = !banned && isOpUnowned(op.name);
       return <div key={`${op.name}-${i}`} className="m-op-slot" data-owned={state || undefined}>
-        <TacticalOperatorCard className="m-avatar-button" operator={op} compId={compId} isBanned={banned} eager={i < 8} onClick={() => onOperator(op)} />
+        <TacticalOperatorCard className="m-avatar-button" operator={op} compId={compId} isBanned={banned} isUnowned={unowned} eager={i < 8} onClick={() => onOperator(op)} />
         <OwnershipBadge name={clean} state={state} onToggle={onToggleOwned} />
       </div>;
     })}</div>
     {phase.benchOperators.length > 0 && <><h3>整备区</h3><div className="m-bench-avatars">{phase.benchOperators.map((op, i) => {
       const banned = isOpBanned(op.name);
-      return <button key={`${op.name}-${i}`} className={banned ? 'is-banned' : undefined} aria-label={banned ? `查看${op.name}详情（本局已禁用）` : `查看${op.name}详情`} onClick={() => onOperator({ ...op, role: '整备区' })}>
+      const unowned = !banned && isOpUnowned(op.name);
+      return <button key={`${op.name}-${i}`} className={banned ? 'is-banned' : unowned ? 'is-unowned' : undefined} aria-label={banned ? `查看${op.name}详情（本局已禁用）` : unowned ? `查看${op.name}详情（未拥有）` : `查看${op.name}详情`} onClick={() => onOperator({ ...op, role: '整备区' })}>
         <OperatorAvatar name={op.name} tier={op.tier} size="sm" />
         {banned && <span className="m-bench-ban-dot" aria-label="本局已禁用">禁</span>}
+        {unowned && <span className="m-bench-ban-dot is-unowned" aria-label="未拥有">未拥有</span>}
       </button>;
     })}</div></>}
     <details className="m-phase-plan"><summary>{phase.rounds} · 阶段目标与操作</summary><p>{phase.shopTier}</p><p className="m-highlight">{phase.covenantTarget}</p><ul>{phase.keyActions.map((line, i) => <li key={i}>{line}</li>)}</ul></details>
@@ -179,6 +185,12 @@ export const MobileGuide = memo(function MobileGuide({
     () => new Set((bans.bannedOperators ?? []).map(normalizeBanOperatorName).filter(Boolean)),
     [bans.bannedOperators],
   );
+  const unownedOpNormSet = useMemo(
+    () => new Set(detectUnownedOperatorsFromLineups(liveCapture?.lineups, liveCapture?.selfSeat)
+      .map(item => normalizeBanOperatorName(item.name) || normalizeBanOperatorName(canonicalOpName(item.name)))
+      .filter(Boolean)),
+    [liveCapture?.lineups, liveCapture?.selfSeat],
+  );
   const isGuideOpBanned = (rawName: string): boolean => {
     if (bannedOpNormSet.size === 0) return false;
     const parts = rawName.split('/').map(s => s.trim()).filter(Boolean);
@@ -187,6 +199,11 @@ export const MobileGuide = memo(function MobileGuide({
       const canon = normalizeBanOperatorName(canonicalOpName(part));
       return (Boolean(direct) && bannedOpNormSet.has(direct)) || (Boolean(canon) && bannedOpNormSet.has(canon));
     });
+  };
+  const isGuideOpUnowned = (rawName: string): boolean => {
+    if (unownedOpNormSet.size === 0) return false;
+    const parts = rawName.split('/').map(s => s.trim()).filter(Boolean);
+    return parts.length > 0 && parts.every(part => unownedOpNormSet.has(normalizeBanOperatorName(part)));
   };
   useEscapeLayer(quickPick, ESCAPE_PRIORITY.POPOVER, () => setQuickPick(false));
   useEscapeLayer(Boolean(operator || fullAction), ESCAPE_PRIORITY.MODAL, () => {
@@ -312,6 +329,7 @@ export const MobileGuide = memo(function MobileGuide({
       const displayTier = resolveOperatorAvatars(op.name)[0]?.canonicalTier || op.tier;
       const state = ownedMap[clean];
       const banned = isGuideOpBanned(op.name);
+      const unowned = !banned && isGuideOpUnowned(op.name);
       const checkSym = state === 'elite' ? '★' : state === 'owned' ? '✓' : '+';
       const checkLabel = state === 'elite'
         ? `${clean} 已精锐，点击重置`
@@ -321,7 +339,7 @@ export const MobileGuide = memo(function MobileGuide({
       return (
         <div
           key={`${keyPrefix}-${op.name}-${idx}`}
-          className={`m-ov-op-card${banned ? ' is-banned' : ''}`}
+          className={`m-ov-op-card${banned ? ' is-banned' : unowned ? ' is-unowned' : ''}`}
           data-state={state || 'none'}
         >
           <button
@@ -336,6 +354,7 @@ export const MobileGuide = memo(function MobileGuide({
               <span className="m-ov-op-check" aria-hidden="true">{checkSym}</span>
               {displayTier && <span className="m-ov-op-tier">{displayTier}</span>}
               {banned && <span className="m-ov-op-ban">禁</span>}
+              {unowned && <span className="m-ov-op-ban is-unowned">未拥有</span>}
             </div>
             <span className="m-ov-op-name">{clean}</span>
           </button>
@@ -798,17 +817,19 @@ export const MobileGuide = memo(function MobileGuide({
           const clean = canonicalOpName(op.name);
           const state = ownedMap[clean];
           const banned = isGuideOpBanned(op.name);
+          const unowned = !banned && isGuideOpUnowned(op.name);
           return (
             <button
               key={`pill-${op.name}-${index}`}
               type="button"
-              className={`m-turn-op-pill${banned ? ' is-banned' : ''}${state ? ` is-${state}` : ''}`}
-              aria-label={banned ? `查看${op.name}详情（本局已禁用）` : `查看${op.name}详情`}
+              className={`m-turn-op-pill${banned ? ' is-banned' : unowned ? ' is-unowned' : ''}${state ? ` is-${state}` : ''}`}
+              aria-label={banned ? `查看${op.name}详情（本局已禁用）` : unowned ? `查看${op.name}详情（未拥有）` : `查看${op.name}详情`}
               onClick={() => setOperator(op)}
             >
               <OperatorAvatar name={op.name} tier={op.tier} size="sm" showName={false} showTier={false} eager />
               <span>{clean}</span>
               {banned && <em className="m-turn-pill-ban">禁</em>}
+              {unowned && <em className="m-turn-pill-ban is-unowned">未拥有</em>}
               {!banned && state === 'elite' && <Star size={10} fill="currentColor" className="m-turn-pill-state" />}
               {!banned && state === 'owned' && <Check size={10} className="m-turn-pill-state" />}
             </button>
@@ -820,8 +841,9 @@ export const MobileGuide = memo(function MobileGuide({
           const clean = canonicalOpName(op.name);
           const state = ownedMap[clean];
           const banned = isGuideOpBanned(op.name);
+          const unowned = !banned && isGuideOpUnowned(op.name);
           return <div key={`${op.name}-${index}`} className="m-op-slot" data-owned={state || undefined}>
-            <TacticalOperatorCard compId={comp.id} operator={op} className="m-turn-operator" isBanned={banned} eager onClick={() => setOperator(op)} />
+            <TacticalOperatorCard compId={comp.id} operator={op} className="m-turn-operator" isBanned={banned} isUnowned={unowned} eager onClick={() => setOperator(op)} />
             <OwnershipBadge name={clean} state={state} onToggle={onToggleOwned} />
           </div>;
         })}
@@ -831,7 +853,7 @@ export const MobileGuide = memo(function MobileGuide({
       <div className="m-hud-detail-tabs">{(hudView === 'loadout' ? ['装备', '思路'] as const : ['阵容', '全程', '总览'] as const).map(label => <button key={label} aria-pressed={tab === label} onClick={() => selectTab(label)}>{label}</button>)}</div>
       <div className="m-guide-info-scroll" ref={detailRef}>
         {evaluation.blockedReasons.length > 0 && <details className="m-notice"><summary>{summarizeBlockedReasons(evaluation.blockedReasons, evaluation.statusLabel)}</summary><ul>{evaluation.blockedReasons.map(line => <li key={line}>{line}</li>)}</ul><p>{evaluation.pivotAdvice}</p></details>}
-        {tab === '阵容' && phase && <section className="m-card m-formation"><div className="m-phase-heading"><h2>{phaseOverride === null ? '阶段阵容' : '预览阶段'} · {phase.fieldOperators.length} 人</h2>{phaseOverride !== null && <button type="button" className="m-action-pill" onClick={() => setPhaseOverride(null)}>回到 R{round}</button>}</div><div className="m-phase-pills" role="group" aria-label="选择阵容阶段">{comp.phases.map((item, index) => <button key={index} type="button" aria-pressed={phaseIndex === index} onClick={() => previewPhase(index)}>{item.phaseName} · {item.rounds}</button>)}</div><PhaseInfo phase={phase} compId={comp.id} ownedMap={ownedMap} isOpBanned={isGuideOpBanned} onToggleOwned={onToggleOwned} onOperator={setOperator} /></section>}
+        {tab === '阵容' && phase && <section className="m-card m-formation"><div className="m-phase-heading"><h2>{phaseOverride === null ? '阶段阵容' : '预览阶段'} · {phase.fieldOperators.length} 人</h2>{phaseOverride !== null && <button type="button" className="m-action-pill" onClick={() => setPhaseOverride(null)}>回到 R{round}</button>}</div><div className="m-phase-pills" role="group" aria-label="选择阵容阶段">{comp.phases.map((item, index) => <button key={index} type="button" aria-pressed={phaseIndex === index} onClick={() => previewPhase(index)}>{item.phaseName} · {item.rounds}</button>)}</div><PhaseInfo phase={phase} compId={comp.id} ownedMap={ownedMap} isOpBanned={isGuideOpBanned} isOpUnowned={isGuideOpUnowned} onToggleOwned={onToggleOwned} onOperator={setOperator} /></section>}
         {tab === '总览' && <section className="m-card m-overview"><h2>阶段路线</h2><nav aria-label="查看阶段编队">{comp.phases.map((item, index) => <button key={item.phaseName} aria-current={index === automaticPhaseIndex ? 'step' : undefined} onClick={() => { previewPhase(index); setTab('阵容'); }}>
           <small>{index + 1} · {item.rounds}</small><strong>{item.phaseName}</strong>{index === automaticPhaseIndex && <span>当前阶段</span>}
         </button>)}</nav><StrategyBadge text={comp.strategist} /></section>}
@@ -854,7 +876,7 @@ export const MobileGuide = memo(function MobileGuide({
               </button>
             </li>
           ))}</ol>
-          <h2>完整阶段操作</h2>{comp.phases.map((item, i) => <details key={i} className="m-subdetail"><summary>{item.phaseName} · {item.rounds}</summary><PhaseInfo phase={item} compId={comp.id} ownedMap={ownedMap} isOpBanned={isGuideOpBanned} onToggleOwned={onToggleOwned} onOperator={setOperator} /></details>)}
+          <h2>完整阶段操作</h2>{comp.phases.map((item, i) => <details key={i} className="m-subdetail"><summary>{item.phaseName} · {item.rounds}</summary><PhaseInfo phase={item} compId={comp.id} ownedMap={ownedMap} isOpBanned={isGuideOpBanned} isOpUnowned={isGuideOpUnowned} onToggleOwned={onToggleOwned} onOperator={setOperator} /></details>)}
         </section>}
         {tab === '评论' && (
           <section className="m-card">

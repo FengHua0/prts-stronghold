@@ -361,6 +361,7 @@ const MobileOperatorCard = React.memo(function MobileOperatorCard({
   op,
   elite,
   isBannedOp = false,
+  isUnownedOp = false,
   bannedSet,
   selectedBondSet,
   onSetElite,
@@ -370,6 +371,7 @@ const MobileOperatorCard = React.memo(function MobileOperatorCard({
   op: PactOperator;
   elite: boolean;
   isBannedOp?: boolean;
+  isUnownedOp?: boolean;
   bannedSet: ReadonlySet<string>;
   selectedBondSet: ReadonlySet<string>;
   onSetElite: (id: string, elite: boolean) => void;
@@ -382,9 +384,10 @@ const MobileOperatorCard = React.memo(function MobileOperatorCard({
 
   return (
     <article
-      className={`m-ref-op-card ${!isAssist && elite ? 'is-elite' : ''} ${isAssist ? 'is-assist' : ''} ${isBannedOp ? 'is-banned-op' : ''}`}
+      className={`m-ref-op-card ${!isAssist && elite ? 'is-elite' : ''} ${isAssist ? 'is-assist' : ''} ${isBannedOp ? 'is-banned-op' : isUnownedOp ? 'is-unowned-op' : ''}`}
       data-assist={isAssist ? 'true' : undefined}
       data-banned={isBannedOp ? 'true' : undefined}
+      data-unowned={isUnownedOp && !isBannedOp ? 'true' : undefined}
       onClick={() => onOpenDetail(op)}
     >
       <div className="m-ref-op-avatar-box">
@@ -402,6 +405,7 @@ const MobileOperatorCard = React.memo(function MobileOperatorCard({
           <div className="m-ref-op-name-row">
             <strong className="m-ref-op-name">{op.name}</strong>
             {isBannedOp && <span className="m-ref-mini-chip is-danger">已禁</span>}
+            {!isBannedOp && isUnownedOp && <span className="m-ref-mini-chip is-unowned">未拥有</span>}
             {isAssist && <span className="m-ref-assist-badge">外援</span>}
             <span className={`m-ref-trigger-pill ${triggerToneClass(op.triggerKind)}`}>
               <Sparkles size={10} />
@@ -736,9 +740,11 @@ const MobileBossCard = React.memo(function MobileBossCard({
 
 export const MobileReference = React.memo(function MobileReference({
   bans,
+  unownedOperators,
   onOpenImage,
 }: {
   bans?: BanPickState;
+  unownedOperators?: readonly string[];
   onOpenImage: (url: string, title: string) => void;
 }) {
   const bannedCovenants = useMemo(() => bans?.bannedCovenants ?? [], [bans?.bannedCovenants]);
@@ -747,6 +753,10 @@ export const MobileReference = React.memo(function MobileReference({
   const bannedOpNormSet = useMemo(
     () => new Set(bannedOperators.map(normalizeBanOperatorName).filter(Boolean)),
     [bannedOperators],
+  );
+  const unownedOpNormSet = useMemo(
+    () => new Set((unownedOperators ?? []).map(normalizeBanOperatorName).filter(Boolean)),
+    [unownedOperators],
   );
 
   const [activeTab, setActiveTab] = useState<MobileRefTab>('operators');
@@ -1427,6 +1437,7 @@ export const MobileReference = React.memo(function MobileReference({
                       op={op}
                       elite={isOpElite(op.id)}
                       isBannedOp={bannedOpNormSet.has(normalizeBanOperatorName(op.name))}
+                      isUnownedOp={unownedOpNormSet.has(normalizeBanOperatorName(op.name))}
                       bannedSet={bannedSet}
                       selectedBondSet={selectedBondSet}
                       onSetElite={setOpElite}
@@ -1445,6 +1456,7 @@ export const MobileReference = React.memo(function MobileReference({
                   op={op}
                   elite={isOpElite(op.id)}
                   isBannedOp={bannedOpNormSet.has(normalizeBanOperatorName(op.name))}
+                  isUnownedOp={unownedOpNormSet.has(normalizeBanOperatorName(op.name))}
                   bannedSet={bannedSet}
                   selectedBondSet={selectedBondSet}
                   onSetElite={setOpElite}

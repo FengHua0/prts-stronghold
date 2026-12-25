@@ -2649,6 +2649,13 @@ html[data-theme="endfield"] .ms-tab[aria-pressed="true"] {
 .ms-core-op-chip.is-banned strong {
   color: #fca5a5;
 }
+.ms-core-op-chip.is-unowned {
+  border-color: rgba(248, 113, 113, 0.65);
+  background: rgba(127, 29, 29, 0.24);
+}
+.ms-core-op-chip.is-unowned strong {
+  color: #fca5a5;
+}
 .ms-ban-ops-backdrop {
   position: fixed;
   inset: 0;

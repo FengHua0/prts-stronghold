@@ -1888,7 +1888,7 @@ export default function App() {
         onSelectCompId={handleSelectCompId}
         currentRound={currentRound}
         liveRound={banSync.liveRound}
-        liveReport={windowMode !== 'mumu-drawer' && activeDomain === 'guide' && guideStage === 'detail' ? (records.live?.report ?? null) : null}
+        liveReport={windowMode !== 'mumu-drawer' && activeDomain === 'guide' ? (records.live?.report ?? null) : null}
         autoFollowRound={autoFollowRound}
         onToggleAutoFollow={toggleAutoFollow}
         onChangeRound={handleManualRound}

@@ -1456,6 +1456,17 @@
   background: rgba(248, 113, 113, 0.18);
   color: #fecaca;
 }
+.mumu-op-chip.is-unowned {
+  border-color: rgba(248, 113, 113, 0.72);
+  background: rgba(248, 113, 113, 0.18);
+  color: #fecaca;
+}
+.mumu-op-chip-unowned {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 9px;
+  opacity: 0.82;
+}
 .mumu-op-box {
   position: relative;
 }
@@ -1463,7 +1474,14 @@
   border-color: rgba(248, 113, 113, 0.75);
   background: rgba(127, 29, 29, 0.22);
 }
+.mumu-op-box.is-unowned {
+  border-color: rgba(248, 113, 113, 0.75);
+  background: rgba(127, 29, 29, 0.22);
+}
 .mumu-op-box.is-banned img {
+  filter: grayscale(0.55) saturate(0.75);
+}
+.mumu-op-box.is-unowned img {
   filter: grayscale(0.55) saturate(0.75);
 }
 .mumu-op-ban-tag {

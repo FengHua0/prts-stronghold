@@ -38,6 +38,7 @@ import {
   rankCompsByBanState,
   VISIBLE_BAN_OPERATORS,
 } from '../utils/tacticalLogic';
+import { detectUnownedOperatorsFromLineups } from '../utils/operatorOwnership';
 import { MOBILE_FAVORITES_KEY, MOBILE_SESSION_KEY, mobileReducer, restoreFavorites, restoreSession, toggleFavoriteId, type OperatorOwnership } from './mobileSession';
 import { useCovenantScanner } from './CovenantScanner';
 import type { CovenantScan } from './covenantScan';
@@ -729,6 +730,11 @@ export default function MobileApp(props: MobileAppProps) {
   const bannedOpNormSet = useMemo(
     () => new Set(session.bans.bannedOperators.map(normalizeBanOperatorName).filter(Boolean)),
     [session.bans.bannedOperators],
+  );
+  const unownedOpNormSet = useMemo(
+    () => new Set(detectUnownedOperatorsFromLineups(capture?.lineups, capture?.selfSeat)
+      .map(item => normalizeBanOperatorName(item.name)).filter(Boolean)),
+    [capture?.lineups, capture?.selfSeat],
   );
   const pureSecondaryOpCount = useMemo(
     () => VISIBLE_BAN_OPERATORS.filter(op => op.isPureSecondary).length,
@@ -2192,7 +2198,7 @@ export default function MobileApp(props: MobileAppProps) {
       {(visitedSteps.has('library') || session.step === 'library') && (
         <div className="m-step-panel m-library-keepalive" hidden={session.step !== 'library'}>
           <Suspense fallback={<div style={{ padding: 16 }}>正在载入资料库…</div>}>
-            <MobileReference bans={session.bans} onOpenImage={openImage} />
+            <MobileReference bans={session.bans} unownedOperators={[...unownedOpNormSet]} onOpenImage={openImage} />
           </Suspense>
         </div>
       )}
@@ -2267,13 +2273,15 @@ export default function MobileApp(props: MobileAppProps) {
                 {visiblePickerOperators.length > 0 ? (
                   <>
                     {visiblePickerOperators.map(op => {
-                      const isBanned = bannedOpNormSet.has(normalizeBanOperatorName(op.name));
+                      const normName = normalizeBanOperatorName(op.name);
+                      const isBanned = bannedOpNormSet.has(normName);
+                      const isUnowned = !isBanned && unownedOpNormSet.has(normName);
                       return (
                         <button
                           key={op.charId || op.name}
                           type="button"
                           aria-pressed={isBanned}
-                          className={`m-op-picker-btn${isBanned ? ' is-banned' : ''}`}
+                          className={`m-op-picker-btn${isBanned ? ' is-banned' : isUnowned ? ' is-unowned' : ''}`}
                           onClick={() => dispatch({ type: 'ban', group: 'bannedOperators', name: op.name })}
                         >
                           <OperatorAvatar name={op.name} size="sm" showName={false} showTier={false} />
@@ -2281,7 +2289,7 @@ export default function MobileApp(props: MobileAppProps) {
                             <strong>{op.name}</strong>
                             <small>{op.tier > 0 ? `${op.tier}阶 · ` : ''}{op.bonds.slice(0, 2).join('/') || '外援'}</small>
                           </span>
-                          <span className="m-ban-mark">{isBanned ? '已禁' : '可用'}</span>
+                          <span className="m-ban-mark">{isBanned ? '已禁' : isUnowned ? '未拥有' : '可用'}</span>
                         </button>
                       );
                     })}

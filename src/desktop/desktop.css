@@ -4283,7 +4283,8 @@ html[data-font-scale="xl"] .d-guide-right .d-reference-image { height:190px; }
   border-color: var(--tt-accent, var(--accent-prts, #40d9c1));
 }
 .d-ban-op-modal .d-ban-op-card[aria-pressed="true"],
-.d-ban-op-modal .d-ban-op-card.is-banned {
+.d-ban-op-modal .d-ban-op-card.is-banned,
+.d-ban-op-modal .d-ban-op-card.is-unowned {
   border-color: var(--accent-crisis, #ff564f);
   background: rgba(255, 59, 48, 0.16);
 }
@@ -4336,8 +4337,10 @@ html[data-font-scale="xl"] .d-guide-right .d-reference-image { height:190px; }
 }
 .d-ban-op-modal .d-ban-operator-grid button.d-ban-op-card[aria-pressed="true"] > span.d-ban-op-card-tag,
 .d-ban-op-modal .d-ban-operator-grid button.d-ban-op-card.is-banned > span.d-ban-op-card-tag,
+.d-ban-op-modal .d-ban-operator-grid button.d-ban-op-card.is-unowned > span.d-ban-op-card-tag,
 .d-ban-op-modal .d-ban-op-card[aria-pressed="true"] .d-ban-op-card-tag,
-.d-ban-op-modal .d-ban-op-card.is-banned .d-ban-op-card-tag {
+.d-ban-op-modal .d-ban-op-card.is-banned .d-ban-op-card-tag,
+.d-ban-op-modal .d-ban-op-card.is-unowned .d-ban-op-card-tag {
   border-color: rgba(255, 86, 79, 0.72);
   background: rgba(255, 59, 48, 0.25);
   color: #ffc2bd;
@@ -4355,11 +4358,34 @@ html[data-font-scale="xl"] .d-guide-right .d-reference-image { height:190px; }
   border-color: rgba(255, 59, 48, 0.78) !important;
   box-shadow: inset 0 0 0 1px rgba(255, 59, 48, 0.32);
 }
+.d-field-ops .ak-operator-card.is-unowned {
+  border-color: rgba(255, 59, 48, 0.78) !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 59, 48, 0.32);
+}
 .d-field-ops .ak-operator-card.is-banned .ak-operator-art,
 .d-field-ops .ak-operator-card.is-banned .ak-operator-avatar {
   filter: grayscale(0.55) saturate(0.72) brightness(0.84);
 }
+.d-field-ops .ak-operator-card.is-unowned .ak-operator-art,
+.d-field-ops .ak-operator-card.is-unowned .ak-operator-avatar {
+  filter: grayscale(0.55) saturate(0.72) brightness(0.84);
+}
 .d-field-ops .ak-operator-card .ak-banned-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid rgba(255, 86, 79, 0.85);
+  border-radius: 2px;
+  background: rgba(185, 28, 28, 0.88);
+  color: #fff1f0;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 14px;
+  white-space: nowrap;
+}
+.d-field-ops .ak-operator-card .ak-unowned-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4379,7 +4405,15 @@ html[data-font-scale="xl"] .d-guide-right .d-reference-image { height:190px; }
   border: 1px solid rgba(255, 59, 48, 0.75) !important;
   background: rgba(255, 59, 48, 0.12) !important;
 }
+.d-bench-ops button.is-unowned {
+  position: relative;
+  border: 1px solid rgba(255, 59, 48, 0.75) !important;
+  background: rgba(255, 59, 48, 0.12) !important;
+}
 .d-bench-ops button.is-banned img {
+  filter: grayscale(0.55) saturate(0.75);
+}
+.d-bench-ops button.is-unowned img {
   filter: grayscale(0.55) saturate(0.75);
 }
 .d-bench-ban-dot {
