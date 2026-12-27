@@ -79,11 +79,13 @@ test('reads raw and normalized reports with the same slot evidence', () => {
 test('operator cards show the unowned badge and let an explicit ban take precedence', () => {
   const operator = { name: '艾丽妮', tier: 'V', role: '核心', note: '' };
   const unownedHtml = renderToStaticMarkup(createElement(TacticalOperatorCard, {
-    operator, compId: 'test-comp', isUnowned: true,
+    operator, compId: 'test-comp', isUnowned: true, substitute: { name: 'Sharp', charId: 'char_508_aguard' },
   }));
   assert.match(unownedHtml, /ak-operator-card[^>]*is-unowned/);
   assert.match(unownedHtml, /data-unowned="true"/);
   assert.match(unownedHtml, /ak-unowned-badge[^>]*>未拥有</);
+  assert.match(unownedHtml, /data-substitute="Sharp"/);
+  assert.match(unownedHtml, /ak-substitute-badge[^>]*>原型·Sharp</);
   assert.doesNotMatch(unownedHtml, /本局已禁用/);
 
   const bannedHtml = renderToStaticMarkup(createElement(TacticalOperatorCard, {

@@ -20,6 +20,7 @@ import { CURRENT_SEQUENCE_ID, resolveCompSequence } from '../data/seasonMeta';
 import { getActiveSeasonCatalog, subscribeSeasonCatalog } from '../data/seasonCatalog';
 import { buildPlazaGuidesAndMaps, EMPTY_PLAZA_CACHE, loadCachedPlazaState, type PlazaCacheState } from '../shared/plazaSyncStore';
 import { evaluateCompUnderBans, getRecommendedPaceForRound } from '../utils/tacticalLogic';
+import { detectUnownedOperatorsFromReport } from '../utils/operatorOwnership';
 import {
   REPORT_SEATS,
   defaultBossRound,
@@ -2128,6 +2129,14 @@ export default function HudStripApp({
   }, [activeCompPace?.activePhaseName, activeRibbonComp]);
 
   const activeCompPhase = activeRibbonComp?.phases[activeCompPhaseIndex] ?? activeRibbonComp?.phases[0] ?? null;
+  const unownedOperatorEvidence = useMemo(
+    () => detectUnownedOperatorsFromReport(parsed ?? state.report),
+    [parsed, state.report],
+  );
+  const ownershipContext = useMemo(
+    () => ({ unownedOperators: unownedOperatorEvidence }),
+    [unownedOperatorEvidence],
+  );
 
   const ribbonBans = useMemo(
     () => effectiveShopBans(parsed, state.guide.bannedCovenants, state.guide.bannedOperators, !isLiteBrand),
@@ -2142,11 +2151,11 @@ export default function HudStripApp({
           bans: ribbonBans,
           evaluation: evaluateCompUnderBans(activeRibbonComp, {
             ...ribbonBans, confirmed: matchesConfirmedBans(ribbonBans, reportBanFields(state.report, parsed)),
-          }),
+          }, ownershipContext),
           catalog: seasonCatalog,
         })
       : null),
-    [activeCompPhaseIndex, activeRibbonComp, ribbonBans, seasonCatalog, state.report, parsed],
+    [activeCompPhaseIndex, activeRibbonComp, ownershipContext, ribbonBans, seasonCatalog, state.report, parsed],
   );
 
   const { bannedCovenants: effectiveBannedCovs, bannedOperators: effectiveBannedOps, bannedCharIds } = ribbonBans;

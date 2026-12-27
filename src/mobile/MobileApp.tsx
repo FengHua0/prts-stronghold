@@ -666,7 +666,18 @@ export default function MobileApp(props: MobileAppProps) {
       confirmed: capture.bansConfirmed, covenants: capture.bannedCovenants, operators: capture.bannedOperators,
     });
   const scoringBans = useMemo(() => ({ ...session.bans, confirmed }), [session.bans, confirmed]);
-  const ranked = useMemo(() => rankCompsByBanState(allComps, scoringBans), [allComps, scoringBans]);
+  const unownedOperatorEvidence = useMemo(
+    () => detectUnownedOperatorsFromLineups(capture?.lineups, capture?.selfSeat),
+    [capture?.lineups, capture?.selfSeat],
+  );
+  const ownershipContext = useMemo(
+    () => ({ unownedOperators: unownedOperatorEvidence }),
+    [unownedOperatorEvidence],
+  );
+  const ranked = useMemo(
+    () => rankCompsByBanState(allComps, scoringBans, ownershipContext),
+    [allComps, ownershipContext, scoringBans],
+  );
   const available = useMemo(() => {
     const viable = ranked.filter(item => item.status !== 'blocked');
     return [...viable].sort((a, b) => Number(favSet.has(b.comp.id)) - Number(favSet.has(a.comp.id)));
@@ -732,10 +743,18 @@ export default function MobileApp(props: MobileAppProps) {
     [session.bans.bannedOperators],
   );
   const unownedOpNormSet = useMemo(
-    () => new Set(detectUnownedOperatorsFromLineups(capture?.lineups, capture?.selfSeat)
+    () => new Set(unownedOperatorEvidence
       .map(item => normalizeBanOperatorName(item.name)).filter(Boolean)),
-    [capture?.lineups, capture?.selfSeat],
+    [unownedOperatorEvidence],
   );
+  const unownedEvidenceByNorm = useMemo(
+    () => new Map(unownedOperatorEvidence
+      .map(item => [normalizeBanOperatorName(item.name), item] as const)
+      .filter(([key]) => Boolean(key))),
+    [unownedOperatorEvidence],
+  );
+  const previewAvatarName = (rawName: string) =>
+    unownedEvidenceByNorm.get(normalizeBanOperatorName(rawName))?.substituteName || rawName;
   const pureSecondaryOpCount = useMemo(
     () => VISIBLE_BAN_OPERATORS.filter(op => op.isPureSecondary).length,
     [],
@@ -884,7 +903,7 @@ export default function MobileApp(props: MobileAppProps) {
     const progressText = phaseTargets.length > 0
       ? (ownedCount >= phaseTargets.length ? `✓ 齐牌 ${ownedCount}/${phaseTargets.length}` : `核心 ${ownedCount}/${phaseTargets.length}`)
       : '';
-    const evaluation = evaluateCompUnderBans(comp, scoringBans);
+    const evaluation = evaluateCompUnderBans(comp, scoringBans, ownershipContext);
     const banWarning = evaluation.blockedReasons.length > 0
       ? summarizeBlockedReasons(evaluation.blockedReasons, evaluation.statusLabel)
       : '';
@@ -902,7 +921,7 @@ export default function MobileApp(props: MobileAppProps) {
       fallbackAdvice,
       action,
     };
-  }, [comp, round, ownedMapForComp, scoringBans]);
+  }, [comp, ownershipContext, round, ownedMapForComp, scoringBans]);
   useEffect(() => {
     if (!(overlay || (typeof document !== 'undefined' && !document.hidden))) return;
     if (window.PRTSOverlay?.updateStripV2) {
@@ -2036,7 +2055,7 @@ export default function MobileApp(props: MobileAppProps) {
               <div className="m-tags m-tags-compact">{item.covenants.map(cov => <span key={cov}>{cov}</span>)}</div>
             </div>
             <div className="m-plan-avatars m-plan-avatars-compact" aria-label="主阵容预览">
-              {previewOps.map((op, i) => <OperatorAvatar key={`${op.name}-${i}`} name={op.name} tier={op.tier} size="sm" eager={index < 8} />)}
+              {previewOps.map((op, i) => <OperatorAvatar key={`${op.name}-${i}`} name={previewAvatarName(op.name)} tier={op.tier} size="sm" eager={index < 8} />)}
             </div>
             {blockedReasons.length > 0 && <details className="m-notice m-notice-compact"><summary>{summarizeBlockedReasons(blockedReasons, statusLabel)}</summary><ul>{blockedReasons.map(line => <li key={line}>{line}</li>)}</ul><p>{pivotAdvice}</p></details>}
           </article>;

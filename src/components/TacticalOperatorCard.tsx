@@ -154,6 +154,8 @@ export interface TacticalOperatorCardProps {
   isBanned?: boolean;
   /** 玩家未持有该预设干员，本局只能由原型等替补入场。禁用状态优先显示。 */
   isUnowned?: boolean;
+  /** 实际入场的原型干员；仅在未拥有且未禁用时替换立绘，名称仍保留原预设干员。 */
+  substitute?: { name: string; charId?: string };
   eager?: boolean;
 }
 
@@ -166,14 +168,18 @@ export const TacticalOperatorCard = React.memo(function TacticalOperatorCard({
   focused = false,
   isBanned = false,
   isUnowned = false,
+  substitute,
   eager = false,
 }: TacticalOperatorCardProps) {
   const { name, role, note } = operator;
   const catalog = useSyncExternalStore(subscribeSeasonCatalog, getActiveSeasonCatalog, getActiveSeasonCatalog);
-  const portrait = getPrimaryPortraitCandidate(name);
-  const tier = portrait.canonicalTier || operator.tier;
-  const catalogEntry = portrait.isSingle
-    ? findCatalogOperator(name, catalog, portrait.cleanName)
+  const originalPortrait = getPrimaryPortraitCandidate(name);
+  const substituteName = isUnowned && !isBanned ? substitute?.name?.trim() || '' : '';
+  const portraitName = substituteName || name;
+  const portrait = substituteName ? getPrimaryPortraitCandidate(substituteName) : originalPortrait;
+  const tier = originalPortrait.canonicalTier || operator.tier;
+  const catalogEntry = originalPortrait.isSingle
+    ? findCatalogOperator(name, catalog, originalPortrait.cleanName)
     : undefined;
   const covenants = catalogEntry?.covenants ?? [];
   const covenantPool = [
@@ -190,7 +196,11 @@ export const TacticalOperatorCard = React.memo(function TacticalOperatorCard({
   };
   const unavailable = isBanned || isUnowned;
   const availabilityClass = isBanned ? ' is-banned' : isUnowned ? ' is-unowned' : '';
-  const availabilityLabel = isBanned ? '本局已禁用' : isUnowned ? '未拥有' : '';
+  const availabilityLabel = isBanned
+    ? '本局已禁用'
+    : isUnowned
+      ? `未拥有${substituteName ? `，由原型${substituteName}入场` : ''}`
+      : '';
   return (
     <button
       type="button"
@@ -201,6 +211,7 @@ export const TacticalOperatorCard = React.memo(function TacticalOperatorCard({
       data-assist={catalogEntry?.isAssist ? 'true' : undefined}
       data-banned={isBanned ? 'true' : undefined}
       data-unowned={isUnowned && !isBanned ? 'true' : undefined}
+      data-substitute={substituteName || undefined}
       data-core-role={role && /核心|主C/i.test(role) ? 'true' : undefined}
       aria-label={unavailable ? `查看${name}详情（${availabilityLabel}）` : `查看${name}详情`}
       title={`${note ? `${name}：${note.replace(NEWLINE_JOIN_RE, ' · ')}` : name}${unavailable ? `（${availabilityLabel}）` : ''}`}
@@ -209,14 +220,14 @@ export const TacticalOperatorCard = React.memo(function TacticalOperatorCard({
       <div className="ak-operator-art">
         {portrait.isSingle ? (
           <PlanAPortrait
-            name={name}
+            name={portraitName}
             wrapperClassName="ak-operator-plan-a-portrait"
             imgClassName="ak-operator-plan-a-img"
             fallbackClassName="ak-operator-plan-a-fallback"
             loading={eager ? 'eager' : 'lazy'}
           />
         ) : (
-          <OperatorAvatar className="ak-operator-avatar" name={name} tier={tier} size="sm" showName={false} eager={eager} />
+          <OperatorAvatar className="ak-operator-avatar" name={portraitName} tier={tier} size="sm" showName={false} eager={eager} />
         )}
         {tier && <span className="ak-operator-tier">{tier}</span>}
       </div>
@@ -226,6 +237,9 @@ export const TacticalOperatorCard = React.memo(function TacticalOperatorCard({
           <strong>{name}</strong>
           {isBanned && <span className="ak-banned-badge" aria-label="本局已禁用">禁</span>}
           {!isBanned && isUnowned && <span className="ak-unowned-badge" aria-label="未拥有">未拥有</span>}
+          {!isBanned && isUnowned && substituteName && (
+            <span className="ak-substitute-badge" title={`实际入场：${substituteName}（原型补位）`}>原型·{substituteName}</span>
+          )}
           {catalogEntry?.isAssist === true && <span className="ak-assist-badge">外援</span>}
         </span>
         <PlanACovenantPills

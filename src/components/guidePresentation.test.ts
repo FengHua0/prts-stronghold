@@ -48,6 +48,10 @@ test('Ban summaries group support restrictions without disguising unavailable co
 
   // V2 6-layer reason groupings never fall through to generic fallback text
   assert.equal(summarizeBlockedReasons(['主阵营【炎】存活干员不足（仅剩2人）'], ''), '阵营不可用：【炎】');
+  assert.equal(
+    summarizeBlockedReasons(['核心干员【艾丽妮】未拥有 → 由同特质原型【Sharp】入场（适配度下调）'], ''),
+    '核心未拥有：【艾丽妮】',
+  );
   assert.equal(summarizeBlockedReasons(['终盘主力【涤火杰西卡】被禁', '终盘主力【逻各斯】被禁'], ''), '主力被禁：【涤火杰西卡】【逻各斯】');
   assert.equal(
     summarizeBlockedReasons([

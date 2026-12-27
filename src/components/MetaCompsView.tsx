@@ -248,7 +248,14 @@ export const MetaCompsView = React.memo(function MetaCompsView(props: MetaCompsV
     }
     return map;
   }, [allComps]);
-  const evaluations = useMemo(() => rankCompsByBanState(allComps, banState), [allComps, banState]);
+  const unownedOperatorEvidence = useMemo(
+    () => detectUnownedOperatorsFromReport(props.liveReport),
+    [props.liveReport],
+  );
+  const evaluations = useMemo(
+    () => rankCompsByBanState(allComps, banState, { unownedOperators: unownedOperatorEvidence }),
+    [allComps, banState, unownedOperatorEvidence],
+  );
   const filtered = useMemo(() => {
     const base = filterAndSortEvaluations(evaluations, {
       sequence,
@@ -355,10 +362,20 @@ export const MetaCompsView = React.memo(function MetaCompsView(props: MetaCompsV
     [banState.bannedOperators],
   );
   const unownedOpNormSet = useMemo(
-    () => new Set(detectUnownedOperatorsFromReport(props.liveReport)
+    () => new Set(unownedOperatorEvidence
       .map(item => normalizeBanOperatorName(item.name)).filter(Boolean)),
-    [props.liveReport],
+    [unownedOperatorEvidence],
   );
+  const unownedEvidenceByNorm = useMemo(
+    () => new Map(unownedOperatorEvidence
+      .map(item => [normalizeBanOperatorName(item.name), item] as const)
+      .filter(([key]) => Boolean(key))),
+    [unownedOperatorEvidence],
+  );
+  const avatarName = (rawName: string) => {
+    const clean = normalizeBanOperatorName(rawName);
+    return (clean && unownedEvidenceByNorm.get(clean)?.substituteName) || rawName;
+  };
   const pureSecondaryCount = useMemo(
     () => VISIBLE_BAN_OPERATORS.filter(op => op.isPureSecondary).length,
     [],
@@ -949,7 +966,7 @@ export const MetaCompsView = React.memo(function MetaCompsView(props: MetaCompsV
                 <span className="d-card-author" title={`作者：${comp.authorNickname}`}>@{comp.authorNickname}</span>
               )}
             </div>
-            <div className="d-preview-ops">{previewOps.map((op, i) => <OperatorAvatar key={`${op.name}-${i}`} name={op.name} tier={op.tier} size="sm" />)}</div>
+            <div className="d-preview-ops">{previewOps.map((op, i) => <OperatorAvatar key={`${op.name}-${i}`} name={avatarName(op.name)} tier={op.tier} size="sm" />)}</div>
             <div className="d-tags">{cardCovenants.map(cov => <span key={cov} className={banState.bannedCovenants.some(name => cov.includes(name)) ? 'is-hit' : ''}>{cov}</span>)}</div>
             <div className={`d-fit d-fit-${ev.status}`}><strong>{ev.status === 'optimal' ? <Check size={14} /> : <Ban size={14} />}{ev.statusLabel}</strong><span title={stripMarkdown(ev.blockedReasons.join('；') || comp.subtitle)}>{stripMarkdown(summarizeBlockedReasons(ev.blockedReasons, stripMarkdown(comp.subtitle)))}</span></div>
             <span className="d-card-enter">

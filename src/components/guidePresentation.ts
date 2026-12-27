@@ -35,6 +35,7 @@ export function summarizeBlockedReasons(reasons: string[], fallback: string) {
     { pattern: /^主阵营【([^】]+)】被禁，渡桥仅保留另一条出口/, label: '分支受限' },
     { pattern: /^主阵营【([^】]+)】被禁/, label: '阵营被禁' },
     { pattern: /^主阵营【([^】]+)】存活干员不足/, label: '阵营不可用' },
+    { pattern: /^核心干员【([^】]+)】未拥有/, label: '核心未拥有' },
     { pattern: /^绝对核心【([^】]+)】/, label: '核心被禁' },
     { pattern: /^终盘主力【([^】]+)】被禁/, label: '主力被禁' },
     { pattern: /^关键卡【([^】]+)】被禁/, label: '关键干员被禁' },

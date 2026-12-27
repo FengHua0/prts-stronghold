@@ -593,10 +593,18 @@ export function MobileSecondScreen({
     () => new Set(bannedOperators.map(normalizeBanOperatorName).filter(Boolean)),
     [bannedOperators],
   );
-  const unownedOpNormSet = useMemo(
-    () => new Set(detectUnownedOperatorsFromReport(report, selfSeat)
-      .map(item => normalizeBanOperatorName(item.name)).filter(Boolean)),
+  const unownedOperatorEvidence = useMemo(
+    () => detectUnownedOperatorsFromReport(report, selfSeat),
     [report, selfSeat],
+  );
+  const ownershipContext = useMemo(
+    () => ({ unownedOperators: unownedOperatorEvidence }),
+    [unownedOperatorEvidence],
+  );
+  const unownedOpNormSet = useMemo(
+    () => new Set(unownedOperatorEvidence
+      .map(item => normalizeBanOperatorName(item.name)).filter(Boolean)),
+    [unownedOperatorEvidence],
   );
 
   useEffect(() => {
@@ -641,13 +649,13 @@ export function MobileSecondScreen({
     }
     const seq1Pool = mergedComps.filter(c => resolveCompSequence(c.seasonId) === CURRENT_SEQUENCE_ID);
     const defaultPool = seq1Pool.length > 0 ? seq1Pool : mergedComps;
-    const ranked = rankCompsByBanState(defaultPool, scoringBans);
+    const ranked = rankCompsByBanState(defaultPool, scoringBans, ownershipContext);
     return ranked.find(item => item.status !== 'blocked')?.comp ?? defaultPool[0] ?? META_COMPS[0];
-  }, [guide?.selectedCompId, guide?.compTitle, mergedComps, scoringBans]);
+  }, [guide?.selectedCompId, guide?.compTitle, mergedComps, ownershipContext, scoringBans]);
 
   const compEvaluation = useMemo(
-    () => evaluateCompUnderBans(activeComp, scoringBans),
-    [activeComp, scoringBans],
+    () => evaluateCompUnderBans(activeComp, scoringBans, ownershipContext),
+    [activeComp, ownershipContext, scoringBans],
   );
 
   const prevLiveRoundRef = useRef<number>(liveRound);

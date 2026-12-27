@@ -198,9 +198,15 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
   const automaticIndex = Math.max(0, comp.phases.findIndex(phase => phase.phaseName === pace.activePhaseName));
   const phaseIndex = phaseOverride ?? automaticIndex;
   const phase = comp.phases[phaseIndex] || comp.phases[0];
+  const unownedOperatorEvidence = useMemo(
+    () => detectUnownedOperatorsFromReport(liveReport),
+    [liveReport],
+  );
   const evaluation = useMemo(
-    () => precomputedEvaluation ?? evaluations.find(ev => ev.comp.id === comp.id) ?? evaluateCompUnderBans(comp, bans),
-    [bans, comp, evaluations, precomputedEvaluation],
+    () => precomputedEvaluation
+      ?? evaluations.find(ev => ev.comp.id === comp.id)
+      ?? evaluateCompUnderBans(comp, bans, { unownedOperators: unownedOperatorEvidence }),
+    [bans, comp, evaluations, precomputedEvaluation, unownedOperatorEvidence],
   );
   const staticBrief = useMemo(
     () => buildStaticCompGuideTacticalBrief({ comp, phaseIndex, bans, evaluation }),
@@ -240,9 +246,15 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
     [bans.bannedOperators],
   );
   const unownedOpNormSet = useMemo(
-    () => new Set(detectUnownedOperatorsFromReport(liveReport)
+    () => new Set(unownedOperatorEvidence
       .map(item => normalizeBanOperatorName(item.name)).filter(Boolean)),
-    [liveReport],
+    [unownedOperatorEvidence],
+  );
+  const unownedEvidenceByNorm = useMemo(
+    () => new Map(unownedOperatorEvidence
+      .map(item => [normalizeBanOperatorName(item.name), item] as const)
+      .filter(([key]) => Boolean(key))),
+    [unownedOperatorEvidence],
   );
   const isGuideOpBanned = (rawName: string): boolean => {
     if (bannedOpNormSet.size === 0) return false;
@@ -253,6 +265,19 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
     if (unownedOpNormSet.size === 0) return false;
     const parts = rawName.split('/').map(s => normalizeBanOperatorName(s)).filter(Boolean);
     return parts.length > 0 && parts.every(p => unownedOpNormSet.has(p));
+  };
+  const guideOpReplacement = (rawName: string) => {
+    if (bannedOpNormSet.size > 0) {
+      const rawParts = rawName.split('/').map(s => normalizeBanOperatorName(s)).filter(Boolean);
+      if (rawParts.length > 0 && rawParts.every(p => bannedOpNormSet.has(p))) return undefined;
+    }
+    const rawClean = normalizeBanOperatorName(rawName);
+    const direct = rawClean ? unownedEvidenceByNorm.get(rawClean) : undefined;
+    if (direct) return direct;
+    const parts = rawName.split('/').map(s => normalizeBanOperatorName(s)).filter(Boolean);
+    return parts.length > 0 && parts.every(p => unownedOpNormSet.has(p))
+      ? unownedEvidenceByNorm.get(parts[0])
+      : undefined;
   };
   const allLoadouts = brief.allFeaturedLoadouts;
   const loadoutViewportRef = useRef<HTMLDivElement>(null);
@@ -751,15 +776,16 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
             {phase.benchOperators.map((op, index) => {
               const banned = isGuideOpBanned(op.name);
               const unowned = !banned && isGuideOpUnowned(op.name);
+              const replacement = unowned ? guideOpReplacement(op.name) : undefined;
               const unavailableLabel = banned ? '本局已禁用' : unowned ? '未拥有' : '';
-              return <button key={`${op.name}-${index}`} className={banned ? 'is-banned' : unowned ? 'is-unowned' : undefined} aria-label={unavailableLabel ? `查看${op.name}详情（${unavailableLabel}）` : `查看${op.name}详情`} title={unavailableLabel ? `${op.name}（${unavailableLabel}）` : op.name} onClick={() => setOperator({ ...op, role: '整备区' })}><OperatorAvatar name={op.name} tier={op.tier} size="sm" showName={false} showTier={false} eager />{(banned || unowned) && <span className={`d-bench-ban-dot${unowned ? ' is-unowned' : ''}`} aria-hidden="true">{banned ? '禁' : '未拥有'}</span>}</button>;
+              return <button key={`${op.name}-${index}`} className={banned ? 'is-banned' : unowned ? 'is-unowned' : undefined} aria-label={unavailableLabel ? `查看${op.name}详情（${unavailableLabel}${replacement ? `，原型${replacement.substituteName}` : ''}）` : `查看${op.name}详情`} title={unavailableLabel ? `${op.name}（${unavailableLabel}${replacement ? ` · 原型：${replacement.substituteName}` : ''}）` : op.name} onClick={() => setOperator({ ...op, role: '整备区' })}><OperatorAvatar name={replacement?.substituteName ?? op.name} tier={op.tier} size="sm" showName={false} showTier={false} eager />{(banned || unowned) && <span className={`d-bench-ban-dot${unowned ? ' is-unowned' : ''}`} aria-hidden="true">{banned ? '禁' : replacement ? `未拥有·${replacement.substituteName}` : '未拥有'}</span>}</button>;
             })}
           </div>{!phase.benchOperators.length && <span className="d-muted">无需固定挂件 · 留对子</span>}</section></div></div>
           <div className="d-phase-body" key={comp.id}>
             <div className="d-section-head d-phase-name"><h3>{phase.phaseName} <small>上场 {phase.fieldOperators.length} 人</small></h3>{phaseOverride !== null ? <button className="d-text-button" onClick={() => setPhaseOverride(null)}>返回 R{round} 对应阶段</button> : <span className="d-muted">{phase.shopTier}</span>}</div>
             <div className="d-field-ops">{phase.fieldOperators.length > 0
               ? phase.fieldOperators.map((op, index) => <TacticalOperatorCard key={`${op.name}-${index}`} compId={comp.id} operator={op}
-                  className="d-deploy-card" focused={focused?.has(op)} isBanned={isGuideOpBanned(op.name)} isUnowned={isGuideOpUnowned(op.name)} eager onSelect={setOperator} />)
+                  className="d-deploy-card" focused={focused?.has(op)} isBanned={isGuideOpBanned(op.name)} isUnowned={isGuideOpUnowned(op.name)} substitute={guideOpReplacement(op.name)} eager onSelect={setOperator} />)
               : <div className="d-field-ops-empty">暂未配置本阶段上阵干员</div>}</div>
             <div className="d-tactical-brief">
               <section className="d-brief-card d-brief-ops-card">
@@ -820,7 +846,7 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
                                 title={op.inShop ? `${op.name} · 商店实时在售` : op.name}
                                 onClick={() => setOperator({ name: op.name, tier: op.tier || '', role: op.isCore ? '核心补强' : '下阶上阵' })}
                               >
-                                <OperatorAvatar name={op.name} tier={op.tier} size="sm" showName={false} showTier={false} />
+                                <OperatorAvatar name={guideOpReplacement(op.name)?.substituteName ?? op.name} tier={op.tier} size="sm" showName={false} showTier={false} />
                                 <span className="d-brief-op-name">{op.name}</span>
                               </button>
                             ))}
@@ -869,7 +895,7 @@ export const DesktopCompGuide = React.memo(function DesktopCompGuide({ active = 
                                   title={op.role ? `${op.name} · ${op.role}` : op.name}
                                   onClick={() => setOperator({ name: op.name, tier: op.tier || '', role: op.role })}
                                 >
-                                  <OperatorAvatar name={op.name} tier={op.tier} size="sm" showName={false} showTier={false} />
+                                  <OperatorAvatar name={guideOpReplacement(op.name)?.substituteName ?? op.name} tier={op.tier} size="sm" showName={false} showTier={false} />
                                   <span className="d-brief-op-name">{op.name}</span>
                                 </button>
                               ))}

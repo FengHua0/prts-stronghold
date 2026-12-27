@@ -69,8 +69,8 @@
   },
   "android": {
     "package": "com.prts.stronghold.mobile",
-    "versionCode": 39,
-    "versionName": "2.0.2",
+    "versionCode": 40,
+    "versionName": "2.0.3",
     "icon": "@mipmap/ic_prts",
     "roundIcon": "@mipmap/ic_prts",
     "apkTemplate": "PRTS卫戍终端-v${version}-Android.apk",

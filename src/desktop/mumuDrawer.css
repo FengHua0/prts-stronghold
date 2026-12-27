@@ -1497,6 +1497,12 @@
   font-weight: 800;
   line-height: 13px;
 }
+.mumu-op-ban-tag.is-unowned {
+  max-width: 86px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 html[data-theme="closure"] .mumu-op-ban-bar,
 html[data-theme="closure"] .mumu-op-ban-panel {
   border-color: #3b49b8;

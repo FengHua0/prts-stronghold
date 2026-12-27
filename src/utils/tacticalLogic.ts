@@ -889,6 +889,18 @@ export interface CompBanEvaluation {
   blockedReasons: string[];
   safeHighlights: string[];
   pivotAdvice: string;
+  /** 仅在传入本局持有信息时返回：被原型补位的终盘核心干员。 */
+  unownedCoreOperators?: UnownedCoreReplacement[];
+}
+
+export interface UnownedCoreReplacement {
+  name: string;
+  substituteName: string;
+}
+
+export interface CompOwnershipContext {
+  /** 本局检测到的原型替补关系。仅用于判断核心干员是否拥有，不写入禁用名单。 */
+  unownedOperators?: readonly UnownedCoreReplacement[];
 }
 
 /**
@@ -1165,7 +1177,8 @@ const COMP_BAN_PROFILES: Record<string, CompBanRuleProfile> = {
 
 export function evaluateCompUnderBans(
   comp: MetaCompGuide,
-  banState: BanPickState
+  banState: BanPickState,
+  ownership?: CompOwnershipContext,
 ): CompBanEvaluation {
   const confirmed = banState.confirmed === true;
   // 老调用方未传确认位时保留历史禁选预估。显式 false 只禁用替代，不改变刚需判定。
@@ -1212,6 +1225,32 @@ export function evaluateCompUnderBans(
     if (clean) {
       bannedOpSet.add(clean);
       bannedOpNormSet.add(clean);
+    }
+  }
+
+  const unownedByNorm = new Map<string, UnownedCoreReplacement>();
+  for (const item of ownership?.unownedOperators ?? []) {
+    const cleanName = normalizeBanOperatorName(item.name);
+    const substituteName = item.substituteName?.trim() || '原型干员';
+    if (cleanName && !unownedByNorm.has(cleanName)) {
+      unownedByNorm.set(cleanName, { name: item.name, substituteName });
+    }
+  }
+  const coreOperatorNames = [...new Set([
+    ...profile.criticalOperators,
+    ...(terminalPhase?.fieldOperators
+      .filter(op => /核心|主C/i.test(op.role ?? ''))
+      .map(op => op.name) ?? []),
+  ])];
+  const unownedCoreOperators: UnownedCoreReplacement[] = [];
+  for (const coreName of coreOperatorNames) {
+    const cleanCore = normalizeBanOperatorName(coreName);
+    if (!cleanCore || unownedByNorm.has(cleanCore) === false) continue;
+    // 已禁用的核心由原禁用链路扣分与提示，避免同一干员重复计罚。
+    if (isOperatorUnavailableInMatch(coreName, bannedCovSet, bannedOpNormSet)) continue;
+    const replacement = unownedByNorm.get(cleanCore)!;
+    if (!unownedCoreOperators.some(item => normalizeBanOperatorName(item.name) === cleanCore)) {
+      unownedCoreOperators.push(replacement);
     }
   }
 
@@ -1690,6 +1729,13 @@ export function evaluateCompUnderBans(
     }
   }
 
+  if (unownedCoreOperators.length > 0) {
+    score -= Math.min(40, 20 + (unownedCoreOperators.length - 1) * 10);
+    blockedReasons.unshift(...unownedCoreOperators.map(item =>
+      `核心干员【${item.name}】未拥有 → 由同特质原型【${item.substituteName}】入场（适配度下调）`,
+    ));
+  }
+
   const missing = !parsedEntries.length ? '无盟约'
     : !comp.phases.at(-1)?.fieldOperators.length ? '末阶段空' : '';
   if (missing) {
@@ -1713,10 +1759,16 @@ export function evaluateCompUnderBans(
     statusLabel = score === 100 ? '适配100分 · 核心仍需看发牌' : `适配${score}分 · 优先考虑`;
   } else if (score >= 50) {
     status = 'viable';
-    statusLabel = `适配${score}分 · 需调整组件`;
+    statusLabel = unownedCoreOperators.length > 0
+      ? `适配${score}分 · 核心未拥有`
+      : `适配${score}分 · 需调整组件`;
   } else {
     status = 'blocked';
-    statusLabel = coreUnavailable ? `适配${score}分 · 核心被Ban` : `适配${score}分 · 构筑风险高`;
+    statusLabel = coreUnavailable
+      ? `适配${score}分 · 核心被Ban`
+      : unownedCoreOperators.length > 0
+        ? `适配${score}分 · 核心未拥有`
+        : `适配${score}分 · 构筑风险高`;
   }
 
   const bannedOptionalSubs = strictCoreOnly
@@ -1739,9 +1791,12 @@ export function evaluateCompUnderBans(
           return bannedCount > 0 && bannedCount < opProfile.secondaryBonds.length;
         }))]
       : [];
-  const pivotAdvice = partialSecondaryCriticalOps.length > 0
-    ? `先切「本局禁用干员」确认【${partialSecondaryCriticalOps.join('、')}】未被禁；${rawPivotAdvice}`
+  const unownedAdvice = unownedCoreOperators.length > 0
+    ? `核心未拥有时将由同特质原型补位，请按原型实际技能与身板调整装备；${rawPivotAdvice}`
     : rawPivotAdvice;
+  const pivotAdvice = partialSecondaryCriticalOps.length > 0
+    ? `先切「本局禁用干员」确认【${partialSecondaryCriticalOps.join('、')}】未被禁；${unownedAdvice}`
+    : unownedAdvice;
 
   return {
     comp,
@@ -1751,14 +1806,16 @@ export function evaluateCompUnderBans(
     blockedReasons,
     safeHighlights: safeHighlights.slice(0, 4),
     pivotAdvice,
+    ...(ownership ? { unownedCoreOperators } : {}),
   };
 }
 
 export function rankCompsByBanState(
   comps: MetaCompGuide[],
-  banState: BanPickState
+  banState: BanPickState,
+  ownership?: CompOwnershipContext,
 ): CompBanEvaluation[] {
-  const evaluations = comps.map((c) => evaluateCompUnderBans(c, banState));
+  const evaluations = comps.map((c) => evaluateCompUnderBans(c, banState, ownership));
   return evaluations.sort((a, b) => b.score - a.score);
 }
 

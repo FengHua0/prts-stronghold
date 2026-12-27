@@ -55,6 +55,33 @@ test('directionToRadians maps Arknights arrows to exact yaw angles', () => {
   assert.deepEqual(directionToRadians('→↓'), { primaryYaw: 0, secondaryYaw: -Math.PI / 2 });
 });
 
+test('unowned terminal core operators reduce suitability and surface prototype replacement notices', () => {
+  const bans = { bannedCovenants: [], bannedOperators: [], confirmed: true };
+  const candidates = META_COMPS.map(comp => {
+    const core = comp.phases.at(-1)?.fieldOperators.find(op => /核心|主C/i.test(op.role ?? ''));
+    return { comp, core, baseline: evaluateCompUnderBans(comp, bans) };
+  }).filter(item => item.core && item.baseline.score >= 70)
+    .sort((a, b) => b.baseline.score - a.baseline.score);
+  const selected = candidates[0];
+  assert.ok(selected, 'expected a comp with a terminal core operator');
+
+  const withoutOwnership = evaluateCompUnderBans(selected.comp, bans);
+  const withOwnership = evaluateCompUnderBans(selected.comp, bans, {
+    unownedOperators: [{ name: selected.core!.name, substituteName: 'Sharp' }],
+  });
+  assert.equal(withoutOwnership.unownedCoreOperators, undefined);
+  assert.equal(withOwnership.score, Math.max(0, withoutOwnership.score - 20));
+  assert.deepEqual(withOwnership.unownedCoreOperators, [{ name: selected.core!.name, substituteName: 'Sharp' }]);
+  assert.match(withOwnership.statusLabel, /核心未拥有/);
+  assert.ok(withOwnership.blockedReasons.some(reason =>
+    reason.includes(selected.core!.name) && reason.includes('Sharp') && reason.includes('原型') && reason.includes('同特质'),
+  ));
+  assert.match(withOwnership.pivotAdvice, /同特质原型补位/);
+  assert.equal(rankCompsByBanState([selected.comp], bans, {
+    unownedOperators: [{ name: selected.core!.name, substituteName: 'Sharp' }],
+  })[0].score, withOwnership.score);
+});
+
 test('isInsideBossDangerZone and getStageRiskSummary accurately analyze tactical layouts', () => {
   const desert1Boss = TACTICAL_MAPS[0].bossStage;
   assert.equal(isInsideBossDangerZone(6, 2, desert1Boss.bossDangerZone), true);

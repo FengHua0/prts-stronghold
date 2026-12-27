@@ -445,6 +445,14 @@ export default function MumuDrawerApp({
   const opened = openedKey === records.live?.key ? records.live : records.history.find(item => item.key === openedKey);
   const entry = opened ?? records.live ?? records.history[0];
   const report = entry ? reportWithPlayerNames(entry) : undefined;
+  const unownedOperatorEvidence = useMemo(
+    () => detectUnownedOperatorsFromReport(report),
+    [report],
+  );
+  const ownershipContext = useMemo(
+    () => ({ unownedOperators: unownedOperatorEvidence }),
+    [unownedOperatorEvidence],
+  );
   const entryKey = entry?.key ?? '';
   const replay = Boolean(entry && entry.key !== records.live?.key);
   const liveView = reportStatus === 'listening' && Boolean(records.live && entry?.key === records.live.key);
@@ -475,8 +483,8 @@ export default function MumuDrawerApp({
     [allComps, drawerTargetSeq],
   );
 
-  const evaluations = useMemo(() => rankCompsByBanState(drawerScopedComps, banState), [drawerScopedComps, banState]);
-  const allEvaluations = useMemo(() => rankCompsByBanState(allComps, banState), [allComps, banState]);
+  const evaluations = useMemo(() => rankCompsByBanState(drawerScopedComps, banState, ownershipContext), [drawerScopedComps, banState, ownershipContext]);
+  const allEvaluations = useMemo(() => rankCompsByBanState(allComps, banState, ownershipContext), [allComps, banState, ownershipContext]);
   const activeEval = (guideStage === 'detail' && selectedCompId
     ? (evaluations.find(ev => ev.comp.id === selectedCompId) ?? allEvaluations.find(ev => ev.comp.id === selectedCompId))
     : (selectedCompId ? evaluations.find(ev => ev.comp.id === selectedCompId) : undefined))
@@ -680,9 +688,15 @@ export default function MumuDrawerApp({
     [banState.bannedOperators],
   );
   const unownedOpNormSet = useMemo(
-    () => new Set(detectUnownedOperatorsFromReport(report)
+    () => new Set(unownedOperatorEvidence
       .map(item => normalizeBanOperatorName(item.name)).filter(Boolean)),
-    [report],
+    [unownedOperatorEvidence],
+  );
+  const unownedEvidenceByNorm = useMemo(
+    () => new Map(unownedOperatorEvidence
+      .map(item => [normalizeBanOperatorName(item.name), item] as const)
+      .filter(([key]) => Boolean(key))),
+    [unownedOperatorEvidence],
   );
   const drawerOpCandidates = useMemo(() => {
     const q = opBanQuery.trim();
@@ -1639,13 +1653,14 @@ export default function MumuDrawerApp({
                       const opParts = op.name.split('/').map(s => normalizeBanOperatorName(s)).filter(Boolean);
                       const isBanned = opParts.length > 0 && opParts.every(p => bannedOpNormSet.has(p));
                       const isUnowned = !isBanned && opParts.length > 0 && opParts.every(p => unownedOpNormSet.has(p));
+                      const replacement = isUnowned ? unownedEvidenceByNorm.get(opParts[0]) : undefined;
                       return (
                         <div
                           key={`${op.name}-${idx}`}
                           className={`mumu-op-box${focusedOps?.has(op) ? ' is-focused' : ''}${isBanned ? ' is-banned' : isUnowned ? ' is-unowned' : ''}`}
-                          title={`${op.note || op.role}${isBanned ? '（本局已禁用）' : isUnowned ? '（未拥有）' : ''}`}
+                          title={`${op.note || op.role}${isBanned ? '（本局已禁用）' : isUnowned ? `（未拥有${replacement ? `，原型${replacement.substituteName}` : ''}）` : ''}`}
                         >
-                          <OperatorAvatar name={cleanOpLabel(op.name)} tier={op.tier} size="sm" eager />
+                          <OperatorAvatar name={replacement?.substituteName ?? cleanOpLabel(op.name)} tier={op.tier} size="sm" eager />
                           {isBanned && <span className="mumu-op-ban-tag">禁</span>}
                           {isUnowned && <span className="mumu-op-ban-tag is-unowned">未拥有</span>}
                           {op.note && <span className="mumu-op-note">{op.note}</span>}
@@ -1658,7 +1673,7 @@ export default function MumuDrawerApp({
                     <div className="mumu-bench-row">
                       <span className="mumu-muted" style={{ flex: 'none' }}>整备：</span>
                       {activePhase.benchOperators.map((op, idx) => (
-                        <OperatorAvatar key={`${op.name}-${idx}`} name={cleanOpLabel(op.name)} tier={op.tier} size="sm" showTier={false} />
+                        <OperatorAvatar key={`${op.name}-${idx}`} name={unownedEvidenceByNorm.get(normalizeBanOperatorName(cleanOpLabel(op.name)))?.substituteName ?? cleanOpLabel(op.name)} tier={op.tier} size="sm" showTier={false} />
                       ))}
                     </div>
                   )}
