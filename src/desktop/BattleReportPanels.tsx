@@ -17,6 +17,7 @@ import {
 } from './battleReportData';
 import {
   BOSS_TOP_OPERATORS_LIMIT,
+  bossSeatAbsence,
   buildBossHpBarLayout,
   computeBossAttribution,
   formatHalfFieldReconciliationLabel,
@@ -406,6 +407,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
   const halfFieldSummary = attr.halfFieldSummary;
   const seatDamages = attr.seats.map(row => ({
     ...row,
+    absence: bossSeatAbsence(row),
     color: resolveSeatChartColor(chart, row.seat, row.isSelf),
     label: seatDisplayText(row.seat, report),
     damage: row.directDamage,
@@ -474,8 +476,8 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
           color: r.color,
         }));
 
-  const activeSeatRows = seatDamages.filter(r => !r.eliminated || r.estimatedTotalDamage > 0);
-  const deadSeatRows = seatDamages.filter(r => r.eliminated && r.estimatedTotalDamage <= 0);
+  const activeSeatRows = seatDamages.filter(r => !r.absence);
+  const absentSeatRows = seatDamages.filter(r => r.absence);
   const seatColorBySeat = new Map<number, string>(seatDamages.map(r => [r.seat, r.color]));
   const halfFieldDisplay = halfFieldSummary ? formatHalfFieldReconciliationLabel(halfFieldSummary) : null;
   const missingOpeningRoster = Boolean(report && !hasOpeningSquadRoster(report) && !report.mode);
@@ -804,13 +806,13 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
               </div>
             </div>
 
-            {!solo && deadSeatRows.length > 0 && (
+            {!solo && absentSeatRows.length > 0 && (
               <div className="d-boss-dead-strip">
-                <span className="d-boss-dead-label"><Skull size={11} />未参战</span>
+                <span className="d-boss-dead-label">{absentSeatRows.some(row => row.eliminated) && <Skull size={11} />}未参战</span>
                 <div className="d-boss-dead-tags">
-                  {deadSeatRows.map(row => (
+                  {absentSeatRows.map(row => (
                     <span key={row.seat} className="d-boss-dead-chip">
-                      {row.label} <small>R{row.elimRound}阵亡</small>
+                      {row.label} <small>{row.absence}</small>
                     </span>
                   ))}
                 </div>
@@ -839,6 +841,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
                   </small>
                 </header>
 
+                {attr.linkedDamageNote && <small className="d-muted">{attr.linkedDamageNote}</small>}
                 <div className="d-boss-op-chart-body">
                   {opBars.slice(0, BOSS_TOP_OPERATORS_LIMIT).map((op, idx) => {
                     const pct = shareDenom > 0 ? (op.damage / shareDenom) * 100 : 0;
@@ -891,7 +894,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
                   {allocatedOpRows.length > 0 && (
                     <>
                       <div className="d-boss-alloc-divider">
-                        <span>其余未上榜干员</span>
+                        <span>{attr.linkedDamageNote ? '未归属伤害与其余单卡' : '其余未上榜干员'}</span>
                         <small>按席位色块归集 · 不占干员排位</small>
                       </div>
                       {allocatedOpRows.map(alloc => {
@@ -918,7 +921,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
                             </span>
                             <span className="d-boss-op-name">
                               <strong>{alloc.label}</strong>
-                              <small>
+                              <small className={attr.linkedDamageNote ? 'is-linked' : undefined}>
                                 <em className="d-seat-dot" style={{ background: seatColor }} />
                                 <span className="d-boss-op-owner">{ownerLabel} · {alloc.sublabel}</span>
                               </small>
@@ -963,7 +966,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
                     label: r.label,
                     damage: r.effectiveDamage,
                     color: r.color,
-                    eliminated: r.eliminated,
+                    eliminated: Boolean(r.absence),
                   }))}
                 />
               </>
@@ -1023,8 +1026,8 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
                   <td>
                     {isEnv ? (
                       <span className="d-boss-op">
-                        <span>{isSelfHit ? '场地/策略伤害' : '分场同步总伤'}</span>
-                        <small className="d-muted">{isSelfHit ? '环境' : '同步'}</small>
+                        <span>{attr.linkedDamageNote && isSelfHit ? '未归属伤害' : isSelfHit ? '场地/策略伤害' : '分场同步总伤'}</span>
+                        <small className="d-muted">{attr.linkedDamageNote && isSelfHit ? '来源未知' : isSelfHit ? '环境' : '同步'}</small>
                       </span>
                     ) : hit.operatorName || hit.charId ? (() => {
                       const clean = normalizeOperatorName(hit.operatorName || '') || hit.operatorName || hit.charId || `#${hit.identifier}`;

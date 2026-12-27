@@ -30,8 +30,8 @@ export const questions: Article = {
         {
           id: 'emulator-connecting', title: '雷电模拟器一直显示「连接中 · 驱动」，怎么办？', scope: 'Windows · 完整版 / Lite',
           aliases: ['雷电连不上', 'MuMu', '连接中', '驱动', '连接中·驱动', '桥接', 'NAT', '模拟器没战报', '采集诊断'],
-          answer: '雷电和 MuMu 都先看网络用的是 NAT 还是桥接，桥接要选对网卡。进一局卫戍协议，等到备战还没数据，就在 PRTS 主窗口按 Ctrl+Shift+F9，核对「游戏客户端」「采集通道」，再看「游戏连接字节」的下行有没有增加。',
-          target: '/docs/no-report#windows',
+          answer: '先只留一个游戏窗口。用 NAT 先不改，用桥接核对上网网卡。到备战仍没数据，在 PRTS 主窗口按 Ctrl+Shift+F9，对比两次「游戏连接字节」。下行增加也要对上席位、血量和回合才算接上。',
+          target: '/docs/no-report#emulator', images: figures.emulator,
         },
         {
           id: 'npcap', title: '没装 Npcap 也有结算，还用装吗？提示占用怎么办？', scope: 'Windows · 完整版 / Lite',
@@ -74,6 +74,18 @@ export const questions: Article = {
     {
       id: 'display', title: '商店与悬浮窗',
       questions: [
+        {
+          id: 'switches', title: '能把左边的队友标记关了，只留商店框吗？', scope: '四端客户端',
+          aliases: ['只留商店框', '只看队友', '关闭左标', '队友标记', '画面开关', '关掉盟约层数', '描框关'],
+          answer: '可以。电脑悬浮顶栏切到「左标关」，安卓抽屉关「队友标记」，保留商店描框。只想看队友就反过来，关闭描框不会清空选牌。点问号可看离线说明。',
+          target: '/docs/overlay#switches', images: figures.switches,
+        },
+        {
+          id: 'flicker', title: '电脑左标时有时无，位置没偏也要校准吗？', scope: 'Windows · 完整版 / Lite',
+          aliases: ['左标闪烁', '左栏闪烁', '左框一闪一闪', '队友标记闪烁', '雪地左标', '雪地地图'],
+          answer: '不用。先确认左标已开，移开挡住棋盘的窗口。若战报正常、画面不动时左标仍反复消失，记下地图、回合和窗口模式，附上脱敏短录屏私密反馈。',
+          target: '/docs/overlay#avoid',
+        },
         {
           id: 'shop', title: '商店里明明有想买的牌，为什么没框？', scope: '四端客户端', featured: true,
           aliases: ['没框', '不亮框', '商店没框', '商店不亮框', '没有描框', '商店不亮', '商店没黄框'],
@@ -140,6 +152,24 @@ export const questions: Article = {
       id: 'other', title: '安全、安装与连接',
       questions: [
         {
+          id: 'announcements', title: '公告看过了怎么还有红点？历史公告在哪？', scope: '四端客户端 / 网页广场',
+          aliases: ['公告中心', '历史公告', '公告红点', '公告未读', '全部已读', '公告删不掉'],
+          answer: '电脑主窗口点「公告」，安卓主界面和网页广场点喇叭。选中标题后点「标为已读」，只打开不会消掉未读提醒。重要通知不能删除。',
+          target: '/docs/update#announcements', images: figures.notices,
+        },
+        {
+          id: 'patch', title: '更新包下载好了，为什么版本号没变？', scope: '四端客户端',
+          aliases: ['热更新没生效', '版本号没变', '重启更新', '待重启生效', '怎么更新', '回退上一版本'],
+          answer: '在「版本与热更新」看当前热更新号。已就绪时等离局，电脑点「立即应用并重启」，安卓点「立即应用并刷新」，再核对号码。界面更新不会替换安装包。',
+          target: '/docs/update#patch',
+        },
+        {
+          id: 'mirror', title: '电脑用 Mirror酱 下载报 302，还要再点吗？', scope: 'Windows · 完整版 / Lite',
+          aliases: ['302', 'Mirror酱下载失败', 'CDK扣次数', '暂停内置下载', 'Mirror酱重定向'],
+          answer: '先停下，重复请求可能消耗下载次数。改从夸克网盘或 GitHub Releases 获取同产品的新版 Win64 EXE，保留原数据目录。不要把 CDK 或完整下载地址发给别人。',
+          target: '/docs/update#package',
+        },
+        {
           id: 'safe', title: '会自动买牌吗？能保证不封号吗？', scope: '四端客户端',
           aliases: ['封号', '会封吗', '免封', '自动买牌', '改不改内存'],
           answer: '不会替你买牌，也不能承诺免封。它只读本机对局数据、按需在本机识图，不读写游戏内存、不改游戏文件、不自动操作。使用前先核对游戏方规则。',
@@ -195,15 +225,33 @@ export const questions: Article = {
         },
         {
           id: 'private', title: '反馈截图能只给站长看吗？', scope: '网页广场',
-          aliases: ['私密工单', '截图隐私', '仅站长可见'],
-          answer: '可以。先遮住昵称、账号、邮箱、二维码和连接地址。登录留言板，确认「仅站长可见」再投递私密工单。不要发送密码、验证码或原始网络数据。',
-          target: '/docs/support#where',
+          aliases: ['私密工单', '截图隐私', '仅站长可见', '工单回复', '我的私密工单', '上传录屏'],
+          answer: '可以。登录留言板，先确认「仅站长可见」，再附上遮好个人信息的截图，点「投递私密工单」。用同一账号在「我的私密工单」按标题查回复。',
+          target: '/docs/support#where', images: figures.ticket,
         },
       ],
     },
     {
       id: 'plans', title: '选版、配阵与工具',
       questions: [
+        {
+          id: 'copy', title: '改阵容怕覆盖原件，复制和另存为选哪个？', scope: 'Windows 完整版 / 电脑网页',
+          aliases: ['复制阵容', '复制并编辑', '另存为', '保存副本', '副本不见了', '保留原阵容'],
+          answer: '还没改，打开本地列表点「复制并编辑」，改好要再保存才入库。已经改好但还没保存，直接点「另存为」→「保存副本」。只改名字再普通保存可能覆盖原件。',
+          target: '/docs/workshop#copy', images: figures.copy,
+        },
+        {
+          id: 'level', title: '跟打里的「升 2 本」是让我现在升级吗？', scope: 'Windows / Android · 完整版',
+          aliases: ['升本提示', '升2本', '几回合升本', '什么时候升本', '升本没钱买牌'],
+          answer: '这是攻略建议，不是游戏实际等级。先对照当前回合和游戏里的本数，已经达到就不用再升。升本后钱不够时，先稳住血量，买牌可以顺延。',
+          target: '/docs/guide#round',
+        },
+        {
+          id: 'substitute', title: '看到「可选替代」，能直接照着换人吗？', scope: 'Windows / Android · 完整版',
+          aliases: ['可选替代', '同池存活', '替代未验证', '适配度是胜率吗', '禁选替代'],
+          answer: '先核对本局禁选，再看替代人选能否凑齐刚需盟约和人数。「未验证」表示还不能确定能完成原搭配。适配度不是胜率，也不会自动替你换人。',
+          target: '/docs/guide#choose',
+        },
         {
           id: 'lite', title: 'Lite 里怎么没有阵容攻略？', scope: 'Windows / Android · Lite',
           aliases: ['Lite跟打', 'Lite没有攻略', '纯净版可以导入吗'],
@@ -214,7 +262,7 @@ export const questions: Article = {
           id: 'ban-progress', title: '禁选识别停在 20/26（77%），是抓包卡住了吗？', scope: 'Windows · 完整版',
           aliases: ['20/26', '77%', '没扫全', '补扫', '盟约没读全', '卡抓包', '禁选进度'],
           answer: '画面识别（OCR）已读到 26 项盟约中的 20 项，不代表抓包卡住或漏了对局数据。一屏放不下，就在游戏禁选页往下滚一点补扫，也可以点「手动核对 / 修改盟约」补齐受限项。用抽屉就点「展开核对」。',
-          target: '/docs/guide#ban',
+          target: '/docs/guide#ban', images: figures.rescan,
         },
         {
           id: 'ban', title: '禁选没识别出来，还能跟打吗？', scope: 'Windows / Android · 完整版',

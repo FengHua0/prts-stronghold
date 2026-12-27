@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, CheckCheck, ChevronRight, Copy, Download, ExternalLink, Megaphone, Pin, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
+import { ArrowLeft, Check, CheckCheck, ChevronRight, Copy, Download, ExternalLink, Gift, Megaphone, Pin, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { DesktopDialog } from '../desktop/DesktopDialog';
 import { announcementKinds, type Announcement, type AnnouncementCenter } from '../shared/announcementApi';
 import { copyTextWithFallback } from '../shared/clipboard';
@@ -33,8 +33,9 @@ function ClientLink({ url, label }: { url: string; label: string | null }) {
   </>;
 }
 
-export default function AnnouncementCenterModal({ center, onDownload }: {
+export default function AnnouncementCenterModal({ center, onDownload, onOpenActivity }: {
   center: AnnouncementCenter; onDownload?: () => void;
+  onOpenActivity?: (activityId?: string | null) => void;
 }) {
   const { state, feed, initialId, close } = center;
   const { items, loading, busy, error } = state;
@@ -96,6 +97,10 @@ export default function AnnouncementCenterModal({ center, onDownload }: {
               <h3>{selected.title}</h3>
               <div className="ac-meta">{metadata(selected)}</div>
               {selected.summary && <p className="ann-summary">{selected.summary}</p>}
+              {onOpenActivity && selected.kind === 'activity' && (selected.activityId || !selected.actionUrl) &&
+                <button type="button" className="ann-link ac-primary" onClick={() => { close(); onOpenActivity(selected.activityId); }}>
+                  <Gift size={16} />前往活动中心参与
+                </button>}
               {selected.bodyMd && <div className="ac-rules">{selected.bodyMd}</div>}
               {onDownload && (state.local || (selected.kind === 'update' && !selected.actionUrl)) &&
                 <button type="button" className="ann-link ac-primary" onClick={() => { close(); onDownload(); }}>

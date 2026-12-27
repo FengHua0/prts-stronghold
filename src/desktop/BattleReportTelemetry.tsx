@@ -1859,7 +1859,7 @@ export function BattleReportTelemetry({ report }: { report?: BattleReport }) {
             {allocatedRows.length > 0 && (
               <>
                 <div className="d-boss-alloc-divider is-tele">
-                  <span>其余未上榜干员</span>
+                  <span>{allocatedRows.some(row => row.label === '未归属伤害') ? '未归属伤害与其余单卡' : '其余未上榜干员'}</span>
                   <small>按席位色块归集 · 不占干员排位</small>
                 </div>
                 {allocatedRows.map(alloc => {

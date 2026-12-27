@@ -5,6 +5,7 @@ import { isSkippedAssistInferred, laneKinds, roundOutcome, sumMetrics, type Lane
 import { formatTelemetryRate, formatTelemetryTotal, isSoloMode, isSoloStageMode } from './combatTelemetry';
 import {
   BOSS_TOP_OPERATORS_LIMIT,
+  bossSeatAbsence,
   buildBossHpBarLayout,
   computeBossAttribution,
   formatHalfFieldReconciliationLabel,
@@ -179,6 +180,7 @@ function describeBoss(row: BattleRound, report: BattleReport) {
   const seats = attr.seats.map(s => {
     const eliminatedRound = s.eliminated ? s.elimRound : undefined;
     const splitExtra = {
+      absence: bossSeatAbsence(s),
       allocatedDelta: s.allocatedDelta,
       estimatedTotalDamage: s.estimatedTotalDamage,
       estimatedFlooredBossHpPct: s.estimatedFlooredBossHpPct,
@@ -186,7 +188,7 @@ function describeBoss(row: BattleRound, report: BattleReport) {
       upperBoundDamage: s.upperBoundDamage,
       upperBoundFlooredPct: s.upperBoundFlooredPct,
     };
-    if (s.eliminated) {
+    if (splitExtra.absence) {
       return {
         seat: s.seat,
         damage: undefined as LaneMetric,
@@ -307,7 +309,7 @@ function describeBoss(row: BattleRound, report: BattleReport) {
   });
 
   const activeSeatDamages = seats
-    .filter(s => !(s.eliminatedRound !== undefined && !s.damage))
+    .filter(s => !s.absence)
     .map(s => s.damage);
   const total = sumMetrics(activeSeatDamages);
   const officialSum = opList.reduce((acc, op) => acc + op.damage, 0);
@@ -353,6 +355,7 @@ function describeBoss(row: BattleRound, report: BattleReport) {
     remainingUnattributedHp: attr.remainingUnattributedHp,
     hasProportionalSplit: attr.hasProportionalSplit,
     hasServerTotals: attr.hasServerTotals,
+    linkedDamageNote: attr.linkedDamageNote,
     allSeatsExact: attr.allSeatsExact,
     halfFieldSummary: attr.halfFieldSummary,
     halfFieldText,
@@ -362,7 +365,7 @@ function describeBoss(row: BattleRound, report: BattleReport) {
     operators,
     allocatedOperators,
     seats: seats.map(s => {
-      const eliminatedNonParticipant = s.eliminatedRound !== undefined && !s.damage;
+      const eliminatedNonParticipant = Boolean(s.absence);
       const share = allowTeamShare && s.damage
         ? (hasKnownTotal ? (s.damage.value / total!.value) * 100 : (total && !total.quality ? 0 : null))
         : (attr.allSeatsExact && !attr.hasServerTotals && s.damage && hasKnownTotal
@@ -468,9 +471,7 @@ export function summarizeBattleReport(
           tempStacks: b.tempStacks,
         }))
       : [];
-    const activeBossSeats = bosses.filter(
-      boss => boss.seats[i].eliminatedRound === undefined || boss.seats[i].damage !== undefined,
-    );
+    const activeBossSeats = bosses.filter(boss => !boss.seats[i].absence);
     return { seat, name: report.names[seat] || '未记录昵称', self: seat === report.self,
       eliminatedRound: elimRound,
       hp: report.hp[seat] ?? null,

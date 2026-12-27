@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { homeBridge } from './homeAction';
 
 function subscribe(refresh: () => void) {
   document.addEventListener('visibilitychange', refresh);
@@ -18,6 +19,8 @@ export function usePanelVisible() {
 }
 
 export function pollWhileVisible(refresh: () => void, ms: number) {
+  // 原生首页不展示赛季目录，也不需要启动目录轮询。
+  if (homeBridge()) return () => {};
   let timer: number | undefined;
   const sync = () => {
     if (!visible()) {

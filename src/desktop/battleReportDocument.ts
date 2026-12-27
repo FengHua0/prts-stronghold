@@ -174,21 +174,19 @@ function bossSection(
   const selfSeat = r.players.find(p => p.self)?.seat ?? null;
   const seatNames = new Map<number, string>(r.players.map(p => [p.seat, p.name]));
   const scopedSeats = (w: ReportSummary['bosses'][number]) => (r.solo ? w.seats.slice(0, 1) : w.seats);
-  const isDeadBossSeat = (s: ReportSummary['bosses'][number]['seats'][number]) =>
-    s.eliminatedRound !== undefined && !s.damage;
   const isBelowThresholdBossSeat = (
     s: ReportSummary['bosses'][number]['seats'][number],
     w: ReportSummary['bosses'][number],
-  ) => !isDeadBossSeat(s) && (w.total?.value ?? 0) > 0 && s.damage != null && s.damage.value === 0 && (s.share === 0 || s.share === null);
-  const sources = new Set(waves.flatMap(w => scopedSeats(w).filter(s => !isDeadBossSeat(s)).map(s => s.source)));
+  ) => !s.absence && (w.total?.value ?? 0) > 0 && s.damage != null && s.damage.value === 0 && (s.share === 0 || s.share === null);
+  const sources = new Set(waves.flatMap(w => scopedSeats(w).filter(s => !s.absence).map(s => s.source)));
   const note = `数据口径：${sources.size === 1 ? [...sources][0] : sources.size > 1 ? '分席位记录' : '未记录'}`;
   return `<section>${sectionHead(2, 'Boss 伤害剖析', note)}<div class="boss-grid">${waves.map(w => {
     const notes: string[] = [];
     const waveSeats = scopedSeats(w);
-    const activeSeats = waveSeats.filter(s => !isDeadBossSeat(s));
-    const deadSeats = waveSeats.filter(isDeadBossSeat);
-    const deadNote = deadSeats.length
-      ? `未参战：${deadSeats.map(s => `${s.seat}号(R${s.eliminatedRound}阵亡)`).join('、')}`
+    const activeSeats = waveSeats.filter(s => !s.absence);
+    const absentSeats = waveSeats.filter(s => s.absence);
+    const deadNote = absentSeats.length
+      ? `未参战：${absentSeats.map(s => `${s.seat}号(${s.absence})`).join('、')}`
       : '';
     if (sources.size > 1) {
       const bySource = new Map<string, number[]>();
@@ -204,7 +202,7 @@ function bossSection(
       notes.push(deadNote);
     }
     const hp = waveSeats.flatMap(s => {
-      if (s.hpShare === null || isDeadBossSeat(s)) return [];
+      if (s.hpShare === null || s.absence) return [];
       if (isBelowThresholdBossSeat(s, w) && s.hpShare === '0%') return [`${s.seat}号 未达触发门槛`];
       return [`${s.seat}号 ${s.hpShare}`];
     });
@@ -282,15 +280,16 @@ function bossSection(
     const opScale = niceTicks(opMax, 3);
     const totalOpCount = w.totalOperators ?? ops.length;
     const allocOpsHtml = allocOps.length > 0
-      ? `<div class="boss-alloc-divider"><span>其余未上榜干员</span><small>按席位色块归集</small></div>${allocOps.map(alloc => {
+      ? `<div class="boss-alloc-divider"><span>${w.linkedDamageNote ? '未归属伤害与其余单卡' : '其余未上榜干员'}</span><small>按席位色块归集</small></div>${allocOps.map(alloc => {
           const barW = Math.max(3, (alloc.damage / opScale.top) * 100);
           const color = seatPalette(alloc.seat, selfSeat, chart);
           const ink = contrastInkForHex(color);
-          return `<div class="boss-op-row is-allocated"><span class="op-rank">+</span><span class="seat-color-ico" style="background:${color};color:${ink}">${alloc.seat}席</span><span class="op-ident"><b>${html(alloc.label)}</b><small>${html(seatNames.get(alloc.seat) || `${alloc.seat}号`)} · ${html(alloc.sublabel)}</small></span><span class="op-track"><i style="width:${barW.toFixed(1)}%;background:${color}"></i></span><span class="op-nums"><b>${html(alloc.damageText)}</b><small>${html(alloc.shareText)}</small></span></div>`;
+          return `<div class="boss-op-row is-allocated"><span class="op-rank">+</span><span class="seat-color-ico" style="background:${color};color:${ink}">${alloc.seat}席</span><span class="op-ident"><b>${html(alloc.label)}</b><small${w.linkedDamageNote ? ' style="white-space:normal;overflow-wrap:anywhere"' : ''}>${html(seatNames.get(alloc.seat) || `${alloc.seat}号`)} · ${html(alloc.sublabel)}</small></span><span class="op-track"><i style="width:${barW.toFixed(1)}%;background:${color}"></i></span><span class="op-nums"><b>${html(alloc.damageText)}</b><small>${html(alloc.shareText)}</small></span></div>`;
         }).join('')}`
       : '';
+    const linkedNote = w.linkedDamageNote ? `<small class="wave-note">${html(w.linkedDamageNote)}</small>` : '';
     const opsHtml = ops.length > 0
-      ? `<div class="boss-ops"><div class="boss-ops-head"><span>参战干员输出排行（Top ${Math.min(BOSS_TOP_OPERATORS_LIMIT, ops.length)}）</span><small>${totalOpCount} 名参战</small></div>${ops.slice(0, BOSS_TOP_OPERATORS_LIMIT).map((op, i) => {
+      ? `<div class="boss-ops"><div class="boss-ops-head"><span>参战干员输出排行（Top ${Math.min(BOSS_TOP_OPERATORS_LIMIT, ops.length)}）</span><small>${totalOpCount} 名参战</small></div>${linkedNote}${ops.slice(0, BOSS_TOP_OPERATORS_LIMIT).map((op, i) => {
           const barW = Math.max(3, (op.damage / opScale.top) * 100);
           const color = r.solo ? chart.series[i % chart.series.length] : seatPalette(op.seat, selfSeat, chart);
           return `<div class="boss-op-row"><span class="op-rank">#${String(i + 1).padStart(2, '0')}</span>${operatorIconHtml(op.name, opSlots, opCount, 'is-md')}<span class="op-ident"><b>${html(op.name)}</b>${!r.solo ? `<small>${html(seatNames.get(op.seat) || `${op.seat}号`)}</small>` : ''}</span><span class="op-track"><i style="width:${barW.toFixed(1)}%;background:${color}"></i></span><span class="op-nums"><b>${html(op.damageText)}</b><small>${html(op.shareText)}</small></span></div>`;
@@ -304,8 +303,8 @@ function bossSection(
       const seatLabel = rawSeatName && rawSeatName !== '未记录昵称'
         ? `${s.seat}号 · ${rawSeatName}`
         : `${s.seat}号`;
-      if (isDeadBossSeat(s)) {
-        return `<div class="damage is-elim" data-seat="${s.seat}" data-elim="true"><span class="damage-seat" title="${html(seatLabel)}"><i class="seat-dot" aria-hidden="true"></i><span class="damage-seat-name">${html(seatLabel)}</span></span><span class="damage-elim-status">R${s.eliminatedRound}阵亡 · 未参战</span></div>`;
+      if (s.absence) {
+        return `<div class="damage is-elim" data-seat="${s.seat}" data-elim="true"><span class="damage-seat" title="${html(seatLabel)}"><i class="seat-dot" aria-hidden="true"></i><span class="damage-seat-name">${html(seatLabel)}</span></span><span class="damage-elim-status">${html(s.absence)} · 未参战</span></div>`;
       }
       if (isBelowThresholdBossSeat(s, w)) {
         return `<div class="damage is-below-threshold" data-seat="${s.seat}" data-below-threshold="true"><span class="damage-seat" title="${html(seatLabel)}"><i class="seat-dot" style="background:${color}" aria-hidden="true"></i><span class="damage-seat-name">${html(seatLabel)}</span></span><span class="damage-threshold-status">未达触发门槛</span><strong>0</strong></div>`;

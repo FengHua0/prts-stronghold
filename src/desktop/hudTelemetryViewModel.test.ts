@@ -2451,6 +2451,28 @@ test('P0-2 / P1-1 / P1-2 / P1-5: companion width & prefixes, cap/exact across HU
   const hudV1Html = renderToStaticMarkup(createElement(HudStripApp, { previewState: preview4, initialPage: 'dps' }));
   assert.match(hudV1Html, /≤394\.9万/);
   assert.match(hudV1Html, /≤15%/);
+  assert.match(hudV1Html, /4人已计/);
+  assert.match(hudV2Html, /4人战况/);
+
+  // 零伤害仍算参战；提前淘汰和完整分组外的席位不计入人数。
+  const settled = {
+    ...raw4Alive.rounds[14],
+    boss_status: 'settlement',
+    boss_damage: { 2: 5_543_100, 3: 3_620_700, 4: 17_121_750 },
+    boss_plan: { id: 'boss_4', group_sizes: [
+      { group: 1, players: 1, seats: [4] }, { group: 2, players: 2, seats: [3, 2] },
+    ] },
+  };
+  for (const [report, expected] of [
+    [raw3Alive, /3人已计.*3人战况/],
+    [{ ...raw4Alive, rounds: { 14: settled } }, /3人总伤.*3人结算/],
+  ] as const) {
+    const previewState = { ...preview4, report };
+    const v1 = renderToStaticMarkup(createElement(HudStripApp, { previewState, initialPage: 'dps' }));
+    const v2 = renderToStaticMarkup(createElement(HudStripApp, { previewState, ribbonV2: true, initialExpanded: true }));
+    assert.match(v1, expected);
+    assert.match(v2, /3人战况.*3人总伤/);
+  }
 
   // P1-2: LiteCockpitView sorts .lite-boss-bar segments descending & appends unattributed stripe + uses max shopLevel 6本
   const liteHtml = renderToStaticMarkup(createElement(LiteCockpitView, {

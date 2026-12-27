@@ -450,6 +450,14 @@ html[data-theme="closure"] :is(.d-report-shell, .d-pool-shell) {
 
 /* Boss Damage Multi-Chart Dashboard (Vivid Theme-Synchronized) */
 .d-boss-shell { display:grid; gap:10px; min-width:0; }
+.d-boss-shell .d-section-head { flex-wrap:wrap; }
+.d-boss-shell .d-section-head .d-button { border-width:2px; border-radius:2px; padding:4px 7px; }
+.d-boss-shell .d-section-head .d-button[aria-pressed="true"],
+.d-boss-shell .d-section-head .d-button[aria-pressed="true"]:hover {
+  border-color:var(--rp-accent-1);
+  background:color-mix(in srgb, var(--rp-accent-1) 18%, var(--rp-card-inner));
+  color:var(--rp-accent-1);
+}
 .d-boss-hero,.d-boss-panel { display:grid; align-content:start; gap:9px; padding:10px 12px; border:1px solid var(--border-hairline); background:linear-gradient(180deg, color-mix(in srgb, var(--rp-accent-2) 6%, var(--bg-panel)) 0%, var(--bg-panel) 68px); border-radius:2px; min-width:0; }
 .d-boss-hero { border-top:2px solid var(--rp-accent-1); background:linear-gradient(180deg, color-mix(in srgb, var(--rp-accent-1) 8%, var(--bg-panel)) 0%, var(--bg-panel) 72px); }
 .d-boss-hero-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 14px; font-size:12px; }
@@ -517,6 +525,7 @@ html[data-theme="closure"] :is(.d-report-shell, .d-pool-shell) {
 .d-boss-op-name strong { font-size:12.5px; color:#f4f7fb; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .d-boss-op-name small { display:flex; align-items:center; gap:4px; min-width:0; max-width:100%; font-size:10.5px; color:var(--d-muted); overflow:hidden; }
 .d-boss-op-owner { display:block; flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.d-boss-op-name .is-linked .d-boss-op-owner { white-space:normal; overflow-wrap:anywhere; }
 .d-seat-dot { display:inline-block; width:6px; height:6px; border-radius:1px; flex:none; }
 .d-boss-grid-track { position:relative; height:10px; background:var(--rp-track-bg); border:1px solid var(--rp-card-border); border-radius:2px; overflow:hidden; }
 .d-grid-vtick { position:absolute; top:0; bottom:0; width:1px; background:rgba(148,163,184,.16); text-decoration:none; pointer-events:none; }

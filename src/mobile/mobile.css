@@ -2830,13 +2830,17 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   color: var(--ov-muted);
 }
 
-/* 5 Consolidated Direct Tabs */
 .m-ov-tabs {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   background: var(--ov-track);
   border-bottom: 1px solid var(--ov-line);
+}
+.m-ov-short { display: none; }
+@media (max-width: 410px) {
+  .m-ov-short { display: inline; }
+  .m-ov-long { display: none; }
 }
 .mobile-app .m-ov-tab {
   border: 0;

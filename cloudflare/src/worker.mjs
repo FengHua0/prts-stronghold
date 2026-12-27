@@ -1,4 +1,5 @@
 import { cleanupMetaDedupe, submitMeta, summaryMeta } from './metaRoutes.mjs';
+import { handleActivityRequest, processDueActivityDraws } from './activityRoutes.mjs';
 import { handleAnnouncementRequest } from './announcementRoutes.mjs';
 import {
   handleGetAiTraceObject,
@@ -378,6 +379,16 @@ export default {
         return await handleAnnouncementRequest(request, env, url, authorized);
       }
 
+      if (/^\/v1\/(?:admin\/)?activities(?:\/|$)/.test(pathname)) {
+        try {
+          return await handleActivityRequest(request, env, pathname, authorized, ctx);
+        } catch {
+          // D1 异常可能带绑定参数，禁止记录导入的奖码。
+          console.error('[activity] request failed:', method);
+          return json({ error: 'internal_error' }, 500, { 'Cache-Control': 'private, no-store', Vary: 'Authorization' });
+        }
+      }
+
       // Feedback & Bug Tickets
       if (method === 'POST' && pathname === '/v1/tickets') return await handleCreateTicket(request, env);
       if (method === 'GET' && pathname === '/v1/tickets') return await handleListTickets(request, url, env);
@@ -471,6 +482,9 @@ export default {
       }),
       cleanupMetaDedupe(env.DB).catch(err => {
         console.error('[cron] meta dedupe cleanup failed:', err?.message ?? err);
+      }),
+      processDueActivityDraws(env).catch(() => {
+        console.error('[cron] activity draw failed');
       }),
     ]);
     if (ctx?.waitUntil) ctx.waitUntil(work);

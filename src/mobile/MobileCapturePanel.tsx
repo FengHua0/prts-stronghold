@@ -183,6 +183,8 @@ export interface MobileCaptureState {
   packets: number;
   messages: number;
   matchSerial: number;
+  matchKey?: string;
+  deck_pool?: unknown;
   round: number;
   phase: string;
   selfSeat: number;

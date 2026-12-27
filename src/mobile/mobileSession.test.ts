@@ -1,7 +1,8 @@
 // 青逝痕 Tenkinoko 制作
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { register } from 'node:module';
+import { createRequire, register } from 'node:module';
+import { buildSync } from 'esbuild';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -16,7 +17,7 @@ import {
   sendCalibrationPatch, type AndroidCalibrationPatch,
 } from './androidHudPrefs';
 import { isOverlayRuntime, readBestNativeLiveRound, resetRoundSync, takeScannedRound, type RoundSyncProgress } from './RoundSync';
-import { consumeHomeAction } from './homeAction';
+import { consumeHomeAction, homeBridge } from './homeAction';
 import { listenForDrawerWake } from './useAndroidHudPrefs';
 import { CollapsedFrameControls } from './CollapsedFrameControls';
 import { emptySession, MOBILE_SESSION_KEY, mobileReducer, nextOwnershipState, restoreFavorites, restoreSession, toggleFavoriteId } from './mobileSession';
@@ -667,7 +668,7 @@ test('首页深链仅消费一次，保留移动端及原生更新标记，不�
   const globals = globalThis as Record<string, unknown>;
   const previous = globals.window;
   try {
-    for (const action of ['guide', 'report', 'feedback', 'account', 'lan', 'update']) {
+    for (const action of ['guide', 'report', 'feedback', 'account', 'lan', 'update', 'activity', 'announcement']) {
       const base = 'https://app.prts.local/index.html?mobile=1&nativeUpdates=1';
       const location = { href: `${base}&open=${action}` };
       globals.window = { location, history: {
@@ -679,10 +680,94 @@ test('首页深链仅消费一次，保留移动端及原生更新标记，不�
       location.href = `${base}&overlay=1&open=${action}`;
       assert.equal(consumeHomeAction(), null);
     }
+    const bridge = {};
+    const location = { search: '?mobile=1&nativeUpdates=1&embedded=1&no-splash=1&homePanel=1' };
+    globals.window = { location };
+    assert.equal(homeBridge(), undefined);
+    globals.window = { location, PRTSHome: bridge };
+    assert.equal(homeBridge(), bridge);
+    location.search += '&overlay=1';
+    assert.equal(homeBridge(), undefined);
+    location.search = '?mobile=1&nativeUpdates=1&open=update';
+    assert.equal(homeBridge(), undefined);
   } finally {
     if (previous === undefined) delete globals.window;
     else globals.window = previous;
   }
+});
+
+test('首页双中心和更新面板：角标、公告直达活动、关闭回原页、免打扰和检查去重', t => {
+  const probe = String.raw`
+    import { act } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { MobileHomePanels } from './MobileHomePanels';
+    import { homeBridge } from './homeAction';
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    window.run = async () => {
+      history.replaceState(null,'','?mobile=1&nativeUpdates=1&embedded=1&no-splash=1&homePanel=1');
+      const root = createRoot(document.getElementById('app'));
+      let panel = '', dots, closed = [], checks = [], requests = [], mounts = 0;
+      const open = value => { panel = value; window.dispatchEvent(new Event('prts-home-change')); };
+      window.PRTSHome = { panel:()=>panel, badges:(a,b)=>dots=[a,b], close:skip=>{closed.push(skip);open('')} };
+      const state = {nativeVersion:'2.2.3',uiVersion:'2.4.0-p1',activeKind:'stable',status:'available',
+        availableUi:{version:'2.4.0-p2',notes:'修复显示'},nativeUpdate:null,stagedUiVersion:null};
+      window.PRTSUpdate = {getState:()=>JSON.stringify(state),checkWithMode:manual=>checks.push(manual),confirmHealthy:()=>mounts++};
+      const time = new Date().toISOString();
+      window.fetch = async url => {
+        const {pathname,search} = new URL(url);
+        requests.push(pathname+search);
+        if (pathname === '/v1/announcements') return Response.json({announcements:[{
+          id:'notice',activityId:'linked',kind:'activity',title:'活动公告',summary:'',bodyMd:'内容',pinned:false,
+          nonDismissible:false,updatedAt:time,publishedAt:time,expiresAt:null,targetProduct:'all',
+          targetPlatform:'android',actionUrl:null,actionLabel:null,readAt:null,
+        }]});
+        return Response.json({serverTime:time,activities:['first','linked'].map(id=>({id,title:id,summary:'',rulesMd:'',
+          prizeName:'纪念品',prizeCount:1,entryCount:0,status:'published',startsAt:'2020-01-01',endsAt:'2099-01-01'}))});
+      };
+      const check = (ok,label) => { if (!ok) throw Error(label+': '+JSON.stringify({panel,dots,closed,checks,requests})); };
+      const el = selector => document.querySelector(selector);
+      const click = selector => act(async()=>el(selector).click());
+      const settle = () => act(async()=>{await new Promise(done=>setTimeout(done,45))});
+      await act(async()=>root.render(<MobileHomePanels bridge={homeBridge()} variant="full"/>));
+      await settle();
+      check(mounts===1 && dots.join()==='true,true' && !el('dialog[open]'), 'initial unread and mounted document');
+      await act(async()=>open('announcement'));
+      await click('.ann-tools button');
+      check(dots.join()==='false,true', 'read');
+      await click('.ac-list button');
+      await click('button.ann-link');
+      check(el('.ac-detail h3')?.textContent==='linked' && closed.length===0 && !el('.ann-dialog'), 'direct activity');
+      await click('.ac-dialog [aria-label="关闭详情"]');
+      check(!panel && closed.length===1 && dots.join()==='false,false','return from activity');
+      await act(async()=>open('announcement'));
+      await click('.ann-dialog [aria-label="关闭详情"]');
+      await act(async()=>open('activity'));
+      await act(async()=>open(''));
+      check(!el('dialog[open]') && closed.length===2,'native back does not echo');
+      check(requests.length===2 && requests.every(url=>url.includes('guest=1')),'no refresh on reopen');
+      await act(async()=>open('update'));
+      window.dispatchEvent(new Event('focus'));
+      check(!checks.length && document.querySelectorAll('dialog[open]').length===1,'native owns prompt');
+      check(el('.m-update-verbar').textContent.includes('v2.4.0 · 补丁 P1') &&
+        el('.m-update-verbar').textContent.includes('底壳 v2.2.3'), 'running UI and shell');
+      const action = name => act(async()=>Array.from(document.querySelectorAll('button')).find(b=>b.textContent===name).click());
+      await action('检查更新');
+      await action('今天不再提示');
+      check(checks.join()==='true' && closed.join()==='false,false,true' && !el('dialog[open]'),'one manual check and skip');
+      state.status='idle'; state.availableUi=null;
+      await act(async()=>open('update'));
+      await click('.m-update-dialog [aria-label="关闭"]');
+      await settle();
+      check(!panel && mounts===1 && checks.length===1 && closed.join()==='false,false,true,false','idle close');
+      await act(async()=>root.unmount());
+    };
+  `;
+  const bundle = buildSync({
+    stdin: { contents: probe, loader: 'tsx', resolveDir: import.meta.dirname },
+    bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty', '.webp': 'empty' },
+    define: { 'process.env.NODE_ENV': '"development"', 'import.meta': '{ "env": {} }' },
+  });
+  createRequire(import.meta.url)('../../tests/announcement-center-ui.test.cjs')(t, bundle.outputFiles[0].text);
 });
 
 test('isOverlayRuntime 严格依赖 ?overlay=1，不受 MainActivity 注入的 window.PRTSOverlay 误导', () => {
@@ -762,7 +847,7 @@ test('移动端支持全量 142 名干员禁选、持久化恢复、抓包同步
   assert.deepEqual(mobileReducer(capNewMatch, { type: 'clearBans' }).bans.bannedOperators, []);
 });
 
-test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与五页签渲染', async () => {
+test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与六页签渲染', async () => {
   const { default: MobileApp, parseHudPrefsJson } = await import('./MobileApp');
   const { default: TelemetryMobileApp } = await import('./TelemetryMobileApp');
   const { MobileGuide } = await import('./MobileGuide');
@@ -837,7 +922,7 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
     enterStrip: () => {},
   };
 
-  // 2. ?mobile=1&overlay=1 + 3.1.2 bridge -> 展示战术换阵顶栏、5 页签与精简 3.1.2 原生按钮（零开发术语）
+  // 2. ?mobile=1&overlay=1 + 3.1.2 bridge -> 展示战术换阵顶栏、6 页签与精简 3.1.2 原生按钮
   const v2Html = withEnv('?mobile=1&overlay=1', fullV2Bridge, null, () => renderToStaticMarkup(createElement(MobileApp)));
   assert.match(v2Html, /is-overlay-hud-v2/);
   assert.match(v2Html, /⇄ 换阵/);
@@ -845,8 +930,7 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
   assert.match(v2Html, /本回合跟打/);
   assert.match(v2Html, /完整阵容/);
   assert.match(v2Html, /出装/);
-  assert.match(v2Html, /站位·全程/);
-  assert.match(v2Html, /漏兜·DPS/);
+  assert.match(v2Html, /站位·全程.*>牌库<.*漏兜·DPS/);
   assert.match(v2Html, />宽窗</);
   assert.match(v2Html, /m-ov-reset" disabled="">重置/);
   assert.match(v2Html, /aria-label="队友标记" aria-pressed="true"/);

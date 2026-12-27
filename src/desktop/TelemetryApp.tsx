@@ -11,6 +11,7 @@ import {
   Crosshair,
   Download,
   FileDown,
+  Gift,
   LayoutDashboard,
   Layers,
   ListTree,
@@ -32,6 +33,7 @@ import { HUD_CMD_STORAGE_KEY, isHudNewMatchAction } from './hudCommandBridge';
 import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
 import { ImageLightboxModal } from '../components/ImageLightboxModal';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
+import { useActivityCenter } from '../shared/activityApi';
 import { useAnnouncementCenter } from '../shared/announcementApi';
 import {
   fetchFeedbackTickets,
@@ -107,6 +109,7 @@ import './closureTheme.css';
 import './terminalThemes.css';
 
 const desktopAPI = window.electronAPI;
+const ActivityCenterModal = React.lazy(() => import('../components/ActivityCenterModal'));
 const AnnouncementCenterModal = React.lazy(() => import('../components/AnnouncementCenterModal'));
 const BattleReportExportDialog = React.lazy(() =>
   import('./BattleReportExportDialog').then(module => ({ default: module.BattleReportExportDialog })),
@@ -194,6 +197,7 @@ export default function TelemetryApp({
   }, []);
   const [plazaSession, setPlazaSession] = useState<PlazaSession | null>(() => loadStoredPlazaSession());
   const announcements = useAnnouncementCenter('win', plazaSession, setPlazaSession);
+  const activityCenter = useActivityCenter(plazaSession, setPlazaSession);
   const [authModalState, setAuthModalState] = useState<{ open: boolean; hint?: string }>({ open: false });
   const [ticketModalOpen, setTicketModalOpen] = useState(false);
   const [adminOpenTickets, setAdminOpenTickets] = useState(0);
@@ -878,6 +882,9 @@ export default function TelemetryApp({
           <button type="button" className="lite-tool-btn lite-secondary-tool d-ticket-top-btn" {...announcements.button}>
             <Megaphone size={12} /><span>公告</span>{announcements.badge}
           </button>
+          <button type="button" className="lite-tool-btn lite-secondary-tool d-ticket-top-btn" {...activityCenter.button}>
+            <Gift size={12} /><span>活动</span>{activityCenter.dots}
+          </button>
           <button
             type="button"
             className={`lite-tool-btn lite-secondary-tool d-ticket-top-btn${adminOpenTickets > 0 ? ' has-alert' : ''}`}
@@ -1301,7 +1308,10 @@ export default function TelemetryApp({
         />
       )}
       {announcements.open && <React.Suspense fallback={null}>
-        <AnnouncementCenterModal center={announcements} />
+        <AnnouncementCenterModal center={announcements} onOpenActivity={activityCenter.openActivity} />
+      </React.Suspense>}
+      {activityCenter.open && <React.Suspense fallback={null}>
+        <ActivityCenterModal center={activityCenter} onRequireAuth={hint => setAuthModalState({ open: true, hint })} />
       </React.Suspense>}
       <PlazaAuthModal
         open={authModalState.open}

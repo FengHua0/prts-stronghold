@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import {
   REPORT_SEATS,
+  bossToken,
   hasBossDamage,
   type BattleReport,
   type BattleRound,
@@ -247,6 +248,7 @@ export interface BossSeatAttribution {
   seat: number;
   isSelf: boolean;
   eliminated: boolean;
+  ungrouped?: boolean;
   elimRound: number | undefined;
   /** Direct server/uplink/top3 observed damage (null if only milestone/residual/missing) */
   directDamage: number | null;
@@ -314,15 +316,20 @@ export interface BossHalfFieldSummary {
 
 export const BOSS_TOP_OPERATORS_LIMIT = 10;
 
+export function bossSeatAbsence(row: BossSeatAttribution): string | null {
+  if (row.ungrouped) return '未列入分组';
+  return row.eliminated && row.elimRound !== undefined ? `R${row.elimRound}阵亡` : null;
+}
+
 export interface BossAllocatedOpRow {
   key: string;
   seat: number;
   owner?: string;
   isSelf: boolean;
   damage: number;
-  /** True when seat total includes constrained proportional split estimation */
+  /** Includes a split, a lower bound, or a total inferred from remaining HP. */
   isEstimated: boolean;
-  /** 'allocated' = contains proportional split residual; 'unranked' = exact seat total minus ranked operators */
+  /** 'allocated' = proportional split; 'unranked' = seat total minus ranked operators */
   kind: 'allocated' | 'unranked';
   label: string;
   sublabel: string;
@@ -348,6 +355,7 @@ export interface BossAttributionResult {
   selfSeat: number | null;
   defeated: boolean;
   hasServerTotals: boolean;
+  linkedDamageNote: string | null;
   hasProtocolBreakdown: boolean;
   hasTeleBossFallback: boolean;
   hasBreakdown: boolean;
@@ -440,6 +448,9 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
   const teleBossPool = input.bossPool !== undefined
     ? input.bossPool
     : (roundTele?.enemyPool?.boss ?? null);
+  const bossId = round?.bossPlanId || teleBossPool?.enemyId || (roundNo === 15 ? report?.hiddenBoss : report?.boss);
+  const linkedBoss = 'enemy_9017_achunt_2';
+  const isLinkedBoss = bossToken(bossId ?? '') === linkedBoss;
 
   const hasProtocolBreakdown = Boolean(
     round && (
@@ -477,12 +488,7 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
     (report && roundNo !== null && Array.isArray(report.defeatedBossRounds) && report.defeatedBossRounds.includes(roundNo))
     || liveHpRaw === 0,
   );
-  const hasServerTotals = Boolean(
-    round && (
-      round.bossStatus === 'settlement'
-      || Object.values(round.bossDamage ?? {}).some(v => v > 0)
-    ),
-  );
+  const isSettlement = round?.bossStatus === 'settlement';
 
   const elimRoundFor = (seat: number): number | undefined => {
     const elim = report?.eliminated?.[seat];
@@ -520,7 +526,9 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
     rawServerDmg: number | undefined;
     officialSum: number;
     uplinkSum: number;
+    envUplinkSum: number;
     hasLocalUplink: boolean;
+    participated: boolean;
     teleSelfDmg: number;
     seatMergedOpSum: number;
     observedBest: number;
@@ -571,7 +579,9 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
       rawServerDmg,
       officialSum,
       uplinkSum,
+      envUplinkSum,
       hasLocalUplink,
+      participated: (rawServerDmg ?? 0) > 0 || observedBest > 0 || (rawPct ?? 0) > 0 || hasLocalUplink,
       teleSelfDmg,
       seatMergedOpSum,
       observedBest,
@@ -614,6 +624,26 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
       }))
     : opRowsRaw;
 
+  const groups = Array.isArray(round?.bossGroupSeats) ? round.bossGroupSeats : [];
+  const validGroups = groups.filter(g => Array.isArray(g.seats) && g.seats.length > 0);
+  const members = validGroups.flatMap(g => g.seats);
+  const completeGroups = !solo && groups.length === 2 && validGroups.length === 2
+    && groups[0].group !== groups[1].group && groups.every(g => g.players === g.seats.length)
+    && new Set(members).size === members.length;
+  // R14 转入隐秘铳骑时，异侧旧总伤可能比官方单张卡还低。仅处理有完整证据的 2+1 分场。
+  const toLinkedBoss = roundNo === 14 && report?.current === 15
+    && bossToken(report.rounds.find(r => r.number === 15)?.bossPlanId || report.hiddenBoss || '') === linkedBoss;
+  const local = completeGroups && selfSeat !== null ? groups.find(g => g.seats.includes(selfSeat)) : undefined;
+  const opposite = local && groups.find(g => g !== local);
+  const sole = opposite?.seats.length === 1 ? opposite.seats[0] : undefined;
+  const reported = sole !== undefined ? round?.bossDamage?.[sole] : undefined;
+  const staleSeat = toLinkedBoss && round?.bossStatus === 'reported' && liveHpRaw === 0 && (round.bossHp ?? 0) > 0
+    && local?.seats.length === 2 && (local.coverage ?? 0) >= 0.995 && local.seats.every(s => prelimBySeat.get(s)?.hasLocalUplink)
+    && seatIds.every(s => members.includes(s) || !prelimBySeat.get(s)!.participated)
+    && reported && round.bossOfficial?.some(hit => hit.seat === sole && hit.damage > reported)
+    ? sole : undefined;
+  const hasServerTotals = isSettlement || (staleSeat === undefined && Object.values(round?.bossDamage ?? {}).some(v => v > 0));
+
   // Build initial per-seat attribution before 2v2 half-field / residual fill
   const seats: BossSeatAttribution[] = seatIds.map(s => {
     const p = prelimBySeat.get(s)!;
@@ -622,15 +652,15 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
       ? Math.round((bossMaxHp * p.rawPct) / 100)
       : null;
 
-    const preElimNoDmg = p.elimRound !== undefined
-      && !(p.rawServerDmg !== undefined && p.rawServerDmg > 0)
-      && p.observedBest <= 0;
+    const noDamage = (p.rawServerDmg ?? 0) <= 0 && p.observedBest <= 0;
+    const ungrouped = completeGroups && !members.includes(s) && report?.eliminated?.[s] === undefined && !p.participated;
 
-    if (preElimNoDmg) {
+    if ((p.elimRound !== undefined && noDamage) || ungrouped) {
       return {
         seat: s,
         isSelf,
-        eliminated: true,
+        eliminated: !ungrouped,
+        ungrouped,
         elimRound: p.elimRound,
         directDamage: null,
         effectiveDamage: 0,
@@ -659,7 +689,7 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
       };
     }
 
-    const serverDmg = p.rawServerDmg !== undefined
+    const serverDmg = s !== staleSeat && p.rawServerDmg !== undefined
       && (p.rawServerDmg > 0 || (p.observedBest <= 0 && (candidateMilestoneFloor ?? 0) <= 0))
       ? p.rawServerDmg
       : undefined;
@@ -723,7 +753,8 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
     };
   });
 
-  const baseObservedSum = seats.reduce((acc, r) => acc + r.effectiveDamage, 0);
+  const activeSeats = seats.filter(s => !s.eliminated && !s.ungrouped);
+  const baseObservedSum = activeSeats.reduce((acc, r) => acc + r.effectiveDamage, 0);
 
   // Authoritative remaining HP & team dealt HP (10Hz op=8 > defeated > serverTotals > memory telemetry)
   let hasAuthoritativeBossHp = false;
@@ -775,9 +806,7 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
   let halfFieldSummary: BossHalfFieldSummary | null = null;
   let usedLegacyExactResidual = false;
 
-  const validGroups: BossGroupSeatInfo[] = (Array.isArray(round?.bossGroupSeats) ? round.bossGroupSeats : [])
-    .filter(g => Array.isArray(g.seats) && g.seats.length > 0);
-  const seatById = new Map<number, BossSeatAttribution>(seats.map(s => [s.seat, s]));
+  const seatById = new Map<number, BossSeatAttribution>(activeSeats.map(s => [s.seat, s]));
 
   if (!solo && !hasServerTotals && authoritativeDealtHp !== null && authoritativeDealtHp > 0 && validGroups.length === 2) {
     let myGroup: BossGroupSeatInfo | undefined = selfSeat !== null
@@ -790,10 +819,7 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
     const otherGroup = myGroup ? validGroups.find(g => g.group !== myGroup!.group) : undefined;
 
     if (myGroup && otherGroup) {
-      const myActiveSeats = myGroup.seats.filter(s => {
-        const row = seatById.get(s);
-        return row && !row.eliminated;
-      });
+      const myActiveSeats = myGroup.seats.filter(s => seatById.has(s));
       const myGroupExact = myGroup.coverage !== null && myGroup.coverage !== undefined
         ? myGroup.coverage >= 0.995
         : Boolean(
@@ -809,7 +835,7 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
       const otherGroupTotal = Math.max(otherGroupObserved, authoritativeDealtHp - myGroupObserved);
       const otherActiveSeats = otherGroup.seats
         .map(s => seatById.get(s))
-        .filter((row): row is BossSeatAttribution => Boolean(row && !row.eliminated));
+        .filter((row): row is BossSeatAttribution => row !== undefined);
 
       let otherSingleExact = false;
       let otherGroupResidual = Math.max(0, otherGroupTotal - otherGroupObserved);
@@ -869,8 +895,8 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
   } else if (defeated && !hasServerTotals && bossMaxHp && bossMaxHp > 0) {
     // Legacy single-missing-seat residual fallback when bossGroupSeats are unavailable
     const residualHp = Math.max(0, bossMaxHp - baseObservedSum);
-    const missingActiveSeats = seats.filter(r => !r.eliminated && r.effectiveDamage <= 0);
-    const knownActiveSeats = seats.filter(r => r.effectiveDamage > 0);
+    const missingActiveSeats = activeSeats.filter(r => r.effectiveDamage <= 0);
+    const knownActiveSeats = activeSeats.filter(r => r.effectiveDamage > 0);
     const canExactResidualFill = residualHp > 0
       && missingActiveSeats.length === 1
       && knownActiveSeats.length > 0
@@ -922,8 +948,8 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
     allSeatsExact
     && (
       !hasServerTotals
-      || round?.bossStatus === 'settlement'
-      || (unattributedHp === 0 && !seats.some(s => !s.eliminated && s.effectiveDamage <= 0 && s.serverDamage === undefined))
+      || isSettlement
+      || (unattributedHp === 0 && !activeSeats.some(s => s.effectiveDamage <= 0 && s.serverDamage === undefined))
     ),
   );
 
@@ -996,12 +1022,11 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
     if (halfFieldSummary && halfFieldSummary.otherGroupResidual > 0) {
       eligibleSeats = halfFieldSummary.otherGroupSeats
         .map(s => seatById.get(s))
-        .filter((row): row is BossSeatAttribution => Boolean(row && !row.eliminated));
+        .filter((row): row is BossSeatAttribution => row !== undefined);
       splitPool = Math.min(unattributedHp, halfFieldSummary.otherGroupResidual);
     } else if (defeated) {
-      eligibleSeats = seats.filter(
-        r => !r.eliminated
-          && r.sourceKind !== 'server'
+      eligibleSeats = activeSeats.filter(
+        r => r.sourceKind !== 'server'
           && r.sourceKind !== 'uplink'
           && r.sourceKind !== 'half_field_exact'
           && r.sourceKind !== 'residual_exact',
@@ -1112,7 +1137,7 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
 
   // Finalize per-seat percentages (strictly floored Boss HP % as primary displayPct)
   for (const row of seats) {
-    if (row.eliminated) {
+    if (row.eliminated || row.ungrouped) {
       row.bossHpPct = null;
       row.flooredBossHpPct = null;
       row.upperBoundFlooredPct = null;
@@ -1180,14 +1205,15 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
     const minVisibleRem = Math.max(10_000, Math.round((bossMaxHp ?? 0) * 0.005));
     const resolveOwner = input.resolveOwner ?? (() => undefined);
 
-    for (const row of seats) {
-      if (row.eliminated) continue;
+    for (const row of activeSeats) {
       const rankedSum = opSumBySeat.get(row.seat) ?? 0;
       const hasTruncatedForSeat = (truncatedSumBySeat.get(row.seat) ?? 0) > 0;
+      const hasUnknownSource = isLinkedBoss && prelimBySeat.get(row.seat)!.envUplinkSum > 0;
       // Local uplink seats with complete per-operator rows skip tiny env-only differences (<=8%),
       // unless proportional split applied, uplink operator detail is incomplete (<92%), or Top 10 truncated operators.
       if (
         !row.isProportionalSplit
+        && !hasUnknownSource
         && !hasTruncatedForSeat
         && (row.sourceKind === 'uplink' || (row.hasLocalUplink && row.sourceKind === 'server'))
         && rankedSum >= row.estimatedTotalDamage * 0.92
@@ -1197,16 +1223,24 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
       const rem = Math.round(row.estimatedTotalDamage - rankedSum);
       if (rem <= 0) continue;
       if (!row.isProportionalSplit && rem < minVisibleRem) continue;
-      const isEstimated = row.isProportionalSplit || row.isLowerBound;
+      const isEstimated = row.isProportionalSplit || row.isLowerBound || row.residualKind === 'exact';
       const kind: 'allocated' | 'unranked' = row.isProportionalSplit ? 'allocated' : 'unranked';
-      const label = '其余单卡';
-      const sublabel = kind === 'allocated'
+      let label = '其余单卡';
+      let sublabel = kind === 'allocated'
         ? (rankedSum > 0 ? '其余未上榜单卡' : '未上榜单卡')
         : hasTruncatedForSeat
           ? '未入Top10单卡 · 精确余量'
           : row.sourceKind === 'uplink'
             ? (rankedSum > 0 ? '其余单卡 · 本端实测余量' : '同场席位 · 本端实测')
             : (rankedSum > 0 ? '未入前3单卡 · 精确余量' : '未入前3席位 · 精确余量');
+      if (hasUnknownSource || (isLinkedBoss && !row.hasLocalUplink)) {
+        label = '未归属伤害';
+        sublabel = hasTruncatedForSeat ? '含未入Top10单卡' : isEstimated ? '席位推算余量' : '席位总伤减去上榜单卡';
+      } else if (row.residualKind === 'exact') {
+        sublabel = row.fromHalfField ? '跨场推算余量' : '余血推算余量';
+      } else if (row.isLowerBound && !row.isProportionalSplit) {
+        sublabel = '席位观测下限';
+      }
       allocatedOpRows.push({
         key: `${kind}:${row.seat}`,
         seat: row.seat,
@@ -1242,6 +1276,7 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
     selfSeat,
     defeated,
     hasServerTotals,
+    linkedDamageNote: isLinkedBoss ? '未归属伤害可能包含“碎铳之簧”传导，无法分摊到具体干员。' : null,
     hasProtocolBreakdown,
     hasTeleBossFallback,
     hasBreakdown,
@@ -1420,7 +1455,7 @@ export function formatHalfFieldReconciliationLabel(summary: BossHalfFieldSummary
   const myTag = summary.myGroupExact ? '同场实测' : '同场观测';
   const myText = `${myTag} (${mySeats}) ${formatTelemetryTotal(summary.myGroupDamage)}`;
   const otherTag = summary.otherSingleExact
-    ? '异侧单活精确归因'
+    ? '异侧单席跨场推算'
     : summary.myGroupExact
       ? '异侧合计'
       : '异侧上限';
@@ -1457,13 +1492,8 @@ export function computeTelemetryAllocatedRows(params: {
     : rounds.filter(r => r.number === selectedRound);
   if (!targetRounds.length) return [];
 
-  const bySeat = new Map<number, {
-    seat: number;
-    damage: number;
-    hasAllocated: boolean;
-    hasUnranked: boolean;
-    rounds: number;
-  }>();
+  // 同一席位的未归属伤害不能在累计时并入已知的单卡余量。
+  const bySource = new Map<string, BossAllocatedOpRow>();
 
   for (const r of targetRounds) {
     const attr = computeBossAttribution({
@@ -1476,46 +1506,21 @@ export function computeTelemetryAllocatedRows(params: {
     });
     for (const row of attr.allocatedOpRows) {
       if (seatFilter !== 'all' && row.seat !== seatFilter) continue;
-      const prev = bySeat.get(row.seat);
+      const key = `tele-${row.seat}:${row.label}`;
+      const prev = bySource.get(key);
       if (!prev) {
-        bySeat.set(row.seat, {
-          seat: row.seat,
-          damage: row.damage,
-          hasAllocated: row.kind === 'allocated',
-          hasUnranked: row.kind === 'unranked',
-          rounds: 1,
-        });
+        bySource.set(key, { ...row, key, bossHpPct: null });
       } else {
         prev.damage += row.damage;
-        if (row.kind === 'allocated') prev.hasAllocated = true;
-        if (row.kind === 'unranked') prev.hasUnranked = true;
-        prev.rounds += 1;
+        prev.isEstimated ||= row.isEstimated;
+        if (row.kind === 'allocated') prev.kind = 'allocated';
+        if (prev.sublabel !== row.sublabel) prev.sublabel = prev.isEstimated ? '跨回合合计 · 含推算' : '跨回合合计';
       }
     }
   }
 
-  const out: BossAllocatedOpRow[] = [];
-  for (const agg of bySeat.values()) {
-    if (agg.damage <= 0) continue;
-    const kind: 'allocated' | 'unranked' = agg.hasAllocated ? 'allocated' : 'unranked';
-    const label = '其余单卡';
-    const sublabel = agg.hasAllocated
-      ? '未上榜单卡合计'
-      : '未入前3单卡 · 精确余量';
-    out.push({
-      key: `tele-${kind}:${agg.seat}`,
-      seat: agg.seat,
-      owner: resolveOwner ? resolveOwner(agg.seat) : undefined,
-      isSelf: report.self !== null && agg.seat === report.self,
-      damage: agg.damage,
-      isEstimated: agg.hasAllocated,
-      kind,
-      label,
-      sublabel,
-      bossHpPct: null,
-      share: shareDenom > 0 ? agg.damage / shareDenom : 0,
-    });
-  }
+  const out = [...bySource.values()];
+  for (const row of out) row.share = shareDenom > 0 ? row.damage / shareDenom : 0;
   out.sort((a, b) => b.damage - a.damage || a.seat - b.seat);
   return out;
 }

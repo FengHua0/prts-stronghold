@@ -824,7 +824,6 @@ html[data-theme] .mlite-wave-list .mlite-wave-row.is-cur .mlite-wave-badge {
   line-height: 1.5;
 }
 
-/* Fixed 3-Tab Bottom Navigation (方案 1：实况 / 出怪 / 战报) */
 .mlite-bottom-nav {
   position: fixed;
   left: 0;
@@ -837,9 +836,11 @@ html[data-theme] .mlite-wave-list .mlite-wave-row.is-cur .mlite-wave-badge {
   background: #0b1018;
   border-top: 1px solid #1e2a3c;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .mlite-bottom-nav button {
+  min-width: 0;
+  padding-inline: 2px;
   border: none;
   border-top: 2px solid transparent;
   background: transparent;

@@ -3250,6 +3250,116 @@ test('constrained proportional split strictly obeys untriggered <20% / <50% / <8
   assert.equal(a15.allocatedOpRows[1].isEstimated, false);
 });
 
+test('reported R14 cannot replace higher observations or block single-seat cross-field attribution', async () => {
+  const { computeBossAttribution, buildBossHpBarLayout, computeTelemetryAllocatedRows } = await import('./bossAttribution');
+  const parsed = readBattleReport({
+    capture: { match: 97001, round: 15, self: 1 },
+    players: { 1: '本机一', 2: '队友二', 3: '队友三', 4: '退局四' },
+    hp: { 4: 12 }, player_conn_states: { 4: 3 },
+    battle_config: { mode_id: 'mode_multi_abyss', boss_id: 'boss_1', hidden_boss_id: 'boss_9' },
+    defeated_boss_rounds: [14],
+    rounds: {
+      14: {
+        phase: 'boss', boss_status: 'reported', boss_ended: true,
+        boss_hp: 19_568_010, boss_live_hp: 0, boss_dealt_hp: 19_568_010,
+        boss_plan: { id: 'boss_1', group_sizes: [
+          { group: 1, players: 2, seats: [2, 1] }, { group: 2, players: 1, seats: [3] },
+        ] },
+        boss_group_coverage: { 1: 1, 2: 0 },
+        boss_damage: { 2: 0, 3: 2_827_706, 4: 0 },
+        boss_percent: { 1: 20, 2: 0, 3: 20, 4: 0 },
+        boss_uplink: { 1: 8_948_818, 2: 3_739_989 },
+        boss_official: [{ player: 3, identifier: 101, char_id: 'char_180_amgoat', operator_name: '艾雅法拉', damage: 4_088_600 }],
+      },
+      15: { phase: 'prep', boss_plan: { id: 'boss_9' } },
+    },
+  });
+  const attr = computeBossAttribution({ report: parsed, roundNo: 14 });
+  assert.equal(attr.hasServerTotals, false);
+  assert.equal(attr.halfFieldSummary?.myGroupDamage, 12_688_807);
+  assert.equal(attr.halfFieldSummary?.otherGroupObserved, 4_088_600);
+  assert.equal(attr.halfFieldSummary?.otherSingleExact, true);
+  assert.deepEqual(attr.seats.slice(0, 3).map(s => s.sourceKind), ['uplink', 'uplink', 'half_field_exact']);
+  assert.equal(attr.seats[2].effectiveDamage, 6_879_203);
+  assert.equal(attr.seats[2].flooredBossHpPct, 35);
+  assert.equal(attr.seats[3].ungrouped, true);
+  assert.equal(attr.seats[3].belowThreshold, false);
+  assert.equal(attr.seats[3].allocatedDelta, 0);
+  assert.equal(attr.teamTotalDamage, 19_568_010);
+  const remainder = computeTelemetryAllocatedRows({ report: parsed, selectedRound: 14, seatFilter: 3, shareDenom: attr.teamTotalDamage });
+  assert.equal(remainder[0].damage, 2_790_603);
+  assert.equal(remainder[0].isEstimated, true);
+  assert.equal(remainder[0].sublabel, '跨场推算余量');
+  assert.equal(buildBossHpBarLayout(attr)?.headerRightText, '100% · 已击破');
+  const html = renderToStaticMarkup(createElement(BossDamage, {
+    report: parsed, number: 14, onRound: () => {}, onPreview: () => {}, reference: null,
+  }));
+  assert.match(html, /3 席参战/);
+  assert.match(html, /跨场推算 · 血35%/);
+  assert.match(html, /退局四.*未列入分组/);
+  assert.doesNotMatch(html, /R(?:undefined)?阵亡|未达触发门槛|碎铳之簧/);
+  const round = parsed.rounds.find(r => r.number === 14)!;
+  const normal = (patch: Partial<typeof round>) => computeBossAttribution({ report: parsed, round: { ...round, ...patch } });
+  const unchanged: Partial<typeof round>[] = [
+    { bossStatus: 'settlement' }, { bossLiveHp: 100 }, { bossGroupSeats: [] },
+    { number: 15 },
+    { bossGroupSeats: [{ ...round.bossGroupSeats[0], players: 1, seats: [1] }, round.bossGroupSeats[1]],
+      bossUplink: { 1: 8_948_818 } },
+    { bossDamage: { ...round.bossDamage, 4: 100 } },
+    { bossUplink: { ...round.bossUplink, 4: 0 } },
+    { bossOfficial: [1, 2].map(identifier => ({ ...round.bossOfficial[0], identifier, damage: 2_044_300 })) },
+    { bossGroupSeats: [{ ...round.bossGroupSeats[0], coverage: 0.5 }, round.bossGroupSeats[1]] },
+    { bossGroupSeats: [round.bossGroupSeats[0], { ...round.bossGroupSeats[1], players: 2, seats: [3, 4] }] },
+  ];
+  for (const patch of unchanged) {
+    const result = normal(patch);
+    assert.equal(result.hasServerTotals, true);
+    assert.equal(result.seats[2].effectiveDamage, 2_827_706);
+  }
+  const otherBoss = { ...parsed, hiddenBoss: 'boss_10', rounds: [round, { ...parsed.rounds[1], bossPlanId: 'boss_10' }] };
+  assert.equal(computeBossAttribution({ report: otherBoss, roundNo: 14 }).seats[2].effectiveDamage, 2_827_706);
+  assert.equal(normal({ bossDamage: { 3: 4_200_000 } }).seats[2].effectiveDamage, 4_200_000);
+});
+
+test('a missing seat requires complete groups and no participation evidence, even for a disconnected player', async () => {
+  const { computeBossAttribution } = await import('./bossAttribution');
+  const groups = [{ group: 1, players: 2, seats: [1, 2] }, { group: 2, players: 1, seats: [3] }];
+  const fourth = (group_sizes: typeof groups, extra = {}) => {
+    const parsed = readBattleReport({
+      capture: { match: 97002, round: 14, self: 1 }, players: {}, hp: { 4: 12 }, player_conn_states: { 4: 3 },
+      rounds: { 14: { phase: 'boss', boss_hp: 100_000, boss_damage: { 1: 30_000, 4: 0 }, boss_plan: { group_sizes }, ...extra } },
+    });
+    return computeBossAttribution({ report: parsed, roundNo: 14 }).seats[3];
+  };
+  for (const groupSizes of [[], [groups[0]], [groups[0], { ...groups[1], seats: [] }],
+    [groups[0], { ...groups[1], seats: [2] }], [groups[0], { ...groups[1], group: 1 }],
+    [groups[0], { ...groups[1], players: 2 }], [groups[0], { ...groups[1], players: 2, seats: [3, 4] }]]) {
+    assert.equal(fourth(groupSizes).belowThreshold, true);
+  }
+  for (const evidence of [
+    { boss_damage: { 4: 100 } }, { boss_percent: { 4: 20 } }, { boss_uplink: { 4: 0 } },
+    { boss_official: [{ player: 4, identifier: 1, damage: 100 }] },
+  ]) {
+    assert.ok(!fourth(groups, evidence).ungrouped);
+  }
+});
+
+test('normal solo and multiplayer snapshots keep their recorded totals without a coverage threshold', async () => {
+  const { computeBossAttribution } = await import('./bossAttribution');
+  const parsed = readBattleReport({
+    capture: { match: 97003, round: 14, self: 1 }, players: {},
+    rounds: { 14: { phase: 'boss', boss_status: 'combat', boss_hp: 1_000_000, boss_live_hp: 500_000,
+      boss_damage: { 1: 300_000, 2: 180_000 }, boss_uplink: { 1: 310_000 }, boss_percent: { 2: 20 } } },
+  });
+  for (const solo of [false, true]) {
+    const attr = computeBossAttribution({ report: parsed, roundNo: 14, solo });
+    assert.equal(attr.hasServerTotals, true);
+    assert.equal(attr.seats[0].sourceKind, 'server');
+    assert.equal(attr.seats[0].effectiveDamage, 300_000);
+    if (!solo) assert.equal(attr.seats[1].effectiveDamage, 180_000);
+  }
+});
+
 test('readBattleReport maps official mode IDs and single-tier fallback to canonical catalog labels', () => {
   const expected: ReadonlyArray<readonly [string, string]> = [
     ['mode_single_15', '规程等级15'],

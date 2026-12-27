@@ -12,7 +12,7 @@ export const troubleshooting: Article[] = [
         text: '完整版进「03 实时战报」，Lite 打开战报仪。先读顶栏和页面里的提示，不必重新选阵。',
         entries: [
           ['需管理员', '先核对程序来源。确认无误后退出终端，右键同一份 EXE，选择以管理员身份运行。'],
-          ['雷电或 MuMu 一直显示「连接中 · 驱动」', '先看模拟器网络设置用的是 NAT 还是桥接。若开了桥接，确认选中的是电脑正在上网的网卡。进一局卫戍协议，等到备战，别只停在大厅。仍没数据，在 PRTS 主窗口按 Ctrl+Shift+F9 打开采集诊断，看「游戏客户端」是否对应当前模拟器、「采集通道」是否用上 Npcap，再对比两次「游戏连接字节」的下行有没有增加。'],
+          ['雷电或 MuMu 一直显示「连接中 · 驱动」', '这行字不等于缺驱动。已经装好 Npcap 时，跳到下方「模拟器一直连接中」，进局对比两次读数。'],
           ['未检测到 Npcap 驱动', 'Npcap 帮电脑接收更完整的对局数据。缺少它时仍可能记到基础结算，但开局禁选或全队首领伤害可能不全。'],
           ['npcap.sys 或 DLL 被占用', '先从顶栏菜单点「退出软件」，不要只最小化。关掉游戏、加速器和其他抓包工具再试。还被占用就重启电脑，先别开这些程序，直接运行已下载的官方 Npcap 1.80 安装包。'],
           ['旧版驱动冲突', '装过旧版 Npcap 或 WinPcap 且安装仍失败时，到 Windows 设置 → 应用 →「应用和功能」或「安装的应用」，确认其他工具不再依赖旧版后卸载它。重启，再装 Npcap 1.80。不要手删系统目录里的驱动或 DLL。'],
@@ -25,8 +25,41 @@ export const troubleshooting: Article[] = [
           expected: '缺驱动的提示消失。进局后，还要看到当前战报随游戏更新，才算接上。',
           issue: '装好后仍缺驱动，或提示反复出现', target: '/docs/support#details', images: figures.driver,
         }],
-        note: '没开加速器或代理的模拟器玩家，跳过这一步。电脑开着网易 UU 或 Clash TUN 时，本地转发的对局数据可能只走回环（Loopback）。确认 Npcap 已装好、回环支持可用，并以管理员身份运行 PRTS。只留当前游戏窗口，先固定节点；仍无数据，等离局再关加速或代理，用普通网络对比一局。旧版请先更新到最新正式版。',
-        links: [['怎么彻底退出？', '/docs/windows#exit'], ['下载正式版', '/docs/update#package'], ['正常同步时顶栏什么样？', '/docs/windows#first'], ['安全软件已隔离文件', '/docs/choose#security']],
+        note: '仅在电脑开着网易 UU 或 Clash TUN 时：本地转发的对局数据可能只走回环（Loopback）。确认 Npcap 已装好、回环支持可用，并以管理员身份运行 PRTS。只留当前游戏窗口，先固定节点；仍无数据，等离局再关加速或代理，用普通网络对比一局。',
+        links: [['模拟器一直连接中', '/docs/no-report#emulator'], ['怎么彻底退出？', '/docs/windows#exit'], ['下载正式版', '/docs/update#package'], ['正常同步时顶栏什么样？', '/docs/windows#first'], ['安全软件已隔离文件', '/docs/choose#security']],
+      },
+      {
+        id: 'emulator', title: '模拟器一直连接中，怎样检查雷电或 MuMu？',
+        guideSteps: [
+          {
+            title: '进局前只留一个游戏窗口',
+            action: '在模拟器网络设置查看当前模式。用默认网络（NAT）就先保持原样；用桥接时核对网卡，例如电脑靠 Wi-Fi 上网，就核对无线网卡。确认来源后，右键 PRTS 的 EXE，选「以管理员身份运行」。',
+            expected: '模拟器能正常进游戏，PRTS 不再提示「需管理员」。不用给模拟器管理员权限，雷电也不用开 ADB。',
+            issue: '明确提示缺少 Npcap 或驱动占用', target: '/docs/no-report#windows',
+          },
+          {
+            title: '在自己的备战阶段看当前战报',
+            action: '进一局卫戍协议，切到当前场次。对照自己的席位、血量，再等一个回合。不要只看大厅里的连接状态。',
+            expected: '回合跟着游戏变化就已接上，不必改网络。若仍为空，继续下一步。',
+            issue: '现在能更新，只缺了前几回合', target: '/docs/no-report#partial',
+          },
+          {
+            title: '在 PRTS 主窗口对比两次诊断',
+            action: '点一下主窗口，按 Ctrl+Shift+F9。记下「游戏客户端」「采集通道」和「游戏连接字节」的下行数，别抄成「游戏数据段」。关掉诊断框，等同一局下一次备战再打开。',
+            expected: '可以对照两次下行数。若没有这一行，记作「未显示」，不要填 0。',
+            issue: '读数不动、在增加或缺少字段，怎么判断？', target: '/docs/no-report#diagnosis', images: figures.emulator,
+          },
+        ],
+      },
+      {
+        id: 'diagnosis', title: '诊断里下行增加了，为什么还没战报？',
+        entries: [
+          ['客户端不符或未识别', '先确认游戏确实在这台电脑运行。离局后退出其他模拟器和后台多开窗口，先开 PRTS 再开本次游戏。'],
+          ['下行没变或一直是 0', '核对采集通道有没有 Npcap。若只显示 Windows 内置，回战报页看有无缺驱动提示。开了加速器或代理，离局后再用普通网络对比。'],
+          ['下行增加，回合没动', '这只说明收到了流量。重新选择当前场次，核对席位和血量。仍为空就记录两次读数与回合，不必反复装驱动。'],
+          ['字段没显示或仍没接上', '记下模拟器名称和版本、NAT 或桥接、是否开加速器，以及有显示的几项。只发脱敏文字，不必发完整诊断或抓包。'],
+        ],
+        links: [['驱动和加速器排查', '/docs/no-report#windows'], ['怎样私密反馈？', '/docs/support#where']],
       },
       {
         id: 'android', title: '安卓能打开抽屉，怎么还没有回合？',
@@ -76,7 +109,7 @@ export const troubleshooting: Article[] = [
             expected: '对应商品亮框。买走目标、关店或开始战斗后，框消失是正常的。',
             issue: '回合和目标都对，但还是没框', target: '/docs/no-frame#device', images: figures.shop,
           },
-        ], links: [['框已经出现，但位置不对', '/docs/offset']],
+        ], links: [['找不到描框开关', '/docs/overlay#switches'], ['框已经出现，但位置不对', '/docs/offset']],
       },
       {
         id: 'capture', title: '战报回合也没动，先查哪里？',

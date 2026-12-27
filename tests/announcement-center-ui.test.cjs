@@ -8,6 +8,7 @@ const { setTimeout: wait } = require('node:timers/promises');
 if (!process.versions.electron) {
   function runElectron(t, probe) {
     const work = path.resolve(__dirname, '../work');
+    fs.mkdirSync(work, { recursive: true });
     const dir = fs.mkdtempSync(path.join(work, 'ann-'));
     if (probe) fs.writeFileSync(path.join(dir, 'probe.js'), probe);
     t.after(() => {
@@ -92,14 +93,14 @@ app.whenReady().then(async () => {
   const serverTime = '2026-12-24T00:00:00Z';
   const notice = { id: 'linked', kind: 'activity', title: '活动通知', summary: '', bodyMd: '<img src=x>', pinned: true,
     nonDismissible: false, updatedAt: serverTime, publishedAt: serverTime, expiresAt: null, targetProduct: 'all',
-    targetPlatform: 'all', activityId: null, actionUrl: link, actionLabel: '活动说明', readAt: null };
+    targetPlatform: 'all', activityId: 'second', actionUrl: link, actionLabel: '活动说明', readAt: null };
   for (const [target, width, height, platform] of [['app/',1280,800,'win'], ['app/?mobile=1',360,640,'android'],
     ['plaza/',1280,800,'all'], ['plaza/',360,640,'all']]) {
     requests.length = 0;
     win.setContentSize(width, height);
     await win.loadURL(`prts://${target}`);
     await until(`!!document.querySelector('${entry}')`);
-    assert.equal(await js(`!!document.querySelector('button[aria-label^="活动中心"], [data-unread="activity"]')`), false);
+    assert.equal(await js(`!!document.querySelector('button[aria-label^="活动中心"]')`), platform !== 'all');
     assert.equal(await js(`performance.getEntriesByType('resource').some(r=>r.name.includes('AnnouncementCenterModal'))`), false);
     await click(entry);
     await until(`!!document.querySelector('${dialog} .ac-list button') && !!document.querySelector('[aria-label="刷新公告"]:enabled')`);
@@ -151,8 +152,23 @@ app.whenReady().then(async () => {
     }
     if (platform !== 'all') {
       await js(`(() => {
-        window.fetch = async url => new URL(url,location.href).pathname === '/v1/announcements'
-          ? Response.json({announcements:[${JSON.stringify(notice)}]}) : Response.json({}, {status:404});
+        const activities = ['first','second'].map(id => ({
+          id, title:id, summary:'', rulesMd:'', prizeName:'测试奖品', prizeCount:1, entryCount:0,
+          status:'published', startsAt:'2026-12-21T00:00:00Z', endsAt:'2026-12-31T16:00:00Z'
+        }));
+        window.activityRequests = [];
+        window.serveCenter = async url => {
+          const {pathname, search} = new URL(url,location.href);
+          if (pathname === '/v1/announcements') return Response.json({announcements:[${JSON.stringify(notice)}]});
+          if (pathname.startsWith('/v1/activities')) window.activityRequests.push(pathname + search);
+          if (pathname === '/v1/activities') return Response.json({serverTime:'${serverTime}',activities:activities.slice(0,${width < 768 ? 1 : 2})});
+          if (pathname === '/v1/activities/second') {
+            await new Promise(resolve => window.finishActivity = resolve);
+            return Response.json({serverTime:'${serverTime}',activity:activities[1]});
+          }
+          return Response.json({}, {status:404});
+        };
+        window.fetch = window.serveCenter;
         Object.defineProperty(navigator,'clipboard',{value:{writeText:async text => { window.copied = text; }}});
         window.dispatchEvent(new Event('online'));
       })()`);
@@ -180,8 +196,19 @@ app.whenReady().then(async () => {
         const input = document.querySelector('.ann-dialog input[aria-label="链接地址"]');
         return [window.legacy,input.readOnly,input.value.slice(input.selectionStart,input.selectionEnd)];
       })()`), ['copy', true, link]);
-      assert.equal(await js(`!!document.querySelector('.ann-dialog button.ann-link')`), false);
       assert.equal(await js(`document.querySelector('.ac-detail [data-kind="activity"]').textContent.includes('活动')`), true);
+      assert.equal(await js(`document.querySelector('.ann-dialog button.ann-link').textContent`), '前往活动中心参与');
+      await js(`window.fetch = window.serveCenter; true`);
+      await click('.ann-dialog button.ann-link');
+      if (width < 768) {
+        await until(`!!document.querySelector('.ac-dialog[open] .ac-empty')`);
+        assert.match(await js(`document.querySelector('.ac-empty').textContent`), /正在加载/);
+        await until('!!window.finishActivity');
+        await js('window.finishActivity()');
+      }
+      await until(`!document.querySelector('.ann-dialog') && document.querySelector('.ac-dialog[open] .ac-detail h3')?.textContent === 'second'`);
+      assert.deepEqual(await js('window.activityRequests'), width < 768
+        ? ['/v1/activities?guest=1', '/v1/activities/second?guest=1'] : ['/v1/activities?guest=1']);
     }
   }
   const excluded = [['?mobile=1&overlay=1','.mlite-root[data-overlay="1"], .mobile-app.is-overlay']];
@@ -194,7 +221,7 @@ app.whenReady().then(async () => {
     assert.deepEqual(requests, []);
   }
 
-  // 活动类公告只展示外链，删除确认和跨标签会话在同一套产物上验证。
+  // 广场的活动类公告只展示外链，删除确认和跨标签会话在同一套产物上验证。
   win.setContentSize(360, 640);
   await win.loadURL('prts://plaza/');
   await until(`!!document.querySelector('${entry}')`);

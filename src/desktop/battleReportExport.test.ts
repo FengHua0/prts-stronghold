@@ -11,6 +11,7 @@ import { renderBattleReportHtml } from './battleReportDocument';
 import { exportCount, summarizeBattleReport } from './battleReportExport';
 import { computeExportScales, sanitizeSvgXml } from './battleReportImage';
 import { buildHudLeakData } from './hudTelemetryViewModel';
+import { computeTelemetryAllocatedRows } from './bossAttribution';
 import { BossDamage } from './BattleReportPanels';
 import { formatAxisNumber, getThemeChartPalette, niceTicks, resolveSeatChartColor } from './prtsChartKit';
 import { SeatTelemetryStrip } from './SeatTelemetryStrip';
@@ -1255,6 +1256,90 @@ test('3.1.2: offline export summary and HTML include skill/module/equip loadout 
   assert.match(exportedHtml, /叙拉古 185层/);
   assert.match(exportedHtml, /class="bond-chip"/);
   assert.match(exportedHtml, /class="op-loadout-chip is-gold"/);
+});
+
+test('only boss_9 shows unattributed settlement remainder, distinct from unknown uplink hits', () => {
+  const wave = {
+    phase: 'settle', boss_status: 'settlement', boss_ended: true, boss_live_hp: 0, boss_hp: 8_000_000,
+    boss_damage: { 1: 4_223_059, 2: 2_000_000, 3: 1_776_941, 4: 0 },
+    boss_uplink: { 1: 4_240_655 },
+    boss_uplink_rows: [
+      { player: 1, attacker: 100, source: 1, operator_name: '蓝毒', damage: 4_000_000 },
+      { player: 1, attacker: -1, source: 0, damage: 240_655 },
+    ],
+    boss_official: [{ player: 2, identifier: 101, operator_name: '锏', damage: 1_500_000 }],
+    boss_plan: { group_sizes: [{ group: 1, players: 2, seats: [1, 2] }, { group: 2, players: 1, seats: [3] }] },
+  };
+  const parsed = readBattleReport({
+    capture: { match: 97004, round: 15, self: 1 },
+    players: { 1: '本机一', 2: '队友二', 3: '队友三', 4: '退局四' },
+    battle_config: { mode_id: 'mode_multi_abyss', boss_id: 'boss_2', hidden_boss_id: 'boss_9' },
+    rounds: { 14: wave, 15: wave },
+  });
+  const result = summarizeBattleReport(entry, parsed, false, date);
+  const [normal, hidden] = result.bosses;
+  assert.deepEqual(normal.allocatedOperators.map(a => [a.seat, a.label, a.sublabel]), [
+    [3, '其余单卡', '未入前3席位 · 精确余量'], [2, '其余单卡', '未入前3单卡 · 精确余量'],
+  ]);
+  assert.equal(hidden.total?.value, 8_000_000);
+  assert.equal(hidden.total?.quality, undefined);
+  assert.equal(hidden.seats[0].damage?.value, 4_223_059);
+  assert.equal(hidden.seats[0].source, '服务器结算');
+  assert.equal(hidden.seats[3].damage, undefined);
+  assert.equal(hidden.seats[3].eliminatedRound, undefined);
+  assert.equal(result.players[3].boss, undefined);
+  assert.deepEqual(hidden.allocatedOperators.map(a => [a.seat, a.damage, a.label, a.sublabel]), [
+    [3, 1_776_941, '未归属伤害', '席位总伤减去上榜单卡'],
+    [2, 500_000, '未归属伤害', '席位总伤减去上榜单卡'],
+    [1, 223_059, '未归属伤害', '席位总伤减去上榜单卡'],
+  ]);
+  const telemetry = (selectedRound: number | 'live') => computeTelemetryAllocatedRows({
+    report: parsed, selectedRound, seatFilter: 'all', shareDenom: 8_000_000,
+  });
+  assert.deepEqual(telemetry(15).map(a => [a.seat, a.damage, a.label, a.sublabel]),
+    hidden.allocatedOperators.map(a => [a.seat, a.damage, a.label, a.sublabel]));
+  assert.deepEqual(telemetry('live').filter(a => a.seat === 2).map(a => [a.label, a.damage, a.share]),
+    [['其余单卡', 500_000, 0.0625], ['未归属伤害', 500_000, 0.0625]]);
+  const live = (number: number) => renderToStaticMarkup(createElement(BossDamage, {
+    report: parsed, number, onRound: () => {}, onPreview: () => {}, reference: null,
+  }));
+  const offline = renderBattleReportHtml(result, css);
+  assert.doesNotMatch(live(14), /碎铳之簧|部件传导伤害/);
+  assert.match(live(14), /aria-pressed="true">R14/);
+  assert.match(live(15), /aria-pressed="true">R15/);
+  assert.match(offline, /未参战：4号\(未列入分组\)/);
+  assert.match(offline, /未列入分组 · 未参战/);
+  for (const doc of [live(15), offline]) {
+    assert.equal(doc.match(/未归属伤害可能包含“碎铳之簧”传导/g)?.length, 1);
+    assert.match(doc, /席位总伤减去上榜单卡/);
+    assert.doesNotMatch(doc, /R(?:undefined)?阵亡|未达触发门槛|部件传导伤害|链接削血 · 本端实测/);
+  }
+  parsed.rounds.find(r => r.number === 15)!.bossPlanId = 'boss_10';
+  assert.doesNotMatch(live(15), /碎铳之簧|未归属伤害/);
+});
+
+test('boss_9 distinguishes Top 10 overflow and opposite-field allocations without relabeling ordinary local gaps', () => {
+  const rows = Array.from({ length: 11 }, (_, i) => ({
+    player: 1, attacker: 100 + i, source: 1, operator_name: `测试干员${i}`, damage: 100_000,
+  }));
+  const result = summary({
+    capture: { match: 97005, round: 15, self: 1 }, players: {},
+    rounds: { 15: {
+      phase: 'boss', boss_hp: 2_000_000, boss_live_hp: 0, boss_uplink: { 1: 1_200_000, 2: 200_000 },
+      boss_plan: { id: 'boss_9', group_sizes: [{ group: 1, seats: [1, 2] }, { group: 2, seats: [3, 4] }] },
+      boss_group_coverage: { 1: 1, 2: 0 },
+      boss_uplink_rows: [...rows, { player: 1, attacker: -1, source: 0, damage: 100_000 }],
+      boss_official: [{ player: 3, identifier: 200, operator_name: '锏', damage: 90_000 }],
+    } },
+  });
+  const boss = result.bosses[0];
+  assert.equal(boss.total?.value, 2_000_000);
+  assert.equal(boss.operators.length, 10);
+  const rem = boss.allocatedOperators;
+  assert.equal(rem.find(a => a.seat === 1)?.sublabel, '含未入Top10单卡');
+  assert.equal(rem.find(a => a.seat === 2)?.label, '其余单卡');
+  assert.equal(rem.find(a => a.seat === 3)?.label, '未归属伤害');
+  assert.equal(boss.seats[2].damage?.value, boss.seats[2].estimatedTotalDamage);
 });
 
 test('R1 regressions: 2v2 uplink remainder closure (A-P1-3), Top-10 export & #11+ folding parity (A-P1-4), and split-bar dark scrim contrast (A-P1-5)', () => {

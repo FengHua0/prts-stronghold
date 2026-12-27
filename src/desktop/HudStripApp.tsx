@@ -1521,8 +1521,9 @@ export default function HudStripApp({
   );
 
   // Auto-switch to DPS once per Boss round (never overrides user's subsequent clicks!)
-  // In 4-player mode, prefer `team` (4人战况) whenever >=2 rooms/seats have live damage or server totals arrived.
+  // 切页看已出伤的席位，标题按本轮参战席位计数，包含尚未出伤的队友。
   const activeBossSeatCount = bossTeamData.rows.filter(r => r.damage > 0).length;
+  const bossTeamLabel = soloMode ? '' : `${bossTeamData.rows.filter(r => !r.eliminated).length}人`;
   useEffect(() => {
     if (previewState) return;
     const activeBossActive = Boolean(
@@ -3111,7 +3112,7 @@ export default function HudStripApp({
                   className={`d-hud-v2-seg-btn${effectiveDpsSub === 'team' ? ' is-active' : ''}`}
                   onClick={() => setDpsSub('team')}
                 >
-                  4人战况
+                  {bossTeamLabel}战况
                 </button>
                 <button
                   type="button"
@@ -3239,7 +3240,7 @@ export default function HudStripApp({
                   </span>
                   <span className="d-hud-v2-boss-hp-right">
                     {bossTeamData.teamTotal > 0
-                      ? `${soloMode ? '总伤' : '全队总伤'} ${formatHudCnNumber(bossTeamData.teamTotal)}${bossTeamData.teamDps ? ` · ${formatTelemetryRate(bossTeamData.teamDps)}` : ''}`
+                      ? `${bossTeamLabel}总伤 ${formatHudCnNumber(bossTeamData.teamTotal)}${bossTeamData.teamDps ? ` · ${formatTelemetryRate(bossTeamData.teamDps)}` : ''}`
                       : liveTelemetryTotal > 0
                         ? `实时总伤 ${formatHudCnNumber(liveTelemetryTotal)}`
                         : '等待首领交战数据'}
@@ -5164,7 +5165,7 @@ export default function HudStripApp({
               </div>
             )
           ) : effectiveTab === 'dps' ? (
-            /* ===== TAB 3: Boss MMO Damage Meter & Live DPS ([4人榜 | 干员DPS]) ===== */
+            /* ===== TAB 3: Boss MMO Damage Meter & Live DPS ([团队榜 | 干员DPS]) ===== */
             <div style={{ flex: '1 0 auto', padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: '5px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minHeight: `${Math.round(24 * scaleSpec.ratio)}px` }}>
                 {bossTeamData.bossEnemyId && <EnemyAvatar id={bossTeamData.bossEnemyId} size={Math.round(22 * scaleSpec.ratio)} />}
@@ -5222,16 +5223,16 @@ export default function HudStripApp({
                     {(() => {
                       const elapsedSuffix = fmtMmSs(bossElapsedSec) ? ` · ${fmtMmSs(bossElapsedSec)}` : '';
                       if (bossTeamData.hasServerTotals && bossTeamData.teamTotal > 0) {
-                        return `${soloMode ? '总伤' : '4人总伤'} ${formatTelemetryTotal(bossTeamData.teamTotal)}${bossTeamData.teamDps ? ` · ${formatTelemetryRate(bossTeamData.teamDps)}` : ''}${elapsedSuffix}`;
+                        return `${bossTeamLabel}总伤 ${formatTelemetryTotal(bossTeamData.teamTotal)}${bossTeamData.teamDps ? ` · ${formatTelemetryRate(bossTeamData.teamDps)}` : ''}${elapsedSuffix}`;
                       }
                       if (!soloMode && bossTeamData.teamTotal > 0) {
                         if (bossTeamData.selfUplinkTotal > 0 && bossTeamData.teamTotal > bossTeamData.selfUplinkTotal) {
-                          return `4人已计 ${formatTelemetryTotal(bossTeamData.teamTotal)}（我 ${formatTelemetryTotal(bossTeamData.selfUplinkTotal)}）${elapsedSuffix}`;
+                          return `${bossTeamLabel}已计 ${formatTelemetryTotal(bossTeamData.teamTotal)}（我 ${formatTelemetryTotal(bossTeamData.selfUplinkTotal)}）${elapsedSuffix}`;
                         }
                         if (bossTeamData.selfUplinkTotal > 0) {
                           return `本家 ${formatTelemetryTotal(bossTeamData.selfUplinkTotal)}${elapsedSuffix}`;
                         }
-                        return `4人已计 ${formatTelemetryTotal(bossTeamData.teamTotal)}${elapsedSuffix}`;
+                        return `${bossTeamLabel}已计 ${formatTelemetryTotal(bossTeamData.teamTotal)}${elapsedSuffix}`;
                       }
                       if (soloMode && bossTeamData.selfUplinkTotal > 0) {
                         return `总伤 ${formatTelemetryTotal(bossTeamData.selfUplinkTotal)}${elapsedSuffix}`;
@@ -5260,7 +5261,7 @@ export default function HudStripApp({
                     }}
                   >
                     {([
-                      ['team', bossTeamData.hasServerTotals ? '4人结算' : '4人战况'],
+                      ['team', `${bossTeamLabel}${bossTeamData.hasServerTotals ? '结算' : '战况'}`],
                       ['ops', '单卡榜'],
                     ] as const).map(([id, label]) => (
                       <button

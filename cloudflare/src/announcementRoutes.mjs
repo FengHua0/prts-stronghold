@@ -15,15 +15,17 @@ async function list(db, params, user) {
   if (!PRODUCTS.includes(product) || !PLATFORMS.includes(platform)) {
     return error('invalid_target', 400);
   }
-  // 旧客户端要求 activityId 字段存在；不再暴露或解析历史关联。
+  // 广场用 all/all 展示各端更新，但客户端定向的活动只投放对应端。
+  const plaza = params.get('product') === 'all' && params.get('platform') === 'all';
   const { results } = await db.prepare(`SELECT a.id, a.kind, a.title, a.summary, a.body_md AS bodyMd,
       a.pinned, a.non_dismissible AS nonDismissible, a.published_at AS publishedAt, a.expires_at AS expiresAt,
-      a.target_product AS targetProduct, a.target_platform AS targetPlatform, NULL AS activityId,
+      a.target_product AS targetProduct, a.target_platform AS targetPlatform, a.activity_id AS activityId,
       a.action_url AS actionUrl, a.action_label AS actionLabel, a.created_at AS createdAt, a.updated_at AS updatedAt,
       ${user ? 's.read_at' : 'NULL'} AS readAt
     FROM announcements a
     ${user ? 'LEFT JOIN announcement_user_states s ON s.announcement_id = a.id AND s.user_id = ?' : ''}
     WHERE ${PUBLIC} ${user ? `AND ${VISIBLE}` : ''}
+      ${plaza ? "AND NOT (a.kind = 'activity' AND a.target_platform IN ('win', 'android'))" : ''}
       AND (? = 'all' OR a.target_product IN ('all', ?)) AND (? = 'all' OR a.target_platform IN ('all', ?))
     ORDER BY a.pinned DESC, COALESCE(a.published_at, a.created_at) DESC, a.id DESC`)
     .bind(...(user ? [user.id] : []), product, product, platform, platform).all();
@@ -103,11 +105,14 @@ function fieldValue(key, value) {
 }
 
 async function create(db, body, releaseKey = null) {
-  const { kind, targetProduct = 'all', targetPlatform = 'all', status = 'draft' } = body;
+  const { kind, targetProduct = 'all', targetPlatform = 'all', status = 'draft', activityId = null } = body;
   const validKind = releaseKey ? kind === 'update' : ['general', 'activity', 'important'].includes(kind);
   if (!validKind || !PRODUCTS.includes(targetProduct)
     || !PLATFORMS.includes(targetPlatform) || !['draft', 'published'].includes(status)
     || body.title === undefined || !validContent(body)) return error('invalid_announcement', 400);
+  if (activityId !== null && (kind !== 'activity' || typeof activityId !== 'string' || !ID.test(activityId))) {
+    return error('invalid_activity', 400);
+  }
   const id = `ann-${crypto.randomUUID()}`;
   // 与写入原子核验。all 覆盖的每个产品、平台组合都必须已发布；按公开清单的底壳优先级选 UI。
   const releaseGate = releaseKey ? `WHERE (SELECT count(*) FROM releases
@@ -121,15 +126,16 @@ async function create(db, body, releaseKey = null) {
   // 去重重试只取回原 ID，不覆盖人工修订，也不重新发布已归档公告。
   const row = await db.prepare(`INSERT INTO announcements
       (id, kind, title, summary, body_md, pinned, non_dismissible, status, published_at, expires_at,
-       target_product, target_platform, release_key, action_url, action_label, created_at, updated_at)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'published' THEN ${NOW} END, ?, ?, ?, ?, ?, ?, ${NOW}, ${NOW}
-    ${releaseGate}
+       target_product, target_platform, release_key, activity_id, action_url, action_label, created_at, updated_at)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'published' THEN ${NOW} END, ?, ?, ?, ?, ?, ?, ?, ${NOW}, ${NOW}
+    ${activityId ? "WHERE EXISTS (SELECT 1 FROM activities WHERE id = ? AND status IN ('published', 'drawing', 'completed'))" : releaseGate}
     ON CONFLICT(release_key) DO UPDATE SET release_key = excluded.release_key RETURNING id, status`)
     .bind(id, kind, body.title.trim(), body.summary ?? '', body.bodyMd ?? '', Number(body.pinned ?? false),
       Number(body.nonDismissible ?? false), status, status, fieldValue('expiresAt', body.expiresAt ?? null),
-      targetProduct, targetPlatform, releaseKey, body.actionUrl ?? null, body.actionLabel ?? null, ...releaseArgs).first();
+      targetProduct, targetPlatform, releaseKey, activityId, body.actionUrl ?? null, body.actionLabel ?? null,
+      ...(activityId ? [activityId] : releaseArgs)).first();
+  if (!row) return error(releaseKey ? 'invalid_release' : 'invalid_activity', 400);
   if (!releaseKey) return reply({ ok: true, ...row }, 201);
-  if (!row) return error('invalid_release', 400);
   const deduplicated = row.id !== id;
   return reply({ ok: true, ...row, releaseKey, deduplicated }, deduplicated ? 200 : 201);
 }

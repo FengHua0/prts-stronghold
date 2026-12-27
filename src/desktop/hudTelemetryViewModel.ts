@@ -190,7 +190,7 @@ export function buildHudBossTeamData({
     resolveOwner: () => undefined,
   });
 
-  const rankedSeats = [...attr.seats].sort((a, b) =>
+  const rankedSeats = attr.seats.filter(s => !s.ungrouped).sort((a, b) =>
     Number(a.eliminated) - Number(b.eliminated)
     || b.effectiveDamage - a.effectiveDamage
     || a.seat - b.seat,

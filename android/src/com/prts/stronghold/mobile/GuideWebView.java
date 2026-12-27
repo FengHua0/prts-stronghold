@@ -112,6 +112,15 @@ final class GuideWebView {
     }
 
     static WebView create(Context context, boolean overlay, final Runnable onRendererGone, String initialAction, boolean skipSplash) {
+        return create(context, overlay, onRendererGone, initialAction, skipSplash, null);
+    }
+
+    static WebView createHome(MainActivity home) {
+        return create(home, false, null, "", true, home);
+    }
+
+    private static WebView create(Context context, boolean overlay, Runnable onRendererGone, String initialAction,
+                                  boolean skipSplash, MainActivity home) {
         WebView view = new WebView(context) {
             @Override public void destroy() { activeViews.remove(this); super.destroy(); }
             @Override public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
@@ -175,7 +184,7 @@ final class GuideWebView {
         }
         activeViews.add(view);
         HotUpdateManager updates = HotUpdateManager.getInstance(context);
-        UpdateBridge updateBridge = new UpdateBridge(updates, context.getApplicationContext());
+        UpdateBridge updateBridge = new UpdateBridge(updates, context.getApplicationContext(), home);
         view.setBackgroundColor(0xff0d1217);
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -192,15 +201,19 @@ final class GuideWebView {
         settings.setSupportZoom(true);
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
-        view.addJavascriptInterface(new SessionBridge(context), "PRTSJournal");
-        view.addJavascriptInterface(new ReportFiles.Bridge(context), "PRTSFiles");
-        if (context.getResources().getBoolean(R.bool.covenant_scan_enabled)) {
-            view.addJavascriptInterface(new ScanBridge(context.getApplicationContext()), "PRTSScan");
+        if (home != null) {
+            view.addJavascriptInterface(home.new HomeBridge(view), "PRTSHome");
+        } else {
+            view.addJavascriptInterface(new SessionBridge(context), "PRTSJournal");
+            view.addJavascriptInterface(new ReportFiles.Bridge(context), "PRTSFiles");
+            if (context.getResources().getBoolean(R.bool.covenant_scan_enabled)) {
+                view.addJavascriptInterface(new ScanBridge(context.getApplicationContext()), "PRTSScan");
+            }
+            view.addJavascriptInterface(new CaptureBridge(context.getApplicationContext()), "PRTSCapture");
+            view.addJavascriptInterface(new RoundBridge(context.getApplicationContext()), "PRTSRound");
+            view.addJavascriptInterface(new LanHostBridge(context.getApplicationContext()), "PRTSLanHost");
+            view.addJavascriptInterface(new OverlayBridge(context.getApplicationContext(), overlay, view), "PRTSOverlay");
         }
-        view.addJavascriptInterface(new CaptureBridge(context.getApplicationContext()), "PRTSCapture");
-        view.addJavascriptInterface(new RoundBridge(context.getApplicationContext()), "PRTSRound");
-        view.addJavascriptInterface(new LanHostBridge(context.getApplicationContext()), "PRTSLanHost");
-        view.addJavascriptInterface(new OverlayBridge(context.getApplicationContext(), overlay, view), "PRTSOverlay");
         view.addJavascriptInterface(updateBridge, "PRTSUpdate");
         view.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
@@ -238,29 +251,44 @@ final class GuideWebView {
                     headers.put("Content-Security-Policy", CONTENT_SECURITY_POLICY);
                     java.io.InputStream asset;
                     synchronized (updates) {
-                        asset = updates.openUiAsset(context, path.substring(1));
-                        if (request.isForMainFrame() && "/index.html".equals(path))
-                            updateBridge.documentSlot = updates.currentSlot();
+                        // 首页角标仅读当前槽，不提前激活待更新文档、累计启动失败或开启 watchdog。
+                        asset = home == null ? updates.openUiAsset(context, path.substring(1))
+                            : LanHostServer.openWebAsset(updates.currentSlot(), context.getAssets()::open, path.substring(1));
+                        if (request.isForMainFrame() && "/index.html".equals(path)) {
+                            java.io.File slot = updates.currentSlot();
+                            updateBridge.documentSlot = home == null || (slot != null && slot.equals(home.appliedHomeSlot)) ? slot : null;
+                        }
                     }
                     return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, asset);
                 } catch (IOException ignored) { return empty(404, "Not Found"); }
             }
             @Override public boolean onRenderProcessGone(WebView web, RenderProcessGoneDetail detail) {
                 activeViews.remove(web);
-                // 仅在渲染进程真正崩溃时才触发待确认热更回滚；系统低内存(LMK)回收后台进程不误杀健康补丁
+                // 仅在渲染进程真正崩溃时才触发待确认热更回滚；首页被动预加载不误伤当前槽，但首页主动应用的新槽崩溃须立即回滚。
                 if (detail == null || detail.didCrash()) {
-                    updates.handleRendererCrash();
+                    synchronized (updates) {
+                        boolean homeApplied = home != null && home.appliedHomeSlot != null
+                            && home.appliedHomeSlot.equals(updates.currentSlot());
+                        if (homeApplied) home.appliedHomeSlot = null;
+                        if (home == null || homeApplied) updates.handleRendererCrash();
+                    }
                 }
                 // 返回 true 拦截系统默认崩溃，防止《明日方舟》高内存压力回收 WebView 渲染进程时连带杀掉悬浮球与抓包服务
-                if (onRendererGone != null) {
+                if (home != null) {
+                    home.onHomeRendererGone(web);
+                } else if (onRendererGone != null) {
                     new Handler(Looper.getMainLooper()).post(onRendererGone);
                 }
                 return true;
             }
             private WebResourceResponse empty(int status, String reason) { return new WebResourceResponse("text/plain", "UTF-8", status, reason, null, new ByteArrayInputStream(new byte[0])); }
         });
-        view.loadUrl(entryUrl(overlay, context instanceof MainActivity, initialAction, skipSplash));
+        view.loadUrl(home != null ? homeUrl() : entryUrl(overlay, context instanceof MainActivity, initialAction, skipSplash));
         return view;
+    }
+
+    static String homeUrl() {
+        return entryUrl(false, true, "", true) + "&homePanel=1";
     }
 
     static String entryUrl(boolean overlay, boolean embedded, String initialAction, boolean skipSplash) {
@@ -273,13 +301,30 @@ final class GuideWebView {
     static final class UpdateBridge {
         private final HotUpdateManager manager;
         private final Context context;
+        private final MainActivity home;
         private volatile java.io.File documentSlot;
-        UpdateBridge(HotUpdateManager manager, Context context) { this.manager = manager; this.context = context; }
+        UpdateBridge(HotUpdateManager manager, Context context) { this(manager, context, null); }
+        UpdateBridge(HotUpdateManager manager, Context context, MainActivity home) {
+            this.manager = manager;
+            this.context = context;
+            this.home = home;
+        }
         @JavascriptInterface public String getState() { return manager.getStateJson(); }
         @JavascriptInterface public void check() { checkWithMode(true); }
         @JavascriptInterface public void checkWithMode(boolean manual) { manager.checkForUpdates(manual); }
         @JavascriptInterface public void downloadUi() { manager.downloadAndStageUi(); }
-        @JavascriptInterface public void applyRestart() { manager.applyPendingAndReload(); }
+        @JavascriptInterface public void applyRestart() {
+            if (home == null) {
+                manager.applyPendingAndReload();
+                return;
+            }
+            // 仅本首页主动切换的新槽可由其重载文档确认。预加载不能替攻略或浮窗报健康。
+            synchronized (manager) {
+                java.io.File before = manager.currentSlot();
+                manager.applyPendingAndReload();
+                if (before != manager.currentSlot()) home.appliedHomeSlot = manager.currentSlot();
+            }
+        }
         @JavascriptInterface public void confirmHealthy() { manager.confirmHealthy(documentSlot); }
         @JavascriptInterface public void rollback() { manager.rollbackToPrevious(); }
         @JavascriptInterface public void openNativeUpdate() { manager.openNativeUpdate(context); }

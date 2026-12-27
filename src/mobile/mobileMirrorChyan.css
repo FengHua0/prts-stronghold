@@ -26,3 +26,53 @@ html .m-update-dialog .m-update-verbar strong {
 .m-update-dialog .native-update .nu-progress .nu-row { gap: 2px; }
 html[data-theme] .m-update-dialog .native-update button:not(.nu-primary) { color: var(--text-primary); }
 .m-update-dialog .native-update .nu-package { padding: 9px; gap: 8px; }
+
+.m-home-panels {
+  position: fixed;
+  inset: 0;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+}
+html[data-theme] .m-home-panels .m-update-dialog {
+  --update-accent: var(--accent-prts);
+  width: min(440px, 94vw);
+  max-height: 92%;
+  padding: 0 14px 14px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 2px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: 500 var(--prts-fs-body)/1.5 var(--font-sans);
+  overflow-wrap: anywhere;
+}
+.m-home-panels .m-update-dialog > header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0 -14px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--update-accent);
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+}
+.m-home-panels .m-update-dialog h2 { font-size: var(--prts-fs-h2); }
+html[data-theme] .m-home-panels .m-update-dialog > button,
+html[data-theme] .m-home-panels .m-update-dialog header button {
+  border-radius: 2px;
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+  border-color: var(--border-hairline);
+  font-size: inherit;
+}
+.m-home-panels .m-update-dialog > button svg { flex: none; color: var(--update-accent); }
+.m-home-panels .m-update-dialog .m-update-changelog-box {
+  border: 1px solid var(--border-hairline);
+  border-left: 3px solid var(--update-accent);
+  background: var(--bg-elevated);
+  border-radius: 2px;
+}
+.m-home-panels .m-update-changelog-title { flex-wrap: wrap; }
+.m-home-panels .m-update-changelog-list li { color: var(--text-primary); }
+.m-home-panels .m-update-verbar,
+.m-home-panels .m-update-changelog-title,
+.m-home-panels .m-update-changelog-list li { font-size: inherit; }

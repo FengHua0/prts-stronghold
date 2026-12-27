@@ -19,20 +19,23 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
-import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     static final String EXTRA_OCCLUSION_GUIDE = "prts_occlusion_guide";
@@ -55,10 +58,16 @@ public class MainActivity extends Activity {
     private Button vpnToggleBtn;
     private Button stopButton;
     private TextView versionStatus;
+    private FrameLayout home;
+    private ScrollView homeScroll;
+    private WebView homeWeb;
+    java.io.File appliedHomeSlot; // 只在 HotUpdateManager 锁内读写，渲染进程重建后仍指向同一次应用。
+    private View announcementDot, activityDot;
+    private volatile String homePanel = "";
+    private Runnable unregisterBack;
     private boolean permissionsExpanded;
     private HotUpdateManager updates;
-    private AlertDialog updateDialog;
-    private final Runnable updateListener = () -> renderUpdate(false);
+    private final Runnable updateListener = this::renderUpdate;
     private String prompted = "";
     private Button serverSwitchBtn;
     private LinearLayout root;
@@ -67,6 +76,7 @@ public class MainActivity extends Activity {
     private AlertDialog occlusionDialog;
     private int guideCrashCount;
     private long lastGuideCrashMs;
+    private int homeCrashes;
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 
@@ -168,10 +178,15 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         updates = HotUpdateManager.getInstance(getApplicationContext());
         updates.listen(updateListener);
-        if (!updates.isUpdatesDisabled()) updates.checkForUpdates();
+        if (!updates.isUpdatesDisabled() && "idle".equals(updates.snapshot(false).optString("status"))) updates.checkForUpdates();
         OverlayService.installProcessCrashGuard();
         currentInstance = this;
+        if (savedInstanceState != null) prompted = savedInstanceState.getString("prompted", "");
         showHome();
+        if (savedInstanceState != null) {
+            String panel = savedInstanceState.getString("homePanel", "");
+            if (!panel.isEmpty()) openHomePanel(panel);
+        }
         if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_OCCLUSION_GUIDE, false)) showOcclusionGuide();
     }
 
@@ -227,9 +242,36 @@ public class MainActivity extends Activity {
 
     private void closeGuide() {
         if (guide == null) return;
+        setBackHandler(false);
         if (guide.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) guide.getParent()).removeView(guide);
         guide.destroy();
         guide = null;
+    }
+
+    private void fitLine(TextView text, int min, int max) {
+        text.setMaxLines(1);
+        text.setAutoSizeTextTypeUniformWithConfiguration(min, max, 1, TypedValue.COMPLEX_UNIT_DIP);
+    }
+
+    private View headerAction(LinearLayout row, String title, String action, int fill, int line) {
+        FrameLayout button = new FrameLayout(this);
+        button.setBackground(box(fill, 2, line));
+        button.setOnClickListener(v -> openHomePanel(action));
+        button.setFocusable(true);
+        TextView label = label(title, 13, 0xfff5f7ff, true);
+        label.setGravity(Gravity.CENTER);
+        fitLine(label, 11, 14);
+        button.addView(label, new FrameLayout.LayoutParams(-1, -1));
+        View dot = new View(this);
+        dot.setBackground(box(0xffffd278, 3, 0xffffd278));
+        dot.setVisibility(View.INVISIBLE);
+        FrameLayout.LayoutParams badge = new FrameLayout.LayoutParams(dp(6), dp(6), Gravity.RIGHT | Gravity.TOP);
+        badge.setMargins(0, dp(2), dp(2), 0);
+        button.addView(dot, badge);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(46), -1);
+        lp.leftMargin = dp(6);
+        row.addView(button, lp);
+        return dot;
     }
 
     private TextView shortcut(LinearLayout row, String title, String description, Runnable open) {
@@ -238,7 +280,9 @@ public class MainActivity extends Activity {
         cell.setGravity(Gravity.CENTER_VERTICAL);
         cell.setPadding(dp(10), dp(11), dp(10), dp(11));
         cell.setBackground(box(isLiteMode() ? 0xff122436 : 0xff191d5c, 4, isLiteMode() ? 0xff275478 : 0xff3d45a8));
-        cell.addView(label(title, 13.5f, 0xfff5f7ff, true));
+        TextView heading = label(title, 13.5f, 0xfff5f7ff, true);
+        fitLine(heading, 10, 14);
+        cell.addView(heading);
         TextView sub = label(description, 11.5f, 0xffb4c9dd, false);
         sub.setPadding(0, dp(4), 0, 0);
         cell.addView(sub);
@@ -254,12 +298,16 @@ public class MainActivity extends Activity {
         closeGuide();
         prepareRoot();
 
-        ScrollView scroll = new ScrollView(this);
+        home = new FrameLayout(this);
+        root.addView(home, new LinearLayout.LayoutParams(-1, -1));
+        homeScroll = new ScrollView(this);
+        homeScroll.setBackgroundColor(isLiteMode() ? 0xff091119 : 0xff0d1217);
+        homeScroll.setClickable(true);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(18), dp(20), dp(18), dp(24));
-        scroll.addView(body);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
+        body.setPadding(dp(18), dp(16), dp(18), dp(24));
+        homeScroll.addView(body);
+        home.addView(homeScroll);
 
         boolean isLite = isLiteMode();
         int accentBg = isLite ? 0xff00d9ff : 0xff2c49ff;
@@ -276,11 +324,9 @@ public class MainActivity extends Activity {
         LinearLayout headerRow = new LinearLayout(this);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView chip = label(isLite ? "LITE" : "PRTS", 12f, accentText, true);
-        chip.setPadding(dp(8), dp(3), dp(8), dp(3));
-        chip.setBackground(box(accentBg, 3, accentStroke));
-        headerRow.addView(chip);
-        TextView title = label("  " + getString(R.string.product_title), 20f, 0xfff5f7ff, true);
+        TextView title = label(getString(R.string.product_title), 20f, 0xfff5f7ff, true);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        fitLine(title, 11, 20);
         if (getResources().getBoolean(R.bool.show_home_icon)) {
             Drawable mark = getDrawable(getApplicationInfo().icon);
             if (mark != null) {
@@ -289,11 +335,13 @@ public class MainActivity extends Activity {
                 title.setCompoundDrawablePadding(dp(6));
             }
         }
-        headerRow.addView(title);
-        body.addView(headerRow);
+        headerRow.addView(title, new LinearLayout.LayoutParams(0, -1, 1));
+        announcementDot = headerAction(headerRow, "公告", "announcement", secBtnBg, secBtnStroke);
+        activityDot = headerAction(headerRow, "活动", "activity", secBtnBg, secBtnStroke);
+        body.addView(headerRow, new LinearLayout.LayoutParams(-1, dp(34)));
 
         TextView subtitle = label(getString(R.string.home_subtitle), 13f, 0xff00d9ff, true);
-        subtitle.setPadding(0, dp(6), 0, dp(12));
+        subtitle.setPadding(0, dp(4), 0, dp(10));
         body.addView(subtitle);
         vpnToggleBtn = actionButton(body, captureButtonLabel(), 0xff122052, 0xff00d9ff, 0xff7ceeff, 46, v -> toggleVpnCapture());
         actionButton(body, "② 开启" + overlayLabel() + " · 进入游戏", accentBg, accentStroke, accentText, 48, v -> startOverlay());
@@ -344,13 +392,18 @@ public class MainActivity extends Activity {
             isLite ? "看历局数据与首领伤害" : "看配阵、禁选、历局战报", () -> showGuide(isLite ? "report" : "guide"));
         shortcut(first, "意见反馈 / 提交工单", "报 Bug、传录屏、查官方回复", () -> showGuide("feedback"));
         shortcut(second, "社区账号登录", "登录发工单、评论、同步", () -> showGuide("account"));
-        boolean updatesDisabled = updates.isUpdatesDisabled();
-        versionStatus = shortcut(second, (updatesDisabled ? "版本信息 (v" : "版本与热更新 (v")
-                + updates.snapshot(false).optString("nativeVersion") + ")",
-            updatesDisabled ? "官方更新已禁用" : "检查更新 / Mirror酱", () -> {
-                if (!updates.isUpdatesDisabled()) updates.checkForUpdates(true);
-                renderUpdate(true);
+        String shell = updates.snapshot(false).optString("nativeVersion");
+        if (updates.isUpdatesDisabled()) {
+            versionStatus = shortcut(second, "版本信息 · 底壳 " + shell, "官方更新已禁用",
+                () -> openHomePanel("update"));
+        } else {
+            versionStatus = shortcut(second, "版本与热更新 · 底壳 " + shell, "", () -> {
+                HomeUpdate update = new HomeUpdate(updates.snapshot(false), LocalDate.now());
+                if (!update.busy) updates.checkForUpdates(true);
+                openHomePanel("update");
             });
+        }
+        fitLine(versionStatus, 10, 12);
         actionButton(body, "无线网页副屏\n用平板或电脑浏览器看实时态势", secBtnBg, secBtnStroke,
             0xfff5f7ff, 54, v -> showGuide("lan")).setTextSize(13f);
         stopButton = actionButton(body, "关闭" + overlayLabel() + "与抓包", cardBg, cardStroke, 0xffc7cef5, 40, v -> new AlertDialog.Builder(this)
@@ -389,7 +442,8 @@ public class MainActivity extends Activity {
         tipsCard.addView(tipsBody);
 
         updatePermission();
-        renderUpdate(false);
+        startHomeWeb();
+        renderUpdate();
     }
 
     private void addChecklistRow(
@@ -825,7 +879,6 @@ public class MainActivity extends Activity {
 
     private void startOverlayWithPackage(String targetPkg) {
         boolean hadGuide = guide != null;
-        if (guide != null) { guide.destroy(); guide = null; }
         try {
             startForegroundService(new Intent(this, OverlayService.class));
             if (hadGuide) showHome();
@@ -847,90 +900,112 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void renderUpdate(boolean manual) {
+    private void renderUpdate() {
         if (guide != null || isFinishing() || isDestroyed() || versionStatus == null) return;
         if (updates.isUpdatesDisabled()) {
             String version = updates.snapshot(false).optString("nativeVersion");
-            versionStatus.setText("版本信息 · v" + version);
+            versionStatus.setText("版本信息 · v" + version + " · 更新已禁用");
             versionStatus.setTextColor(0xffb4c9dd);
-            if (manual && visible && currentInstance == this) {
-                new AlertDialog.Builder(this).setTitle("版本信息")
-                    .setMessage("当前版本 v" + version + "\n\n此 fork 构建已禁用官方热更新与整包更新，请从 fork 的 GitHub Releases 手动下载新版。")
-                    .setPositiveButton("知道了", null).show();
-            }
             return;
         }
-        JSONObject state = updates.snapshot(false);
-        JSONObject ui = state.optJSONObject("availableUi"), apk = state.optJSONObject("nativeUpdate");
-        JSONObject mirror = state.optJSONObject("mirrorchyan");
-        if (mirror == null) mirror = new JSONObject();
-        JSONObject transfer = state.optJSONObject("nativeTransfer");
-        if (transfer != null) mirror = transfer;
-        boolean staged = !state.isNull("stagedUiVersion") && !"pending".equals(state.optString("activeKind"));
-        boolean patch = staged || ui != null;
-        boolean newer = patch || apk != null || transfer != null || mirror.optBoolean("hasUpdate");
-        String status = state.optString("status"), mirrorStatus = mirror.optString("status");
-        boolean checking = "checking".equals(status);
-        boolean downloading = "downloading".equals(status) || "downloading".equals(mirrorStatus) || "verifying".equals(mirrorStatus);
-        String version = staged ? state.optString("stagedUiVersion") : ui != null ? ui.optString("version")
-            : transfer != null ? transfer.optString("version") : apk != null ? apk.optString("version") : mirror.optString("latestVersion", "");
-        String old = state.optString(patch ? "uiVersion" : "nativeVersion");
-        String key = (patch ? "ui:" : "apk:") + version + ":" + java.time.LocalDate.now();
-        boolean failed = "error".equals(status) || (!patch && "error".equals(mirrorStatus) && !newer);
-        String summary = checking ? "正在检查更新…" : newer ? "有新版可更 · v" + version
-            : failed ? "检查失败 · 点击重试" : "up-to-date".equals(status) ? "已是最新版" : "检查更新 / Mirror酱";
-        versionStatus.setText(summary);
-        versionStatus.setTextColor(newer ? 0xffffd278 : 0xffb4c9dd);
-        if (!visible || currentInstance != this) return;
-        SharedPreferences prefs = getSharedPreferences(LAUNCHER_PREFS, MODE_PRIVATE);
-        if (updateDialog == null) {
-            if (!manual && (checking || !newer || key.equals(prompted) || key.equals(prefs.getString("skipUpdate", "")))) return;
-            AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("版本与热更新").setMessage(summary)
-                .setPositiveButton("检查更新", null).setNegativeButton("稍后", null)
-                .setNeutralButton("更新设置", (d, which) -> showGuide("update")).create();
-            dialog.setOnDismissListener(d -> { if (updateDialog == dialog) updateDialog = null; });
-            dialog.show();
-            updateDialog = dialog;
+        HomeUpdate update = new HomeUpdate(updates.snapshot(false), LocalDate.now());
+        versionStatus.setText(update.current + " · " + update.status);
+        versionStatus.setTextColor(update.key.isEmpty() ? 0xffb4c9dd : 0xffffd278);
+        prompted = update.seenKey(prompted, "update".equals(homePanel));
+        if (!visible || currentInstance != this || occlusionDialog != null) return;
+        if (homePanel.isEmpty() && update.shouldPrompt(prompted,
+                getSharedPreferences(LAUNCHER_PREFS, MODE_PRIVATE).getString("skipUpdate", ""))) {
+            openHomePanel("update");
         }
-        if (newer && !checking) prompted = key;
-        String notes = ui != null && !staged ? ui.optString("notes", "")
-            : staged ? "补丁已下载，重启页面后生效。" : apk != null && version.equals(apk.optString("version"))
-            ? apk.optString("notes", "") : mirror.optString("releaseNote", "");
-        if (notes.length() > 360) notes = notes.substring(0, 360) + "…";
-        String message = newer ? "v" + old + " → v" + version + "\n\n" + notes : "当前版本 v" + old + "\n" + summary;
-        if ("verifying".equals(mirrorStatus)) message += "\n正在校验安装包";
-        else if (downloading) message += "\n正在下载 " + ("downloading".equals(status) ? state : mirror).optInt("downloadProgress") + "%";
-        if (!patch && state.optBoolean("githubRelayAvailable") && !version.equals(state.optString("githubRelayVersion")))
-            message += "\nGitHub 中转可下载 v" + state.optString("githubRelayVersion");
-        if (failed || (!patch && "error".equals(mirrorStatus) && newer)) {
-            message += "\n" + ("error".equals(status) ? state : mirror).optString("error", "更新暂不可用");
+    }
+
+    // 首页原页始终在同一个 FrameLayout 内。保留 feed 实例，开关面板不重置刷新冷却。
+    private void startHomeWeb() {
+        homeWeb = GuideWebView.createHome(this);
+        // 首页前台保持 document 可见，沿用双中心的前台冷却。原生滚动页盖在上层并独占交互。
+        homeWeb.setFocusable(false);
+        homeWeb.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        home.addView(homeWeb, 0, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void destroyHomeWeb() {
+        if (homeWeb == null) return;
+        home.removeView(homeWeb);
+        homeWeb.destroy();
+        homeWeb = null;
+    }
+
+    private void openHomePanel(String panel) {
+        if ("update".equals(homePanel) && panel.isEmpty()) renderUpdate();
+        homePanel = panel;
+        boolean open = !panel.isEmpty();
+        homeScroll.setVisibility(open ? View.INVISIBLE : View.VISIBLE);
+        setBackHandler(open);
+        if (homeWeb == null) {
+            if (!open) return;
+            startHomeWeb();
         }
-        updateDialog.setMessage(message);
-        Button later = updateDialog.getButton(AlertDialog.BUTTON_NEGATIVE);
-        later.setText(newer ? "今天不再提示" : "关闭");
-        later.setOnClickListener(v -> {
-            if (newer) prefs.edit().putString("skipUpdate", key).apply();
-            updateDialog.dismiss();
-        });
-        Button action = updateDialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        action.setEnabled(!checking && !downloading);
-        action.setText(checking ? "检查中" : downloading ? "下载中" : staged ? "重启生效" : patch ? "立即热更新"
-            : newer ? "选择更新方式" : "重新检查");
-        action.setOnClickListener(v -> {
-            if (staged) {
-                updateDialog.dismiss();
-                updates.applyPendingAndReload();
-                showGuide("update");
-            } else if (patch) updates.downloadAndStageUi();
-            else if (newer) showGuide("update");
-            else updates.checkForUpdates(true);
-        });
+        homeWeb.setFocusable(open);
+        homeWeb.setFocusableInTouchMode(open);
+        homeWeb.setImportantForAccessibility(open ? View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        homeWeb.evaluateJavascript("window.dispatchEvent(new Event('prts-home-change'))", null);
+        if ("update".equals(panel)) renderUpdate();
+    }
+
+    void onHomeRendererGone(WebView web) {
+        if (web != homeWeb) return;
+        destroyHomeWeb();
+        if (isFinishing() || isDestroyed()) return;
+        if (++homeCrashes > 2) {
+            if (homePanel.isEmpty()) return;
+            openHomePanel("");
+            Toast.makeText(this, "页面加载失败，请稍后重试", Toast.LENGTH_SHORT).show();
+        } else if (visible) {
+            if (homePanel.isEmpty()) startHomeWeb();
+            else openHomePanel(homePanel);
+        }
+    }
+
+    final class HomeBridge {
+        private final WebView web;
+        HomeBridge(WebView web) { this.web = web; }
+        @JavascriptInterface public String panel() { return homePanel; }
+        @JavascriptInterface public void badges(boolean announcements, boolean activities) {
+            MAIN.post(() -> {
+                if (web != homeWeb) return;
+                announcementDot.setVisibility(announcements ? View.VISIBLE : View.INVISIBLE);
+                activityDot.setVisibility(activities ? View.VISIBLE : View.INVISIBLE);
+            });
+        }
+        @JavascriptInterface public void close(boolean skipToday) {
+            MAIN.post(() -> {
+                if (web != homeWeb || homePanel.isEmpty()) return;
+                if (skipToday && "update".equals(homePanel)) {
+                    String key = new HomeUpdate(updates.snapshot(false), LocalDate.now()).key;
+                    if (!key.isEmpty()) getSharedPreferences(LAUNCHER_PREFS, MODE_PRIVATE).edit().putString("skipUpdate", key).apply();
+                }
+                openHomePanel("");
+            });
+        }
+    }
+
+    private void setBackHandler(boolean enabled) {
+        if (Build.VERSION.SDK_INT < 33) return;
+        if (enabled && unregisterBack == null) {
+            android.window.OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+            android.window.OnBackInvokedCallback callback = this::onBackPressed;
+            dispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+            unregisterBack = () -> dispatcher.unregisterOnBackInvokedCallback(callback);
+        } else if (!enabled && unregisterBack != null) {
+            unregisterBack.run();
+            unregisterBack = null;
+        }
     }
 
     private void showGuide(String initialAction) {
         boolean isLite = isLiteMode();
-        if (updateDialog != null) updateDialog.dismiss();
+        destroyHomeWeb();
         closeGuide();
         OverlayService.stopActive();
         prepareRoot();
@@ -976,6 +1051,7 @@ public class MainActivity extends Activity {
             }
         }, initialAction, skipSplash);
         root.addView(guide, new LinearLayout.LayoutParams(-1, 0, 1));
+        setBackHandler(true);
     }
 
     @Override protected void onResume() {
@@ -986,7 +1062,12 @@ public class MainActivity extends Activity {
         currentInstance = this;
         visible = true;
         if (guide != null) guide.onResume();
-        renderUpdate(false);
+        else if (homeWeb != null) homeWeb.onResume();
+        else if (homeCrashes <= 2) {
+            if (homePanel.isEmpty()) startHomeWeb();
+            else openHomePanel(homePanel);
+        }
+        renderUpdate();
         OverlayService.setHostAppForeground(true);
         if (overlayRequestedOnPause) {
             overlayRequestedOnPause = false;
@@ -1002,6 +1083,7 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         visible = false;
         if (guide != null) guide.onPause();
+        if (homeWeb != null) homeWeb.onPause();
         OverlayService.setHostAppForeground(false);
         super.onPause();
     }
@@ -1049,8 +1131,21 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (guide != null) showHome();
-        else super.onBackPressed();
+        if (!homePanel.isEmpty()) {
+            openHomePanel("");
+        } else if (guide != null) {
+            WebView page = guide;
+            page.evaluateJavascript("(() => {const d=document.querySelector('.m-update-dialog[open]');"
+                + "if(d)d.close();return !!d})()", handled -> {
+                if (guide == page && !"true".equals(handled)) showHome();
+            });
+        } else super.onBackPressed();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("prompted", prompted);
+        out.putString("homePanel", homePanel);
     }
     @Override protected void onDestroy() {
         if (pendingFileChooser != null) {
@@ -1059,7 +1154,8 @@ public class MainActivity extends Activity {
         }
         if (currentInstance == this) currentInstance = null;
         updates.unlisten(updateListener);
-        if (updateDialog != null) updateDialog.dismiss();
+        setBackHandler(false);
+        destroyHomeWeb();
         if (occlusionDialog != null) occlusionDialog.dismiss();
         closeGuide();
         super.onDestroy();

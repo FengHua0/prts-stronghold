@@ -8,6 +8,8 @@ import {
   ChevronRight,
   Crosshair,
   Download,
+  Gift,
+  Layers,
   ListTree,
   Megaphone,
   MessageSquarePlus,
@@ -21,9 +23,11 @@ import {
 } from 'lucide-react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
 import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
-import { consumeHomeAction } from './homeAction';
+import { consumeHomeAction, homeBridge } from './homeAction';
+import { MobileHomePanels } from './MobileHomePanels';
 import { ImageLightboxModal } from '../components/ImageLightboxModal';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
+import { useActivityCenter } from '../shared/activityApi';
 import { useAnnouncementCenter } from '../shared/announcementApi';
 import {
   fetchFeedbackTickets,
@@ -65,11 +69,6 @@ import './mobileClosureTheme.css';
 import './mobileTerminalThemes.css';
 import '../desktop/careerArchive.css';
 import { MobileHotUpdateControl, type MobileHotUpdateSummary } from './MobileHotUpdateControl';
-import {
-  readLocalShopOverlayPrefs,
-  readShopTargetUserState,
-  subscribeShopTargets,
-} from '../desktop/shopTargetStore';
 import type { AndroidHudBridge } from './androidHudPrefs';
 import { useAndroidHudPrefs } from './useAndroidHudPrefs';
 import { CollapsedFrameControls } from './CollapsedFrameControls';
@@ -81,13 +80,16 @@ import {
   MobileFrameControls,
   MobileShopControls,
   MobileShopTargetSheet,
+  useMobileShopTargets,
 } from './MobileShopTargetSheet';
 import { isOverlayRuntime } from './RoundSync';
 
 const MatchReport = lazy(() => import('./MatchReport'));
+const MobileDeckPool = lazy(() => import('./MobileDeckPool'));
+const ActivityCenterModal = lazy(() => import('../components/ActivityCenterModal'));
 const AnnouncementCenterModal = lazy(() => import('../components/AnnouncementCenterModal'));
 
-type LiteMobileTab = 'live' | 'waves' | 'report';
+type LiteMobileTab = 'live' | 'waves' | 'deck' | 'report';
 export const MOBILE_LITE_UI_STATE_KEY = 'prts:mobile-lite-ui-state:v1';
 
 interface MobileLiteUiSnapshot {
@@ -106,11 +108,11 @@ function readMobileLiteUiState(): MobileLiteUiSnapshot | null {
       if (!raw) return null;
       const obj = JSON.parse(raw) as Record<string, unknown>;
       if (!obj || typeof obj !== 'object') return null;
-      const validTabs = new Set<LiteMobileTab>(['live', 'waves', 'report']);
+      const validTabs = new Set<LiteMobileTab>(['live', 'waves', 'deck', 'report']);
       const rawScroll = obj.scrollByTab && typeof obj.scrollByTab === 'object' ? (obj.scrollByTab as Record<string, unknown>) : null;
       const scrollByTab: Partial<Record<LiteMobileTab, number>> = {};
       if (rawScroll) {
-        for (const t of ['live', 'waves', 'report'] as const) {
+        for (const t of validTabs) {
           const v = rawScroll[t];
           if (typeof v === 'number' && Number.isFinite(v) && v >= 0) scrollByTab[t] = Math.trunc(v);
         }
@@ -139,6 +141,11 @@ function writeMobileLiteUiState(snapshot: MobileLiteUiSnapshot): void {
 }
 
 export default function TelemetryMobileApp() {
+  const home = homeBridge();
+  return home ? <MobileHomePanels variant="lite" bridge={home} /> : <TelemetryWorkspace />;
+}
+
+function TelemetryWorkspace() {
   const { capture, supported, start, stop, restart, poll: pollCapture } = useMobileCaptureSync();
   const { careerLedger, availableMobileReportIds } = useMobileCareerLedger(capture);
   useMobileMetaTelemetryReporter(capture);
@@ -193,18 +200,14 @@ export default function TelemetryMobileApp() {
   const [shopTargetSheet, setShopTargetSheet] = useState<'targets' | 'calibration' | null>(null);
   const { hudPrefs: liteHudPrefs, setHudPrefs: setLiteHudPrefs, calibrationProps, collapsedFrameProps, frameControls } =
     useAndroidHudPrefs(getLiteOverlayBridge(), themeId, overlay, !!shopTargetSheet);
-  const [shopTargetState, setShopTargetState] = useState(() => readShopTargetUserState());
-  const [shopTargetPrefs, setShopTargetPrefs] = useState(() => readLocalShopOverlayPrefs());
-  useEffect(() => subscribeShopTargets(() => {
-    setShopTargetState(readShopTargetUserState());
-    setShopTargetPrefs(readLocalShopOverlayPrefs());
-  }), []);
+  const { matchKey, wishlist, shopTargetState, shopTargetPrefs } = useMobileShopTargets(capture);
   const lanHost = useMobileLanHost();
   const [fontScale, setFontScale] = useState<FontScaleId>(() => readFontScale());
   useEffect(() => subscribeFontScale(setFontScale), []);
   useEffect(() => { getLiteOverlayBridge()?.setHudFontScale?.(fontScale); }, [fontScale]);
   const [plazaSession, setPlazaSession] = useState<PlazaSession | null>(() => loadStoredPlazaSession());
   const announcements = useAnnouncementCenter('android', plazaSession, setPlazaSession, !overlay);
+  const activityCenter = useActivityCenter(plazaSession, setPlazaSession, !overlay);
   const [sysMenuOpen, setSysMenuOpen] = useState(false);
   const [lanModal, setLanModal] = useState(false);
   const [authModalState, setAuthModalState] = useState<{ open: boolean; hint?: string }>({ open: false });
@@ -215,6 +218,7 @@ export default function TelemetryMobileApp() {
   const [hotUpdateOpenSignal, setHotUpdateOpenSignal] = useState(0);
   useEffect(() => {
     switch (consumeHomeAction()) {
+      case 'activity': activityCenter.openActivity(); break;
       case 'feedback': setTicketModalOpen(true); break;
       case 'account': setAuthModalState({ open: true }); break;
       case 'lan': setLanModal(true); break;
@@ -432,6 +436,9 @@ export default function TelemetryMobileApp() {
           {!overlay && <button type="button" className="mlite-top-btn" {...announcements.button}>
             <Megaphone size={14} />{announcements.badge}
           </button>}
+          {!overlay && <button type="button" className="mlite-top-btn d-ticket-top-btn" {...activityCenter.button}>
+            <Gift size={12} /><span>活动</span>{activityCenter.dots}
+          </button>}
           <button
             type="button"
             className={`mlite-top-btn d-ticket-top-btn${adminOpenTickets > 0 ? ' has-alert' : ''}`}
@@ -456,7 +463,7 @@ export default function TelemetryMobileApp() {
         </div>
       </header>
       {overlay && <MobileFrameControls {...frameControls} />}
-      {/* Main Content Area (方案 1：精简三页签 实况 / 出怪 / 战报，Keep-Alive 切页保活与独立滚动) */}
+      {/* 切页保活，独立滚动 */}
       {(visitedTabs.has('live') || tab === 'live') && (
         <main
           className="mlite-tab-panel"
@@ -617,6 +624,13 @@ export default function TelemetryMobileApp() {
         </section>
       )}
 
+      {visitedTabs.has('deck') && <section className="m-deck-panel" hidden={tab !== 'deck'} aria-label="牌库">
+        <Suspense fallback={<div className="m-deck-empty">正在载入牌库…</div>}>
+          <MobileDeckPool active={tab === 'deck'} capture={capture} round={curRound} liveShopLevel={liteSelfShopLevel}
+            userState={shopTargetState} wishlist={wishlist} bannedCovenants={capture?.bannedCovenants} bannedOperators={capture?.bannedOperators} />
+        </Suspense>
+      </section>}
+
       {(visitedTabs.has('report') || tab === 'report') && (
         <section
           className="mlite-tab-panel"
@@ -684,7 +698,6 @@ export default function TelemetryMobileApp() {
         </section>
       )}
 
-      {/* Fixed Bottom 3-Tab Navigation (方案 1：实况 / 出怪 / 战报) */}
       <nav className="mlite-bottom-nav" role="tablist" aria-label="战报仪底栏导航">
         <button
           type="button"
@@ -703,6 +716,15 @@ export default function TelemetryMobileApp() {
           onClick={() => switchTab('waves')}
         >
           <ListTree size={13} />出怪
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'deck'}
+          className={tab === 'deck' ? 'is-active' : ''}
+          onClick={() => switchTab('deck')}
+        >
+          <Layers size={13} />牌库
         </button>
         <button
           type="button"
@@ -853,6 +875,10 @@ export default function TelemetryMobileApp() {
                   setSysMenuOpen(false);
                   if (!overlay) setShopTargetSheet('calibration');
                 }} />
+                {!overlay && <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); activityCenter.openActivity(); }}>
+                  <Gift size={14} /><span className="m-sysmenu-item-text">活动中心</span>
+                  {activityCenter.hasBadge && <span className="m-sysmenu-badge is-alert">有新动态</span>}
+                </button>}
                 <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setTicketModalOpen(true); }}>
                   <MessageSquarePlus size={14} />
                   <span className="m-sysmenu-item-text">工单与意见反馈</span>
@@ -923,7 +949,10 @@ export default function TelemetryMobileApp() {
         />
       )}
       {announcements.open && <Suspense fallback={null}>
-        <AnnouncementCenterModal center={announcements} />
+        <AnnouncementCenterModal center={announcements} onOpenActivity={activityCenter.openActivity} />
+      </Suspense>}
+      {activityCenter.open && <Suspense fallback={null}>
+        <ActivityCenterModal center={activityCenter} onRequireAuth={hint => setAuthModalState({ open: true, hint })} />
       </Suspense>}
       <PlazaAuthModal
         open={authModalState.open}
@@ -947,6 +976,8 @@ export default function TelemetryMobileApp() {
         onClose={() => setShopTargetSheet(null)}
         productMode="telemetry"
         overlay={overlay}
+        matchKey={matchKey}
+        wishlist={wishlist}
         enabled={liteHudPrefs.shopHighlight}
         onToggleEnabled={frameControls.setShopHighlight}
         round={curRound}

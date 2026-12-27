@@ -17,6 +17,7 @@ export interface Announcement {
   updatedAt: string;
   targetProduct: 'all' | 'stronghold' | 'telemetry' | 'plaza';
   targetPlatform: Platform | 'web';
+  activityId?: string | null;
   actionUrl: string | null;
   actionLabel: string | null;
   readAt: string | null;
@@ -49,6 +50,7 @@ function validRow(a: Announcement) {
     && typeof a.nonDismissible === 'boolean' && typeof a.pinned === 'boolean'
     && ['all', 'stronghold', 'telemetry', 'plaza'].includes(a.targetProduct)
     && ['all', 'win', 'android', 'web'].includes(a.targetPlatform)
+    && (a.activityId == null || validId(a.activityId))
     && validTime(a.updatedAt) && (a.publishedAt === null || validTime(a.publishedAt))
     && (a.readAt === null || validTime(a.readAt)) && (a.expiresAt === null || validTime(a.expiresAt))
     && (a.actionLabel === null || typeof a.actionLabel === 'string')

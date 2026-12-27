@@ -13,6 +13,7 @@ import {
   CircleHelp,
   Crosshair,
   Download,
+  Gift,
   Import,
   Megaphone,
   MessageSquarePlus,
@@ -43,11 +44,6 @@ import { MOBILE_FAVORITES_KEY, MOBILE_SESSION_KEY, mobileReducer, restoreFavorit
 import { useCovenantScanner } from './CovenantScanner';
 import type { CovenantScan } from './covenantScan';
 import {
-  readLocalShopOverlayPrefs,
-  readShopTargetUserState,
-  subscribeShopTargets,
-} from '../desktop/shopTargetStore';
-import {
   parseHudPrefsJson,
   type AndroidHudBridge,
   type HudDock,
@@ -64,6 +60,7 @@ import {
   MobileFrameControls,
   MobileShopControls,
   MobileShopTargetSheet,
+  useMobileShopTargets,
   type AndroidShopTargetsPayload,
 } from './MobileShopTargetSheet';
 export { parseHudPrefsJson, buildAndroidShopTargetsPayload, type AndroidShopTargetsPayload };
@@ -108,10 +105,14 @@ const MobileGuide = lazy(() =>
   import('./MobileGuide').then(m => ({ default: m.MobileGuide })),
 );
 const MatchReport = lazy(() => import('./MatchReport'));
+const MobileDeckPool = lazy(() => import('./MobileDeckPool'));
+const ActivityCenterModal = lazy(() => import('../components/ActivityCenterModal'));
 const AnnouncementCenterModal = lazy(() => import('../components/AnnouncementCenterModal'));
+import { useActivityCenter } from '../shared/activityApi';
 import { useAnnouncementCenter } from '../shared/announcementApi';
 import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
-import { consumeHomeAction } from './homeAction';
+import { consumeHomeAction, homeBridge } from './homeAction';
+import { MobileHomePanels } from './MobileHomePanels';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
 import {
   fetchFeedbackTickets,
@@ -162,7 +163,7 @@ function readMobileUiState(): MobileUiStateSnapshot | null {
       if (!raw) return null;
       const obj = JSON.parse(raw) as Record<string, unknown>;
       if (!obj || typeof obj !== 'object') return null;
-      const validOvTabs = new Set<OverlayDrawerTab>(['round', 'roster', 'equip', 'board', 'telem']);
+      const validOvTabs = new Set<OverlayDrawerTab>(['round', 'roster', 'equip', 'board', 'deck', 'telem']);
       const validPools = new Set<PlanPoolTab>(['s1', 'local', 's0']);
       const rawScroll = obj.scrollByStep && typeof obj.scrollByStep === 'object' ? (obj.scrollByStep as Record<string, unknown>) : null;
       const scrollByStep: Partial<Record<MobileStep, number>> = {};
@@ -229,7 +230,7 @@ function revealActiveHorizontalItem(el: HTMLElement | null) {
 
 type MobileStep = 'ban' | 'plans' | 'guide' | 'report' | 'library';
 type PlanPoolTab = 's1' | 's0' | 'local';
-type OverlayDrawerTab = 'round' | 'roster' | 'equip' | 'board' | 'telem';
+type OverlayDrawerTab = 'round' | 'roster' | 'equip' | 'board' | 'deck' | 'telem';
 interface PrtsOverlayHudV2Bridge extends AndroidHudBridge {
   getCurrentRound?(): number;
   setRibbonSummary?(json: string): void;
@@ -276,12 +277,13 @@ const HUD_LEFT_MODE_OPTIONS: ReadonlyArray<{ id: HudLeftMode; label: string }> =
   { id: 'dps', label: 'DPS' },
   { id: 'off', label: '关' },
 ];
-const OVERLAY_TABS: ReadonlyArray<{ id: OverlayDrawerTab; label: string }> = [
-  { id: 'round', label: '本回合跟打' },
-  { id: 'roster', label: '完整阵容' },
+const OVERLAY_TABS: ReadonlyArray<{ id: OverlayDrawerTab; label: string; short?: string }> = [
+  { id: 'round', label: '本回合跟打', short: '跟打' },
+  { id: 'roster', label: '完整阵容', short: '阵容' },
   { id: 'equip', label: '出装' },
-  { id: 'board', label: '站位·全程' },
-  { id: 'telem', label: '漏兜·DPS' },
+  { id: 'board', label: '站位·全程', short: '站位' },
+  { id: 'deck', label: '牌库' },
+  { id: 'telem', label: '漏兜·DPS', short: '漏兜' },
 ];
 
 export type MobileCompScoreTier = 'tier-s' | 'tier-a' | 'tier-b' | 'tier-c';
@@ -371,6 +373,11 @@ export interface MobileAppProps {
 }
 
 export default function MobileApp(props: MobileAppProps) {
+  const home = homeBridge();
+  return home ? <MobileHomePanels variant="full" bridge={home} /> : <MobileWorkspace {...props} />;
+}
+
+function MobileWorkspace(props: MobileAppProps) {
   const [session, dispatch] = useReducer(mobileReducer, null, () => {
     try { return restoreSession(localStorage.getItem(MOBILE_SESSION_KEY)); } catch { return restoreSession(null); }
   });
@@ -417,6 +424,7 @@ export default function MobileApp(props: MobileAppProps) {
   const { hudPrefs, setHudPrefs, calibrationProps, collapsedFrameProps, frameControls } =
     useAndroidHudPrefs(overlayBridge, themeId, overlay, !!shopTargetSheet);
   const [ovTab, setOvTab] = useState<OverlayDrawerTab>(() => savedMobileUi?.ovTab ?? 'round');
+  const [deckVisited, setDeckVisited] = useState(ovTab === 'deck');
   const [ovPickerOpen, setOvPickerOpen] = useState(() => Boolean(props?.initialOvPickerOpen));
   const [ovPickerPool, setOvPickerPool] = useState<PlanPoolTab>(() => props?.initialOvPickerPool ?? 's1');
   const [ovPickerQuery, setOvPickerQuery] = useState('');
@@ -458,6 +466,7 @@ export default function MobileApp(props: MobileAppProps) {
   const [lanModal, setLanModal] = useState(false);
   useEffect(() => {
     switch (consumeHomeAction()) {
+      case 'activity': activityCenter.openActivity(); break;
       case 'feedback': setTicketModalOpen(true); break;
       case 'account': setAuthModalState({ open: true }); break;
       case 'lan': setLanModal(true); break;
@@ -465,12 +474,6 @@ export default function MobileApp(props: MobileAppProps) {
       case 'guide': dispatch({ type: 'step', step: 'plans' }); break;
     }
   }, []);
-  const [shopTargetState, setShopTargetState] = useState(() => readShopTargetUserState());
-  const [shopTargetPrefs, setShopTargetPrefs] = useState(() => readLocalShopOverlayPrefs());
-  useEffect(() => subscribeShopTargets(() => {
-    setShopTargetState(readShopTargetUserState());
-    setShopTargetPrefs(readLocalShopOverlayPrefs());
-  }), []);
   const [ovForceArmed, setOvForceArmed] = useState(false);
   useEffect(() => {
     if (!ovForceArmed) return;
@@ -551,6 +554,7 @@ export default function MobileApp(props: MobileAppProps) {
     void refreshPlaza(true, next?.token ?? null);
   }, [refreshPlaza]);
   const announcements = useAnnouncementCenter('android', plazaSession, handlePlazaSessionChange, !overlay);
+  const activityCenter = useActivityCenter(plazaSession, handlePlazaSessionChange, !overlay);
 
   useEffect(() => {
     let alive = true;
@@ -660,6 +664,7 @@ export default function MobileApp(props: MobileAppProps) {
   }, []);
   const captureSync = useMobileCaptureSync(handleCaptureSync);
   const capture = captureSync.capture;
+  const { matchKey, wishlist, shopTargetState, shopTargetPrefs } = useMobileShopTargets(capture);
   const confirmed = capture !== null && shouldEmitMobileAutoSync(capture)
     && session.captureMatchSerial === (capture.matchSerial || 1)
     && matchesConfirmedBans(session.bans, {
@@ -1579,25 +1584,29 @@ export default function MobileApp(props: MobileAppProps) {
             </div>
           </section>
         ) : <>
-        <nav className="m-ov-tabs" role="tablist" aria-label="悬浮抽屉五页签">
+        <nav className="m-ov-tabs" role="tablist" aria-label="悬浮抽屉">
           {OVERLAY_TABS.map(tabItem => (
             <button
               key={tabItem.id}
               type="button"
               role="tab"
               aria-selected={ovTab === tabItem.id}
+              aria-label={tabItem.label}
               className={`m-ov-tab${ovTab === tabItem.id ? ' is-active' : ''}`}
-              onClick={() => setOvTab(tabItem.id)}
+              onClick={() => {
+                if (tabItem.id === 'deck') setDeckVisited(true);
+                setOvTab(tabItem.id);
+              }}
             >
-              {tabItem.label}
+              {tabItem.short ? <><span className="m-ov-long">{tabItem.label}</span><span className="m-ov-short">{tabItem.short}</span></> : tabItem.label}
             </button>
           ))}
         </nav>
 
         {storageError && <p role="alert" className="m-warning">本机未能保存进度，关闭前请记下当前回合。</p>}
 
-        <main className="m-ov-body">
-          {ovTab === 'telem' ? (
+        <main className="m-ov-body" hidden={ovTab === 'deck'}>
+          {ovTab === 'deck' ? null : ovTab === 'telem' ? (
             renderOverlayTelemBody()
           ) : comp ? (
             <Suspense fallback={<div style={{ padding: 14 }}>正在载入攻略…</div>}>
@@ -1665,6 +1674,13 @@ export default function MobileApp(props: MobileAppProps) {
           )}
         </main>
         </>}
+        {deckVisited && <section className="m-deck-panel" hidden={ovPickerOpen || ovTab !== 'deck'} aria-label="牌库">
+          <Suspense fallback={<div className="m-deck-empty">正在载入牌库…</div>}>
+            <MobileDeckPool active={!ovPickerOpen && ovTab === 'deck'} capture={capture} comp={comp} round={round}
+              liveShopLevel={liveShopLevel} userState={shopTargetState} wishlist={wishlist}
+              bannedCovenants={session.bans.bannedCovenants} bannedOperators={session.bans.bannedOperators} />
+          </Suspense>
+        </section>}
       </>
     ) : (
       <>
@@ -1693,6 +1709,9 @@ export default function MobileApp(props: MobileAppProps) {
       </button>
       <button type="button" className="m-icon-button" {...announcements.button}>
         <Megaphone size={16} />{announcements.badge}
+      </button>
+      <button type="button" className="m-workbar-ticket-btn" {...activityCenter.button}>
+        <Gift size={14} /><span>活动</span>{activityCenter.dots}
       </button>
       <button
         type="button"
@@ -2447,6 +2466,10 @@ export default function MobileApp(props: MobileAppProps) {
                 setSysMenuOpen(false);
                 if (!overlay) setShopTargetSheet('calibration');
               }} />
+              {!overlay && <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); activityCenter.openActivity(); }}>
+                <Gift size={14} /><span className="m-sysmenu-item-text">活动中心</span>
+                {activityCenter.hasBadge && <span className="m-sysmenu-badge is-alert">有新动态</span>}
+              </button>}
               <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setTicketModalOpen(true); }}>
                 <MessageSquarePlus size={14} />
                 <span className="m-sysmenu-item-text">工单与意见反馈</span>
@@ -2548,7 +2571,10 @@ export default function MobileApp(props: MobileAppProps) {
     )}
     {image && <section className="m-image-modal" role="dialog" aria-modal="true" aria-label={image.title}><header><button className="m-icon-button" aria-label="关闭原图" onClick={() => setImage(null)}><X /></button><strong>{image.title}</strong><button className="m-secondary" onClick={() => setZoom(zoom >= 250 ? 100 : zoom + 50)}>{zoom}%</button></header><div className="m-image-scroll"><img src={image.url} alt={image.title} style={{ width: `${zoom}%`, maxWidth: 'none' }} /></div><p>拖动查看长图 · 点击比例放大 · 支持双指缩放</p></section>}
     {announcements.open && <Suspense fallback={null}>
-      <AnnouncementCenterModal center={announcements} />
+      <AnnouncementCenterModal center={announcements} onOpenActivity={activityCenter.openActivity} />
+    </Suspense>}
+    {activityCenter.open && <Suspense fallback={null}>
+      <ActivityCenterModal center={activityCenter} onRequireAuth={handleRequireAuth} />
     </Suspense>}
     <PlazaAuthModal
       open={authModalState.open}
@@ -2572,6 +2598,8 @@ export default function MobileApp(props: MobileAppProps) {
       onClose={() => setShopTargetSheet(null)}
       productMode="full"
       overlay={overlay}
+      matchKey={matchKey}
+      wishlist={wishlist}
       enabled={hudPrefs.shopHighlight}
       onToggleEnabled={frameControls.setShopHighlight}
       comp={comp}

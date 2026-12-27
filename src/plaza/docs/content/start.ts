@@ -7,6 +7,12 @@ function figure(src: `/assets/docs/${string}.webp`, caption: string): NonNullabl
 
 export const figures = {
   pc: figure('/assets/docs/windows/first-sync.webp', 'Windows 完整版：从「自动监测中 · 待开局」到「记录中 · R05」，在 03 实时战报核对当前场次。'),
+  emulator: figure('/assets/docs/no-report/emulator.webp', '模拟器：在 PRTS 主窗口打开战报采集诊断，核对客户端和采集通道，对比两次下行读数。'),
+  switches: figure('/assets/docs/overlay/switches.webp', '只开商店框：电脑关左标，安卓关队友标记。问号可打开画面开关与使用说明。'),
+  rescan: figure('/assets/docs/guide/rescan.webp', '电脑完整版：20/26 是已读范围。滚动补扫后，在主窗口或 MuMu 抽屉核对禁选。'),
+  copy: figure('/assets/docs/workshop/copy.webp', '电脑配阵：从已保存阵容复制，或把正在编辑的内容另存为副本，再回本地库核对两份记录。'),
+  notices: figure('/assets/docs/update/announcements.webp', '公告中心：选择历史公告，核对平台和日期，点「标为已读」后确认状态变化。'),
+  ticket: figure('/assets/docs/support/private.webp', '网页留言板：切到仅站长可见，核对私密投递按钮，回到自己的工单列表看回复。'),
   driver: figure('/assets/docs/windows/npcap.webp', '未检测到 Npcap 驱动：一键安装 Npcap 1.80、浏览器下载、本地安装包和重新检测。'),
   exit: figure('/assets/docs/windows/tray-exit.webp', 'Windows：顶栏菜单退出软件、Lite 托盘右键退出，以及修改右上角关闭按钮的行为。'),
   android: figure('/assets/docs/android/permissions.webp', '安卓完整版首页：多服切换、本机实时抓包和悬浮助手。'),
@@ -164,7 +170,7 @@ export const start: Article[] = [
     aliases: ['电脑', 'PC', '模拟器', '官服', 'win64', 'exe', '首次运行', '无边框窗口化'],
     sections: [
       { id: 'install', title: '启动前要装什么？', text: '明日方舟 PC 端请先切到窗口化或无边框窗口化，独占全屏可能看不到悬浮信息。', guideSteps: [windows[0], windows[1]], links: [['缺驱动时的安装按钮', '/docs/no-report#windows']] },
-      { id: 'first', title: '进局后回合对得上吗？', guideSteps: [windows[2]], links: [['禁选没有同步', '/docs/guide#ban']] },
+      { id: 'first', title: '进局后回合对得上吗？', guideSteps: [windows[2]], links: [['模拟器一直连接中', '/docs/no-report#emulator'], ['禁选没有同步', '/docs/guide#ban'], ['只开队友标记或商店框', '/docs/overlay#switches']] },
       {
         id: 'live', title: '不来回切窗口，怎么看建议？',
         guideSteps: [{
@@ -222,7 +228,7 @@ export const start: Article[] = [
         title: '先核对序列', action: '进入阵容广场，按禁选、盟约或干员筛选，点开一套阵容。要看过去的方案，单独切换到历史序列 0。',
         expected: '能看到该序列下的阵容、站位和打法。技能、装备与转职材料可以再去图鉴查。', issue: '搜不到想要的阵容', target: '/docs/guide#choose',
       }], links: [['阵容广场', '/plaza'], ['卫戍图鉴', '/wiki'], ['扫码看本局战报', '/docs/companion']] },
-      { id: 'edit', title: '手机上找不到在线配阵？', text: '在线配阵要用电脑浏览器。选战场、摆好站位并填写阶段安排后，把完整分享码导入完整版，就能在手机上跟打。', links: [['电脑在线配阵', '/workshop'], ['导入分享码', '/docs/workshop#share']] },
+      { id: 'edit', title: '手机上找不到在线配阵？', text: '在线配阵要用电脑浏览器。选战场、摆好站位并填写阶段安排后，把完整分享码导入完整版，就能在手机上跟打。', links: [['电脑在线配阵', '/workshop'], ['保留原阵容，另存一份', '/docs/workshop#copy'], ['导入分享码', '/docs/workshop#share']] },
       { id: 'meta', title: '周报里的胜率能直接照搬吗？', text: '先选同一序列、模式和难度，再一起看胜率与样本量。样本少时，一两局就可能拉开差距。遇到数据疑问时，记下筛选条件再到留言板反馈。', links: [['环境周报', '/meta'], ['留言板', '/board']] },
     ], related: ['workshop', 'guide', 'support'],
   },
